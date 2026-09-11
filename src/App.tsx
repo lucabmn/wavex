@@ -189,7 +189,7 @@ import {
   wrapHandoffPrompt,
   type HandoffComposerCard,
 } from "./lib/handoff";
-import { requestOutgoingHandoff } from "./lib/handoffTurn";
+import { forgetOutgoingHandoff, requestOutgoingHandoff } from "./lib/handoffTurn";
 import {
   beginSessionTurn,
   keepSessionChanges,
@@ -3598,35 +3598,6 @@ export default function App({
               text: handoffCard.brief,
             }
           : queuedHandoff;
-        if (pendingSwitch) {
-          let agentText = "";
-          const outgoingSession = quotaFallback ? { ...current, pendingSwitch } : current;
-          if (shouldAskOutgoingAgent(outgoingSession) && isLiveHarness(pendingSwitch.from)) {
-            try {
-              agentText = await requestOutgoingHandoff({
-                harness: pendingSwitch.from,
-                sessionId,
-                hostId: workHostId,
-                cwd: workCwd,
-                model: pendingSwitch.fromModel,
-                modelSettings: pendingSwitch.fromSettings,
-                userRequest: text,
-              });
-            } catch {
-              agentText = "";
-            }
-          }
-          if (turnGen.current.get(sessionId) !== gen) return;
-          const latest = sessionsRef.current.find((s) => s.id === sessionId);
-          const brief = chooseHandoffBrief(
-            agentText,
-            buildDeterministicHandoff(latest ?? current, text),
-          );
-          await forgetHarnessSession(pendingSwitch.from, sessionId, workHostId);
-          if (turnGen.current.get(sessionId) !== gen) return;
-          wrap = { from: pendingSwitch.from, to: routedHarness, text: brief };
-        }
-
         const revealHandoff = (brief: string) => {
           setSessions((prev) =>
             prev.map((s) => {
@@ -3636,9 +3607,40 @@ export default function App({
           );
         };
 
-        await beginSessionTurn(sessionId, workCwd).catch(() => undefined);
-        if (turnGen.current.get(sessionId) !== gen) return;
         try {
+          if (pendingSwitch) {
+            let agentText = "";
+            const outgoingSession = quotaFallback ? { ...current, pendingSwitch } : current;
+            if (shouldAskOutgoingAgent(outgoingSession) && isLiveHarness(pendingSwitch.from)) {
+              agentText = await requestOutgoingHandoff({
+                harness: pendingSwitch.from,
+                sessionId,
+                hostId: workHostId,
+                cwd: workCwd,
+                model: pendingSwitch.fromModel,
+                modelSettings: pendingSwitch.fromSettings,
+                userRequest: text,
+              });
+            }
+            if (turnGen.current.get(sessionId) !== gen) return;
+            const latest = sessionsRef.current.find((s) => s.id === sessionId);
+            const brief = chooseHandoffBrief(
+              agentText,
+              buildDeterministicHandoff(latest ?? current, text),
+            );
+            // Set the fallback before cleanup: if stopping the outgoing child
+            // fails, the catch below can still unlock the preparing divider.
+            wrap = { from: pendingSwitch.from, to: routedHarness, text: brief };
+            await forgetOutgoingHandoff({
+              harness: pendingSwitch.from,
+              sessionId,
+              hostId: workHostId,
+            });
+            if (turnGen.current.get(sessionId) !== gen) return;
+          }
+
+          await beginSessionTurn(sessionId, workCwd).catch(() => undefined);
+          if (turnGen.current.get(sessionId) !== gen) return;
           const prepared = await prepareAttachments(attachments);
           const prompt = await preparePrompt(harnessText, {
             harness: routedHarness,
@@ -3672,11 +3674,12 @@ export default function App({
             },
           });
           if (turnGen.current.get(sessionId) !== gen) return;
-          if (wrap) {
+          const completedWrap = wrap;
+          if (completedWrap) {
             setSessions((prev) =>
               prev.map((s) => {
                 if (s.id !== sessionId) return s;
-                const ready = isPreparingHandoff(s) ? completeHandoff(s, wrap.text) : s;
+                const ready = isPreparingHandoff(s) ? completeHandoff(s, completedWrap.text) : s;
                 return consumeHandoff(ready);
               }),
             );
