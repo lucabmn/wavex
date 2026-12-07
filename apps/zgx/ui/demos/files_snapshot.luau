@@ -10651,8 +10651,8 @@ mod tests {
         assert_eq!(call(&json!({ "op": "resolve", "url": url, "thread": "T", "resolved": false }), ok).unwrap().1["resolved"], false);
         assert!(call(&json!({ "op": "reply", "url": url, "body": " ", "thread": "T" }), ok).is_err());
         // A repository's list, a page at a time.
-        let (m, p) = call(&json!({ "op": "list", "repository": "lucabmn/zgx", "filter": "reviewing", "after": "Y3Vy", "cached": true }), ok).unwrap();
-        assert_eq!((m, p), ("ListChangeRequestPage", json!({ "repository": "lucabmn/zgx", "filter": "reviewing", "after": "Y3Vy", "cached": true })));
+        let (m, p) = call(&json!({ "op": "list", "repository": "zeronsh/zgx", "filter": "reviewing", "after": "Y3Vy", "cached": true }), ok).unwrap();
+        assert_eq!((m, p), ("ListChangeRequestPage", json!({ "repository": "zeronsh/zgx", "filter": "reviewing", "after": "Y3Vy", "cached": true })));
         for bad in ["lucabmn", "a/b/c", "../x", "a/ b", "a/.."] {
             assert!(call(&json!({ "op": "list", "repository": bad }), ok).is_err(), "{bad}");
         }
