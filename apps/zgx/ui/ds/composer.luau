@@ -108,6 +108,8 @@ export type Props = {
 	-- Whether a send can go out "aside" right now: the message leaves, the composer stays where it is for the next one (a new chat started without opening it).
 	-- While it can, ⌘↩ sends aside (⌘⇧↩ where ⌘↩ is the send key) and `on_send` is told so.
 	send_aside: (() -> boolean)?,
+	-- ↑ (-1) and ↓ (1) in the field, when nothing else takes them: true when the owner showed an earlier prompt, so the caret stays where it is.
+	on_history: ((dir: number) -> boolean)?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
@@ -1878,6 +1880,16 @@ return ui.component(function(props: Props): Node
 							return true
 						end
 						return false
+					end
+					if
+						(e.key == "ArrowUp" or e.key == "ArrowDown")
+						and props.on_history
+						and not (e.shift or e.cmd or e.ctrl or e.alt)
+						and not q
+						and not dictating()
+						and props.on_history(if e.key == "ArrowUp" then -1 else 1)
+					then
+						return true
 					end
 					local mod_sends = props.send_with ~= nil and props.send_with() == "mod_enter"
 					if e.key == "Enter" and e.cmd and (e.shift == true) == mod_sends and props.send_aside ~= nil and props.send_aside() then

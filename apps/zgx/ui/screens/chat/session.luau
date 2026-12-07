@@ -260,6 +260,9 @@ local function Session(id: Id?): Node
 							end
 						end,
 						on_attach = shared.attach_quote,
+						on_reuse = function(m: store.Message)
+							shared.lay { text = m.copy or m.text, atoms = {}, cargo = {}, quotes = {} }
+						end,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
 						on_open_subagent = function(sub: any)
