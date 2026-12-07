@@ -22,7 +22,7 @@ local YOU = {
 }
 
 local W, H = 300, 420
-local WIN_W, WIN_H = 680, 500
+local WIN_W, WIN_H = 588, 520
 
 local STATES = {
 	{ value = "ready", label = "Ready" },

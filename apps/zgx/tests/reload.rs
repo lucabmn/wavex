@@ -205,7 +205,6 @@ fn mount_with(window: &'static str, step: &'static str, log: &Log, inspector: Op
         let host = ScriptHost::new(runtime, ui_dir().join("app.luau"));
         host.shared("window", window);
         host.shared("onboarding.start", step);
-        host.shared("onboarding.arrived", true);
         let catalog = host.shared(
             "chat.catalog",
             Value::from_json(r#"{"state":"looking","harnesses":[],"models":[]}"#).unwrap(),

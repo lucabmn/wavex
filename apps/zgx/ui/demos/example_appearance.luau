@@ -70,8 +70,6 @@ return {
 		end)
 		local function step(count: number): Node
 			return kit.step {
-				step = 1,
-				count = count,
 				back = kit.back {},
 				continue = { label = "Continue" },
 				kit.form {
@@ -90,8 +88,8 @@ return {
 			},
 			state = shown,
 			also = setup.account_switch(),
-			w = 680,
-			h = 500,
+			w = 588,
+			h = 520,
 			window(function()
 				return setup.counted(step)
 			end),

@@ -9,6 +9,18 @@ local recipe = ui.variants {
 				letter_spacing = -1,
 			},
 			title = { text_size = "$font.size.xxl", line_height = "$font.line.xxl", weight = "$font.weight.semibold" },
+			serif = {
+				font = ui.raw("Instrument Serif", "Wavex's display serif: setup's titles, a face no theme sets"),
+				text_size = ui.raw(34, "the serif's own size: it reads a step smaller than the sans at xxl"),
+				line_height = 38,
+				letter_spacing = -0.4,
+			},
+			serif_lg = {
+				font = ui.raw("Instrument Serif", "Wavex's display serif: setup's welcome"),
+				text_size = "$wavex.display.size",
+				line_height = "$wavex.display.line",
+				letter_spacing = -0.6,
+			},
 			heading = { text_size = "$font.size.lg", line_height = "$font.line.lg", weight = "$font.weight.medium" },
 			body = { text_size = "$font.size.md", line_height = "$font.line.md" },
 			caption = { text_size = "$font.size.sm", line_height = "$font.line.sm" },
@@ -26,7 +38,7 @@ local recipe = ui.variants {
 	defaults = { style = "body", tone = "primary" },
 }
 
-export type Style = "display" | "title" | "heading" | "body" | "caption" | "label" | "mono"
+export type Style = "display" | "title" | "serif" | "serif_lg" | "heading" | "body" | "caption" | "label" | "mono"
 export type Tone = "primary" | "secondary" | "tertiary" | "accent" | "danger"
 export type Props = Merge<TextProps, { style: Style?, tone: Tone? }>
 

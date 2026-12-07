@@ -5,8 +5,6 @@ local Icon = require("@ds/icon")
 local state = require("./state")
 
 export type Props = {
-	step: number?,
-	count: number?,
 	on_back: () -> (),
 	on_not_now: () -> (),
 	on_claimed: (card: api.Card) -> (),
@@ -167,8 +165,6 @@ return function(props: Props): Node
 	}
 
 	return Onboarding.Step {
-		step = props.step,
-		count = props.count,
 		back = if state.welcome then nil else Onboarding.Back { on_click = props.on_back },
 		aside = if state.welcome
 			then Onboarding.Quiet { label = ui.t("onboarding.not_now") :: any, on_click = props.on_not_now }

@@ -2995,6 +2995,18 @@
     }
   },
   "onboarding": {
+    "route": {
+      "signin": "账户",
+      "appearance": "外观",
+      "username": "用户名",
+      "card": "成员卡",
+      "org": "组织",
+      "invite": "团队成员",
+      "github": "GitHub",
+      "providers": "智能体",
+      "done": "完成",
+      "note": "这些都可以稍后在设置中更改。"
+    },
     "skip_for_now": "暂时跳过",
     "not_now": "以后再说",
     "signin": {
@@ -3089,6 +3101,8 @@
       "placeholder": "用户名"
     },
     "card": {
+      "title": "你的成员卡",
+      "body": "它的地址是 {address}。可以分享，也可以自己留着。",
       "draft": "刚刚领取了我的 Wavex 名片",
       "failed_title": "你的名片未能载入",
       "failed_body": "{says}请稍后重试。"
@@ -3103,14 +3117,6 @@
       "this_mac": "此电脑"
     },
     "try_again": "重试"
-  },
-  "intro": {
-    "headline": {
-      "your": "你的",
-      "agents": "智能体，",
-      "anywhere": "随处可用。"
-    },
-    "get_started": "开始使用"
   },
   "chat": {
     "init": {

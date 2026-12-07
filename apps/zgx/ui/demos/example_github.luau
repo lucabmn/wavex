@@ -52,11 +52,9 @@ return {
 				{ value = "connected", label = "Connected" },
 			},
 			state = shown,
-			w = 680,
-			h = 500,
+			w = 588,
+			h = 520,
 			kit.step {
-				step = 3,
-				count = 4,
 				back = kit.back {},
 				aside = ui.show(function()
 					return not connected()

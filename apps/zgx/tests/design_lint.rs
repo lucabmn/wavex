@@ -50,7 +50,6 @@ fn mount(entry: &str, shared: &[(&'static str, &'static str)]) -> TestApp {
         for (key, value) in &shared {
             host.shared(key, *value);
         }
-        host.shared("onboarding.arrived", true);
         for name in actions() {
             host.action(name.clone(), |_| {});
             let answer = ANSWERS
@@ -156,7 +155,7 @@ fn nothing_hard_codes_a_style() {
     all.extend(findings(&main));
     for step in ["signin", "appearance", "username", "card", "org", "invite", "github", "providers", "done"] {
         let setup = mount("app.luau", &[("window", "onboarding"), ("onboarding.start", step)]);
-        resize(&setup, 680., 500.);
+        resize(&setup, 800., 520.);
         setup.frames(60);
         assert_eq!(setup.error(), None, "setup at {step} failed to build");
         all.extend(findings(&setup));

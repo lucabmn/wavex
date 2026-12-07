@@ -35,9 +35,8 @@ ui.command {
 }
 
 return ds.Onboarding.Frame {
+	rail = require("@screens/onboarding/route")() :: any,
 	step {
-		step = 6,
-		count = 8,
 		on_back = function() end,
 		on_continue = function() end,
 	},

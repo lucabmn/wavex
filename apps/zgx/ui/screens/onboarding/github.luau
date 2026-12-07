@@ -3,7 +3,7 @@ local github = require("@account/github")
 local state = require("./state")
 local Onboarding = ds.Onboarding
 
-export type Props = { step: number?, count: number?, on_back: () -> (), on_continue: () -> () }
+export type Props = { on_back: () -> (), on_continue: () -> () }
 
 local function now(): github.Now
 	return github.now:get() :: github.Now
@@ -32,8 +32,6 @@ return function(props: Props): Node
 		end
 	end
 	return Onboarding.Step {
-		step = props.step,
-		count = props.count,
 		back = Onboarding.Back { on_click = props.on_back },
 		aside = ui.show(function()
 			return not connected()

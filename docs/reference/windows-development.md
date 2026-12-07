@@ -36,7 +36,7 @@ Build the engine from the repository root, then run `apps/zgx`:
 ```powershell
 cargo build -p wavex --bin wavex-engine
 cd apps/zgx
-cargo run --release              # intro / onboarding / main window (staging by default)
+cargo run --release              # setup / main window (staging by default)
 cargo run --release -- gallery   # design-system workbench
 ```
 

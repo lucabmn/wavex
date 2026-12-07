@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use zgx::scene::{Color, NodeId, NodeKind};
-use zgx::theme::tok;
+use zgx::theme::{ColorToken, tok, token};
 use zgx_script::{ScriptHost, testing::TestApp};
 
 fn ui_dir() -> PathBuf {
@@ -34,7 +34,6 @@ fn the_footer_wears_each_schemes_ink() {
     let mut app = TestApp::new(|runtime| {
         let host = ScriptHost::new(runtime, ui_dir().join("app.luau"));
         host.shared("onboarding.start", "appearance");
-        host.shared("onboarding.arrived", true);
         host.action("appearance", |_| {});
         host
     });
@@ -47,8 +46,8 @@ fn the_footer_wears_each_schemes_ink() {
         let theme = app.ui.theme().root().clone();
         assert_eq!(
             words(&mut app, "Continue"),
-            Some(theme.color_untracked(tok::TEXT_PRIMARY)),
-            "after {scheme}: Continue's words in the scheme's text.primary"
+            Some(theme.color_untracked(ColorToken(token("wavex.primary.text")))),
+            "after {scheme}: Continue's words in the scheme's wavex.primary.text"
         );
         assert_eq!(
             words(&mut app, "Back"),
