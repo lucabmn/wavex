@@ -1304,7 +1304,10 @@ impl Engine {
             loop {
                 match crate::serve_ipc(config.ipc_port, &config.data_dir, service.clone()).await {
                     Ok(server) => break server,
-                    Err(err) if std::time::Instant::now() >= deadline => return Err(err.into()),
+                    Err(err) if std::time::Instant::now() >= deadline => {
+                        tracing::error!(port = config.ipc_port, error = %err, "background engine gave up: the IPC server never started");
+                        return Err(err.into());
+                    }
                     Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
                 }
             }

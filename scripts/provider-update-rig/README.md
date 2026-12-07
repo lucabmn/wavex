@@ -6,7 +6,7 @@ updater…), on a throwaway engine that can't touch anything real.
 
 Each run starts the real `wavex-engine` binary with:
 
-- its own port (`WAVEX_IPC_PORT`, never 27654) and data dir (`WAVEX_DATA_DIR`),
+- its own port (`WAVEX_IPC_PORT`, never 27754) and data dir (`WAVEX_DATA_DIR`),
 - a fake `HOME` and XDG dirs inside the run's folder,
 - a Finder-like `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin` plus the sandbox's
   node), and `WAVEX_NO_LOGIN_SHELL=1`, so it can't borrow the shell's PATH,
@@ -20,7 +20,7 @@ It then runs `CheckHarnessUpdates`, then `ApplyHarnessUpdate` while watching
 asks the launcher itself for its version.
 
 **Never** point `RIG_DIR` at `~/.wavex` or at a real install. Don't use
-port 27654. Don't restart Wavex.app or any engine the rig didn't start.
+port 27754. Don't restart Wavex.app or any engine the rig didn't start.
 
 ## Build
 

@@ -15,6 +15,7 @@ use manager::{Config, Spawner};
 use rpc::{DialError, Rpc};
 
 const CONNECT_WAIT: Duration = Duration::from_secs(20);
+const PREVIOUS_PORT_PROBE: Duration = Duration::from_secs(5);
 
 type Listener = Rc<dyn Fn(&Rpc)>;
 
@@ -54,6 +55,7 @@ where
 pub struct Engine {
     config: Result<Config, manager::Refusal>,
     rpc: RefCell<Option<Rpc>>,
+    port: Cell<Option<u16>>,
     scope: RefCell<Option<String>>,
     signed_in: Cell<bool>,
     restarting: Cell<bool>,
@@ -117,6 +119,7 @@ impl Engine {
         Self {
             config,
             rpc: RefCell::default(),
+            port: Cell::new(None),
             scope: RefCell::default(),
             signed_in: Cell::new(false),
             restarting: Cell::new(false),
@@ -135,7 +138,7 @@ impl Engine {
     }
 
     pub fn ipc_endpoint(&self) -> Option<(u16, std::path::PathBuf)> {
-        self.config.as_ref().ok().map(|c| (c.port, c.data_dir.clone()))
+        self.config.as_ref().ok().map(|c| (self.port.get().unwrap_or(c.port), c.data_dir.clone()))
     }
 
     pub fn config(&self) -> Option<&Config> {
@@ -278,6 +281,7 @@ impl Engine {
         let mut said = None::<String>;
         let mut said_unreachable = false;
         let mut refused = None::<Option<String>>;
+        let mut probed = None::<Instant>;
         loop {
             let token = rpc::read_token(&config.data_dir);
             let stale = refused.as_ref() == Some(&token);
@@ -285,8 +289,21 @@ impl Engine {
             if !wavex_launch::data_dir_held(&config.data_dir) {
                 self.spawner.borrow_mut().start_if_due(config);
             }
-            match rpc::connect(config.port, token.clone()).await {
-                Ok(rpc) => {
+            let mut dialed = rpc::connect(config.port, token.clone()).await.map(|rpc| (rpc, config.port));
+            let left_behind = matches!(dialed, Err(DialError::Refused))
+                && wavex_launch::data_dir_held(&config.data_dir)
+                && !self.spawner.borrow().starting()
+                && probed.is_none_or(|at: Instant| at.elapsed() >= PREVIOUS_PORT_PROBE);
+            if left_behind && let Some(previous) = config.previous_port() {
+                probed = Some(Instant::now());
+                if let Ok(rpc) = rpc::connect(previous, token.clone()).await {
+                    eprintln!("wavex-zgx: engine: this data's engine still answers on port {previous}, where 2.0.0 started it");
+                    dialed = Ok((rpc, previous));
+                }
+            }
+            match dialed {
+                Ok((rpc, port)) => {
+                    self.port.set(Some(port));
                     delay = Duration::from_millis(250);
                     said = None;
                     said_unreachable = false;

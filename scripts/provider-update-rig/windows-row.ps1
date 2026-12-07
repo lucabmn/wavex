@@ -15,7 +15,7 @@ $rig = "$env:TEMP\wavex-rig"
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 $exe = if ($Label -eq "after") { "$repo\target\debug\wavex-engine.exe" } else { if ($BeforeExe) { $BeforeExe } else { "$repo\..\wavex-before\target-before\debug\wavex-engine.exe" } }
 $c = "$repo\scripts\provider-update-rig\rigclient\target\debug\rigclient.exe"
-if ($Port -eq 27654) { throw "never the real engine's port" }
+if ($Port -eq 27754) { throw "never the real engine's port" }
 
 $run = "$rig\runs\$Label-$Row"
 if (Test-Path $run) { Remove-Item -Recurse -Force $run }
