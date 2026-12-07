@@ -5580,7 +5580,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-cli"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -5595,7 +5595,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-launch"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -5603,7 +5603,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-notify"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "objc",
  "sha2",
@@ -5612,18 +5612,18 @@ dependencies = [
 
 [[package]]
 name = "wavex-plugin-guard"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "wavex-preview-label"
-version = "2.0.0"
+version = "2.0.1"
 
 [[package]]
 name = "wavex-proto"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "pulldown-cmark 0.12.2",
@@ -5634,7 +5634,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-theme"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -5648,7 +5648,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-update"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -5665,7 +5665,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-visual"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -5677,7 +5677,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-visual-gpu"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "pollster",
  "tracing",
@@ -5687,7 +5687,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-voice"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -6670,7 +6670,7 @@ dependencies = [
 
 [[package]]
 name = "zatex"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "ttf-parser",
 ]
