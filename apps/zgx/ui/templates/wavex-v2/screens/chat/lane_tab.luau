@@ -26,6 +26,7 @@ local ComposerAtoms = require("@ds/composer_atoms")
 local Carried = require("@app/screens/chat/carried")
 local Completions = require("@app/screens/chat/completions")
 local Find = require("@app/screens/chat/find")
+local History = require("@app/screens/chat/history")
 local Invocations = require("@app/screens/chat/invocations")
 local WavexCommands = require("@app/screens/chat/wavex_commands")
 local Asks = require("@app/screens/chat/asks")
@@ -137,6 +138,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end,
 	}
 	local editing = ui.state(`chat_lane_editing_{chat}`, nil :: { item: string, aside: string, aside_cargo: { any }?, aside_atoms: { any }? }?)
+	local recall = History.cursor()
 	local edits = Asks.queue_edits {
 		id = function(): string?
 			return chat
@@ -557,6 +559,17 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				add.open()
 			end
 		end,
+		on_history = function(dir: number): boolean
+			if editing:peek() then
+				return false
+			end
+			local entry = recall.step(dir, draft:peek())
+			if not entry then
+				return false
+			end
+			History.show(draft, atoms, entry)
+			return true
+		end,
 		on_send = function(text: string)
 			if editing:peek() then
 				edits.finish("commit")
@@ -583,6 +596,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				notice:set({ tone = "danger", text = where.blocked:peek(), dismissable = true })
 				return
 			end
+			History.record(text, said_atoms)
 			ui.batch(function()
 				draft:set("")
 				atoms:set({})
@@ -796,6 +810,12 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end)
 		focus:add(1)
 	end
+	local function reuse(m: any)
+		local words: string = m.copy or m.text
+		local was = draft:peek()
+		draft:set(if was == "" then words else `{was}\n\n{words}`)
+		focus:add(1)
+	end
 	local transcript = T.Transcript {
 		name = `lane.{slot}`,
 		measure = function(): number
@@ -821,6 +841,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			Shared.attach_quote(q, chat)
 			focus:add(1)
 		end,
+		on_reuse = if tab.kind == "subagent" then nil else reuse,
 		find = find.marks(),
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any
 			return view.session:get()

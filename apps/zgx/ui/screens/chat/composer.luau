@@ -28,6 +28,7 @@ local Appshots = require("@app/screens/chat/appshots")
 local Carried = require("@app/screens/chat/carried")
 local ComposerAtoms = require("@ds/composer_atoms")
 local Completions = require("@app/screens/chat/completions")
+local History = require("@app/screens/chat/history")
 
 local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 local Dock = require("@app/screens/chat/dock")
@@ -730,6 +731,7 @@ local function Composer(): Node
 		end,
 	}
 	local end_edit = edits.finish
+	local recall = History.cursor()
 	ui.effect(function()
 		local key = session_id:get() or ""
 		if shared.showing() == key then
@@ -779,6 +781,7 @@ local function Composer(): Node
 			return
 		end
 		local typed, carried, raw_draft, raw_atoms = shared.take()
+		History.record(raw_draft, raw_atoms)
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
@@ -1211,6 +1214,17 @@ local function Composer(): Node
 			end,
 			drop_overlay = false,
 			on_send = send,
+			on_history = function(dir: number): boolean
+				if editing:peek() then
+					return false
+				end
+				local entry = recall.step(dir, shared.text:peek())
+				if not entry then
+					return false
+				end
+				History.show(shared.text, shared.atoms, entry)
+				return true
+			end,
 			send_aside = function(): boolean
 				return session_id:peek() == nil
 			end,

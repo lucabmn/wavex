@@ -779,7 +779,8 @@
         "asks": "有问题",
         "failed": "失败",
         "untitled": "子代理"
-      }
+      },
+      "reuse_message": "作为新消息编辑"
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -2863,7 +2864,10 @@
       "reload_interface": "重新加载界面",
       "commands": "命令",
       "run": "运行",
-      "default_interface": "使用 Wavex v3"
+      "default_interface": "使用 Wavex v3",
+      "copy_markdown": "将对话拷贝为 Markdown",
+      "clear_history": "清除提示词历史",
+      "history_cleared": "已清除提示词历史"
     },
     "add_project": {
       "something_went_wrong": "出错了",
@@ -3367,6 +3371,10 @@
       "other": "其他",
       "failed": "无法回复该子代理",
       "stop_failed": "无法停止该子代理"
+    },
+    "export": {
+      "copied": "已将对话拷贝为 Markdown",
+      "empty": "此对话中尚无可拷贝的内容"
     }
   },
   "panel": {
