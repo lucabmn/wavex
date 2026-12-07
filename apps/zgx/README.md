@@ -18,7 +18,7 @@ the engine zgx starts keeps its data in `~/.wavex-staging`: your production
 account, chats and devices aren't there. `WAVEX_ZGX_ENV=production` points a
 build at production instead (`src/auth.rs` lists the other overrides). Release
 packages build with `--features beta`, which targets production only and uses
-the installed `~/.wavex` data dir and port `27654` (see `dist/README.md`).
+the installed `~/.wavex` data dir and port `27754` (see `dist/README.md`).
 
 You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
 (Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).
@@ -80,7 +80,7 @@ otherwise zgx starts `target/debug/wavex-engine` from this checkout's root
 (`cargo build -p wavex --bin wavex-engine` there first), detached, against
 zgx's edge and sign-in client. Signing in restarts it once, to sync. Dev builds
 never touch the production engine unless explicitly requested
-(`WAVEX_ZGX_ENGINE_PRODUCTION=1`): ports 27654/27655, `~/.wavex`,
+(`WAVEX_ZGX_ENGINE_PRODUCTION=1`): ports 27754/27755, `~/.wavex`,
 `~/.comet-native`, and `%LOCALAPPDATA%\Wavex` are refused by default.
 
 ```sh

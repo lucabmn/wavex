@@ -32,7 +32,7 @@ impl McpConfig {
         let ipc_port = std::env::var("WAVEX_IPC_PORT")
             .ok()
             .and_then(|p| p.parse().ok())
-            .unwrap_or(27654);
+            .unwrap_or(27754);
         Self {
             ipc_port,
             data_dir: std::env::var_os("WAVEX_DATA_DIR")

@@ -2,7 +2,7 @@
 
 `wavex mcp` serves the Model Context Protocol on stdin/stdout and proxies every
 tool into the running engine's localhost IPC (`ws://127.0.0.1:$WAVEX_IPC_PORT`,
-default 27654) — the same `wavex_rpc` surface the headed app and `wavex sync`
+default 27754) — the same `wavex_rpc` surface the headed app and `wavex sync`
 dial. It is a subcommand of the one `wavex` binary: no Node runtime, no extra
 install, a few MB resident.
 
@@ -18,7 +18,7 @@ originating chat in the environment:
 
 | Variable                | Meaning                                                  |
 | ----------------------- | -------------------------------------------------------- |
-| `WAVEX_IPC_PORT`        | Engine to proxy (default 27654).                         |
+| `WAVEX_IPC_PORT`        | Engine to proxy (default 27754).                         |
 | `WAVEX_IPC_TOKEN_FILE`  | The engine's IPC bearer file (see below).                |
 | `WAVEX_CHAT_ID`         | The chat whose agent spawned this server.                |
 | `WAVEX_DEVICE_ID`       | That chat's host device.                                 |
@@ -472,7 +472,7 @@ By default, Wavex runs **CLI-first** (`RunRequest.mcp = None`) instead of inject
 BIN=target/debug/wavex
 { echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
   echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_chats","arguments":{"limit":5}}}'
-  sleep 5; } | WAVEX_IPC_PORT=27655 WAVEX_DATA_DIR=/path/to/that/engine/data $BIN mcp
+  sleep 5; } | WAVEX_IPC_PORT=27755 WAVEX_DATA_DIR=/path/to/that/engine/data $BIN mcp
 ```
 
 `create_chat` with `"prompt": "Reply with exactly the word pong", "wait": true`

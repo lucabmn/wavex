@@ -5,7 +5,7 @@ root=$(cd "$here/../../.." && pwd)
 data=${1:?usage: install.sh <data-dir> <port> [plugin ...]}
 port=${2:?usage: install.sh <data-dir> <port> [plugin ...]}
 shift 2
-case "$port" in 27654) echo "refusing the production engine's port" >&2; exit 1 ;; esac
+case "$port" in 27754) echo "refusing the production engine's port" >&2; exit 1 ;; esac
 [ -d "$data" ] || { echo "no such data dir: $data (the engine makes it)" >&2; exit 1; }
 real=$(cd "$data" && pwd -P)
 for prod in "$HOME/.wavex" "$HOME/.comet-native"; do

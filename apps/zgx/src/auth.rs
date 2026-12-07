@@ -21,7 +21,7 @@ const PRODUCTION: Env = Env {
     name: "production",
     edge: "https://edge.wavex.codes",
     client: "client_01M98DYBTJS1G1N5WB38JH09V7",
-    port: 27641,
+    port: 27741,
 };
 
 const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -102,7 +102,7 @@ mod endpoint_tests {
             let at = endpoint_with(vars);
             assert_eq!(
                 (at.name, at.edge.as_str(), at.client.as_str(), at.port),
-                ("production", "https://edge.wavex.codes", "client_01M98DYBTJS1G1N5WB38JH09V7", 27641)
+                ("production", "https://edge.wavex.codes", "client_01M98DYBTJS1G1N5WB38JH09V7", 27741)
             );
         }
         assert_eq!(endpoint().edge, "https://edge.wavex.codes");
