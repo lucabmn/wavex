@@ -203,7 +203,6 @@ function M.has_username()
 end
 
 function M.signed_out()
-	state.wall_again:set(true)
 	state.card:set(nil)
 	state.card_dealt:set(false)
 	state.signin:set("ready")

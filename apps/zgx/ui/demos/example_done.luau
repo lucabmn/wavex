@@ -7,11 +7,9 @@ return {
 	about = "The last step of setup: the organization made, what was set up in three lines, and the way in. After it the window closes and Wavex opens on the organization.",
 	demo = function()
 		return kit.stage {
-			w = 680,
-			h = 500,
+			w = 588,
+			h = 520,
 			kit.step {
-				step = 3,
-				count = 3,
 				continue = { label = "Open Halcyon Labs" },
 				kit.form {
 					wide = true,

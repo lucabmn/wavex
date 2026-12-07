@@ -4,12 +4,10 @@ local auth = require("@account/auth")
 local state = require("./state")
 local actions = require("./actions")
 
-export type Props = { step: number?, count: number?, on_back: () -> (), on_continue: () -> () }
+export type Props = { on_back: () -> (), on_continue: () -> () }
 
 return function(props: Props): Node
 	return Onboarding.Step {
-		step = props.step,
-		count = props.count,
 		back = if state.path:peek() == "signed_in"
 			then Onboarding.Quiet {
 				label = ui.t("onboarding.appearance.sign_out") :: any,

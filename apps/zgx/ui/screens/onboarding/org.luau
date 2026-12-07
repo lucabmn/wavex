@@ -4,7 +4,7 @@ local api = require("@account/api")
 local state = require("./state")
 local actions = require("./actions")
 
-export type Props = { step: number?, count: number?, on_back: () -> () }
+export type Props = { on_back: () -> () }
 
 local function slug(s: string): string
 	local out = string.gsub(string.lower(s), "[^%w]+", "-")
@@ -87,8 +87,6 @@ return function(props: Props): Node
 	end
 
 	return Onboarding.Step {
-		step = props.step,
-		count = props.count,
 		back = Onboarding.Back { on_click = props.on_back },
 		continue = {
 			label = function()

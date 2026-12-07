@@ -81,11 +81,9 @@ return {
 				{ value = "sent", label = "Sent" },
 			},
 			state = shown,
-			w = 680,
-			h = 500,
+			w = 588,
+			h = 520,
 			kit.step {
-				step = 2,
-				count = 3,
 				back = kit.back {},
 				aside = ui.show(function()
 					return not sent:get()

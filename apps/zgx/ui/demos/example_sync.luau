@@ -104,8 +104,6 @@ return {
 		local function step(key: string): Node
 			local inside = key == "in" or key == "first"
 			return kit.step {
-				step = 2,
-				count = if inside then 4 else 3,
 				back = kit.back {},
 				aside = if inside then nil else kit.quiet { label = "Skip for now" },
 				continue = {
@@ -155,8 +153,8 @@ return {
 				{ value = "first", label = "First device" },
 			},
 			state = shown,
-			w = 680,
-			h = 500,
+			w = 588,
+			h = 520,
 			ui.presence(function(): string
 				return if signed_in() then "in" else "out"
 			end, step, { w_full = true, h_full = true }),

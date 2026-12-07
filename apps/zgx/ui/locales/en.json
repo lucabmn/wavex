@@ -2992,6 +2992,18 @@
     }
   },
   "onboarding": {
+    "route": {
+      "signin": "Account",
+      "appearance": "Appearance",
+      "username": "Username",
+      "card": "Member card",
+      "org": "Organization",
+      "invite": "Teammates",
+      "github": "GitHub",
+      "providers": "Agents",
+      "done": "Ready",
+      "note": "You can change all of this later in Settings."
+    },
     "skip_for_now": "Skip for now",
     "not_now": "Not now",
     "signin": {
@@ -3086,6 +3098,8 @@
       "placeholder": "username"
     },
     "card": {
+      "title": "Your member card",
+      "body": "It lives at {address}. Share it, or keep it to yourself.",
       "draft": "Just claimed my Wavex card",
       "failed_title": "Your card didn't load",
       "failed_body": "{says} Try again in a moment."
@@ -3100,14 +3114,6 @@
       "this_mac": "this computer"
     },
     "try_again": "Try again"
-  },
-  "intro": {
-    "headline": {
-      "your": "Your",
-      "agents": "agents,",
-      "anywhere": "anywhere."
-    },
-    "get_started": "Get started"
   },
   "chat": {
     "init": {

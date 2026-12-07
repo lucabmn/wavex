@@ -66,8 +66,8 @@ return {
 			},
 			state = shown,
 			also = setup.account_switch(),
-			w = 680,
-			h = 500,
+			w = 588,
+			h = 520,
 			ui.presence(function(): string
 				return setup.account:get()
 			end, view, { w_full = true, h_full = true }),
