@@ -1,0 +1,36 @@
+name: CI emergency
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: number
+      cancel-main:
+        description: Also cancel main, scheduled, manual and merge queue CI runs
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+
+concurrency:
+  group: ci-emergency
+  cancel-in-progress: false
+
+jobs:
+  emergency:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: scripts/ci
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          CANCEL_MAIN: ${{ inputs.cancel-main }}
+        run: python3 -I scripts/ci/emergency.py

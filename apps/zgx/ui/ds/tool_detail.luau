@@ -1,0 +1,675 @@
+local locale = require("@self/locale")
+local FoldButton = require("@self/fold_button")
+
+local M = {}
+
+export type Line = { kind: string, old: number?, new: number?, text: string }
+export type Diff = { kind: "diff", path: string?, lines: { Line }, added: number?, removed: number?, more: number? }
+export type Output = { kind: "output", lines: { string }, more: number? }
+export type Stat = { path: string, added: number, removed: number }
+export type Tool = {
+	id: string,
+	output: string?,
+	exit_code: number?,
+	output_truncated: boolean?,
+	output_lines: number?,
+	chat: string?,
+	execution_key: string?,
+	failed: boolean?,
+	output_ref: string?,
+	output_bytes: number?,
+	diff_ref: string?,
+	stats: { Stat }?,
+	diff: Diff?,
+}
+export type Clean = { lines: { string }, earlier: boolean, exit_code: number? }
+type Blob = { state: "loading" | "ready" | "failed", value: any?, order: number?, error: string? }
+
+M.FOLD_LINES = 10
+M.KEEP_BYTES = 32 * 1024
+M.KEEP_LINES = 400
+local LINE_CHARS = 2000
+local TAB = 8
+local FADE_LINES = 1.5
+local LINE = 20
+local NUM, SIGN = 36, 16
+
+local BLOBS = ui.state("tool_blobs", {} :: { [string]: Blob })
+local OUTPUT_OPEN = ui.state("tool_output_open", {} :: { [string]: boolean })
+local asked = 0
+
+M.fetch = function(blob_ref: string): any
+	return ui.call("chat.tool_blob", { ref = blob_ref })
+end
+
+M.fetch_output = function(chat: string, id: string, execution_key: string?): any
+	return ui.call("chat.tool_output", { chat = chat, id = id, execution_key = execution_key })
+end
+
+local function put(blob_ref: string, blob: Blob)
+	local now = table.clone(BLOBS:peek())
+	now[blob_ref] = blob
+	BLOBS:set(now)
+end
+
+local function word(err: any): string
+	return if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
+end
+
+local function request(blob_ref: string, fetch: (() -> any)?)
+	asked += 1
+	local was = BLOBS:peek()[blob_ref]
+	if was and was.state == "ready" then
+		put(blob_ref, { state = "ready", value = was.value, order = asked })
+		return
+	end
+	if was and was.state == "loading" then
+		return
+	end
+	local order = asked
+	put(blob_ref, { state = "loading", order = order })
+	local ok, promise = pcall(fetch or function(): any
+		return M.fetch(blob_ref)
+	end)
+	if not ok or not promise then
+		put(blob_ref, { state = "failed", order = order, error = if ok then nil else word(promise) })
+		return
+	end
+	promise:after(function(value: any)
+		put(blob_ref, if type(value) == "table" then { state = "ready", value = value, order = order } else { state = "failed", order = order })
+	end, function(err: any)
+		put(blob_ref, { state = "failed", order = order, error = word(err) })
+	end)
+end
+
+local function kb(bytes: number): string
+	return if bytes < 1024 then `{bytes} B` else `{math.ceil(bytes / 1024)} KB`
+end
+
+local function shown_ref(t: Tool, blobs: { [string]: Blob }): string?
+	local best: string? = nil
+	local best_order = -1
+	for _, r in { t.diff_ref, t.output_ref } do
+		local b = r and blobs[r]
+		if r and b and b.state == "ready" and (b.order or 0) > best_order then
+			best, best_order = r, b.order or 0
+		end
+	end
+	return best
+end
+
+local function fetches_output(t: Tool): boolean
+	return t.output_ref ~= nil and t.diff_ref == nil and t.diff == nil and not (t.stats and #t.stats > 0)
+end
+
+local function tail(text: string): (string, boolean)
+	if #text <= M.KEEP_BYTES then
+		return text, false
+	end
+	local s = string.sub(text, #text - M.KEEP_BYTES + 1)
+	local nl = string.find(s, "\n", 1, true)
+	if nl and nl < #s then
+		return string.sub(s, nl + 1), true
+	end
+	local i = 1
+	while i <= #s and bit32.band(string.byte(s, i), 0xC0) == 0x80 do
+		i += 1
+	end
+	return string.sub(s, i), true
+end
+
+local function strip_escapes(s: string): string
+	if not string.find(s, "\27", 1, true) then
+		return s
+	end
+	s = string.gsub(s, "\27%][^\7\27]*\7", "")
+	s = string.gsub(s, "\27%][^\7\27]*\27\\", "")
+	s = string.gsub(s, "\27%[[\48-\63]*[\32-\47]*[\64-\126]", "")
+	s = string.gsub(s, "\27[%(%)][%w]", "")
+	s = string.gsub(s, "\27[\64-\95]", "")
+	s = string.gsub(s, "\27", "")
+	return s
+end
+
+local function width(s: string): number
+	return utf8.len(s) or #s
+end
+
+local function expand_tabs(line: string): string
+	if not string.find(line, "\t", 1, true) then
+		return line
+	end
+	local parts = string.split(line, "\t")
+	local out = parts[1]
+	local col = width(out)
+	for i = 2, #parts do
+		local pad = TAB - col % TAB
+		out ..= string.rep(" ", pad) .. parts[i]
+		col += pad + width(parts[i])
+	end
+	return out
+end
+
+local function cut(line: string): string
+	if #line <= LINE_CHARS then
+		return line
+	end
+	local ok, at = pcall(utf8.offset, line, LINE_CHARS + 1)
+	if ok and at then
+		return string.sub(line, 1, at - 1) .. "…"
+	end
+	return line
+end
+
+local function blank(line: string): boolean
+	return string.match(line, "^%s*$") ~= nil
+end
+
+function M.clean(text: string): Clean
+	local kept, earlier = tail(text)
+	kept = strip_escapes(kept)
+	local lines: { string } = {}
+	for _, raw in string.split(kept, "\n") do
+		local l = raw
+		if string.find(l, "\r", 1, true) then
+			local parts = string.split(l, "\r")
+			l = ""
+			for i = #parts, 1, -1 do
+				if parts[i] ~= "" then
+					l = parts[i]
+					break
+				end
+			end
+		end
+		l = (string.gsub(l, "[\0-\8\11\12\14-\31\127]", ""))
+		table.insert(lines, cut(expand_tabs(l)))
+	end
+	while #lines > 0 and blank(lines[#lines]) do
+		table.remove(lines)
+	end
+	local first = 1
+	while first <= #lines and blank(lines[first]) do
+		first += 1
+	end
+	local exit_code: number? = nil
+	if not earlier and lines[first] then
+		local code = string.match(lines[first], "^Exit code (%-?%d+)%s*$")
+		if code then
+			exit_code = tonumber(code)
+			first += 1
+			while first <= #lines and blank(lines[first]) do
+				first += 1
+			end
+		end
+	end
+	local out = table.move(lines, first, #lines, 1, {})
+	if #out > M.KEEP_LINES then
+		out = table.move(out, #out - M.KEEP_LINES + 1, #out, 1, {})
+		earlier = true
+	end
+	return { lines = out, earlier = earlier, exit_code = exit_code }
+end
+
+type Source = { text: string, more: number, earlier: boolean? }
+
+local function whole_key(t: Tool): string?
+	if t.output_truncated and t.chat then
+		if t.execution_key and t.execution_key ~= "" then
+			return `output:{t.chat}/{t.id}#{t.execution_key}`
+		end
+		return `output:{t.chat}/{t.id}`
+	end
+	return nil
+end
+
+local WHY = {
+	offline = "ds.tool_detail.whole_offline",
+	update = "ds.tool_detail.whole_update",
+	unavailable = "ds.tool_detail.whole_unavailable",
+	running = "ds.tool_detail.whole_running",
+}
+
+local function mono_note(text: () -> string, color: string): Node
+	return ui.text {
+		text,
+		literal = true,
+		px = "$space.3",
+		font = "$font.mono",
+		text_size = "$font.size.xs",
+		line_height = "$font.line.xs",
+		color = color,
+	}
+end
+
+local function output_view(id: string, source: () -> Source, tool: () -> Tool): Node
+	local cleaned = ui.computed(function(): Clean
+		return M.clean(source().text)
+	end)
+	local line = (ui.theme.get("font.line.xs") :: number?) or 14
+	local function whole(): string?
+		return whole_key(tool())
+	end
+	local function blob(): Blob?
+		local k = whole()
+		return if k then BLOBS:get()[k] else nil
+	end
+	local function open_key(): string
+		local t = tool()
+		if t.execution_key and t.execution_key ~= "" then
+			return `{id}#{t.execution_key}`
+		end
+		return id
+	end
+	local function is_open(): boolean
+		if OUTPUT_OPEN:get()[open_key()] ~= true then
+			return false
+		end
+		local b = blob()
+		return whole() == nil or (b ~= nil and b.state == "ready")
+	end
+	local function long(): boolean
+		return #cleaned:get().lines > M.FOLD_LINES or whole() ~= nil
+	end
+	local function folded(): boolean
+		return long() and not is_open()
+	end
+	local function all_lines(): number
+		local t = tool()
+		if whole() and t.output_lines and not is_open() then
+			return t.output_lines
+		end
+		return #cleaned:get().lines
+	end
+	local function loading(): boolean
+		local b = blob()
+		return OUTPUT_OPEN:get()[open_key()] == true and b ~= nil and b.state == "loading"
+	end
+	local function trouble(): string?
+		local b = blob()
+		if not b or b.state ~= "failed" then
+			return nil
+		end
+		return locale.s(WHY[b.error or ""] or "ds.tool_detail.whole_failed")
+	end
+	local function text(): string
+		local c = cleaned:get()
+		if folded() then
+			return table.concat(c.lines, "\n", 1, M.FOLD_LINES)
+		end
+		return table.concat(c.lines, "\n")
+	end
+	local function code(): number?
+		local c = tool().exit_code or cleaned:get().exit_code
+		return if c and c ~= 0 then c else nil
+	end
+	local function failed(): boolean
+		return tool().failed == true or code() ~= nil
+	end
+	local function more(): number
+		return if folded() then 0 else source().more
+	end
+	local function label(): string
+		if loading() then
+			return locale.s("ds.tool_detail.loading_all_lines", { n = tostring(all_lines()) })
+		end
+		return if is_open()
+			then locale.s("ds.activity.show_fewer_lines")
+			else locale.s("ds.activity.show_all_lines", { n = tostring(all_lines()) })
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$space.1",
+		class = "tool-output",
+		ui.column {
+			w_full = true,
+			py = "$space.2",
+			gap = "$space.1",
+			rounded = "$radius.md",
+			bg = "$wavex.code.wash",
+			border = 1,
+			border_color = function(): string
+				return if failed() then "$wavex.tone.danger.edge" else "#00000000"
+			end,
+			overflow = "hidden",
+			ui.show(function(): boolean
+				return cleaned:get().earlier or source().earlier == true
+			end, mono_note(function(): string
+				return locale.s("ds.tool_detail.earlier_trimmed")
+			end, "$text.tertiary")),
+			ui.show(
+				function(): boolean
+					return #cleaned:get().lines > 0
+				end,
+				ui.column {
+					w_full = true,
+					min_w = 0,
+					fade = function(): { number }
+						return if folded() and #cleaned:get().lines > M.FOLD_LINES then { 0, line * FADE_LINES } else { 0, 0 }
+					end,
+					ui.scroll_x {
+						w_full = true,
+						fade_x = { 16, 32 },
+						fade_overflow = true,
+						ui.text {
+							text,
+							literal = true,
+							class = "tool-output-text",
+							px = "$space.3",
+							font = "$font.mono",
+							text_size = "$font.size.xs",
+							line_height = "$font.line.xs",
+							color = "$text.secondary",
+						},
+					},
+				}
+			),
+			ui.show(function(): boolean
+				return more() > 0
+			end, mono_note(function(): string
+				return locale.s("ds.tool_detail.more_lines", { n = more() })
+			end, "$text.tertiary")),
+			ui.show(
+				function(): boolean
+					return code() ~= nil
+				end,
+				ui.text {
+					function(): string
+						return locale.s("ds.tool_detail.exit_code", { code = tostring(code() or 0) })
+					end,
+					class = "tool-exit-code",
+					px = "$space.3",
+					text_size = "$font.size.xs",
+					line_height = "$font.line.xs",
+					color = "$wavex.tone.danger.ink",
+				}
+			),
+		},
+		ui.show(
+			function(): boolean
+				return trouble() ~= nil
+			end,
+			ui.text {
+				function(): string
+					return trouble() or ""
+				end,
+				class = "tool-output-trouble",
+				px = "$space.1",
+				text_size = "$font.size.xs",
+				line_height = "$font.line.xs",
+				color = "$text.tertiary",
+			}
+		),
+		ui.show(
+			long,
+			FoldButton.FoldButton {
+				label = label,
+				open = is_open,
+				class = "tool-output-fold",
+				on_click = function()
+					if loading() then
+						return
+					end
+					local opening = not is_open()
+					local all = table.clone(OUTPUT_OPEN:peek())
+					all[open_key()] = if opening then true else nil
+					OUTPUT_OPEN:set(all)
+					local k, t = whole(), tool()
+					if opening and k and t.chat then
+						local chat = t.chat
+						request(k, function(): any
+							return M.fetch_output(chat, t.id, t.execution_key)
+						end)
+					end
+				end,
+				place = { self = "start" },
+			}
+		),
+	}
+end
+
+local function more_line(n: number?): Node?
+	if not n or n <= 0 then
+		return nil
+	end
+	return ui.text {
+		function(): string
+			return locale.s("ds.tool_detail.more_lines", { n = n })
+		end,
+		literal = true,
+		px = "$space.3",
+		pb = "$space.2",
+		font = "$font.mono",
+		text_size = "$font.size.xs",
+		color = "$text.tertiary",
+	}
+end
+
+local function diff_line(l: Line): Node
+	if l.kind == "hunk" then
+		return ui.text {
+			l.text,
+			literal = true,
+			h = LINE,
+			px = "$space.3",
+			font = "$font.mono",
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		}
+	end
+	local wash = if l.kind == "+" then "$wavex.tone.success.wash" elseif l.kind == "-" then "$wavex.tone.danger.wash" else nil
+	local ink = if l.kind == "+" then "$wavex.diff.added" elseif l.kind == "-" then "$wavex.diff.removed" else "$text.tertiary"
+	local function num(n: number?): Node
+		return ui.text {
+			if n then tostring(n) else "",
+			w = NUM,
+			shrink = 0,
+			align = "right",
+			font = "$font.mono",
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+			tabular = true,
+		}
+	end
+	return ui.row {
+		w_full = true,
+		h = LINE,
+		items = "center",
+		bg = wash,
+		num(l.old),
+		num(l.new),
+		ui.text { l.kind, w = SIGN, shrink = 0, align = "center", font = "$font.mono", text_size = "$font.size.sm", color = ink },
+		ui.text {
+			(string.gsub(l.text, "\t", "    ")),
+			literal = true,
+			shrink = 0,
+			pr = "$space.3",
+			font = "$font.mono",
+			text_size = "$font.size.xs",
+			color = "$text.primary",
+		},
+	}
+end
+
+local function diff_view(d: Diff): Node
+	local rows: { Node } = {}
+	for _, l in d.lines do
+		table.insert(rows, diff_line(l))
+	end
+	return ui.column {
+		w_full = true,
+		rounded = "$radius.md",
+		bg = "$wavex.code.wash",
+		overflow = "hidden",
+		py = "$space.1",
+		class = "tool-diff",
+		label = if d.path then locale.t("ds.tool_detail.diff_of", { path = d.path }) else locale.t("ds.tool_detail.diff_of_file"),
+		ui.column { w_full = true, table.unpack(rows) },
+		more_line(d.more),
+	}
+end
+
+local function stats_view(stats: { Stat }): Node
+	local rows: { Node } = {}
+	for _, s in stats do
+		table.insert(rows, ui.row {
+			gap = "$space.2",
+			items = "center",
+			h = 24,
+			ui.text { s.path, literal = true, truncate = true, font = "$font.mono", text_size = "$font.size.xs", color = "$text.primary", min_w = 0 },
+			ui.text { `+{s.added}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$success" },
+			ui.text { `−{s.removed}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$danger" },
+		})
+	end
+	return ui.column {
+		w_full = true,
+		px = "$space.3",
+		py = "$space.1",
+		rounded = "$radius.md",
+		bg = "$wavex.code.wash",
+		class = "tool-stats",
+		table.unpack(rows),
+	}
+end
+
+local function has_output(t: Tool): boolean
+	return (t.output ~= nil and not blank(t.output)) or (t.exit_code ~= nil and t.exit_code ~= 0)
+end
+
+M.ToolDetail = ui.component(function(props: { tool: () -> Tool }): Node
+	local function now(): Tool
+		return props.tool()
+	end
+	local shown = ui.computed(function(): any
+		local t = now()
+		local blobs = BLOBS:get()
+		local r = shown_ref(t, blobs)
+		if r then
+			return { key = `blob:{r}`, value = blobs[r].value }
+		end
+		if t.diff then
+			return { key = "diff", value = t.diff }
+		end
+		if t.stats and #t.stats > 0 then
+			return { key = "stats", value = t.stats }
+		end
+		if has_output(t) then
+			return { key = "output" }
+		end
+		return { key = "none" }
+	end)
+	ui.effect(function()
+		local t = now()
+		local r = t.output_ref
+		if r and fetches_output(t) and BLOBS:peek()[r] == nil then
+			request(r)
+		end
+	end)
+	local function affordance(): (string?, string?)
+		local t = now()
+		local blobs = BLOBS:get()
+		local showing = shown_ref(t, blobs)
+		for _, c in { { r = t.diff_ref, what = "diff", bytes = nil }, { r = t.output_ref, what = "output", bytes = t.output_bytes } } do
+			local r = c.r
+			if not r then
+				continue
+			end
+			local b = blobs[r]
+			if not b and c.what == "output" and fetches_output(t) then
+				continue
+			end
+			if b and b.state == "ready" then
+				if showing == r then
+					continue
+				end
+				return r, locale.s("ds.tool_detail.show_full", { what = c.what })
+			elseif b and b.state == "loading" then
+				return r, locale.s("ds.tool_detail.loading_full", { what = c.what })
+			elseif b and b.state == "failed" then
+				return r, locale.s("ds.tool_detail.failed_full", { what = c.what })
+			end
+			return r,
+				if c.bytes
+					then locale.s("ds.tool_detail.show_full_size", { what = c.what, size = kb(c.bytes) })
+					else locale.s("ds.tool_detail.show_full", { what = c.what })
+		end
+		return nil, nil
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$space.1",
+		class = "tool-detail",
+		ui.presence(function(): string
+			return shown:get().key
+		end, function(key: string): Node
+			local s = shown:peek()
+			if key == "none" then
+				return ui.div {}
+			elseif key == "stats" then
+				return stats_view(s.value)
+			elseif key == "output" then
+				return output_view(now().id, function(): Source
+					local t = now()
+					local k = whole_key(t)
+					local b = if k and OUTPUT_OPEN:get()[t.id] then BLOBS:get()[k] else nil
+					if b and b.state == "ready" and type(b.value) == "table" and b.value.text then
+						return { text = b.value.text, more = 0, earlier = b.value.trimmed == true }
+					end
+					return { text = t.output or "", more = 0 }
+				end, now)
+			end
+			local v = s.value
+			if v.kind == "diff" then
+				return diff_view(v)
+			end
+			local fetched: Source = { text = table.concat(v.lines or {}, "\n"), more = v.more or 0 }
+			return output_view(now().id, function(): Source
+				return fetched
+			end, now)
+		end),
+		ui.show(
+			function(): boolean
+				local r = affordance()
+				return r ~= nil
+			end,
+			ui.button {
+				label = function(): string
+					local _, label = affordance()
+					return label or ""
+				end,
+				self = "start",
+				h = 24,
+				px = "$space.1",
+				rounded = "$radius.md",
+				bg = "#00000000",
+				color = "$text.tertiary",
+				hover = { bg = "$hover", color = "$text.primary" },
+				active = { bg = "$pressed", color = "$text.primary" },
+				cursor = "pointer",
+				on_click = function()
+					local r = affordance()
+					if r then
+						request(r)
+					end
+				end,
+				ui.text {
+					function(): string
+						local _, label = affordance()
+						return label or ""
+					end,
+					text_size = "$font.size.xs",
+				},
+			}
+		),
+	}
+end)
+
+function M.has(t: Tool): boolean
+	return has_output(t) or t.diff ~= nil or t.output_ref ~= nil or t.diff_ref ~= nil or (t.stats ~= nil and #t.stats > 0)
+end
+
+function M.forget()
+	BLOBS:set({})
+	OUTPUT_OPEN:set({})
+end
+
+return M

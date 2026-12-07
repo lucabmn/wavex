@@ -1,0 +1,76 @@
+local ds = require("@ds")
+local kit = require("@demos/example_kit")
+local setup = require("@demos/setup_parts")
+
+local shown = ui.state("ex_sd_state", "first")
+
+local function skipped(): boolean
+	return shown:get() == "skipped"
+end
+local function projects(): boolean
+	return shown:get() == "projects"
+end
+
+local function fact(label: string, value: () -> string): Node
+	return ds.Onboarding.Fact { label = label, value = value }
+end
+
+return {
+	id = "ex_setup_done",
+	title = "You're all set",
+	about = "The ending of this device's setup: the look, sync, GitHub (signed in only) and the agents, a line each, anything skipped saying where it waits; then Add a project (or I'll do this later), or Start using Wavex when projects came with the account.",
+	demo = function()
+		local function view(account: string): Node
+			local inside = account == "in"
+			local rows: { Node } = {
+				fact("Appearance", function()
+					return "Dark · Wavex"
+				end),
+				fact("Sync", function()
+					return if inside then "On" else "Only on this Mac"
+				end),
+			}
+			if inside then
+				table.insert(rows, fact("GitHub", function()
+					return if skipped() then "Not yet · Settings → Cloud" else "Connected"
+				end))
+			end
+			table.insert(rows, fact("Agents", function()
+				return if skipped() then "None yet" else "Claude Code, Codex and Cursor"
+			end))
+			return kit.step {
+				back = kit.back {},
+				aside = ui.show(function()
+					return not projects()
+				end, kit.quiet { label = "I'll do this later" }),
+				continue = {
+					label = function()
+						return if projects() then "Start using Wavex" else "Add a project"
+					end,
+				},
+				kit.form {
+					wide = true,
+					title = "You're all set",
+					body = function()
+						return if projects() then "Pick a project and start a chat." else "A project is a folder on one of your devices. Add one to start a chat."
+					end,
+					ds.Settings.Group(rows :: any),
+				},
+			}
+		end
+		return kit.stage {
+			states = {
+				{ value = "first", label = "No projects" },
+				{ value = "projects", label = "Has projects" },
+				{ value = "skipped", label = "Skipped some" },
+			},
+			state = shown,
+			also = setup.account_switch(),
+			w = 680,
+			h = 500,
+			ui.presence(function(): string
+				return setup.account:get()
+			end, view, { w_full = true, h_full = true }),
+		}
+	end,
+}

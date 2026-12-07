@@ -1,0 +1,1593 @@
+local Icon = require("@self/icon")
+local IconButton = require("@self/icon_button").IconButton
+local glass = require("@self/glass")
+local control = require("@self/control")
+local Motion = require("@self/motion")
+local locale = require("@self/locale")
+local toast = require("@self/toast")
+
+local M = {}
+
+export type Item = {
+	src: string,
+	name: string,
+	path: string?,
+	w: number?,
+	h: number?,
+	svg: string?,
+	key: string?,
+}
+
+type Shown = { items: { Item }, index: number, group: string? }
+type Rect = { x: number, y: number, w: number, h: number }
+
+local OPEN = ui.state("open", nil :: Shown?)
+local LIFTED = ui.state("lifted", nil :: string?)
+
+local thumbs: { [string]: any } = {}
+local seen: { [string]: boolean } = {}
+local corners: { [string]: number } = {}
+local sizes: { [string]: { w: number, h: number } } = {}
+
+local STEPS = { 0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 12, 16 }
+local MIN_ZOOM, MAX_ZOOM = 0.02, 32
+local DRAG = 4
+local SETTLE = 140
+local SVG_PIXELS = 8000000
+local IDLE = 1600
+
+local FADE = 160
+local function fade_ms(): number
+	return if Motion.reduced_now() then math.min(FADE, Motion.FADE) else FADE
+end
+local SLOW = ui.state("slow", 1)
+local function ms(d: number): number
+	return d * math.max(1, SLOW:peek())
+end
+
+local function window_size(track: boolean?): { width: number, height: number }
+	local window = (ui :: any).window
+	local state = if type(window) == "table" or type(window) == "userdata" then window.size else nil
+	local ok, v = pcall(function(): any
+		if state == nil then
+			return nil
+		end
+		return if track then state:get() else state:peek()
+	end)
+	local w = if ok and type(v) == "table" and type(v.width) == "number" then v.width else 0
+	local h = if ok and type(v) == "table" and type(v.height) == "number" then v.height else 0
+	return { width = math.max(1, w), height = math.max(1, h) }
+end
+
+local function n(token: string, fallback: number): number
+	local v = ui.theme.get(token)
+	return if type(v) == "number" then v else fallback
+end
+
+local function key_of(group: string?, i: number, items: { Item }?): string?
+	if not group then
+		return nil
+	end
+	local it = if items then items[i] else nil
+	return `{group}:{if it and it.key then it.key else tostring(i)}`
+end
+
+local function lerp(a: number, b: number, t: number): number
+	return a + (b - a) * t
+end
+
+M.snapshot = function(el: any, max_width: number): string?
+	return el:snapshot(max_width)
+end
+
+function M.open(items: { Item }, index: number, group: string?)
+	if #items == 0 then
+		return
+	end
+	index = math.clamp(index, 1, #items)
+	local key = key_of(group, index, items)
+	local el = if key then thumbs[key] else nil
+	if el and el.mounted then
+		el:focus()
+	end
+	OPEN:set({ items = items, index = index, group = group })
+end
+
+function M.close()
+	OPEN:set(nil)
+end
+
+function M.is_open(): boolean
+	return OPEN:get() ~= nil
+end
+
+local function copy_image(item: Item)
+	local path = item.path or item.src
+	local ok, promise = pcall(ui.call, "image.copy", { path = path })
+	if ok and promise then
+		promise:after(function()
+			toast.show { title = locale.s("ds.lightbox.image_copied"), tone = "success" }
+		end, function(err: any)
+			toast.show { title = locale.s("ds.lightbox.copy_failed"), body = tostring(err), tone = "danger" }
+		end)
+	end
+end
+
+local function copy_path(item: Item)
+	ui.clipboard.write(item.path or item.src)
+	toast.show { title = locale.s("ds.lightbox.path_copied"), tone = "success" }
+end
+
+local function reveal(item: Item)
+	local ok, promise = pcall(ui.call, "image.reveal", { path = item.path or item.src })
+	if ok and promise then
+		promise:after(nil, function(err: any)
+			toast.show { title = locale.s("ds.lightbox.reveal_failed", { platform = locale.platform() }), body = tostring(err), tone = "danger" }
+		end)
+	end
+end
+
+type Stage = {
+	shown: State<Shown?>,
+	lift: State<number>,
+	alpha: State<number>,
+	settle: State<number>,
+	t: State<number>,
+	morphing: State<boolean>,
+	leaving: State<boolean>,
+	snap: State<string>,
+	from: { rect: Rect?, radius: number },
+	register: (api: { rect: () -> Rect?, ready: () -> boolean, gone: () -> boolean }) -> (),
+	on_ready: () -> (),
+	close: () -> (),
+}
+
+local probe: (() -> any)? = nil
+function M._view(): any
+	return if probe then (probe :: () -> any)() else nil
+end
+
+local StageView = ui.component(function(st: Stage): Node
+	local function item(): Item?
+		local s = st.shown:get()
+		return if s then s.items[s.index] else nil
+	end
+	local measured = ui.use_state(0)
+	local headers: { [string]: { w: number, h: number } | false } = {}
+	local function natural(): { w: number, h: number }?
+		measured:get()
+		local it = item()
+		if not it then
+			return nil
+		end
+		local s = sizes[it.src]
+		if s then
+			return s
+		end
+		local hd = headers[it.src]
+		if hd == nil then
+			local ok, w, h = pcall(ui.image_size, it.src)
+			hd = if ok and type(w) == "number" and type(h) == "number" and w > 0 and h > 0 then { w = w, h = h } else false
+			headers[it.src] = hd
+		end
+		if hd then
+			return hd
+		end
+		if it.w and it.h and it.w > 0 and it.h > 0 then
+			return { w = it.w, h = it.h }
+		end
+		return nil
+	end
+	local view = { s = 1, cx = 0, cy = 0, fitted = true }
+	local tick = ui.use_state(0)
+	local function redraw()
+		tick:set(tick:peek() + 1)
+	end
+	local laid = ui.use_state(1)
+
+	local function room(): (number, number, number, number)
+		local size = window_size(true)
+		local inset = n("wavex.lightbox.inset", 40)
+		local foot = n("wavex.lightbox.foot", 72)
+		return inset, inset, math.max(1, size.width - inset * 2), math.max(1, size.height - inset - foot)
+	end
+	local function fit_scale(): number
+		local nat = natural()
+		if not nat then
+			return 1
+		end
+		local _, _, w, h = room()
+		return math.min(1, w / nat.w, h / nat.h)
+	end
+	local function clamp_view()
+		local nat = natural()
+		if not nat then
+			return
+		end
+		local size = window_size(false)
+		local x, y, w, h = room()
+		local function axis(c: number, extent: number, span: number, home: number): number
+			if extent <= span then
+				return math.clamp(home, extent / 2, span - extent / 2)
+			end
+			return math.clamp(c, span - extent / 2, extent / 2)
+		end
+		view.cx = axis(view.cx, nat.w * view.s, size.width, x + w / 2)
+		view.cy = axis(view.cy, nat.h * view.s, size.height, y + h / 2)
+	end
+	local function fit()
+		view.s = fit_scale()
+		view.fitted = true
+		clamp_view()
+	end
+
+	local settle_gen = 0
+	local function settle_later()
+		settle_gen += 1
+		local gen = settle_gen
+		ui.after(SETTLE, function()
+			if gen == settle_gen and laid:peek() ~= view.s then
+				laid:set(view.s)
+				rested_at = ui.now()
+			end
+		end)
+	end
+
+	local function rest_rect(): Rect?
+		local nat = natural()
+		if not nat then
+			return nil
+		end
+		local w, h = nat.w * view.s, nat.h * view.s
+		return { x = view.cx - w / 2, y = view.cy - h / 2, w = w, h = h }
+	end
+
+	local motion: any = nil
+	local heading: number? = nil
+	local function stop_motion()
+		if motion then
+			motion:cancel()
+			motion = nil
+		end
+		heading = nil
+	end
+	local stage_ref = ui.ref()
+	local standin = ui.use_state(false :: any) :: State<{ src: string, item: string, s0: number, cx0: number, cy0: number, ix: number, iy: number, iw: number, ih: number, w: number, h: number } | false>
+	local rested_at, zoomed_at = 0, 0
+	local function hold()
+		local it = item()
+		if not it or st.morphing:peek() or st.alpha:peek() < 0.99 then
+			return
+		end
+		local h = standin:peek()
+		local now = ui.now()
+		local busy = motion ~= nil or now - zoomed_at < SETTLE + 260 or now - rested_at < SETTLE + 260
+		zoomed_at = now
+		if h and h.item == it.src and busy then
+			return
+		end
+		local el = stage_ref:peek()
+		local nat = natural()
+		if not el or not el.mounted or not nat then
+			return
+		end
+		local size = window_size(false)
+		local shot = M.snapshot(el, math.ceil(size.width * 2))
+		if not shot or shot == "" then
+			return
+		end
+		local dw, dh = nat.w * view.s, nat.h * view.s
+		local x0, y0 = math.max(0, view.cx - dw / 2), math.max(0, view.cy - dh / 2)
+		local x1, y1 = math.min(size.width, view.cx + dw / 2), math.min(size.height, view.cy + dh / 2)
+		if x1 <= x0 or y1 <= y0 then
+			return
+		end
+		standin:set({
+			src = shot,
+			item = it.src,
+			s0 = view.s,
+			cx0 = view.cx,
+			cy0 = view.cy,
+			ix = x0,
+			iy = y0,
+			iw = x1 - x0,
+			ih = y1 - y0,
+			w = size.width,
+			h = size.height,
+		})
+	end
+
+	local function zoom_to(s: number, px: number?, py: number?, animate: boolean?)
+		hold()
+		stop_motion()
+		s = math.clamp(s, math.min(MIN_ZOOM, fit_scale()), MAX_ZOOM)
+		local size = window_size(false)
+		local ax, ay = px or size.width / 2, py or size.height / 2
+		local k = s / view.s
+		local from = { s = view.s, cx = view.cx, cy = view.cy }
+		view.s = s
+		view.cx = ax - (ax - view.cx) * k
+		view.cy = ay - (ay - view.cy) * k
+		view.fitted = false
+		clamp_view()
+		if animate and not Motion.reduced_now() then
+			local to = { s = view.s, cx = view.cx, cy = view.cy }
+			local probe = { s = from.s, cx = from.cx, cy = from.cy }
+			view.s, view.cx, view.cy = from.s, from.cx, from.cy
+			local params: TableParams = {
+				s = to.s,
+				cx = to.cx,
+				cy = to.cy,
+				duration = ms(Motion.SNAPPY.zoom),
+				ease = Motion.SNAPPY.ease,
+				onUpdate = function()
+					view.s, view.cx, view.cy = probe.s, probe.cx, probe.cy
+					redraw()
+				end,
+				onComplete = function()
+					motion = nil
+					heading = nil
+					settle_later()
+				end,
+			}
+			motion = anime.animate(probe, params)
+			heading = to.s
+		else
+			redraw()
+			settle_later()
+		end
+	end
+	local function fit_animated()
+		hold()
+		stop_motion()
+		local from = { s = view.s, cx = view.cx, cy = view.cy }
+		fit()
+		local to = { s = view.s, cx = view.cx, cy = view.cy }
+		if Motion.reduced_now() then
+			redraw()
+			settle_later()
+			return
+		end
+		view.s, view.cx, view.cy = from.s, from.cx, from.cy
+		local probe = { s = from.s, cx = from.cx, cy = from.cy }
+		motion = anime.animate(probe, {
+			s = to.s,
+			cx = to.cx,
+			cy = to.cy,
+			duration = ms(Motion.SNAPPY.zoom),
+			ease = Motion.SNAPPY.ease,
+			onUpdate = function()
+				view.s, view.cx, view.cy = probe.s, probe.cx, probe.cy
+				redraw()
+			end,
+			onComplete = function()
+				motion = nil
+				view.fitted = true
+				settle_later()
+			end,
+		})
+	end
+	local function step(dir: number)
+		local s = heading or view.s
+		local next_s = if dir > 0 then STEPS[#STEPS] else STEPS[1]
+		if dir > 0 then
+			for _, v in STEPS do
+				if v > s + 0.001 then
+					next_s = v
+					break
+				end
+			end
+		else
+			for i = #STEPS, 1, -1 do
+				if STEPS[i] < s - 0.001 then
+					next_s = STEPS[i]
+					break
+				end
+			end
+		end
+		zoom_to(next_s, nil, nil, true)
+	end
+	local function toggle_at(px: number?, py: number?)
+		if view.fitted then
+			zoom_to(1, px, py, true)
+		else
+			fit_animated()
+		end
+	end
+
+	local ready = false
+	local function on_measured()
+		if ready or not natural() then
+			return
+		end
+		ready = true
+		fit()
+		laid:set(view.s)
+		redraw()
+		st.on_ready()
+	end
+	local function on_swap()
+		standin:set(false)
+		stop_motion()
+		fit()
+		laid:set(view.s)
+		redraw()
+	end
+
+	probe = function(): any
+		local nat = natural()
+		local size = window_size(false)
+		local h = standin:peek()
+		local it = item()
+		local under = nil
+		if h and it and h.item == it.src and nat then
+			local r = view.s / h.s0
+			local hx = view.cx + ((h.cx0 - nat.w * h.s0 / 2) - h.cx0) * r
+			local hy = view.cy + ((h.cy0 - nat.h * h.s0 / 2) - h.cy0) * r
+			under = {
+				x = view.cx + (h.ix - h.cx0) * r,
+				y = view.cy + (h.iy - h.cy0) * r,
+				w = h.iw * r,
+				h = h.ih * r,
+				corner_x = hx,
+				corner_y = hy,
+				pic_x = view.cx - nat.w * view.s / 2,
+				pic_y = view.cy - nat.h * view.s / 2,
+			}
+		end
+		return { under = under, s = view.s, cx = view.cx, cy = view.cy, fitted = view.fitted, laid = laid:peek(), w = nat and nat.w, h = nat and nat.h, win_w = size.width, win_h = size.height, fit = fit_scale(), morphing = st.morphing:peek(), alpha = st.alpha:peek(), lift = st.lift:peek() }
+	end
+	local broken = ui.use_state({} :: { [string]: boolean })
+	local function gone(): boolean
+		local it = item()
+		return it ~= nil and broken:get()[it.src] == true
+	end
+	ui.effect(function()
+		if gone() and not ready then
+			ready = true
+			st.on_ready()
+		end
+	end)
+	local swapped = false
+	ui.effect(function()
+		item()
+		if swapped and ready then
+			on_swap()
+		end
+		swapped = true
+	end)
+	local function loaded(size: { w: number, h: number })
+		local it = item()
+		if not it or size.w <= 0 or size.h <= 0 then
+			return
+		end
+		local had = natural()
+		sizes[it.src] = { w = size.w, h = size.h }
+		if had and had.w == size.w and had.h == size.h then
+			return
+		end
+		measured:set(measured:peek() + 1)
+		if ready then
+			local same_shape = had ~= nil
+				and math.abs(had.w / had.h - size.w / size.h) / (size.w / size.h) < 0.005
+			if not (st.morphing:peek() and same_shape) then
+				on_swap()
+			end
+		end
+		on_measured()
+	end
+	local snap_live = ui.use_state(false)
+	local snap_gen = 0
+	ui.effect(function()
+		local m = st.morphing:get()
+		local s = st.snap:get()
+		if s == "" then
+			snap_gen += 1
+			if snap_live:peek() then
+				snap_live:set(false)
+			end
+		elseif m then
+			snap_gen += 1
+			if not snap_live:peek() then
+				snap_live:set(true)
+			end
+		elseif snap_live:peek() then
+			snap_gen += 1
+			local gen = snap_gen
+			ui.after(180, function()
+				if gen == snap_gen and not st.morphing:peek() then
+					snap_live:set(false)
+				end
+			end)
+		end
+	end)
+	st.register {
+		rect = function(): Rect?
+			return rest_rect()
+		end,
+		ready = function(): boolean
+			return ready
+		end,
+		gone = gone,
+	}
+
+	type Geo = { cx: number, cy: number, cw: number, ch: number, r: number, lw: number, lh: number, x: number, y: number, k: number, d: Rect, sn: Rect }
+	local function geo(): Geo
+		tick:get()
+		local nat = natural() or { w = 1, h = 1 }
+		local size = window_size(true)
+		local lw, lh = nat.w * laid:get(), nat.h * laid:get()
+		local rest = rest_rect() or { x = 0, y = 0, w = lw, h = lh }
+		local settle = st.settle:get()
+		if st.morphing:get() and st.from.rect then
+			local t = st.t:get()
+			local a = st.from.rect :: Rect
+			local cx, cy = lerp(a.x, rest.x, t), lerp(a.y, rest.y, t)
+			local cw, ch = math.max(1, lerp(a.w, rest.w, t)), math.max(1, lerp(a.h, rest.h, t))
+			local k = math.max(cw / lw, ch / lh)
+			local k0 = math.max(a.w / lw, a.h / lh)
+			local sw, sh = a.w / k0 * k, a.h / k0 * k
+			return {
+				sn = { x = cw / 2 - sw / 2, y = ch / 2 - sh / 2, w = sw, h = sh },
+				cx = cx,
+				cy = cy,
+				cw = cw,
+				ch = ch,
+				r = math.max(0, lerp(st.from.radius, 0, t)),
+				lw = lw,
+				lh = lh,
+				x = cw / 2 - lw / 2,
+				y = ch / 2 - lh / 2,
+				k = k,
+				d = { x = cx, y = cy, w = cw, h = ch },
+			}
+		end
+		local k = rest.w / lw * settle
+		local mx, my = rest.x + rest.w / 2, rest.y + rest.h / 2
+		local dw, dh = lw * k, lh * k
+		local sn: Rect = { x = 0, y = 0, w = 1, h = 1 }
+		if st.from.rect then
+			local a = st.from.rect :: Rect
+			local k0 = math.max(a.w / lw, a.h / lh)
+			local sw, sh = a.w / k0 * k, a.h / k0 * k
+			sn = { x = mx - sw / 2, y = my - sh / 2, w = sw, h = sh }
+		end
+		return {
+			sn = sn,
+			cx = 0,
+			cy = 0,
+			cw = size.width,
+			ch = size.height,
+			r = 0,
+			lw = lw,
+			lh = lh,
+			x = mx - lw / 2,
+			y = my - lh / 2,
+			k = k,
+			d = { x = mx - dw / 2, y = my - dh / 2, w = dw, h = dh },
+		}
+	end
+	local function prewarm(): { src: string, w: number, h: number }?
+		tick:get()
+		local it = item()
+		if not it or it.svg or gone() or string.match(it.src, "%.gif$") then
+			return nil
+		end
+		local nat = natural()
+		if not nat then
+			return nil
+		end
+		if st.morphing:get() and not st.leaving:get() then
+			local rest = rest_rect()
+			if rest then
+				return { src = it.src, w = math.max(1, rest.w), h = math.max(1, rest.h) }
+			end
+		end
+		if heading and heading > view.s + 0.001 then
+			return { src = it.src, w = math.max(1, nat.w * heading), h = math.max(1, nat.h * heading) }
+		end
+		return nil
+	end
+	local function svg_cap(g: Geo): number
+		local px = g.lw * g.lh * 4
+		return if px > SVG_PIXELS then math.sqrt(SVG_PIXELS / px) else 1
+	end
+	local function rendering(): "auto" | "pixelated"
+		tick:get()
+		local s = view.s
+		if s >= 2.99 or (s >= 0.999 and math.abs(s - math.floor(s + 0.5)) < 0.01) then
+			return "pixelated"
+		end
+		return "auto"
+	end
+
+	local awake = ui.use_state(true)
+	local held = ui.use_state(false)
+	local idle_gen = 0
+	local function poke()
+		if not awake:peek() then
+			awake:set(true)
+		end
+		idle_gen += 1
+		local gen = idle_gen
+		ui.after(IDLE, function()
+			if gen == idle_gen and not held:peek() then
+				awake:set(false)
+			end
+		end)
+	end
+	poke()
+
+	local press: { x: number, y: number, cx: number, cy: number, dragged: boolean, samples: { { number } } }? = nil
+	local last_move: { number }? = nil
+	local function inside(px: number, py: number): boolean
+		local r = rest_rect()
+		return r ~= nil and px >= r.x and px <= r.x + r.w and py >= r.y and py <= r.y + r.h
+	end
+	local function pannable(): boolean
+		local r = rest_rect()
+		local size = window_size(false)
+		return r ~= nil and (r.w > size.width + 0.5 or r.h > size.height + 0.5)
+	end
+	local function fling(vx: number, vy: number)
+		local speed = math.sqrt(vx * vx + vy * vy)
+		if speed < 0.15 or Motion.reduced_now() then
+			return
+		end
+		stop_motion()
+		local tau = 325
+		local probe = { cx = view.cx, cy = view.cy }
+		local from = { cx = view.cx, cy = view.cy }
+		view.cx += vx * tau
+		view.cy += vy * tau
+		clamp_view()
+		local to = { cx = view.cx, cy = view.cy }
+		view.cx, view.cy = from.cx, from.cy
+		if math.abs(to.cx - from.cx) < 0.5 and math.abs(to.cy - from.cy) < 0.5 then
+			return
+		end
+		motion = anime.animate(probe, {
+			cx = to.cx,
+			cy = to.cy,
+			duration = 650,
+			ease = "outExpo",
+			onUpdate = function()
+				view.cx, view.cy = probe.cx, probe.cy
+				redraw()
+			end,
+			onComplete = function()
+				motion = nil
+			end,
+		})
+	end
+
+	local function shown_count(): number
+		local s = st.shown:get()
+		return if s then #s.items else 0
+	end
+	local function go(dir: number)
+		local s = st.shown:peek()
+		if not s or #s.items < 2 then
+			return
+		end
+		local next_i = s.index + dir
+		if next_i < 1 or next_i > #s.items then
+			return
+		end
+		OPEN:set({ items = s.items, index = next_i, group = s.group })
+	end
+
+	local function zoom_label(): string
+		tick:get()
+		return `{math.floor(view.s * 100 + 0.5)}%`
+	end
+
+	local function on_key(e: KeyEvent): boolean?
+		local it = item()
+		if e.key == "ArrowLeft" and not e.cmd then
+			go(-1)
+		elseif e.key == "ArrowRight" and not e.cmd then
+			go(1)
+		elseif e.cmd and (e.key == "=" or e.key == "+") then
+			step(1)
+		elseif e.cmd and e.key == "-" then
+			step(-1)
+		elseif e.cmd and e.key == "0" then
+			fit_animated()
+		elseif e.cmd and e.key == "1" then
+			zoom_to(1, nil, nil, true)
+		elseif e.cmd and e.key == "c" and it then
+			copy_image(it)
+		elseif e.key == "Escape" then
+			st.close()
+		elseif e.key == " " and not e.editing then
+			st.close()
+		else
+			return nil
+		end
+		return true
+	end
+
+	local island_props: ContainerProps = {
+		absolute = true,
+		bottom = n("wavex.lightbox.island_inset", 16),
+		self = "center",
+		h = n("wavex.island.control", 24) + n("wavex.island.pad", 4) * 2,
+		px = "$wavex.island.pad",
+		gap = "$wavex.island.gap",
+		items = "center",
+		role = "toolbar",
+		label = locale.t("ds.lightbox.image"),
+		opacity = Motion.tween(ui.computed(function(): number
+			return if awake:get() or held:get() then 1 else 0
+		end), { duration = 180 }),
+		on_hover = function(on: boolean)
+			held:set(on)
+			if not on then
+				poke()
+			end
+		end,
+	}
+	glass.style(island_props, "island")
+	local function divider(): Node
+		return ui.div { w = 1, h = 14, mx = "$wavex.space.hair", bg = "$border.subtle", shrink = 0 }
+	end
+	local function button(icon: Icon.Name, key: string, keys: string?, on_click: () -> (), disabled: (() -> boolean)?): Node
+		local label = locale.s(key)
+		return IconButton {
+			icon = icon,
+			label = locale.t(key),
+			tooltip = if keys then `{label}  {ui.shortcut_text(keys)}` else label,
+			tooltip_side = "top",
+			size = "md",
+			on_click = on_click,
+			disabled = disabled,
+			on_focus = function()
+				held:set(true)
+			end,
+			on_blur = function()
+				held:set(false)
+				poke()
+			end,
+		}
+	end
+	table.insert(island_props, ui.text {
+		function(): string
+			local it = item()
+			return if it then it.name else ""
+		end,
+		literal = true,
+		truncate = true,
+		max_w = 220,
+		px = "$space.2",
+		text_size = "$font.size.sm",
+		weight = "$font.weight.medium",
+		color = "$text.primary",
+	})
+	table.insert(
+		island_props,
+		ui.show(
+			function(): boolean
+				return shown_count() > 1
+			end,
+			ui.row {
+				gap = "$wavex.island.gap",
+				items = "center",
+				divider(),
+				button("alt-arrow-left", "ds.lightbox.previous", "left", function()
+					go(-1)
+				end, function(): boolean
+					local s = st.shown:get()
+					return s == nil or s.index <= 1
+				end),
+				ui.text {
+					function(): string
+						local s = st.shown:get()
+						return if s then locale.s("ds.lightbox.position", { i = tostring(s.index), n = tostring(#s.items) }) else ""
+					end,
+					tabular = true,
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
+					px = "$space.1",
+				},
+				button("alt-arrow-right", "ds.lightbox.next", "right", function()
+					go(1)
+				end, function(): boolean
+					local s = st.shown:get()
+					return s == nil or s.index >= #s.items
+				end),
+			}
+		)
+	)
+	table.insert(island_props, divider())
+	table.insert(island_props, button("minus", "ds.lightbox.zoom_out", "cmd+-", function()
+		step(-1)
+	end))
+	table.insert(island_props, ui.button {
+		label = locale.t("ds.lightbox.fit_or_own"),
+		tooltip = locale.s("ds.lightbox.fit_tip", { fit = ui.shortcut_text("cmd+0"), actual = ui.shortcut_text("cmd+1") }),
+		tooltip_placement = { side = "top", offset = 6 },
+		h = "$wavex.island.control",
+		min_w = 48,
+		px = "$space.1",
+		justify = "center",
+		rounded = "$wavex.icon_button.radius",
+		bg = "#00000000",
+		color = "$text.secondary",
+		hover = { bg = "$hover", color = "$text.primary" },
+		active = { bg = "$pressed", color = "$text.primary" },
+		focus = control.ring,
+		cursor = "pointer",
+		on_click = function()
+			toggle_at(nil, nil)
+		end,
+		on_focus = function()
+			held:set(true)
+		end,
+		on_blur = function()
+			held:set(false)
+			poke()
+		end,
+		ui.text { zoom_label, tabular = true, text_size = "$font.size.sm" },
+	})
+	table.insert(island_props, button("plus", "ds.lightbox.zoom_in", "cmd+=", function()
+		step(1)
+	end))
+	table.insert(island_props, divider())
+	table.insert(island_props, button("copy", "ds.lightbox.copy_image", "cmd+c", function()
+		local it = item()
+		if it then
+			copy_image(it)
+		end
+	end))
+	table.insert(island_props, button("close", "common.close", "escape", function()
+		st.close()
+	end))
+
+	return ui.overlay {
+		w_full = true,
+		h_full = true,
+		relative = true,
+		focusable = true,
+		label = function(): string
+			local it = item()
+			return if it then locale.s("ds.lightbox.image_named", { name = it.name }) else locale.s("ds.lightbox.image")
+		end,
+		focus = { border = 0 },
+		on_key = on_key,
+		on_mount = function(el)
+			el:focus()
+			if gone() and not ready then
+				ready = true
+				st.on_ready()
+			end
+		end,
+		on_resize = function()
+			if not ready then
+				on_measured()
+				return
+			end
+			if view.fitted then
+				fit()
+				laid:set(view.s)
+			else
+				clamp_view()
+			end
+			redraw()
+		end,
+		context_menu = function(): { Node }?
+			local it = item()
+			if not it then
+				return nil
+			end
+			local items: { Node } = {
+				ui.menu_item {
+					label = locale.t("ds.lightbox.copy_image_menu"),
+					shortcut = "cmd+c",
+					on_click = function()
+						copy_image(it)
+					end,
+				},
+				ui.menu_item {
+					label = locale.t("ds.lightbox.copy_path"),
+					on_click = function()
+						copy_path(it)
+					end,
+				},
+			}
+			if it.path then
+				table.insert(items, ui.menu_item {
+					label = locale.t("ds.lightbox.show_in_finder", { platform = locale.platform() }),
+					on_click = function()
+						reveal(it)
+					end,
+				})
+			end
+			return items
+		end,
+		ui.div {
+			absolute = true,
+			left = 0,
+			top = 0,
+			right = 0,
+			bottom = 0,
+			bg = "$wavex.lightbox.scrim",
+			backdrop_blur = "$wavex.lightbox.blur",
+			aria_hidden = true,
+			opacity = function(): number
+				return math.clamp(st.lift:get(), 0, 1)
+			end,
+			cursor = function(): Cursor
+				tick:get()
+				if press and press.dragged then
+					return "grabbing"
+				end
+				return if pannable() then "grab" else "default"
+			end,
+			on_press = function(e)
+				stop_motion()
+				press = { x = e.x, y = e.y, cx = view.cx, cy = view.cy, dragged = false, samples = { { e.x, e.y, ui.now() } } }
+				if e.clicks == 2 and inside(e.x, e.y) then
+					toggle_at(e.x, e.y)
+				end
+			end,
+			on_pointer_move = function(e)
+				if last_move and last_move[1] == e.x and last_move[2] == e.y then
+					return
+				end
+				last_move = { e.x, e.y }
+				poke()
+				local p = press
+				if not p then
+					return
+				end
+				local dx, dy = e.x - p.x, e.y - p.y
+				if not p.dragged and math.sqrt(dx * dx + dy * dy) >= DRAG then
+					p.dragged = true
+				end
+				if p.dragged and pannable() then
+					view.cx, view.cy = p.cx + dx, p.cy + dy
+					clamp_view()
+					redraw()
+				end
+				table.insert(p.samples, { e.x, e.y, ui.now() })
+				if #p.samples > 6 then
+					table.remove(p.samples, 1)
+				end
+			end,
+			on_release = function(e)
+				local p = press
+				press = nil
+				if p and not p.dragged and not inside(p.x, p.y) and not inside(e.x, e.y) then
+					st.close()
+					return
+				end
+				if p and p.dragged and pannable() and #p.samples >= 2 then
+					local a, b = p.samples[1], p.samples[#p.samples]
+					local now = ui.now()
+					local dt = math.max(1, b[3] - a[3])
+					if now - b[3] < 60 then
+						fling((b[1] - a[1]) / dt, (b[2] - a[2]) / dt)
+					end
+				end
+			end,
+			on_wheel = function(e): boolean?
+				poke()
+				if e.cmd or e.ctrl then
+					zoom_to(view.s * math.exp(-e.dy * 0.01), e.x, e.y)
+					return true
+				end
+				if pannable() then
+					stop_motion()
+					view.cx -= e.dx
+					view.cy -= e.dy
+					clamp_view()
+					redraw()
+				end
+				return true
+			end,
+			on_pinch = function(e): boolean?
+				poke()
+				zoom_to(view.s * (1 + e.scale), e.x, e.y)
+				return true
+			end,
+		},
+		ui.div {
+			absolute = true,
+			left = function(): number
+				return geo().d.x
+			end,
+			top = function(): number
+				return geo().d.y
+			end,
+			w = function(): number
+				return math.max(1, geo().d.w)
+			end,
+			h = function(): number
+				return math.max(1, geo().d.h)
+			end,
+			rounded = function(): any
+				return ui.raw(geo().r, "the thumbnail's corner squaring as the picture grows from it")
+			end,
+			shadow = "$wavex.lightbox.shadow",
+			pointer_events = "none",
+			opacity = function(): number
+				return math.clamp(st.alpha:get(), 0, 1)
+			end,
+		},
+		ui.div {
+			ref = stage_ref,
+			absolute = true,
+			left = function(): number
+				return geo().cx
+			end,
+			top = function(): number
+				return geo().cy
+			end,
+			w = function(): number
+				return geo().cw
+			end,
+			h = function(): number
+				return geo().ch
+			end,
+			rounded = function(): any
+				return ui.raw(geo().r, "the thumbnail's corner squaring as the picture grows from it")
+			end,
+			overflow = "hidden",
+			pointer_events = "none",
+			opacity = function(): number
+				return math.clamp(st.alpha:get(), 0, 1)
+			end,
+			ui.image {
+				src = function(): string
+					return if snap_live:get() then st.snap:get() else ""
+				end,
+				aria_hidden = true,
+				pointer_events = "none",
+				fit = "cover",
+				absolute = true,
+				left = function(): number
+					return geo().sn.x
+				end,
+				top = function(): number
+					return geo().sn.y
+				end,
+				w = function(): number
+					return math.max(1, geo().sn.w)
+				end,
+				h = function(): number
+					return math.max(1, geo().sn.h)
+				end,
+			},
+			ui.show(
+				function(): boolean
+					return prewarm() ~= nil
+				end,
+				function(): Node
+					return ui.image {
+						src = function(): string
+							local p = prewarm()
+							return if p then p.src else ""
+						end,
+						decode = "async",
+						aria_hidden = true,
+						pointer_events = "none",
+						fit = "contain",
+						absolute = true,
+						left = 0,
+						top = 0,
+						opacity = 0.001,
+						w = function(): number
+							local p = prewarm()
+							return if p then p.w else 1
+						end,
+						h = function(): number
+							local p = prewarm()
+							return if p then p.h else 1
+						end,
+					}
+				end
+			),
+			ui.show(
+				function(): boolean
+					local h = standin:get()
+					local it = item()
+					return type(h) == "table" and it ~= nil and h.item == it.src and not st.morphing:get()
+				end,
+				ui.div {
+					absolute = true,
+					overflow = "hidden",
+					pointer_events = "none",
+					aria_hidden = true,
+					left = function(): number
+						tick:get()
+						local h = standin:get()
+						return if h then view.cx + (h.ix - h.cx0) * view.s / h.s0 - geo().cx else 0
+					end,
+					top = function(): number
+						tick:get()
+						local h = standin:get()
+						return if h then view.cy + (h.iy - h.cy0) * view.s / h.s0 - geo().cy else 0
+					end,
+					w = function(): number
+						tick:get()
+						local h = standin:get()
+						return if h then math.max(1, h.iw * view.s / h.s0) else 1
+					end,
+					h = function(): number
+						tick:get()
+						local h = standin:get()
+						return if h then math.max(1, h.ih * view.s / h.s0) else 1
+					end,
+					ui.image {
+						class = "lightbox-held",
+						src = function(): string
+							local h = standin:get()
+							return if h then h.src else ""
+						end,
+						aria_hidden = true,
+						absolute = true,
+						fit = "cover",
+						left = function(): number
+							tick:get()
+							local h = standin:get()
+							return if h then -h.ix * view.s / h.s0 else 0
+						end,
+						top = function(): number
+							tick:get()
+							local h = standin:get()
+							return if h then -h.iy * view.s / h.s0 else 0
+						end,
+						w = function(): number
+							tick:get()
+							local h = standin:get()
+							return if h then math.max(1, h.w * view.s / h.s0) else 1
+						end,
+						h = function(): number
+							tick:get()
+							local h = standin:get()
+							return if h then math.max(1, h.h * view.s / h.s0) else 1
+						end,
+					},
+				}
+			),
+			ui.image {
+				src = function(): string
+					local it = item()
+					return if it then it.src else ""
+				end,
+				on_load = loaded,
+				on_error = function()
+					local it = item()
+					if it and not broken:peek()[it.src] then
+						broken:set_key(it.src, true)
+					end
+				end,
+				label = function(): string
+					local it = item()
+					return if it then it.name else ""
+				end,
+				decode = "async",
+				fit = "contain",
+				absolute = true,
+				left = 0,
+				top = 0,
+				image_rendering = rendering,
+				w = function(): number
+					return math.max(1, geo().lw)
+				end,
+				h = function(): number
+					return math.max(1, geo().lh)
+				end,
+				x = function(): number
+					return geo().x
+				end,
+				y = function(): number
+					return geo().y
+				end,
+				scale = function(): number
+					return geo().k
+				end,
+			},
+			ui.svg {
+				src = function(): string
+					local it = item()
+					return if it and it.svg then "code:" .. it.svg else ""
+				end,
+				aria_hidden = true,
+				pointer_events = "none",
+				absolute = true,
+				left = 0,
+				top = 0,
+				w = function(): number
+					local g = geo()
+					return math.max(1, g.lw * svg_cap(g))
+				end,
+				h = function(): number
+					local g = geo()
+					return math.max(1, g.lh * svg_cap(g))
+				end,
+				x = function(): number
+					local g = geo()
+					return g.x + g.lw * (1 - svg_cap(g)) / 2
+				end,
+				y = function(): number
+					local g = geo()
+					return g.y + g.lh * (1 - svg_cap(g)) / 2
+				end,
+				scale = function(): number
+					local g = geo()
+					return g.k / svg_cap(g)
+				end,
+			},
+		},
+		ui.show(
+			gone,
+			ui.column {
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				items = "center",
+				justify = "center",
+				gap = "$space.2",
+				pointer_events = "none",
+				class = "lightbox-gone",
+				opacity = function(): number
+					return math.clamp(st.alpha:get(), 0, 1)
+				end,
+				ui.div { color = "$text.tertiary", Icon { name = "gallery", size = 24 } },
+				ui.text {
+					function(): string
+						local it = item()
+						return if it
+							then locale.s("ds.lightbox.not_shown_named", { name = it.name })
+							else locale.s("ds.lightbox.not_shown")
+					end,
+					literal = true,
+					text_size = "$font.size.md",
+					color = "$text.primary",
+				},
+				ui.text { locale.t("ds.lightbox.gone"), text_size = "$font.size.sm", color = "$text.secondary" },
+			}
+		),
+		ui.column {
+			absolute = true,
+			left = 0,
+			right = 0,
+			bottom = 0,
+			items = "center",
+			pointer_events = "none",
+			opacity = function(): number
+				local lift = st.lift:get()
+				return math.clamp(if st.leaving:get() then lift else (lift - 0.6) / 0.4, 0, 1)
+			end,
+			ui.row(island_props),
+		},
+		toast.Host {
+			front = function(): boolean
+				return st.shown:get() ~= nil and not st.leaving:get()
+			end,
+		},
+	}
+end)
+
+local HostBody = ui.component(function(): Node
+	local now = OPEN:peek()
+	local shown = ui.use_state(now)
+	local up = ui.use_state(now ~= nil)
+	local lift = ui.use_state(if now then 1 else 0)
+	local alpha = ui.use_state(if now then 1 else 0)
+	local settle = ui.use_state(1)
+	local t = ui.use_state(1)
+	local morphing = ui.use_state(false)
+	local leaving = ui.use_state(false)
+	local snap = ui.use_state("")
+	local arrived = now ~= nil
+	local from: { rect: Rect?, radius: number } = { rect = nil, radius = 0 }
+	local api: { rect: () -> Rect?, ready: () -> boolean, gone: () -> boolean }? = nil
+	local moving: { any } = {}
+	local function stop()
+		for _, a in moving do
+			a:cancel()
+		end
+		moving = {}
+	end
+	local function animate(target: any, params: TableParams)
+		table.insert(moving, anime.animate(target, params))
+	end
+	local function thumb(s: Shown?): (Rect?, number)
+		if not s then
+			return nil, 0
+		end
+		local key = key_of(s.group, s.index, s.items)
+		local el = if key then thumbs[key] else nil
+		if not key or not el or not el.mounted or seen[key] == false then
+			return nil, 0
+		end
+		local r = ui.window_rect(el)
+		if not r or r.width <= 0 or r.height <= 0 then
+			return nil, 0
+		end
+		return { x = r.x, y = r.y, w = r.width, h = r.height }, corners[key :: string] or 0
+	end
+	local function reduced(): boolean
+		return Motion.reduced_now()
+	end
+
+	local function arrive(resume: boolean?)
+		stop()
+		arrived = true
+		local was_morphing = morphing:peek()
+		leaving:set(false)
+		local s = shown:peek()
+		local key = if s then key_of(s.group, s.index, s.items) else nil
+		local rect, radius = thumb(s)
+		local snappy = Motion.SNAPPY
+		if resume and was_morphing then
+			animate(t, {
+				value = 1,
+				duration = ms(snappy.open * math.max(0.4, 1 - t:peek())),
+				ease = snappy.ease,
+				onComplete = function()
+					morphing:set(false)
+				end,
+			})
+			animate(lift, { value = 1, duration = ms(snappy.open * 0.8), ease = snappy.ease })
+			return
+		end
+		from.rect, from.radius = rect, radius
+		if rect and not reduced() and not resume and not (api and api.gone()) then
+			local el = if key then thumbs[key] else nil
+			local shot = if el and el.mounted then M.snapshot(el, math.ceil(rect.w * 2)) else nil
+			ui.batch(function()
+				snap:set(shot or "")
+				LIFTED:set(key)
+				settle:set(1)
+				morphing:set(true)
+				t:set(0)
+				alpha:set(1)
+			end)
+			animate(t, {
+				value = 1,
+				duration = ms(snappy.open),
+				ease = snappy.ease,
+				onComplete = function()
+					morphing:set(false)
+				end,
+			})
+			animate(lift, { value = 1, duration = ms(snappy.open * 0.8), ease = snappy.ease })
+		else
+			ui.batch(function()
+				morphing:set(false)
+				settle:set(1)
+				LIFTED:set(key)
+			end)
+			animate(alpha, { value = 1, duration = ms(fade_ms()), ease = "out(2)" })
+			animate(lift, { value = 1, duration = ms(fade_ms()), ease = "out(2)" })
+		end
+	end
+	local function leave()
+		local was_morphing = morphing:peek()
+		stop()
+		leaving:set(true)
+		local s = shown:peek()
+		local rect, radius = thumb(s)
+		local snappy = Motion.SNAPPY
+		local function done()
+			ui.batch(function()
+				LIFTED:set(nil)
+			end)
+			up:set(false)
+			local el = if s then thumbs[key_of(s.group, s.index, s.items) or ""] else nil
+			if el and el.mounted then
+				el:focus()
+			end
+			ui.batch(function()
+				shown:set(nil)
+				morphing:set(false)
+				snap:set("")
+			end)
+		end
+		if rect and api and api.ready() and not api.gone() and not reduced() then
+			from.rect, from.radius = rect, radius
+			ui.batch(function()
+				if not was_morphing then
+					t:set(1)
+				end
+				morphing:set(true)
+			end)
+			animate(t, {
+				value = 0,
+				duration = ms(snappy.close * math.max(0.4, t:peek())),
+				ease = snappy.ease,
+				onComplete = done,
+			})
+			animate(lift, { value = 0, duration = ms(snappy.close * 0.8), ease = snappy.ease })
+		else
+			morphing:set(false)
+			animate(alpha, { value = 0, duration = ms(fade_ms()), ease = "out(2)" })
+			if not reduced() then
+				animate(settle, { value = 0.96, duration = ms(fade_ms()), ease = "out(2)" })
+			end
+			animate(lift, { value = 0, duration = ms(fade_ms()), ease = "out(2)", onComplete = done })
+		end
+	end
+
+	ui.effect(function()
+		local want = OPEN:get()
+		local have = shown:peek()
+		if want and not up:peek() then
+			stop()
+			arrived = false
+			ui.batch(function()
+				lift:set(0)
+				alpha:set(0)
+				settle:set(1)
+				t:set(0)
+				snap:set("")
+				shown:set(want)
+				up:set(true)
+			end)
+		elseif want and have and leaving:peek() and want.index == have.index then
+			shown:set(want)
+			arrive(true)
+		elseif want and have then
+			ui.batch(function()
+				shown:set(want)
+				if want.group then
+					LIFTED:set(key_of(want.group, want.index, want.items))
+				end
+				if have.index ~= want.index then
+					stop()
+					morphing:set(false)
+					snap:set("")
+					settle:set(1)
+					if reduced() then
+						alpha:set(1)
+					else
+						alpha:set(0)
+					end
+				end
+			end)
+			if have.index ~= want.index and not reduced() then
+				animate(alpha, { value = 1, duration = ms(fade_ms()), ease = "out(2)" })
+			end
+		elseif not want and up:peek() and have then
+			leave()
+		end
+	end)
+	ui.on_cleanup(stop)
+
+	local stage: Stage = {
+		shown = shown,
+		lift = lift,
+		alpha = alpha,
+		settle = settle,
+		t = t,
+		morphing = morphing,
+		leaving = leaving,
+		snap = snap,
+		from = from,
+		register = function(a)
+			api = a
+		end,
+		on_ready = function()
+			if not arrived then
+				arrive()
+			end
+		end,
+		close = M.close,
+	}
+	return ui.div {
+		theme = { backdrop = "#00000000" },
+		ui.modal {
+			open = function(): boolean
+				return up:get()
+			end,
+			on_close = M.close,
+			label = locale.t("ds.lightbox.viewer"),
+			autofocus = true,
+			placement = { x = "start", y = "start", inset = 0 },
+			w = function(): number
+				return window_size(true).width
+			end,
+			h = function(): number
+				return window_size(true).height
+			end,
+			max_w = function(): number
+				return window_size(true).width
+			end,
+			max_h = function(): number
+				return window_size(true).height
+			end,
+			p = 0,
+			gap = 0,
+			rounded = 0,
+			bg = "#00000000",
+			border = 0,
+			shadow = "$wavex.dialog.stage",
+			build = function()
+				return StageView(stage)
+			end,
+		},
+	}
+end)
+
+function M.source(group: string, id: string | number, radius: number?): { [string]: any }
+	local key = `{group}:{id}`
+	corners[key] = radius or 0
+	return {
+		on_mount = function(el)
+			thumbs[key] = el
+		end,
+		on_visible = function(visible: boolean, el)
+			thumbs[key] = el
+			if visible or LIFTED:peek() ~= key then
+				seen[key] = visible
+			end
+		end,
+		opacity = function(): number
+			return if LIFTED:get() == key then 0 else 1
+		end,
+	}
+end
+
+local hosts: { number } = {}
+local serial = 0
+local HOSTS = ui.state("hosts", 0)
+
+M.Host = ui.component(function(): Node
+	serial += 1
+	local me = serial
+	table.insert(hosts, me)
+	ui.on_cleanup(function()
+		local at = table.find(hosts, me)
+		if at then
+			table.remove(hosts, at)
+			HOSTS:set(HOSTS:peek() + 1)
+		end
+	end)
+	return ui.show(function(): boolean
+		HOSTS:get()
+		return hosts[1] == me
+	end, HostBody())
+end)
+
+export type ThumbProps = Merge<ContainerProps, {
+	group: string,
+	index: number,
+	items: { Item } | () -> { Item },
+	radius: number?,
+	[number]: Child,
+}>
+function M.Thumb(props: ThumbProps): Node
+	local list = props.items
+	local function items(): { Item }
+		return if type(list) == "function" then list() else list
+	end
+	local p: { [any]: any } = table.clone(props)
+	p.group, p.index, p.items, p.radius = nil, nil, nil, nil
+	local first = items()[props.index]
+	p.label = p.label or (if first then locale.t("ds.lightbox.open_named", { name = first.name }) else locale.t("ds.lightbox.open"))
+	p.p = p.p or 0
+	p.bg = "#00000000"
+	p.hover = p.hover or { bg = "#00000000" }
+	p.active = p.active or { bg = "#00000000" }
+	p.focus = p.focus or control.ring
+	p.cursor = p.cursor or "zoom_in"
+	for k, v in M.source(props.group, if first and first.key then first.key else props.index, props.radius) do
+		p[k] = v
+	end
+	p.on_click = function()
+		local el = thumbs[`{props.group}:{if first and first.key then first.key else props.index}`]
+		if el and el.mounted then
+			el:focus()
+		end
+		M.open(items(), props.index, props.group)
+	end
+	return ui.button(p :: any)
+end
+
+return M

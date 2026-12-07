@@ -1,0 +1,39 @@
+local M = {}
+
+export type Props = { w: any?, h: number?, w_full: boolean?, grow: number?, rounded: string? }
+
+function M.Bar(props: Props): Node
+	return ui.div {
+		w = props.w,
+		w_full = props.w_full,
+		grow = props.grow,
+		h = props.h or 10,
+		shrink = 0,
+		rounded = props.rounded or "$radius.sm",
+		bg = "$wavex.secondary.hover",
+		aria_hidden = true,
+		opacity = ui.loop { from = 0.55, to = 1, duration = 900, yoyo = true, ease = "inOut(2)", fps = 30 },
+	}
+end
+
+function M.Row(props: { lead: number?, title: number?, line: number?, trail: number? }): Node
+	local lead = props.lead or 32
+	return ui.row {
+		w_full = true,
+		px = "$space.4",
+		py = "$space.3",
+		gap = "$space.3",
+		items = "center",
+		M.Bar { w = lead, h = lead, rounded = "$radius.md" },
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			gap = "$wavex.space.hair",
+			ui.div { h = "$font.line.md", justify = "center", M.Bar { w = props.title or 140 } },
+			if props.line ~= 0 then ui.div { h = "$font.line.sm", justify = "center", M.Bar { w = props.line or 240, h = 8 } } else nil,
+		},
+		if props.trail then M.Bar { w = props.trail, h = 24, rounded = "$radius.lg" } else nil,
+	}
+end
+
+return M

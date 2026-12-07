@@ -1,0 +1,77 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wavex-edge-chat2test2",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-01",
+  "workers_dev": true,
+  "rules": [
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.sh"
+      ],
+      "fallthrough": true
+    }
+  ],
+  "alias": {
+    "loro-crdt": "loro-crdt/base64"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SESSION_ROOMS",
+        "class_name": "SessionRoom"
+      },
+      {
+        "name": "DEVICE_ROOMS",
+        "class_name": "DeviceRoom"
+      },
+      {
+        "name": "REGISTRY_ROOMS",
+        "class_name": "RegistryRoom"
+      },
+      {
+        "name": "CHAT_ROOMS",
+        "class_name": "ChatRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "SessionRoom",
+        "DeviceRoom"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "RegistryRoom"
+      ]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": [
+        "ChatRoom"
+      ]
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BLOBS",
+      "bucket_name": "wavex-blobs-chat2test"
+    },
+    {
+      "binding": "RELEASES",
+      "bucket_name": "wavex-blobs-chat2test"
+    }
+  ],
+  "vars": {
+    "WORKOS_CLIENT_ID": "client_01M98DYBTJS1G1N5WB38JH09V7",
+    "AUTH_MODE": "dev"
+  },
+  "observability": {
+    "enabled": true
+  }
+}

@@ -1,0 +1,60 @@
+local wavex = require("./wavex")("ping")
+
+local said = ui.state("said", "Ping")
+
+wavex.on_message(function(message: any)
+	local data = message.data
+	if type(data) ~= "table" then
+		return
+	end
+	if data.kind == "ping" then
+		wavex.send(message.from.id, { kind = "pong", sent = data.sent })
+	elseif data.kind == "pong" and type(data.sent) == "number" then
+		local ms = math.max(0, math.floor(ui.now() - data.sent + 0.5))
+		said:set(`{message.from.name} · {ms} ms`)
+	end
+end)
+
+local function ping()
+	said:set("Pinging…")
+	wavex.send("*", { kind = "ping", sent = ui.now() }):after(function(results: any)
+		local reached = false
+		for _, outcome in results or {} do
+			if outcome == "delivered" then
+				reached = true
+			end
+		end
+		if not reached then
+			said:set("No other device has Ping open")
+		end
+	end, function(err: any)
+		said:set(tostring(err.message or err))
+	end)
+end
+
+wavex.place {
+	at = "#titlebar-actions",
+	after = function(): Node
+		return ui.button {
+			id = "ping-button",
+			label = "Ping your devices",
+			h = "$wavex.island.control",
+			px = "$space.2",
+			rounded = "$radius.full",
+			cursor = "pointer",
+			bg = "#00000000",
+			color = "$text.secondary",
+			hover = { bg = "$hover", color = "$text.primary" },
+			active = { bg = "$pressed" },
+			on_click = ping,
+			ui.text {
+				function(): string
+					return said:get()
+				end,
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+				tabular = true,
+			},
+		}
+	end,
+}

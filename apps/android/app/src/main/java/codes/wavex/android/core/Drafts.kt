@@ -1,0 +1,19 @@
+package codes.wavex.android.core
+
+import android.content.Context
+
+class Drafts(context: Context) {
+    private val prefs = context.getSharedPreferences("drafts", Context.MODE_PRIVATE)
+
+    fun load(key: String): String = prefs.getString(key, null) ?: ""
+
+    fun save(key: String, text: String) {
+        val edit = prefs.edit()
+        if (text.isBlank()) edit.remove(key) else edit.putString(key, text)
+        edit.apply()
+    }
+
+    companion object {
+        const val NEW_SESSION = "new-session"
+    }
+}

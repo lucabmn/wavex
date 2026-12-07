@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Wavex
+GenericName=Coding Agent Controller
+Comment=Multi-device controller for coding agents
+Exec=wavex %u
+TryExec=wavex
+Icon=wavex
+Terminal=false
+StartupNotify=true
+Categories=Development;Utility;
+Keywords=agent;claude;codex;ai;coding;
+StartupWMClass=wavex
+MimeType=x-scheme-handler/wavex;

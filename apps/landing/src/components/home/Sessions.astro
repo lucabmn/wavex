@@ -1,0 +1,37 @@
+---
+import SessionWindow from "../app/SessionWindow.astro";
+---
+
+<section class="section" id="sessions">
+  <div class="wrap split">
+    <div class="copy">
+      <h2>Keep track of every session.</h2>
+      <p class="lead">
+        Wavex puts the sessions of all your agents side by side, grouped by
+        project, so you never hunt through terminal tabs for the one that
+        stopped.
+      </p>
+      <ul>
+        <li>See which agents have finished and which are still working.</li>
+        <li>Find the ones that need an answer from you.</li>
+        <li>Switch between projects without closing anything.</li>
+      </ul>
+    </div>
+    <div class="scene bleed" style="--at: 30% 20%">
+      <SessionWindow class="piece list" crop={[5, 42, 760, 520]} decorative />
+    </div>
+  </div>
+</section>
+
+<style>
+  .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; gap: 40px clamp(32px, 5vw, 72px); }
+  .lead { margin-top: 18px; }
+  ul { margin-top: 28px; border-top: 1px solid var(--line); }
+  li { padding-block: 13px; font-size: 15.5px; line-height: 1.45; color: var(--text-2); border-bottom: 1px solid var(--line); }
+  @media (max-width: 860px) {
+    .split { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 600px) {
+    :global(.piece.list) { --zw: 470 !important; --zh: 400 !important; }
+  }
+</style>

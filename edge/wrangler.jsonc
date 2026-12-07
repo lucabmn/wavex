@@ -1,0 +1,382 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wavex-edge",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "edge.wavex.codes",
+      "custom_domain": true
+    },
+    {
+      "pattern": "admin.wavex.codes",
+      "custom_domain": true
+    },
+    {
+      "pattern": "wavex.codes/install.sh",
+      "zone_name": "wavex.codes"
+    },
+    {
+      "pattern": "wavex.codes/releases/*",
+      "zone_name": "wavex.codes"
+    },
+    {
+      "pattern": "wavex.codes/@*",
+      "zone_name": "wavex.codes"
+    },
+    {
+      "pattern": "wavex.codes/c/*",
+      "zone_name": "wavex.codes"
+    },
+    {
+      "pattern": "wavex.codes/card/*",
+      "zone_name": "wavex.codes"
+    }
+  ],
+  "rules": [
+    {
+      "type": "Text",
+      "globs": [
+        "**/*.sh"
+      ],
+      "fallthrough": true
+    }
+  ],
+  "assets": {
+    "directory": "public",
+    "binding": "ASSETS"
+  },
+  "browser": {
+    "binding": "BROWSER"
+  },
+  "alias": {
+    "loro-crdt": "loro-crdt/base64"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SESSION_ROOMS",
+        "class_name": "SessionRoom"
+      },
+      {
+        "name": "DEVICE_ROOMS",
+        "class_name": "DeviceRoom"
+      },
+      {
+        "name": "PREVIEW_ROOMS",
+        "class_name": "PreviewRoom"
+      },
+      {
+        "name": "REGISTRY_ROOMS",
+        "class_name": "RegistryRoom"
+      },
+      {
+        "name": "CHAT_ROOMS",
+        "class_name": "ChatRoom"
+      },
+      {
+        "name": "CLOUD_ACCOUNTS",
+        "class_name": "CloudAccount"
+      },
+      {
+        "name": "CLOUD_INDEX",
+        "class_name": "CloudIndex"
+      },
+      {
+        "name": "USER_DIRECTORY",
+        "class_name": "UserDirectory"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "SessionRoom",
+        "DeviceRoom"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "RegistryRoom"
+      ]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": [
+        "ChatRoom"
+      ]
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": [
+        "PreviewRoom"
+      ]
+    },
+    {
+      "tag": "v5",
+      "new_sqlite_classes": [
+        "CloudAccount",
+        "CloudIndex"
+      ]
+    },
+    {
+      "tag": "v6",
+      "new_sqlite_classes": [
+        "UserDirectory"
+      ]
+    }
+  ],
+  "workflows": [
+    {
+      "name": "wavex-cloud-provision",
+      "binding": "CLOUD_PROVISION",
+      "class_name": "ProvisionWorkflow"
+    },
+    {
+      "name": "wavex-cloud-wake",
+      "binding": "CLOUD_WAKE",
+      "class_name": "WakeWorkflow"
+    },
+    {
+      "name": "wavex-cloud-sleep",
+      "binding": "CLOUD_SLEEP",
+      "class_name": "SleepWorkflow"
+    },
+    {
+      "name": "wavex-cloud-delete",
+      "binding": "CLOUD_DELETE",
+      "class_name": "DeleteWorkflow"
+    }
+  ],
+  "services": [
+    {
+      "binding": "VAULT",
+      "service": "wavex-vault",
+      "entrypoint": "VaultApi"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "17 * * * *"
+    ]
+  },
+  "ratelimits": [
+    {
+      "name": "CARD_READS",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
+    },
+    {
+      "name": "ERROR_INGEST",
+      "namespace_id": "1003",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "ERRORS_DB",
+      "database_name": "wavex-errors",
+      "database_id": "a6b27471-69ff-4bcf-9880-4e2883e2771c",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BLOBS",
+      "bucket_name": "wavex-blobs"
+    },
+    {
+      "binding": "RELEASES",
+      "bucket_name": "wavex-releases"
+    },
+    {
+      "binding": "CARD_IMAGES",
+      "bucket_name": "wavex-card-images"
+    }
+  ],
+  "vars": {
+    "WORKOS_CLIENT_ID": "client_01M98DYBTJS1G1N5WB38JH09V7",
+    "AUTH_MODE": "workos",
+    "CHAT_RELAY_LAYER": "1",
+    "SANDBOX_PROVIDER": "boat",
+    "CLOUD_TTL_SECONDS": "7200",
+    "CLOUD_IDLE_MINUTES": "10",
+    "CLOUD_MAX_AWAKE": "5",
+    "CLOUD_MACHINE": "default",
+    "BOAT_API_BASE": "https://boat.dev/api/v1",
+    "CLOUD_STARTING_CREDITS": "0",
+    "CLOUD_CREDIT_SECONDS": "30",
+    "CLOUD_CREDIT_RATE_FROM": "2026-11-20",
+    "CLOUD_EDGE_URL": "https://edge.wavex.codes",
+    "STRIPE_PRICE_BASE": "price_1UTEAyLcv6c1lAsKCaWynvev",
+    "STRIPE_PRICE_PRO": "price_1UTEAzLcv6c1lAsKwK4KUdxY",
+    "STRIPE_PRICE_MAX": "price_1UTEB0Lcv6c1lAsKNJngPvEw",
+    "STRIPE_PRICE_CREDITS": "price_1UTEB0Lcv6c1lAsKOlv3Zvoy",
+    "STRIPE_PORTAL_CONFIGURATION": "bpc_1UTEB0Lcv6c1lAsK2f8WaFig"
+  },
+  "env": {
+    "staging": {
+      "name": "wavex-edge-staging",
+      "workers_dev": true,
+      "routes": [
+        {
+          "pattern": "staging.wavex.codes",
+          "custom_domain": true
+        },
+        {
+          "pattern": "admin-staging.wavex.codes",
+          "custom_domain": true
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "SESSION_ROOMS",
+            "class_name": "SessionRoom"
+          },
+          {
+            "name": "DEVICE_ROOMS",
+            "class_name": "DeviceRoom"
+          },
+          {
+            "name": "PREVIEW_ROOMS",
+            "class_name": "PreviewRoom"
+          },
+          {
+            "name": "REGISTRY_ROOMS",
+            "class_name": "RegistryRoom"
+          },
+          {
+            "name": "CHAT_ROOMS",
+            "class_name": "ChatRoom"
+          },
+          {
+            "name": "CLOUD_ACCOUNTS",
+            "class_name": "CloudAccount"
+          },
+          {
+            "name": "CLOUD_INDEX",
+            "class_name": "CloudIndex"
+          },
+          {
+            "name": "USER_DIRECTORY",
+            "class_name": "UserDirectory"
+          }
+        ]
+      },
+      "workflows": [
+        {
+          "name": "wavex-staging-cloud-provision",
+          "binding": "CLOUD_PROVISION",
+          "class_name": "ProvisionWorkflow"
+        },
+        {
+          "name": "wavex-staging-cloud-wake",
+          "binding": "CLOUD_WAKE",
+          "class_name": "WakeWorkflow"
+        },
+        {
+          "name": "wavex-staging-cloud-sleep",
+          "binding": "CLOUD_SLEEP",
+          "class_name": "SleepWorkflow"
+        },
+        {
+          "name": "wavex-staging-cloud-delete",
+          "binding": "CLOUD_DELETE",
+          "class_name": "DeleteWorkflow"
+        }
+      ],
+      "services": [
+        {
+          "binding": "VAULT",
+          "service": "wavex-vault-staging",
+          "entrypoint": "VaultApi"
+        }
+      ],
+      "triggers": {
+        "crons": [
+          "17 * * * *"
+        ]
+      },
+      "ratelimits": [
+        {
+          "name": "CARD_READS",
+          "namespace_id": "1002",
+          "simple": {
+            "limit": 60,
+            "period": 60
+          }
+        },
+        {
+          "name": "ERROR_INGEST",
+          "namespace_id": "1004",
+          "simple": {
+            "limit": 60,
+            "period": 60
+          }
+        }
+      ],
+      "d1_databases": [
+        {
+          "binding": "ERRORS_DB",
+          "database_name": "wavex-errors-staging",
+          "database_id": "ab0a2372-8d6b-475c-9b9f-1b756eac3c8e",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "BLOBS",
+          "bucket_name": "wavex-staging-blobs"
+        },
+        {
+          "binding": "RELEASES",
+          "bucket_name": "wavex-staging-releases"
+        },
+        {
+          "binding": "CARD_IMAGES",
+          "bucket_name": "wavex-staging-card-images"
+        }
+      ],
+      "browser": {
+        "binding": "BROWSER"
+      },
+      "vars": {
+        "WORKOS_CLIENT_ID": "client_01M98DYBK2Z1JT0M79PYMM7EM1",
+        "AUTH_MODE": "workos",
+        "MODEL_LIST": "staging",
+        "SANDBOX_PROVIDER": "boat",
+        "CLOUD_TTL_SECONDS": "7200",
+        "CLOUD_IDLE_MINUTES": "10",
+        "CLOUD_MAX_AWAKE": "5",
+        "CLOUD_MACHINE": "default",
+        "CLOUD_TEMPLATE": "wavex-cloud-dev",
+        "CLOUD_STARTING_CREDITS": "600",
+        "CLOUD_CREDIT_SECONDS": "30",
+        "CLOUD_CREDIT_RATE_FROM": "SET-AT-DEPLOY",
+        "CLOUD_ACCESS": "user_01KWD6G6ZPW9HT4SW6D89HB5FB",
+        "CLOUD_EDGE_URL": "https://staging.wavex.codes",
+        "BOAT_API_BASE": "https://boat.dev/api/v1",
+        "STRIPE_PRICE_BASE": "price_1URyT5Ld6XnizwPIilL1dIYa",
+        "STRIPE_PRICE_PRO": "price_1URyT5Ld6XnizwPIBzZSBN6b",
+        "STRIPE_PRICE_MAX": "price_1URyT5Ld6XnizwPILYWMVbKZ",
+        "STRIPE_PRICE_CREDITS": "price_1URyT5Ld6XnizwPI2nNPHhkH"
+      }
+    }
+  },
+  "observability": {
+    "enabled": true
+  }
+}

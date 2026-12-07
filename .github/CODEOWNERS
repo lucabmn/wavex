@@ -1,0 +1,10 @@
+/.github/ @lucabmn
+/edge/vault/ @lucabmn
+
+/scripts/ci/ @lucabmn
+
+/scripts/package-linux.sh @lucabmn
+/scripts/package-windows.ps1 @lucabmn
+/scripts/ios/ @lucabmn
+
+/apps/android/app/build.gradle.kts @lucabmn

@@ -1,0 +1,120 @@
+#!/bin/zsh
+
+set -u
+ZGX=${0:A:h:h}
+ROOT=${ZGX:h:h}
+PORT=27898
+KEEP=0
+BUILD=0
+EXPLORE=0
+UNTIL=""
+while (( $# )); do
+	case $1 in
+		--keep) KEEP=1 ;;
+		--build) BUILD=1 ;;
+		--explore) EXPLORE=1; KEEP=1 ;;
+		--step) UNTIL=$2; shift ;;
+		*) print -u2 "smoke: unknown argument $1"; exit 2 ;;
+	esac
+	shift
+done
+
+say() { print -r -- "smoke: $*" }
+die() { print -u2 -r -- "smoke: $*"; exit 1 }
+
+APP=$ZGX/target/release/wavex-zgx
+ENGINE=$ROOT/target/debug/wavex-engine
+FAKE=$ZGX/scripts/smoke_agent.py
+[[ -x $FAKE ]] || die "no fake agent at $FAKE"
+STALE=0
+[[ -x $APP ]] || die "no app at $APP: build it once (cargo build --release --bin wavex-zgx)"
+[[ -n $(find $ZGX/src $ZGX/Cargo.toml $ZGX/Cargo.lock -newer $APP -print -quit 2>/dev/null) ]] && STALE=1
+if (( STALE && BUILD )); then
+	if pgrep -f "^$APP( |\$)" >/dev/null 2>&1; then
+		die "--build: target/release/wavex-zgx is running (pids $(pgrep -f "^$APP( |\$)" | tr '\n' ' ')); not rebuilt under it"
+	fi
+	say "building the app (its source is newer than target/release/wavex-zgx)"
+	(cd $ZGX && cargo build --release --bin wavex-zgx --quiet) || die "the app didn't build"
+	STALE=0
+fi
+(( STALE )) && say "note: src/ is newer than target/release/wavex-zgx; this run is of the binary as built (ui/ is current). --build rebuilds it when nothing runs from it."
+if [[ ! -x $ENGINE ]]; then
+	say "building the engine (none at target/debug/wavex-engine)"
+	(cd $ROOT && cargo build -p wavex-engine --quiet) || die "the engine didn't build"
+fi
+
+if lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
+	OLD=$(lsof -nP -t -iTCP:$PORT -sTCP:LISTEN | head -1)
+	if ps -o command= -p $OLD | grep -q "zgx-smoke"; then
+		say "stopping a smoke engine left from an earlier run ($OLD)"
+		kill $OLD; sleep 1
+	else
+		die "port $PORT is taken by $(ps -o command= -p $OLD | cut -c1-80): not ours, so not touched"
+	fi
+fi
+RUN=$(mktemp -d "${TMPDIR:-/tmp}/zgx-smoke.XXXXXX")
+APP_PID=""
+ENGINE_PID=""
+finish() {
+	[[ -n $APP_PID ]] && kill $APP_PID 2>/dev/null
+	[[ -n $ENGINE_PID ]] && kill $ENGINE_PID 2>/dev/null
+	sleep 0.5
+	[[ -n $APP_PID ]] && kill -9 $APP_PID 2>/dev/null
+	[[ -n $ENGINE_PID ]] && kill -9 $ENGINE_PID 2>/dev/null
+	rm -rf $RUN
+}
+(( KEEP )) || trap finish EXIT INT TERM
+
+mkdir -p $RUN/bin $RUN/home/smoke-project $RUN/apphome $RUN/engine
+cp -c $APP $RUN/bin/zgx-smoke
+cp -cR $ZGX/ui $RUN/ui
+(
+	cd $RUN/home/smoke-project
+	git init -q -b main
+	printf '# Smoke project\n\nA scratch project for scripts/smoke.sh.\n' > README.md
+	printf 'first line\nsecond line\n' > notes.txt
+	cp $ZGX/ui/assets/favicons/wavex.png picture.png
+	git add -A && git -c user.name=smoke -c user.email=smoke@example.invalid commit -qm "smoke project"
+)
+
+CLEAN=(env -i PATH=$PATH TMPDIR=${TMPDIR:-/tmp} LANG=${LANG:-en_US.UTF-8} USER=$USER LOGNAME=${LOGNAME:-$USER} SHELL=/bin/zsh TERM=xterm-256color)
+
+ln -s $ENGINE $RUN/bin/zgx-smoke-engine
+$CLEAN HOME=$RUN/home RUST_LOG=${SMOKE_ENGINE_LOG:-info} WAVEX_DATA_DIR=$RUN/engine WAVEX_IPC_PORT=$PORT GROK_EXECUTABLE=$FAKE \
+	$RUN/bin/zgx-smoke-engine > $RUN/engine.log 2>&1 &
+ENGINE_PID=$!
+for _ in {1..100}; do
+	[[ -s $RUN/engine/ipc-token ]] && lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1 && break
+	sleep 0.1
+done
+[[ -s $RUN/engine/ipc-token ]] || { tail -5 $RUN/engine.log; die "the engine didn't start"; }
+
+GEOM=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var s=$.NSScreen.mainScreen; [s.backingScaleFactor, s.frame.size.width].join(",")' 2>/dev/null)
+SCALE=${GEOM%%,*}; SCREEN_W=${GEOM#*,}
+W=1040; H=700
+FRAME="$(( (SCREEN_W - W - 12) * SCALE )),$(( 40 * SCALE )),$(( W * SCALE )),$(( H * SCALE )),$SCALE"
+(
+	cd $RUN
+	exec $CLEAN HOME=$RUN/apphome ZGX_CHECK=0 ZGX_RENDER_WHEN_COVERED=1 \
+		WAVEX_ZGX_ENGINE_SPAWN=0 WAVEX_ZGX_ENGINE_PORT=$PORT WAVEX_ZGX_ENGINE_DATA=$RUN/engine \
+		WAVEX_ZGX_UI=$RUN/ui WAVEX_ZGX_FRAME=$FRAME \
+		$RUN/bin/zgx-smoke main --inspect > $RUN/app.log 2>&1
+) &
+APP_PID=$!
+for _ in {1..100}; do
+	(cd /tmp && zgx inspect --app $APP_PID state >/dev/null 2>&1) && break
+	sleep 0.2
+done
+
+if (( EXPLORE )); then
+	say "app $APP_PID, engine $ENGINE_PID on $PORT, run folder $RUN"
+	say "  zgx inspect --app $APP_PID tree"
+	say "  python3 -I $ZGX/scripts/smoke_rpc.py $PORT $RUN/engine <Method> '<json>'"
+	say "  stop: kill $APP_PID $ENGINE_PID; rm -rf $RUN"
+	exit 0
+fi
+
+python3 -I $ZGX/scripts/smoke.py --app $APP_PID --port $PORT --run $RUN --ui $RUN/ui ${UNTIL:+--until $UNTIL}
+STATUS=$?
+(( KEEP )) && say "kept: app $APP_PID, engine $ENGINE_PID, $RUN"
+exit $STATUS

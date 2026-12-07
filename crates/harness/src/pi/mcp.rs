@@ -1,0 +1,144 @@
+use std::io::Write as _;
+use std::path::Path;
+
+use crate::{HarnessError, process::Command, scratch::ScratchDir};
+
+const CONFIG_FILE_SENTINEL: &str = "const CONFIG_FILE = null;";
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    file.flush()
+}
+
+fn write_attachment(
+    scratch: &ScratchDir,
+    index: usize,
+    config: &wavex_proto::McpServer,
+) -> Result<std::path::PathBuf, HarnessError> {
+    let suffix = if index == 0 {
+        String::new()
+    } else {
+        format!("-{index}")
+    };
+    let config_path = scratch.path().join(format!("wavex-mcp{suffix}.json"));
+    let config_json = serde_json::to_vec(config).expect("serializable MCP config");
+    write_private_file(&config_path, &config_json)?;
+
+    let config_path_literal = serde_json::to_string(&config_path.to_string_lossy())
+        .expect("serializable config path");
+    let template = include_str!("mcp.mjs");
+    debug_assert!(template.contains(CONFIG_FILE_SENTINEL));
+    let source = template.replacen(
+        CONFIG_FILE_SENTINEL,
+        &format!("const CONFIG_FILE = {config_path_literal};"),
+        1,
+    );
+    let extension = scratch.path().join(format!("wavex-mcp{suffix}.mjs"));
+    write_private_file(&extension, source.as_bytes())?;
+    Ok(extension)
+}
+
+pub(super) fn configure_all(
+    cmd: &mut Command,
+    mcp: Option<&wavex_proto::McpServer>,
+    extras: &[wavex_proto::McpServer],
+) -> Result<Option<ScratchDir>, HarnessError> {
+    let mut servers = mcp.into_iter().chain(extras).peekable();
+    if servers.peek().is_none() {
+        return Ok(None);
+    }
+    let scratch = ScratchDir::new("pi-mcp")?;
+    for (index, config) in servers.enumerate() {
+        let extension = write_attachment(&scratch, index, config)?;
+        cmd.arg("--extension").arg(extension);
+    }
+    Ok(Some(scratch))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn configure_all_loads_one_private_file_backed_bridge_per_server_without_env_leaks() {
+        assert!(
+            include_str!("mcp.mjs").contains(CONFIG_FILE_SENTINEL),
+            "the bridge defines the private CONFIG_FILE sentinel"
+        );
+        assert!(
+            !include_str!("mcp.mjs").contains("WAVEX_PI_MCP"),
+            "the bridge must never read credentials from Pi's shared process.env"
+        );
+        let wavex = wavex_proto::McpServer {
+            name: "wavex".into(),
+            command: "/opt/wavex/wavex".into(),
+            args: vec!["mcp-proxy".into()],
+            env: [("WAVEX_MCP_TOKEN".into(), "tok-wavex-secret".into())]
+                .into_iter()
+                .collect(),
+            http: None,
+        };
+        let extra = wavex_proto::McpServer {
+            name: "linear".into(),
+            command: "/opt/wavex/wavex".into(),
+            args: vec!["mcp-proxy".into()],
+            env: [("WAVEX_MCP_TOKEN".into(), "tok-linear-secret".into())]
+                .into_iter()
+                .collect(),
+            http: None,
+        };
+        let mut cmd = Command::new("pi");
+        let scratch = configure_all(&mut cmd, Some(&wavex), std::slice::from_ref(&extra))
+            .unwrap()
+            .expect("two servers");
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args.iter().filter(|a| *a == "--extension").count(), 2);
+
+        for (k, v) in cmd.as_std().get_envs() {
+            let key = k.to_string_lossy();
+            let val = v.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            assert!(!key.contains("WAVEX_PI_MCP"), "unexpected env var {key}");
+            assert!(!val.contains("tok-wavex-secret"), "token leaked into env {key}");
+            assert!(!val.contains("tok-linear-secret"), "token leaked into env {key}");
+        }
+
+        let cfg0_path = scratch.path().join("wavex-mcp.json");
+        let cfg1_path = scratch.path().join("wavex-mcp-1.json");
+        assert_eq!(std::fs::metadata(&cfg0_path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&cfg1_path).unwrap().permissions().mode() & 0o777, 0o600);
+        let first: wavex_proto::McpServer =
+            serde_json::from_slice(&std::fs::read(&cfg0_path).unwrap()).unwrap();
+        assert_eq!(first, wavex);
+        let second: wavex_proto::McpServer =
+            serde_json::from_slice(&std::fs::read(&cfg1_path).unwrap()).unwrap();
+        assert_eq!(second, extra);
+
+        let ext0 = std::fs::read_to_string(scratch.path().join("wavex-mcp.mjs")).unwrap();
+        let ext1 = std::fs::read_to_string(scratch.path().join("wavex-mcp-1.mjs")).unwrap();
+        assert!(ext0.contains("wavex-mcp.json"));
+        assert!(!ext0.contains("wavex-mcp-1.json"));
+        assert!(!ext0.contains("tok-wavex-secret"));
+        assert!(!ext0.contains("tok-linear-secret"));
+        assert!(ext1.contains("wavex-mcp-1.json"));
+        assert!(!ext1.contains("wavex-mcp.json"));
+        assert!(!ext1.contains("tok-wavex-secret"));
+        assert!(!ext1.contains("tok-linear-secret"));
+
+        let mut bare = Command::new("pi");
+        assert!(configure_all(&mut bare, None, &[]).unwrap().is_none());
+        assert_eq!(bare.as_std().get_args().count(), 0);
+    }
+}

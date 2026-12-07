@@ -1,0 +1,267 @@
+local function settle(app: any)
+	app:frames(30)
+end
+
+local function chat(): any
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	app:command("go_s2")
+	settle(app)
+	return app
+end
+
+local function reads(app: any): number
+	local n = 0
+	for _ in string.gmatch(app:state("calls") or "", "invocations:") do
+		n += 1
+	end
+	return n
+end
+
+local PREFS = "screens/settings/prefs.luau::settings_skill_completion"
+
+test("`/` lists the agent's commands, read as it opens, narrowing as the name is typed", function()
+	local app = chat()
+	expect(reads(app)).to_be(0)
+	app:type("role:textbox", "/")
+	settle(app)
+	expect(app:state("calls")).to_contain("invocations:claude-code:s2")
+	expect(app:has('role:option "/review"')).to_be(true)
+	expect(app:has('role:option "/compact"')).to_be(true)
+	expect(app:has('~"Review the diff · <branch>"')).to_be(true)
+	expect(app:has('role:option "Code Review"')).to_be(false)
+	app:type("role:textbox", "rev")
+	settle(app)
+	expect(app:has('role:option "/review"')).to_be(true)
+	expect(app:has('role:option "/compact"')).to_be(false)
+	expect(reads(app)).to_be(1)
+end)
+
+test("`$` lists the skills; with the agent's `$` off it's plain text, and with `/` not separate, `/` lists them too", function()
+	local app = chat()
+	app:type("role:textbox", "$")
+	settle(app)
+	expect(app:has('role:option "Code Review"')).to_be(true)
+	expect(app:has('role:option "/review"')).to_be(false)
+	app:key("Escape")
+	app:fill("role:textbox", "")
+	settle(app)
+	app:set_state(PREFS, { ["claude-code"] = { dollar = false, separate = false } })
+	settle(app)
+	app:type("role:textbox", "$")
+	settle(app)
+	expect(app:has('role:option "Code Review"')).to_be(false)
+	app:fill("role:textbox", "/")
+	settle(app)
+	expect(app:has('role:option "/review"')).to_be(true)
+	expect(app:has('role:option "Code Review"')).to_be(true)
+	app:set_state(PREFS, {})
+end)
+
+test("a Codex chat whose model the catalog doesn't name lists Codex's commands and skills in `/`, then Wavex's", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	app:command("codex_model_less")
+	app:command("go_s3")
+	settle(app)
+	app:type("role:textbox", "/")
+	settle(app)
+	expect(app:state("calls")).to_contain("invocations:codex:s3")
+	expect(app:has('role:option "/review"')).to_be(true)
+	expect(app:has('role:option "/compact"')).to_be(true)
+	expect(app:has('role:option "Code Review"')).to_be(true)
+	expect(app:has('role:option "/settings"')).to_be(true)
+	app:key("Escape")
+	app:fill("role:textbox", "")
+	settle(app)
+	app:set_state(PREFS, { codex = { separate = true } })
+	settle(app)
+	app:type("role:textbox", "/")
+	settle(app)
+	expect(app:has('role:option "/review"')).to_be(true)
+	expect(app:has('role:option "Code Review"')).to_be(false)
+	app:set_state(PREFS, {})
+end)
+
+test("a command picked lands as its token and is sent as its reference; one typed by hand stays words", function()
+	local app = chat()
+	app:type("role:textbox", "/rev")
+	settle(app)
+	app:key("Enter")
+	settle(app)
+	expect(app:text("role:textbox")).to_be("/review ")
+	app:type("role:textbox", "the branch, then /compact by hand")
+	settle(app)
+	expect(app:has("role:option")).to_be(false)
+	app:key("Enter")
+	settle(app)
+	expect(app:wait('~"the branch"', { timeout_ms = 2000 })).to_be(true)
+	local calls = app:state("calls")
+	expect(calls).to_contain("send:s2:[/review](wavex-invoke:7b226b696e64223a22636f6d6d616e64222c226e616d65223a22726576696577227d) the branch, then /compact by hand")
+end)
+
+test("narrowing the list lights the row now at its top, and the arrows move the light", function()
+	local app = chat()
+	local function lit(): string?
+		local draft = app:text("role:textbox")
+		app:key("Enter")
+		settle(app)
+		local taken = app:text("role:textbox"):match("^(%S+) $")
+		app:fill("role:textbox", draft)
+		settle(app)
+		if taken then
+			local rows: { string } = {}
+			for line in app:tree("#mention-popover"):gmatch("[^\n]+") do
+				local label = line:match('option "([^"]+)"')
+				if label then
+					table.insert(rows, label)
+				end
+			end
+			for _ = 2, table.find(rows, taken) or 1 do
+				app:key("ArrowDown")
+			end
+			settle(app)
+		end
+		return taken
+	end
+	app:type("role:textbox", "/")
+	settle(app)
+	expect(lit()).never.to_be_nil()
+	app:type("role:textbox", "comp")
+	settle(app)
+	expect(lit()).to_be("/compact")
+	app:fill("role:textbox", "/")
+	settle(app)
+	local first = lit()
+	app:key("ArrowDown")
+	settle(app)
+	expect(lit()).never.to_be(first)
+	app:type("role:textbox", "rev")
+	settle(app)
+	expect(lit()).to_be("/review")
+end)
+
+test("skills sent in a prompt show in its bubble as their names, not as their references", function()
+	local app = chat()
+	app:type("role:textbox", "$code")
+	settle(app)
+	app:key("Enter")
+	settle(app)
+	app:type("role:textbox", "and again ")
+	app:type("role:textbox", "$code")
+	settle(app)
+	app:key("Enter")
+	settle(app)
+	app:key("Enter")
+	settle(app)
+	expect(app:wait('~"and again"', { timeout_ms = 2000 })).to_be(true)
+	local bubble = app:tree("#transcript")
+	expect(bubble:find("wavex-invoke", 1, true)).to_be(nil)
+	expect(bubble:find("$code-review", 1, true)).to_be(nil)
+	local _, shown = string.gsub(bubble, "code%-review", "")
+	expect(shown >= 2).to_be(true)
+end)
+
+test("a draft whose last word is a trigger nothing matches still sends on Enter", function()
+	for _, words in { "look in /tmp", "echo $HOME", "ping @nobody", "/nocommand" } do
+		local app = chat()
+		app:type("role:textbox", words)
+		settle(app)
+		expect(app:has("#mention-popover")).to_be(true)
+		expect(app:has("role:option")).to_be(false)
+		app:key("Enter")
+		settle(app)
+		expect(app:text("role:textbox")).to_be("")
+		expect(app:state("calls")).to_contain(`send:s2:{words}`)
+	end
+end)
+
+test("Wavex's own commands end the `/` list, named clear of the agent's, and only a chat's in a chat", function()
+	local app = chat()
+	app:type("role:textbox", "/")
+	settle(app)
+	expect(app:has('role:option "/model"')).to_be(true)
+	expect(app:has('role:option "/stop"')).to_be(true)
+	expect(app:has('~"Wavex: open settings"')).to_be(true)
+	expect(app:has('role:option "/new"')).to_be(true)
+	expect(app:has('role:option "/wavex:new"')).to_be(true)
+	app:key("Escape")
+	app:fill("role:textbox", "")
+	app:command("go_home")
+	settle(app)
+	app:type("role:textbox", "/")
+	settle(app)
+	expect(app:has('role:option "/model"')).to_be(true)
+	expect(app:has('role:option "/stop"')).to_be(false)
+	expect(app:has('role:option "/rename"')).to_be(false)
+end)
+
+test("one of Wavex's own picked runs at once, its token gone and the rest kept; a draft of only it runs as it's sent", function()
+	local app = chat()
+	app:type("role:textbox", "Keep this /sto")
+	settle(app)
+	app:key("Enter")
+	settle(app)
+	expect(app:state("calls")).to_contain("interrupt:s2")
+	expect(app:text("role:textbox")).to_be("Keep this ")
+	expect(app:state("calls")).never.to_contain("send:")
+	app:fill("role:textbox", "/stop")
+	settle(app)
+	app:key("Escape")
+	app:key("Enter")
+	settle(app)
+	local _, n = string.gsub(app:state("calls"), "interrupt:s2", "")
+	expect(n).to_be(2)
+	expect(app:state("calls")).never.to_contain("send:")
+	expect(app:text("role:textbox")).to_be("")
+end)
+
+test("every one of Wavex's own runs from the chat page without an error", function()
+	for _, name in { "model", "resume", "settings", "files", "terminal", "wavex:new" } do
+		local app = chat()
+		app:type("role:textbox", `/{name}`)
+		settle(app)
+		app:key("Escape")
+		app:key("Enter")
+		settle(app)
+		expect(app:error()).to_be_nil()
+		expect(app:state("calls")).never.to_contain("send:")
+	end
+end)
+
+test("a trigger closed, deleted and typed again opens its list again", function()
+	local app = chat()
+	local function shown(): boolean
+		for line in app:tree():gmatch("[^\n]+") do
+			if line:find("mention-popover", 1, true) and not line:find(" hidden", 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	for _, trigger in { "/", "@" } do
+		app:fill("role:textbox", "")
+		settle(app)
+		app:type("role:textbox", trigger)
+		settle(app)
+		expect(shown()).to_be(true)
+		app:key("Escape")
+		settle(app)
+		expect(shown()).to_be(false)
+		app:key("Backspace")
+		settle(app)
+		expect(shown()).to_be(false)
+		app:type("role:textbox", trigger)
+		settle(app)
+		expect(shown()).to_be(true)
+		app:fill("role:textbox", "look at ")
+		settle(app)
+		app:type("role:textbox", trigger)
+		settle(app)
+		app:key("Backspace")
+		settle(app)
+		app:type("role:textbox", trigger)
+		settle(app)
+		expect(shown()).to_be(true)
+	end
+end)

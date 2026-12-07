@@ -1,0 +1,182 @@
+use std::path::Path;
+
+use serde_json::Value as Json;
+
+use super::live;
+
+const MARK: &str = "builtin_theme";
+const FILE: &str = "theme.luau";
+
+fn read_json(path: &Path) -> Json {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn written_by_wavex(templates: &Path, id: &str) -> Option<String> {
+    let dir = templates.join(id);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let mut names: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && name.ends_with(".tmp") {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|k| k.is_file()) {
+            return None;
+        }
+        names.push(name);
+    }
+    names.sort();
+    if names != [FILE, "wavex-template.json"] {
+        return None;
+    }
+    let manifest = read_json(&dir.join("wavex-template.json"));
+    let key = manifest[MARK].as_str().filter(|k| !k.is_empty())?;
+    let base = format!("theme-{key}");
+    let at_its_id = id == base || id.strip_prefix(&format!("{base}-")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let palette = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| wavex_theme::luau_data::parse(&t));
+    (at_its_id && manifest["author"] == "Wavex" && palette.is_some()).then(|| key.to_string())
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Retired {
+    pub moved_from: Option<String>,
+    pub removed: Vec<String>,
+}
+
+pub fn retire(templates: &Path, data_dir: &Path) -> Retired {
+    let mut out = Retired::default();
+    let active = live::chosen(templates);
+    if let Some(key) = written_by_wavex(templates, &active) {
+        if crate::themes::chosen(data_dir).is_empty()
+            && let Some(theme) = crate::themes::find_builtin(&key)
+            && let Err(error) = crate::themes::save_choice(data_dir, &crate::themes::choice_of(&theme))
+        {
+            eprintln!("wavex-zgx: the theme {key} wasn't kept: {error}");
+        }
+        match live::set_active(templates, live::BUILTIN) {
+            Ok(_) => out.moved_from = Some(key),
+            Err(error) => {
+                eprintln!("wavex-zgx: the theme template {active} is still in use: {error}");
+                return out;
+            }
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(templates) else { return out };
+    let mut ids: Vec<String> = entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|id| id.starts_with("theme-")).collect();
+    ids.sort();
+    for id in ids {
+        if written_by_wavex(templates, &id).is_some() {
+            match std::fs::remove_dir_all(templates.join(&id)) {
+                Ok(()) => out.removed.push(id),
+                Err(error) => eprintln!("wavex-zgx: the theme template {id} wasn't removed: {error}"),
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::themes::{Choice, chosen, save_choice};
+    use std::path::PathBuf;
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("zgx-retired-themes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("templates")).unwrap();
+        dir
+    }
+
+    fn write(dir: &Path, rel: &str, text: &str) {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn wavex_s(templates: &Path, id: &str, key: &str) {
+        write(
+            templates,
+            &format!("{id}/wavex-template.json"),
+            &format!(r#"{{ "id": "{id}", "name": "{key}", "description": "Its colours on Wavex's interface.", "author": "Wavex", "version": "0.2.131", "wavex_version": "0.2.131", "builtin_theme": "{key}" }}"#),
+        );
+        write(templates, &format!("{id}/theme.luau"), "-- Its colours.\nreturn {\n\tname = \"Theme\",\n\tdark = { background = \"#282828\" },\n}\n");
+    }
+
+    #[test]
+    fn running_one_moves_you_to_the_default_with_its_theme_chosen() {
+        let d = dir("moved");
+        let t = d.join("templates");
+        wavex_s(&t, "theme-gruvbox", "gruvbox");
+        live::set_active(&t, "theme-gruvbox").unwrap();
+        let retired = retire(&t, &d);
+        assert_eq!(retired, Retired { moved_from: Some("gruvbox".into()), removed: vec!["theme-gruvbox".into()] });
+        assert_eq!(live::chosen(&t), live::BUILTIN);
+        assert_eq!(chosen(&d), Choice { light: Some("gruvbox-light".into()), dark: Some("gruvbox-dark".into()) });
+        assert!(!t.join("theme-gruvbox").exists());
+        assert_eq!(retire(&t, &d), Retired::default());
+    }
+
+    #[test]
+    fn a_choice_of_yours_is_kept_and_a_single_variant_theme_fills_its_slot() {
+        let d = dir("kept");
+        let t = d.join("templates");
+        wavex_s(&t, "theme-tokyo-night", "tokyo-night");
+        live::set_active(&t, "theme-tokyo-night").unwrap();
+        let mine = Choice { light: Some("github-light".into()), dark: None };
+        save_choice(&d, &mine).unwrap();
+        retire(&t, &d);
+        assert_eq!(chosen(&d), mine, "what you chose stands");
+        assert_eq!(live::chosen(&t), live::BUILTIN);
+        let d = dir("single");
+        let t = d.join("templates");
+        wavex_s(&t, "theme-dracula-2", "dracula");
+        live::set_active(&t, "theme-dracula-2").unwrap();
+        retire(&t, &d);
+        assert_eq!(chosen(&d), Choice { light: None, dark: Some("dracula".into()) });
+    }
+
+    #[test]
+    fn only_a_folder_shaped_as_wavex_wrote_it_is_removed() {
+        let d = dir("only");
+        let t = d.join("templates");
+        wavex_s(&t, "theme-ayu", "ayu");
+        wavex_s(&t, "theme-ayu-2", "ayu");
+        write(&t, "theme-nord/wavex-template.json", r#"{"name":"Nord","author":"you"}"#);
+        write(&t, "theme-nord/theme.luau", "return nil");
+        wavex_s(&t, "theme-catppuccin", "catppuccin");
+        write(&t, "theme-catppuccin/screens/shell/sidebar.luau", "-- takes over");
+        wavex_s(&t, "theme-github", "github");
+        write(&t, "theme-github/.imported.json", r#"{"key":"k","author":{"kind":"unknown"}}"#);
+        wavex_s(&t, "theme-rose-pine", "rose-pine");
+        write(&t, "theme-rose-pine/wavex-template.json", r#"{"name":"Rosé","author":"someone","builtin_theme":"rose-pine"}"#);
+        wavex_s(&t, "my-dracula", "dracula");
+        wavex_s(&t, "theme-night-owl", "night-owl");
+        write(&t, "theme-night-owl/theme.luau", "ui.call('terminal.start', {}) return nil");
+        wavex_s(&t, "theme-nord-dark", "gruvbox");
+        write(&t, "airy/wavex-template.json", r#"{"name":"Airy"}"#);
+        live::set_active(&t, "airy").unwrap();
+        let retired = retire(&t, &d);
+        assert_eq!(retired.removed, vec!["theme-ayu".to_string(), "theme-ayu-2".to_string()]);
+        assert_eq!(retired.moved_from, None);
+        for kept in ["theme-nord", "theme-catppuccin", "theme-github", "theme-rose-pine", "my-dracula", "theme-night-owl", "theme-nord-dark", "airy"] {
+            assert!(t.join(kept).is_dir(), "{kept} is never touched");
+        }
+        assert_eq!(std::fs::read_to_string(t.join("theme-catppuccin/screens/shell/sidebar.luau")).unwrap(), "-- takes over");
+        assert_eq!(live::chosen(&t), "airy");
+        assert!(chosen(&d).is_empty());
+    }
+
+    #[test]
+    fn one_of_yours_running_under_a_theme_s_id_isn_t_moved() {
+        let d = dir("yours");
+        let t = d.join("templates");
+        write(&t, "theme-gruvbox/wavex-template.json", r#"{"name":"Gruvbox","author":"you"}"#);
+        write(&t, "theme-gruvbox/screens/x.luau", "-- mine");
+        live::set_active(&t, "theme-gruvbox").unwrap();
+        assert_eq!(retire(&t, &d), Retired::default());
+        assert_eq!(live::chosen(&t), "theme-gruvbox");
+    }
+}

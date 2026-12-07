@@ -1,0 +1,13 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "wavex-www-redirect",
+  "main": "src/index.js",
+  "compatibility_date": "2026-07-01",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "www.wavex.codes/*",
+      "zone_name": "wavex.codes"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+local key = ui.state("key", "a")
+local inner = ui.state("inner", "x")
+
+local function slot(id: string): Node
+	return ui.div { id = id, w = 120, h = 24, ui.text { "app's own" } }
+end
+local function presence(state: State<string>, build: () -> Node): Node
+	return ui.presence(function(): string
+		return state:get()
+	end, function(): Node
+		return build()
+	end)
+end
+
+return ui.column {
+	gap = 8,
+	p = 16,
+	slot("slot-bare"),
+	presence(key, function()
+		return slot("slot-root")
+	end),
+	presence(key, function()
+		return ui.div { slot("slot-child") }
+	end),
+	presence(key, function()
+		return ui.div {
+			presence(inner, function()
+				return slot("slot-nested-root")
+			end),
+		}
+	end),
+	presence(key, function()
+		return ui.div {
+			presence(inner, function()
+				return ui.div { slot("slot-nested-child") }
+			end),
+		}
+	end),
+}

@@ -1,0 +1,71 @@
+---
+import { INSTALL_COMMAND } from "../../data/releases.ts";
+import PhoneSession from "../app/PhoneSession.astro";
+import WorkIn from "../app/WorkIn.astro";
+---
+
+<section class="section" id="machines">
+  <div class="wrap">
+    <div class="head">
+      <h2>Run agents on any of your machines.</h2>
+      <p class="lead">Start a session on your laptop, on a server or in the cloud, and follow it from every device you own.</p>
+    </div>
+    <div class="panels">
+      <article class="span-5">
+        <div class="scene phone" style="--at: 15% 50%">
+          <div class="device"><PhoneSession /></div>
+        </div>
+        <h3>Follow along from your phone</h3>
+        <p>Open any running session on iOS or Android to read its progress, answer its questions and send new instructions.</p>
+      </article>
+      <article class="span-7">
+        <div class="scene bleed" style="--at: 70% 90%">
+          <WorkIn class="piece context" />
+        </div>
+        <h3>Choose where each session runs</h3>
+        <p>Pick this computer, a server you have set up, or a Wavex Cloud machine that sleeps while the session is idle.</p>
+      </article>
+    </div>
+
+    <div class="server">
+      <h3>Keep agents running after you close your laptop</h3>
+      <ol>
+        <li>
+          <p>Install the headless engine on a Linux server. It runs as a background service and survives reboots.</p>
+          <code>{INSTALL_COMMAND}</code>
+        </li>
+        <li>
+          <p>Sign in on the server, so your other devices can find it.</p>
+          <code>wavex daemon stop && wavex login && wavex daemon start</code>
+        </li>
+        <li>
+          <p>Check that it is synced, then start a session there from your desktop or your phone.</p>
+          <code>wavex status</code>
+        </li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<style>
+  :global(.piece.context) { background: #161618; }
+  .phone { min-height: 420px; max-height: 470px; padding-top: 40px; align-items: center; justify-content: flex-start !important; }
+  .device { flex: none; width: 320px; padding: 7px; background: #19191b; border-radius: 46px; box-shadow: 0 0 0 1px rgb(23 21 43 / 0.5), 0 36px 70px -24px rgb(23 21 43 / 0.75); }
+  .device :global(.zp-fit) { border-radius: 39px; }
+
+  .server { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 9fr); gap: 24px 48px; margin-top: clamp(48px, 6vw, 80px); padding-top: 28px; border-top: 1px solid var(--line); }
+  .server h3 { max-width: 13em; font-size: 20px; line-height: 1.2; letter-spacing: -0.02em; }
+  ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px 32px; counter-reset: step; }
+  li { display: flex; flex-direction: column; counter-increment: step; }
+  li::before { content: counter(step); font-size: 34px; font-weight: 560; line-height: 1; letter-spacing: -0.04em; color: var(--accent); }
+  li p { margin: 14px 0 16px; font-size: 15.5px; line-height: 1.5; color: var(--text-2); text-wrap: pretty; }
+  code { display: block; margin-top: auto; padding: 10px 12px; font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; background: var(--paper); border-radius: var(--radius-lg); box-shadow: inset 0 0 0 1px var(--border); }
+  @media (max-width: 960px) {
+    .server { grid-template-columns: minmax(0, 1fr); }
+    .server h3 { max-width: none; }
+  }
+  @media (max-width: 700px) {
+    ol { grid-template-columns: minmax(0, 1fr); }
+    :global(.piece.context) { width: 560px; }
+  }
+</style>

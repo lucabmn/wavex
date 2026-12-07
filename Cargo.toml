@@ -1,12 +1,160 @@
 [workspace]
 resolver = "2"
-members = ["src-tauri"]
+members = [
+    "crates/voice",
+    "crates/voice-media",
+    "crates/voice-session",
+    "crates/orb",
+    "crates/veil",
+    "crates/term",
+    "crates/term-link",
+    "crates/theme",
+    "crates/audio",
+    "crates/proto",
+    "crates/preview",
+    "crates/preview-label",
+    "crates/doc",
+    "crates/sync",
+    "crates/harness",
+    "crates/engine",
+    "crates/rpc",
+    "crates/update",
+    "crates/cli",
+    "crates/launch",
+    "crates/notify",
+    "crates/syntax",
+    "crates/markdown",
+    "crates/mobile",
+    "crates/mobile-bindgen",
+    "crates/client",
+    "crates/mcp",
+    "crates/text",
+    "crates/visual",
+    "crates/visual-gpu",
+    "crates/zatex",
+    "crates/plugin-guard",
+    "apps/wavex",
+]
 
 [workspace.package]
-version = "0.14.0"
-edition = "2021"
+version = "2.0.0"
+edition = "2024"
 license = "MIT"
+publish = false
 
 [workspace.dependencies]
+wavex-voice-session = { path = "crates/voice-session" }
+wavex-orb = { path = "crates/orb" }
+wavex-veil = { path = "crates/veil" }
+wavex-term = { path = "crates/term" }
+wavex-term-link = { path = "crates/term-link" }
+wavex-voice-media = { path = "crates/voice-media" }
+wavex-audio = { path = "crates/audio" }
+wavex-proto = { path = "crates/proto" }
+wavex-preview = { path = "crates/preview" }
+wavex-preview-label = { path = "crates/preview-label" }
+wavex-doc = { path = "crates/doc" }
+wavex-sync = { path = "crates/sync" }
+wavex-harness = { path = "crates/harness" }
+wavex-engine = { path = "crates/engine" }
+wavex-rpc = { path = "crates/rpc" }
+wavex-update = { path = "crates/update" }
+wavex-cli = { path = "crates/cli" }
+wavex-launch = { path = "crates/launch" }
+wavex-notify = { path = "crates/notify" }
+wavex-syntax = { path = "crates/syntax" }
+wavex-markdown = { path = "crates/markdown" }
+wavex-mobile = { path = "crates/mobile" }
+wavex-client = { path = "crates/client" }
+wavex-theme = { path = "crates/theme" }
+wavex-mcp = { path = "crates/mcp" }
+wavex-text = { path = "crates/text" }
+zatex = { path = "crates/zatex" }
+wavex-visual = { path = "crates/visual" }
+wavex-visual-gpu = { path = "crates/visual-gpu" }
+wavex-plugin-guard = { path = "crates/plugin-guard" }
+
+loro = "1.17"
+loro-protocol = "0.3"
+
+similar = "2"
+
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+libc = "0.2"
+gethostname = "1"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures = "0.3"
+async-trait = "0.1"
+
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+json5 = "0.4"
+deser-hjson = "2.2"
+plist = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Pinned to mimalloc v2: v3.3.2 retains transient streaming/render churn as permanent RSS on macOS.
+mimalloc = { version = "0.1", features = ["v2"] }
+anyhow = "1"
+tempfile = "3"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+zip = { version = "7.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+notify = "7"
+portable-pty = "0.8"
+alacritty_terminal = "0.26"
+pulldown-cmark = "0.12"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+fontdb = "0.23"
+ttf-parser = "0.25.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy"] }
+ignore = "0.4"
+# Pinned exactly: crates.io also carries `0.11.1-nightly.*` prereleases.
+fff-search = "=0.11.0"
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev-debug]
+inherits = "dev"
+debug = true
+
+[profile.dev-debug.package."*"]
+debug = true
+
+[profile.dev.package.wavex-visual]
+opt-level = 3
+
+[profile.dev.package.wavex-visual-gpu]
+opt-level = 3
+
+[profile.mobile]
+inherits = "release"
+lto = false
+strip = false
+debug = "line-tables-only"
+incremental = true
+codegen-units = 16
+
+[profile.mobile-dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

@@ -1,0 +1,342 @@
+local Button = require("@self/button")
+local material = require("@self/material")
+local IconButton = require("@self/icon_button").IconButton
+local Icon = require("@self/icon")
+local TextArea = require("@self/text_area")
+local people = require("@self/people")
+local SelectionMenu = require("@self/selection_menu")
+local locale = require("@self/locale")
+
+local M = {}
+
+export type Comment = {
+	author: people.Who,
+	at: number?,
+	body: string,
+	badge: Node?,
+	mine: boolean?,
+	edited: boolean?,
+	actions: { Action | Node }?,
+	content: Node?,
+}
+
+export type Action = {
+	icon: Icon.Name,
+	label: string | Message,
+	on_click: (() -> ())?,
+	danger: boolean?,
+	role: string?,
+	id: string?,
+}
+
+function M.Actions(list: { Action | Node }, focused: ((inside: boolean) -> ())?, box: { [string]: any }?): Node
+	local buttons: { Node } = {}
+	for _, a in list do
+		if type(a) == "table" and rawget(a :: any, "icon") ~= nil then
+			local act = a :: Action
+			table.insert(buttons, IconButton {
+				id = act.id,
+				icon = act.icon,
+				label = act.label :: any,
+				role = act.role,
+				size = "md",
+				tone = if act.danger then "danger" else "quiet",
+				tooltip_side = "bottom",
+				on_click = act.on_click,
+				on_focus = if focused then function()
+					focused(true)
+				end else nil,
+				on_blur = if focused then function()
+					focused(false)
+				end else nil,
+			})
+		else
+			table.insert(buttons, a :: Node)
+		end
+	end
+	local group: { [any]: any } = {
+		class = "comment-actions",
+		role = "toolbar",
+		label = locale.t("ds.comment.actions"),
+		gap = 0,
+		items = "center",
+		rounded = "$wavex.icon_button.radius",
+		bg = "$wavex.secondary.bg",
+		table.unpack(buttons),
+	}
+	for k, v in box or {} do
+		group[k] = v
+	end
+	return ui.row(group)
+end
+
+M.CommentCard = ui.component(function(props: Comment & { on_edit: (() -> ())?, on_delete: (() -> ())?, compact: boolean? }): Node
+	local over = ui.use_state(false)
+	local focus = ui.use_state(false)
+	local size = if props.compact then 20 else 24
+	local actions: { Action | Node } = {}
+	if props.actions then
+		actions = props.actions
+	else
+		if props.mine then
+			table.insert(actions, { icon = "pen", label = locale.t("common.edit"), on_click = props.on_edit } :: Action)
+			table.insert(actions, { icon = "trash-bin-minimalistic", label = locale.t("common.delete"), danger = true, on_click = props.on_delete } :: Action)
+		end
+		table.insert(actions, { icon = "more-horizontal", label = locale.t("common.more") } :: Action)
+	end
+	local function shown(): boolean
+		return over:get() or focus:get()
+	end
+	return ui.row {
+		role = "article",
+		label = `{props.author.name}: {props.body}`,
+		w_full = true,
+		relative = true,
+		gap = "$space.3",
+		items = "start",
+		on_hover = function(inside: boolean)
+			over:set(inside)
+		end,
+		people.face(props.author, size),
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			gap = "$space.1",
+			ui.row {
+				w_full = true,
+				min_h = size,
+				flex_wrap = true,
+				gap = "$space.2",
+				items = "center",
+				people.name(props.author, "$font.size.md"),
+				if props.at then people.Timestamp { at = props.at } else nil,
+				if props.edited then ui.text { "· edited", shrink = 0, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
+				props.badge,
+			},
+			props.content or SelectionMenu { w_full = true, ui.text {
+				props.body,
+				wrap = true,
+				text_size = "$font.size.md",
+				line_height = 20,
+				color = "$text.primary",
+			} },
+		},
+		if #actions > 0
+			then M.Actions(actions, function(inside: boolean)
+				focus:set(inside)
+			end, {
+				absolute = true,
+				top = 0,
+				right = 0,
+				opacity = ui.tween(ui.computed(function(): number
+					return if shown() then 1 else 0
+				end), { duration = 120 }),
+			})
+			else nil,
+	}
+end)
+
+export type ComposerProps = {
+	value: State<string>,
+	placeholder: string?,
+	name: string?,
+	me: people.Who?,
+	submit: string?,
+	on_submit: ((text: string) -> ())?,
+	on_cancel: (() -> ())?,
+	open: boolean?,
+	secondary: { label: string, on_click: () -> () }?,
+}
+
+M.ReplyComposer = ui.component(function(props: ComposerProps): Node
+	local open = ui.use_state(props.open == true or props.value:peek() ~= "")
+	local value = props.value
+	local function send()
+		local text = value:peek()
+		if string.match(text, "%S") == nil then
+			return
+		end
+		if props.on_submit then
+			props.on_submit(text)
+		end
+		value:set("")
+		open:set(false)
+	end
+	local function cancel()
+		value:set("")
+		open:set(false)
+		if props.on_cancel then
+			props.on_cancel()
+		end
+	end
+	return ui.row {
+		w_full = true,
+		gap = "$space.3",
+		items = "start",
+		if props.me then ui.div { pt = "$space.1", people.face(props.me, 24) } else nil,
+		ui.show(
+			function()
+				return open:get()
+			end,
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$space.2",
+				TextArea {
+					value = value,
+					placeholder = props.placeholder or locale.t("ds.comment.reply_placeholder"),
+					name = props.name or locale.t("ds.comment.reply"),
+					rows = 3,
+					max_rows = 12,
+					w_full = true,
+					autofocus = true,
+					on_submit = function()
+						send()
+					end,
+					on_key = function(e)
+						if e.key == "Escape" then
+							cancel()
+							return true
+						end
+						return false
+					end,
+				},
+				ui.row {
+					gap = "$space.2",
+					items = "center",
+					ui.text { locale.t("ds.comment.send_hint", { key = ui.shortcut_text("cmd+enter") }), grow = 1, text_size = "$font.size.xs", color = "$text.tertiary" },
+					Button { locale.t("common.cancel"), tone = "ghost", size = "sm", on_click = cancel },
+					if props.secondary then Button { props.secondary.label, tone = "secondary", size = "sm", on_click = props.secondary.on_click } else nil,
+					Button {
+						props.submit or locale.t("ds.comment.comment"),
+						size = "sm",
+						disabled = function()
+							return string.match(value:get(), "%S") == nil
+						end,
+						on_click = send,
+					},
+				},
+			},
+			ui.row {
+				grow = 1,
+				h = 32,
+				px = "$wavex.space.snug",
+				gap = "$space.2",
+				items = "center",
+				rounded = "$radius.lg",
+				border = 1,
+				bg = material.pick("$wavex.field.glass", "$wavex.field.bg"),
+				border_color = "$wavex.field.edge",
+				role = "button",
+				label = props.placeholder or locale.t("ds.comment.reply"),
+				focusable = true,
+				cursor = "text",
+				hover = { border_color = "$wavex.field.edge_hover" },
+				focus = { outline = "$wavex.focus.width", outline_color = "$wavex.focus.ring", outline_offset = "$wavex.focus.offset" },
+				on_click = function()
+					open:set(true)
+				end,
+				ui.text { props.placeholder or locale.t("ds.comment.reply_placeholder"), text_size = "$font.size.md", color = "$wavex.field.placeholder" },
+			}
+		),
+	}
+end)
+
+function M.Location(text: string): Node
+	local clip, words = ui.ref(), ui.ref()
+	local function over(): boolean
+		return (words.width or 0) > (clip.width or 0) + 0.5
+	end
+	return ui.row {
+		h = 22,
+		px = "$space.2",
+		gap = "$space.1",
+		min_w = 0,
+		items = "center",
+		rounded = "$radius.md",
+		bg = "$wavex.secondary.bg",
+		color = "$text.secondary",
+		ui.div { y = -0.5, shrink = 0, Icon { name = "document", size = 12 } },
+		ui.row {
+			ref = clip,
+			min_w = 0,
+			overflow = "hidden",
+			items = "center",
+			justify = function(): Justify
+				return if over() then "end" else "start"
+			end,
+			fade_x = function()
+				return { if over() then 16 else 0, 0 }
+			end,
+			ui.text { text, ref = words, literal = true, shrink = 0, font = "$font.mono", text_size = "$font.size.xs" },
+		},
+	}
+end
+
+export type ThreadProps = {
+	comments: { Comment },
+	location: string?,
+	resolved: (State<boolean>)?,
+	draft: State<string>,
+	me: people.Who?,
+	on_reply: ((text: string) -> ())?,
+	on_resolve: ((resolve: boolean) -> ())?,
+	card: boolean?,
+}
+
+function M.Thread(props: ThreadProps): Node
+	local items: { Node } = {}
+	for _, c in props.comments do
+		table.insert(items, M.CommentCard(c :: any))
+	end
+	local head: Node? = nil
+	if props.location or props.resolved then
+		local resolved = props.resolved
+		head = ui.row {
+			gap = "$space.2",
+			items = "center",
+			if props.location then M.Location(props.location) else nil,
+			ui.div { grow = 1 },
+			if resolved
+				then Button {
+					tone = "ghost",
+					size = "sm",
+					mr = ui.raw(-10, "a small button's padding"),
+					on_click = function()
+						if props.on_resolve then
+							props.on_resolve(not resolved:peek())
+						else
+							resolved:toggle()
+						end
+					end,
+					ui.div {
+						y = -0.5,
+						Icon {
+							name = function()
+								return if resolved:get() then "check-circle" else "check"
+							end,
+							size = 14,
+						},
+					},
+					function()
+						return if resolved:get() then locale.s("ds.comment.resolved") else locale.s("ds.comment.resolve")
+					end,
+				}
+				else nil,
+		}
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$space.4",
+		p = if props.card then "$space.4" else nil,
+		rounded = if props.card then "$radius.xl" else nil,
+		bg = if props.card then material.pick("$wavex.settings.comment", "$wavex.settings.card") else nil,
+		border = if props.card then 1 else nil,
+		border_color = if props.card then "$wavex.settings.edge" else nil,
+		head,
+		ui.column { gap = "$space.4", table.unpack(items) },
+		M.ReplyComposer { value = props.draft, me = props.me, on_submit = props.on_reply },
+	}
+end
+
+return M

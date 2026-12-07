@@ -1,0 +1,158 @@
+---
+import desktop from "../../assets/desktop.webp";
+import { AGENTS } from "../../data/agents.ts";
+import { SITE } from "../../data/site.ts";
+import ThemesWindow from "../app/ThemesWindow.astro";
+import themes from "../app/themes.themes.json";
+import GitHubStars from "../site/GitHubStars.astro";
+import AgentMark from "../ui/AgentMark.astro";
+import Button from "../ui/Button.astro";
+
+const NAMES: Record<string, string> = { "wavex-dark": "Wavex", "tokyo-night": "Tokyo Night", catppuccin: "Catppuccin", dracula: "Dracula", gruvbox: "Gruvbox", "github-light": "GitHub Light" };
+---
+
+<section class="hero">
+  <div class="wrap top">
+    <h1 class="rise">Every coding agent, in one window.</h1>
+    <div class="pitch rise" style="--i:1">
+      <p class="lead">
+        Wavex runs Claude Code, Codex, Cursor and your other coding agents on
+        your own machines, in one native app. Free and open source.
+      </p>
+      <div class="actions">
+        <Button id="hero-download" href="#downloads" size="lg" data-download="long"><span data-download-label>Download</span></Button>
+        <Button tone="secondary" size="lg" href={SITE.github}>Star on GitHub <GitHubStars /></Button>
+      </div>
+    </div>
+  </div>
+
+  <div class="wrap wide rise" style="--i:3">
+    <div class="view">
+      <img class="painting" src={desktop.src} width={desktop.width} height={desktop.height} alt="" fetchpriority="high" />
+      <div class="window"><ThemesWindow id="themes-window" class="glass" /></div>
+      <div class="themes" role="radiogroup" aria-label="Theme of the window" data-themes>
+        {
+          themes.map((theme, index) => (
+            <button type="button" role="radio" aria-checked={index === 0 ? "true" : "false"} data-index={index}>
+              <i style={`background:${theme.window};color:${theme.accent}`} />
+              <span>{NAMES[theme.id] ?? theme.id}</span>
+            </button>
+          ))
+        }
+      </div>
+    </div>
+  </div>
+
+  <div class="wrap" id="agents">
+    <div class="agents">
+      <p>Works with the agents you already use, on the accounts they already have.</p>
+      <ul>
+        {AGENTS.map((agent) => <li><AgentMark mark={agent.mark} /><span>{agent.name}</span></li>)}
+      </ul>
+    </div>
+  </div>
+</section>
+
+<script>
+  const list = document.querySelector<HTMLElement>("[data-themes]");
+  const stage = document.getElementById("themes-window");
+  if (list && stage) {
+    const buttons = [...list.querySelectorAll<HTMLButtonElement>("[data-index]")];
+    const choose = (button: HTMLButtonElement, focus = false) => {
+      for (const other of buttons) {
+        const on = other === button;
+        other.setAttribute("aria-checked", String(on));
+        other.tabIndex = on ? 0 : -1;
+        stage.classList.toggle(`t${other.dataset.index}`, on);
+      }
+      if (focus) button.focus();
+    };
+    for (const [index, button] of buttons.entries()) {
+      button.tabIndex = index === 0 ? 0 : -1;
+      button.addEventListener("click", () => choose(button));
+      button.addEventListener("keydown", (event) => {
+        const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 0;
+        if (!step) return;
+        event.preventDefault();
+        choose(buttons[(index + step + buttons.length) % buttons.length]!, true);
+      });
+    }
+  }
+</script>
+
+<style>
+  .hero { padding-top: clamp(32px, 4.5vw, 64px); }
+  .top { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: end; gap: 24px 48px; }
+  h1 {
+    font-size: clamp(42px, 6vw, 84px);
+    font-weight: 560;
+    line-height: 0.96;
+    letter-spacing: -0.05em;
+  }
+  .pitch { padding-bottom: 6px; }
+  .lead { max-width: 27em; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+
+  .wide { max-width: calc(1400px + 2 * var(--gutter)); margin-top: clamp(36px, 5vw, 64px); }
+  .view {
+    position: relative;
+    height: clamp(400px, 54vw, 760px);
+    overflow: hidden;
+    border-radius: clamp(16px, 2.4vw, 28px);
+    background: #b9bfe6;
+  }
+  .painting { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 34%; }
+  .window {
+    position: absolute;
+    left: 50%;
+    top: clamp(36px, 6vw, 84px);
+    width: min(1180px, 86%);
+    translate: -50% 0;
+    border-radius: 13px;
+    box-shadow: 0 0 0 1px rgb(255 255 255 / 0.22), 0 40px 90px -20px rgb(23 21 43 / 0.55);
+  }
+  .window :global(.glass) { border-radius: 13px; }
+  .window :global(.glass .zw) { -webkit-backdrop-filter: blur(40px) saturate(1.6); backdrop-filter: blur(40px) saturate(1.6); transition: background-color 0.25s; }
+
+  .themes {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    display: flex;
+    gap: 2px;
+    padding: 4px;
+    translate: -50% 0;
+    color: #ededef;
+    background: rgb(16 15 28 / 0.72);
+    border-radius: 999px;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 12px 32px rgb(23 21 43 / 0.4);
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+  }
+  .themes button { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px; font-size: 13px; font-weight: 500; border-radius: 999px; transition: background-color 0.12s; }
+  .themes button:hover { background: rgb(255 255 255 / 0.1); }
+  .themes button[aria-checked="true"] { padding-right: 12px; background: rgb(255 255 255 / 0.16); }
+  .themes button:focus-visible { outline-color: #fff; outline-offset: 1px; border-radius: 999px; }
+  .themes span { display: none; white-space: nowrap; }
+  .themes button[aria-checked="true"] span { display: inline; }
+  .themes i { position: relative; flex: none; width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(160 160 170 / 0.5); }
+  .themes i::after { content: ""; position: absolute; inset: 6px; background: currentColor; border-radius: 50%; }
+
+  .agents { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 20px 48px; padding-block: clamp(28px, 4vw, 44px); border-bottom: 1px solid var(--line); }
+  .agents p { max-width: 17em; font-size: 15px; line-height: 1.45; color: var(--text-2); text-wrap: pretty; }
+  .agents ul { display: flex; flex-wrap: wrap; gap: 14px 24px; }
+  .agents li { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 500; white-space: nowrap; }
+  .agents :global(.agent-mark) { font-size: 17px; }
+
+  @media (max-width: 1180px) {
+    .agents { grid-template-columns: minmax(0, 1fr); }
+    .agents p { max-width: none; }
+  }
+  @media (max-width: 860px) {
+    .top { grid-template-columns: minmax(0, 1fr); }
+    .agents p { max-width: none; }
+  }
+  @media (max-width: 700px) {
+    .window { left: 20px; width: 780px; translate: none; }
+  }
+</style>

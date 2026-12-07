@@ -1,0 +1,78 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wavex-vault",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-01",
+  "compatibility_flags": [
+    "global_fetch_strictly_public"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "VAULT_DEVICES",
+        "class_name": "VaultDevices"
+      },
+      {
+        "name": "VAULT_ACCOUNTS",
+        "class_name": "VaultAccount"
+      },
+      {
+        "name": "VAULT_CONNECTIONS",
+        "class_name": "VaultConnections"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "VaultDevices",
+        "VaultAccount"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "VaultConnections"
+      ]
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "0 6 * * *"
+    ]
+  },
+  "env": {
+    "staging": {
+      "name": "wavex-vault-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "VAULT_DEVICES",
+            "class_name": "VaultDevices"
+          },
+          {
+            "name": "VAULT_ACCOUNTS",
+            "class_name": "VaultAccount"
+          },
+          {
+            "name": "VAULT_CONNECTIONS",
+            "class_name": "VaultConnections"
+          }
+        ]
+      },
+      "triggers": {
+        "crons": [
+          "0 6 * * *"
+        ]
+      }
+    }
+  },
+  "observability": {
+    "enabled": true
+  }
+}

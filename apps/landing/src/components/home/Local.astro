@@ -1,0 +1,37 @@
+---
+import { SITE } from "../../data/site.ts";
+---
+
+<section class="local" id="local">
+  <div class="wrap">
+    <h2>No account. No network. Your sessions stay on your computer.</h2>
+    <ul>
+      <li>
+        <h3>Local by default</h3>
+        <p>Wavex works the moment you open it. Nothing leaves your machine unless you turn on sync.</p>
+      </li>
+      <li>
+        <h3>Sync when you want it</h3>
+        <p>Sign in to follow a session from another device. Sessions you made before signing in are never uploaded.</p>
+      </li>
+      <li>
+        <h3>Open source</h3>
+        <p>Every line is on GitHub under the MIT License. Read it, build it, change it.</p>
+        <a href={SITE.github}>View the source</a>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<style>
+  .local { margin-top: var(--section); padding-block: clamp(72px, 9vw, 128px); color: #ededf3; background: var(--night); }
+  h2 { max-width: 16em; font-size: clamp(32px, 4.6vw, 64px); line-height: 1; letter-spacing: -0.042em; }
+  ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px 40px; margin-top: clamp(48px, 6vw, 88px); padding-top: 28px; border-top: 1px solid rgb(255 255 255 / 0.14); }
+  p { margin-top: 8px; max-width: 26em; font-size: 15.5px; line-height: 1.5; color: rgb(237 237 243 / 0.68); text-wrap: pretty; }
+  a { display: inline-flex; gap: 8px; margin-top: 16px; font-size: 15px; font-weight: 500; color: #cbb8ee; text-decoration: underline; text-decoration-color: rgb(203 184 238 / 0.4); text-underline-offset: 4px; }
+  a:hover { text-decoration-color: currentColor; }
+  a:focus-visible { outline-color: #cbb8ee; }
+  @media (max-width: 800px) {
+    ul { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>

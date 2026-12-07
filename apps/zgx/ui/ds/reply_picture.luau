@@ -1,0 +1,842 @@
+local Icon = require("@self/icon")
+local IconButton = require("@self/icon_button").IconButton
+local Lightbox = require("@self/lightbox")
+local ContextMenu = require("@self/context_menu")
+local control = require("@self/control")
+local glass = require("@self/glass")
+local Motion = require("@self/motion")
+local locale = require("@self/locale")
+local toast = require("@self/toast")
+local Links = require("@ds/links")
+
+local M = {}
+
+export type Picture = {
+	state: "loading" | "ready" | "failed",
+	src: string?,
+	error: string?,
+	path: string?,
+	here: boolean?,
+	tries: number?,
+	retry: number?,
+}
+export type Pictures = {
+	resolve: (src: string) -> Picture?,
+	fetch: (src: string) -> (),
+}
+export type Entry = { src: string, alt: string }
+export type Props = {
+	pictures: Pictures,
+	src: string,
+	alt: string,
+	group: string,
+	set: () -> { Entry },
+	open_link: ((target: string) -> ())?,
+	link_menu: ((target: string) -> { Links.Entry }?)?,
+}
+export type RunProps = {
+	pictures: Pictures,
+	items: () -> { Entry },
+	group: string,
+	set: () -> { Entry },
+	open_link: ((target: string) -> ())?,
+	link_menu: ((target: string) -> { Links.Entry }?)?,
+}
+
+local function n(token: string, fallback: number): number
+	local v = ui.theme.get(token)
+	return if type(v) == "number" then v else fallback
+end
+
+local function measures(): { [string]: number }
+	return {
+		W = n("wavex.prose.picture.w", 660),
+		H = n("wavex.prose.picture.h", 420),
+		PLACE = n("wavex.prose.picture.place", 1.6),
+		R = n("wavex.prose.picture.radius", 12),
+		MIN = n("wavex.prose.picture.min", 64),
+		TALL = n("wavex.prose.picture.tall", 0.5),
+		WIDE = n("wavex.prose.picture.wide", 5),
+		INSET = n("wavex.prose.picture.tray.inset", 4),
+		ROW = n("wavex.prose.picture.tray.row", 300),
+		CONTROL = n("wavex.prose.picture.control.inset", 6),
+		THUMB_W = n("wavex.prose.picture.thumb.w", 240),
+		THUMB_H = n("wavex.prose.picture.thumb.h", 160),
+	}
+end
+
+local function name_of(e: Entry): string
+	if e.alt ~= "" then
+		return e.alt
+	end
+	return string.match(e.src, "([^/\\]+)$") or e.src
+end
+
+local DECODED = ui.state("reply_picture_decoded", {} :: { [string]: { w: number, h: number } })
+local function size_of(file: string?): (number?, number?)
+	if not file or file == "" then
+		return nil, nil
+	end
+	local d = DECODED:get()[file]
+	if d then
+		return d.w, d.h
+	end
+	local ok, w, h = pcall(ui.image_size, file)
+	if not ok or type(w) ~= "number" or type(h) ~= "number" or w <= 0 or h <= 0 then
+		return nil, nil
+	end
+	return w, h
+end
+
+local function decoded(file: string, s: { w: number, h: number })
+	if file == "" or s.w <= 0 or s.h <= 0 then
+		return
+	end
+	local w, h = size_of(file)
+	if w ~= s.w or h ~= s.h then
+		DECODED:set_key(file, { w = s.w, h = s.h })
+	end
+end
+
+local BROKEN = ui.state("reply_picture_broken", {} :: { [string]: string })
+
+export type Fit = {
+	w: number,
+	h: number,
+	crop: "none" | "top" | "middle" | "small",
+	pw: number?,
+	ph: number?,
+}
+
+function M.fit(nw: number, nh: number, maxw: number, maxh: number): Fit
+	local m = measures()
+	local a = nw / nh
+	local fw, fh = nw, nh
+	local crop: "none" | "top" | "middle" = "none"
+	if a < m.TALL then
+		fw, fh, crop = nw, nw / m.TALL, "top"
+	elseif a > m.WIDE then
+		fw, fh, crop = nh * m.WIDE, nh, "middle"
+	end
+	local k = math.min(1, maxw / fw, maxh / fh)
+	fw, fh = fw * k, fh * k
+	if fw < m.MIN or fh < m.MIN then
+		local k2 = math.min(1, maxw / nw, maxh / nh)
+		local pw, ph = nw * k2, nh * k2
+		return { w = math.max(pw, m.MIN), h = math.max(ph, m.MIN), crop = "small", pw = pw, ph = ph }
+	end
+	return { w = fw, h = fh, crop = crop }
+end
+
+export type Place = { x: number, y: number, w: number, h: number, crop: "none" | "top" | "small", pw: number?, ph: number? }
+function M.layout(list: { { src: string, w: number?, h: number? } }, inner: number): ({ [string]: Place }, number, number)
+	local m = measures()
+	local gap = m.INSET
+	local count = #list
+	local per = if inner >= 480 then 3 elseif inner >= 240 then 2 else 1
+	local rows = math.max(1, math.ceil(count / per))
+	local places: { [string]: Place } = {}
+	local y, widest = 0, 0
+	local at = 1
+	local first_h: number? = nil
+	for r = 1, rows do
+		local left = count - at + 1
+		local k = math.ceil(left / (rows - r + 1))
+		local shapes: { number } = {}
+		local sum = 0
+		for i = at, at + k - 1 do
+			local it = list[i]
+			local a = if it.w and it.h and it.h > 0 then it.w / it.h else m.PLACE
+			a = math.clamp(a, 0.6, 2.2)
+			shapes[i] = a
+			sum += a
+		end
+		local raw = (inner - gap * (k - 1)) / sum
+		local h = math.min(raw, m.ROW)
+		if first_h and k < per then
+			h = math.min(h, first_h)
+		end
+		local spans = h >= raw
+		h = math.floor(h)
+		first_h = first_h or h
+		local x = 0
+		for i = at, at + k - 1 do
+			local it = list[i]
+			local w = math.floor(shapes[i] * h)
+			if i == at + k - 1 and spans then
+				w = math.max(1, math.floor(inner - x))
+			end
+			local crop: "none" | "top" | "small" = "none"
+			local pw, ph = nil, nil
+			if it.w and it.h then
+				if it.w <= w and it.h <= h then
+					crop, pw, ph = "small", it.w, it.h
+				elseif it.w / it.h < 0.6 then
+					crop = "top"
+				end
+			end
+			places[it.src] = { x = x, y = y, w = w, h = h, crop = crop, pw = pw, ph = ph }
+			x += w + gap
+		end
+		widest = math.max(widest, x - gap)
+		y += h + gap
+		at += k
+	end
+	return places, widest, math.max(0, y - gap)
+end
+
+local function copy_image(file: string)
+	local ok, promise = pcall(ui.call, "image.copy", { path = file })
+	if ok and promise then
+		promise:after(function()
+			toast.show { title = locale.s("ds.lightbox.image_copied"), tone = "success" }
+		end, function(err: any)
+			toast.show { title = locale.s("ds.lightbox.copy_failed"), body = tostring(err), tone = "danger" }
+		end)
+	end
+end
+
+local function copy_path(path: string)
+	ui.clipboard.write(path)
+	toast.show { title = locale.s("ds.lightbox.path_copied"), tone = "success" }
+end
+
+local function reveal(path: string)
+	local ok, promise = pcall(ui.call, "image.reveal", { path = path })
+	if ok and promise then
+		promise:after(nil, function(err: any)
+			toast.show { title = locale.s("ds.lightbox.reveal_failed", { platform = locale.platform() }), body = tostring(err), tone = "danger" }
+		end)
+	end
+end
+
+local function now_of(pictures: Pictures, src: string): Picture
+	local p = pictures.resolve(src) or { state = "failed", error = locale.s("ds.reply_picture.not_a_picture") }
+	local broken = if p.state == "ready" and p.src then BROKEN:get()[p.src] else nil
+	if broken then
+		return { state = "failed", error = if broken ~= "" then broken else locale.s("ds.reply_picture.gone"), path = p.path, here = p.here }
+	end
+	return p
+end
+
+local function follow(pictures: Pictures, src: string)
+	ui.effect(function()
+		pictures.fetch(src)
+	end)
+	ui.effect(function()
+		local p = pictures.resolve(src)
+		if p and p.state == "failed" and p.retry then
+			ui.after(math.max(0, p.retry - ui.now()), function()
+				pictures.fetch(src)
+			end)
+		end
+	end)
+end
+
+local function open_among(pictures: Pictures, set: () -> { Entry }, src: string, group: string)
+	local items: { Lightbox.Item } = {}
+	local at = 1
+	for _, e in set() do
+		local p = pictures.resolve(e.src)
+		if p and p.state == "ready" and p.src and not BROKEN:peek()[p.src] then
+			local w, h = size_of(p.src)
+			table.insert(items, {
+				src = p.src,
+				name = name_of(e),
+				key = e.src,
+				path = if p.here then p.path else nil,
+				w = w,
+				h = h,
+			})
+			if e.src == src then
+				at = #items
+			end
+		end
+	end
+	if #items > 0 then
+		Lightbox.open(items, at, group)
+	end
+end
+
+local function control_button(icon: Icon.Name, label: any, radius: number, on_click: () -> (), focus: (boolean) -> ()): Node
+	return ui.div(glass.style({
+		rounded = ui.raw(radius, "concentric: the frame's corner less the controls' inset"),
+		IconButton {
+			icon = icon,
+			label = label,
+			size = "lg",
+			rounded = ui.raw(radius, "fills its glass square"),
+			on_click = on_click,
+			on_focus = function()
+				focus(true)
+			end,
+			on_blur = function()
+				focus(false)
+			end,
+		},
+	}, "island"))
+end
+
+type FrameProps = {
+	pictures: Pictures,
+	entry: Entry,
+	group: string,
+	set: () -> { Entry },
+	size: () -> (number, number),
+	crop: () -> Fit,
+	fixed: boolean,
+	place: (() -> Place)?,
+	thumb: boolean?,
+}
+
+local Frame = ui.component(function(props: FrameProps): Node
+	local m = measures()
+	local pictures, e = props.pictures, props.entry
+	local src = e.src
+	local name = name_of(e)
+	follow(pictures, src)
+	local function now(): Picture
+		return now_of(pictures, src)
+	end
+	local function file(): string
+		local p = now()
+		return if p.state == "ready" then p.src or "" else ""
+	end
+	local function ready(): boolean
+		return now().state == "ready"
+	end
+	local hovered = ui.use_state(false)
+	local focused = ui.use_state(0)
+	local box = ui.use_state({ w = 0, h = 0 })
+	local function focus(on: boolean)
+		focused:set(math.max(0, focused:peek() + (if on then 1 else -1)))
+	end
+	local function roomy(): boolean
+		local b = box:get()
+		return b.w >= 120 and b.h >= 72
+	end
+	local function controls_up(): boolean
+		return not props.thumb and ready() and roomy() and (hovered:get() or focused:get() > 0)
+	end
+	local inner = m.R - m.CONTROL
+	local function open()
+		if ready() then
+			open_among(pictures, props.set, src, props.group)
+		end
+	end
+
+	local function broke(why: any)
+		local f = file()
+		if f ~= "" and not BROKEN:peek()[f] then
+			BROKEN:set_key(f, if string.find(tostring(why), "No such file", 1, true) then "" else M.plain(tostring(why)) or "")
+		end
+	end
+	local function landed(sz: { w: number, h: number })
+		decoded(file(), sz)
+	end
+	local alpha = Motion.tween(ui.computed(function(): number
+		return if ready() then 1 else 0
+	end), { duration = 200, ease = Motion.EASE })
+	local picture = ui.presence(function(): string
+		return props.crop().crop
+	end, function(crop: string): Node
+		if crop == "top" then
+			return ui.div {
+				w_full = true,
+				h_full = true,
+				overflow = "hidden",
+				fade = { 0, 56 },
+				ui.image {
+					src = file,
+					aria_hidden = true,
+					on_error = broke,
+					on_load = landed,
+					w_full = true,
+					aspect = function(): number
+						local w, h = size_of(file())
+						return if w and h then w / h else 1
+					end,
+					fit = "cover",
+				},
+			}
+		elseif crop == "small" then
+			return ui.column {
+				w_full = true,
+				h_full = true,
+				items = "center",
+				justify = "center",
+				ui.image {
+					src = file,
+					aria_hidden = true,
+					w = function(): number
+						return props.crop().pw or 0
+					end,
+					h = function(): number
+						return props.crop().ph or 0
+					end,
+					fit = "contain",
+					on_error = broke,
+					on_load = landed,
+				},
+			}
+		end
+		return ui.image { src = file, aria_hidden = true, w_full = true, h_full = true, fit = "cover", on_error = broke, on_load = landed }
+	end, { w_full = true, h_full = true, opacity = alpha })
+
+	local frame: { [any]: any } = {
+		relative = true,
+		rounded = "$wavex.prose.picture.radius",
+		overflow = "hidden",
+		border = 1,
+		border_over = true,
+		border_color = "$border",
+		bg = "$hover",
+		focusable = true,
+		role = "button",
+		label = function(): string
+			return if ready()
+				then locale.s("ds.reply_picture.open_named", { name = name })
+				else locale.s("ds.reply_picture.loading_named", { name = name })
+		end,
+		cursor = function(): string
+			return if ready() then "zoom_in" else "default"
+		end,
+		focus = control.ring,
+		on_click = open,
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
+		on_focus = function()
+			focus(true)
+		end,
+		on_blur = function()
+			focus(false)
+		end,
+		on_resize = function(s: { w: number, h: number })
+			box:set({ w = s.w, h = s.h })
+		end,
+		picture,
+		ui.show(
+			function(): boolean
+				return not ready()
+			end,
+			ui.column {
+				absolute = true,
+				left = 0,
+				top = 0,
+				right = 0,
+				bottom = 0,
+				items = "center",
+				justify = "center",
+				color = "$text.tertiary",
+				opacity = 0.6,
+				pointer_events = "none",
+				Icon { name = "gallery", size = 20 },
+			}
+		),
+		ui.row {
+			absolute = true,
+			top = m.CONTROL,
+			right = m.CONTROL,
+			gap = "$space.1",
+			opacity = Motion.tween(ui.computed(function(): number
+				return if controls_up() then 1 else 0
+			end), { duration = 140, ease = Motion.EASE }),
+			pointer_events = function(): string
+				return if controls_up() then "auto" else "none"
+			end,
+			ui.show(function(): boolean
+				local p = now()
+				return p.here == true and p.path ~= nil
+			end, control_button("folder", locale.t("ds.reply_picture.show_in_finder", { platform = locale.platform() }), inner, function()
+				local p = now()
+				if p.path then
+					reveal(p.path)
+				end
+			end, focus)),
+			control_button("copy", locale.t("ds.reply_picture.copy_image"), inner, function()
+				local f = file()
+				if f ~= "" then
+					copy_image(f)
+				end
+			end, focus),
+		},
+	}
+	if props.fixed then
+		local place = props.place :: () -> Place
+		frame.w = function(): number
+			return place().w
+		end
+		frame.h = function(): number
+			return place().h
+		end
+	else
+		frame.w_full = true
+		frame.h_full = true
+	end
+	for k, v in Lightbox.source(props.group, src, m.R) do
+		frame[k] = v
+	end
+	local open_menu = ui.use_state(false)
+	return ContextMenu {
+		open = open_menu,
+		ring = "$wavex.prose.picture.radius",
+		label = locale.t("ds.reply_picture.actions"),
+		max_w = if props.fixed then nil else "100%",
+		w = if props.fixed then nil else Motion.tween(ui.computed(function(): number
+			local w = props.size()
+			return w
+		end), { duration = 200, ease = Motion.EASE }),
+		aspect = if props.fixed then nil else Motion.tween(ui.computed(function(): number
+			local w, h = props.size()
+			return w / h
+		end), { duration = 200, ease = Motion.EASE }),
+		items = function(): any
+			local p = now()
+			if p.state ~= "ready" then
+				return nil
+			end
+			local entries: { any } = {
+				{ label = locale.t("ds.reply_picture.open"), icon = "expand-arrows", on_select = open },
+				{ separator = true },
+				{ label = locale.t("ds.reply_picture.copy_image_menu"), icon = "copy", on_select = function()
+					copy_image(p.src or "")
+				end },
+			}
+			if p.path then
+				table.insert(entries, { label = locale.t("ds.reply_picture.copy_path"), on_select = function()
+					copy_path(p.path :: string)
+				end })
+			end
+			if p.here and p.path then
+				table.insert(entries, { label = locale.t("ds.reply_picture.show_in_finder", { platform = locale.platform() }), icon = "folder", on_select = function()
+					reveal(p.path :: string)
+				end })
+			end
+			return entries
+		end,
+		ui.div(frame),
+	}
+end)
+
+function M.plain(reason: string?): string?
+	if type(reason) ~= "string" then
+		return nil
+	end
+	local line = string.match(reason, "^%s*([^\n]*)") or ""
+	line = string.gsub(line, "[%w_%./%-@%[%]\"]+:%d+:%d*:?%s*", "")
+	line = string.gsub(line, "^[Ee]rror:%s*", "")
+	line = string.gsub(line, "^runtime error:%s*", "")
+	line = string.match(line, "^%s*(.-)%s*$") or ""
+	local lower = string.lower(line)
+	for _, said in { "traceback", "attempt to", " nil", "stack", "panicked", "::" } do
+		if string.find(lower, said, 1, true) then
+			return nil
+		end
+	end
+	if line == "" then
+		return nil
+	end
+	if #line > 140 then
+		line = string.sub(line, 1, 139) .. "…"
+	end
+	return line
+end
+
+export type LineProps = {
+	icon: Icon.Name?,
+	words: string | () -> string,
+	reason: string?,
+	on_click: (() -> ())?,
+	context_menu: ((e: PointerEvent) -> { Node }?)?,
+}
+
+function M.Line(props: LineProps): Node
+	local click = props.on_click
+	local words = props.words
+	return ui.row {
+		class = "md-image-error",
+		self = "start",
+		max_w = "100%",
+		gap = "$space.2",
+		items = "center",
+		color = "$text.tertiary",
+		tooltip = props.reason,
+		role = if click then "link" else nil,
+		label = if type(words) == "string" then words else nil,
+		cursor = if click then "pointer" else nil,
+		focusable = if click then true else nil,
+		focus = if click then control.ring else nil,
+		hover = if click then { color = "$text.secondary" } else nil,
+		on_click = click,
+		context_menu = props.context_menu,
+		Icon { name = props.icon or "gallery", size = 16 },
+		ui.text {
+			words,
+			literal = true,
+			truncate = true,
+			text_size = "$wavex.prose.small.size",
+			line_height = "$wavex.prose.small.line",
+			underline = if click then true else nil,
+			underline_offset = if click then 4 else nil,
+		},
+	}
+end
+
+local Missing = ui.component(function(props: { pictures: Pictures, entry: Entry, open_link: ((target: string) -> ())?, link_menu: ((target: string) -> { Links.Entry }?)? }): Node
+	local e = props.entry
+	local open = props.open_link
+	local asked = props.link_menu
+	follow(props.pictures, e.src)
+	return M.Line {
+		words = locale.s("ds.reply_picture.not_shown", { name = name_of(e) }),
+		reason = M.plain(now_of(props.pictures, e.src).error),
+		on_click = if open
+			then function()
+				open(e.src)
+			end
+			else nil,
+		context_menu = if open or asked
+			then Links.menu_for(e.src, function(): { Links.Entry }?
+				local own = if asked then asked(e.src) else nil
+				return own or Links.other(e.src, if open
+					then function()
+						open(e.src)
+					end
+					else nil)
+			end)
+			else nil,
+	}
+end)
+
+function M.Single(props: Props): Node
+	return ui.component(function(): Node
+		local pictures = props.pictures
+		local e: Entry = { src = props.src, alt = props.alt }
+		local function fit(): Fit
+			local m = measures()
+			local p = now_of(pictures, e.src)
+			local w, h = size_of(if p.state == "ready" then p.src else nil)
+			if not w or not h then
+				return { w = m.W, h = math.min(m.H, m.W / m.PLACE), crop = "none" }
+			end
+			return M.fit(w :: number, h :: number, m.W, m.H)
+		end
+		return ui.div {
+			class = "md-image",
+			min_w = 0,
+			max_w = "100%",
+			w_full = true,
+			ui.presence(function(): string
+				return if now_of(pictures, e.src).state == "failed" then "failed" else "frame"
+			end, function(kind: string): Node
+				if kind == "failed" then
+					return Missing { pictures = pictures, entry = e, open_link = props.open_link, link_menu = props.link_menu }
+				end
+				return Frame {
+					pictures = pictures,
+					entry = e,
+					group = props.group,
+					set = props.set,
+					size = function(): (number, number)
+						local f = fit()
+						return f.w, f.h
+					end,
+					crop = fit,
+					fixed = false,
+				}
+			end),
+		}
+	end)({})
+end
+
+function M.thumb_fit(nw: number?, nh: number?): (number, number)
+	local m = measures()
+	if not nw or not nh or nw <= 0 or nh <= 0 then
+		return math.min(m.THUMB_W, m.THUMB_H * m.PLACE), m.THUMB_H
+	end
+	local k = math.min(1, m.THUMB_W / nw, m.THUMB_H / nh)
+	return math.max(1, math.floor(nw * k)), math.max(1, math.floor(nh * k))
+end
+
+function M.Thumbs(props: RunProps): Node
+	return ui.component(function(): Node
+		local pictures = props.pictures
+		local entries = ui.computed(props.items)
+		local function pick(failed: boolean): { Entry }
+			local out = {}
+			for _, e in entries:get() do
+				if (now_of(pictures, e.src).state == "failed") == failed then
+					table.insert(out, e)
+				end
+			end
+			return out
+		end
+		return ui.column {
+			class = "md-image tool-pictures",
+			w_full = true,
+			min_w = 0,
+			gap = "$space.2",
+			ui.each(ui.computed(function(): { Entry }
+				return pick(false)
+			end), function(e: Entry): Node
+				local function size(): (number, number)
+					local p = now_of(pictures, e.src)
+					return M.thumb_fit(size_of(if p.state == "ready" then p.src else nil))
+				end
+				local function place(): Place
+					local w, h = size()
+					return { x = 0, y = 0, w = w, h = h, crop = "none" }
+				end
+				return Frame {
+					pictures = pictures,
+					entry = e,
+					group = props.group,
+					set = props.set,
+					fixed = true,
+					thumb = true,
+					place = place,
+					size = size,
+					crop = function(): Fit
+						local w, h = size()
+						return { w = w, h = h, crop = "none" }
+					end,
+				}
+			end, {
+				key = function(e: Entry): string
+					return e.src
+				end,
+				direction = "row",
+				flex_wrap = true,
+				items = "start",
+				gap = "$space.2",
+			}),
+			ui.each(ui.computed(function(): { Entry }
+				return pick(true)
+			end), function(e: Entry): Node
+				return Missing { pictures = pictures, entry = e, open_link = props.open_link, link_menu = props.link_menu }
+			end, {
+				key = function(e: Entry): string
+					return e.src
+				end,
+				gap = "$space.2",
+			}),
+		}
+	end)({})
+end
+
+function M.Run(props: RunProps): Node
+	return ui.component(function(): Node
+		local m = measures()
+		local pictures = props.pictures
+		local entries = ui.computed(props.items)
+		local column = ui.use_state(m.W)
+		local function shown(): { Entry }
+			local out = {}
+			for _, e in entries:get() do
+				if now_of(pictures, e.src).state ~= "failed" then
+					table.insert(out, e)
+				end
+			end
+			return out
+		end
+		local function missing(): { Entry }
+			local out = {}
+			for _, e in entries:get() do
+				if now_of(pictures, e.src).state == "failed" then
+					table.insert(out, e)
+				end
+			end
+			return out
+		end
+		local laid = ui.computed(function(): any
+			local list = {}
+			for _, e in shown() do
+				local p = now_of(pictures, e.src)
+				local w, h = size_of(if p.state == "ready" then p.src else nil)
+				table.insert(list, { src = e.src, w = w, h = h })
+			end
+			local inner = math.min(column:get(), m.W) - m.INSET * 2
+			local places, w, h = M.layout(list, math.max(inner, 1))
+			return { places = places, w = w, h = h }
+		end)
+		local tiles = ui.computed(shown)
+		return ui.column {
+			class = "md-image",
+			w_full = true,
+			min_w = 0,
+			gap = "$space.2",
+			on_resize = function(s: { w: number, h: number })
+				if math.abs(column:peek() - s.w) >= 0.5 then
+					column:set(s.w)
+				end
+			end,
+			ui.show(
+				function(): boolean
+					return #tiles:get() > 0
+				end,
+				ui.div {
+					relative = true,
+					rounded = ui.raw(m.R + m.INSET, "concentric: the pictures' corner plus the tray's inset"),
+					bg = "$wavex.prose.code.bg",
+					w = function(): number
+						return laid:get().w + m.INSET * 2
+					end,
+					h = function(): number
+						return laid:get().h + m.INSET * 2
+					end,
+					max_w = "100%",
+					ui.each(tiles, function(e: Entry): Node
+						local function place(): Place
+							return laid:get().places[e.src] or { x = 0, y = 0, w = 1, h = 1, crop = "none" }
+						end
+						return ui.div {
+							absolute = true,
+							left = function(): number
+								return place().x + m.INSET
+							end,
+							top = function(): number
+								return place().y + m.INSET
+							end,
+							Frame {
+							pictures = pictures,
+							entry = e,
+							group = props.group,
+							set = props.set,
+							fixed = true,
+							place = place,
+							size = function(): (number, number)
+								local p = laid:get().places[e.src]
+								return if p then p.w else 1, if p then p.h else 1
+							end,
+							crop = function(): Fit
+								local p = laid:get().places[e.src]
+								return if p then { w = p.w, h = p.h, crop = p.crop, pw = p.pw, ph = p.ph } else { w = 1, h = 1, crop = "none" }
+							end,
+							},
+						}
+					end, {
+						key = function(e: Entry): string
+							return e.src
+						end,
+						absolute = true,
+						left = 0,
+						top = 0,
+						right = 0,
+						bottom = 0,
+					}),
+				}
+			),
+			ui.each(ui.computed(missing), function(e: Entry): Node
+				return Missing { pictures = pictures, entry = e, open_link = props.open_link, link_menu = props.link_menu }
+			end, {
+				key = function(e: Entry): string
+					return e.src
+				end,
+				gap = "$space.2",
+			}),
+		}
+	end)({})
+end
+
+return M

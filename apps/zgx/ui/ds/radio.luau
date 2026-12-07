@@ -1,0 +1,123 @@
+local control = require("@self/control")
+
+export type Option = { value: any, label: string | Message, description: (string | Message)?, disabled: boolean? }
+export type Props = {
+	value: State<any>,
+	options: { Option },
+	direction: ("column" | "row")?,
+	label: Label?,
+	disabled: boolean?,
+	on_change: ((value: any) -> ())?,
+}
+
+local DOT = 16
+
+local Radio = ui.component(function(props: { option: Option, value: State<any>, on_choose: (v: any) -> () }): Node
+	local option = props.option
+	local hovered = ui.use_state(false)
+	local function chosen(): boolean
+		return props.value:get() == option.value
+	end
+	return ui.row {
+		role = "radio",
+		checked = chosen,
+		label = option.label,
+		focusable = not option.disabled,
+		disabled = option.disabled,
+		opacity = if option.disabled then "$wavex.disabled" else nil,
+		cursor = if option.disabled then nil else "pointer",
+		gap = "$space.2",
+		items = "start",
+		rounded = "$radius.sm",
+		focus = control.ring,
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
+		on_click = function()
+			props.on_choose(option.value)
+		end,
+		on_focus = function()
+			if not chosen() then
+				props.on_choose(option.value)
+			end
+		end,
+		ui.div {
+			pt = ui.raw(1, "centres the 16 dot on an 18 line"),
+			shrink = 0,
+			ui.div {
+				w = DOT,
+				h = DOT,
+				rounded = "$radius.full",
+				border = 1,
+				items = "center",
+				justify = "center",
+				bg = function()
+					return if chosen() then "$wavex.check.on" else "$wavex.check.bg"
+				end,
+				border_color = function()
+					if chosen() then
+						return "$wavex.check.on"
+					end
+					return if hovered:get() then "$text.tertiary" else "$wavex.check.edge"
+				end,
+				ui.div {
+					w = 6,
+					h = 6,
+					rounded = "$radius.full",
+					bg = "$wavex.check.mark",
+					scale = ui.spring(ui.computed(function(): number
+						return if chosen() then 1 else 0
+					end), { stiffness = 520, damping = 26 }),
+				},
+			},
+		},
+		ui.column {
+			gap = "$wavex.space.hair",
+			min_w = 0,
+			grow = 1,
+			ui.text {
+				option.label,
+				text_size = "$font.size.md",
+				line_height = "$font.line.md",
+				color = "$text.primary",
+				wrap = true,
+			},
+			if option.description
+				then ui.text {
+					option.description,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = "$text.tertiary",
+					wrap = true,
+				}
+				else nil,
+		},
+	}
+end)
+
+return function(props: Props): Node
+	local function choose(v: any)
+		if props.value:peek() == v then
+			return
+		end
+		props.value:set(v)
+		if props.on_change then
+			props.on_change(v)
+		end
+	end
+	local items: { Node } = {}
+	for _, option in props.options do
+		table.insert(items, Radio { option = option, value = props.value, on_choose = choose })
+	end
+	local row = props.direction == "row"
+	return ui.column {
+		role = "radiogroup",
+		label = props.label,
+		focus_group = if row then "horizontal" else "vertical",
+		direction = if row then "row" else "column",
+		gap = if row then "$space.5" else "$space.3",
+		disabled = props.disabled,
+		opacity = if props.disabled then "$wavex.disabled" else nil,
+		table.unpack(items),
+	}
+end

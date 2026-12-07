@@ -1,0 +1,40 @@
+name: Weekly coverage
+
+on:
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/linux-ci
+        with:
+          rust-cache: core
+      - name: Every wavex-engine test binary
+        run: cargo nextest run --config-file scripts/ci/nextest.toml --locked --no-fail-fast -p wavex-engine --tests
+
+  crates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/linux-ci
+        with:
+          rust-cache: weekly-crates
+          apt-cache: weekly-crates
+          apt-packages: >-
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev
+            libx11-xcb-dev libfontconfig1-dev libfreetype-dev libasound2-dev libvulkan-dev
+            pkg-config cmake
+      - name: Crates without a runner
+        run: >-
+          cargo nextest run --config-file scripts/ci/nextest.toml --locked --no-fail-fast
+          -p wavex-term -p wavex-syntax -p wavex-theme -p wavex-veil -p wavex-visual
+          -p wavex-visual-gpu -p zatex -p wavex-notify --lib --tests

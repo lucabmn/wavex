@@ -1,0 +1,74 @@
+[package]
+name = "wavex-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wavex-launch.workspace = true
+alacritty_terminal.workspace = true
+wavex-preview.workspace = true
+wavex-proto.workspace = true
+wavex-theme.workspace = true
+wavex-doc.workspace = true
+wavex-sync.workspace = true
+wavex-harness.workspace = true
+semver = "1"
+wavex-rpc.workspace = true
+wavex-update.workspace = true
+wavex-notify.workspace = true
+wavex-visual.workspace = true
+mlua = { version = "0.12", features = ["luau"] }
+loro.workspace = true
+tokio.workspace = true
+futures.workspace = true
+wavex-term-link.workspace = true
+async-trait.workspace = true
+wavex-mcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+notify.workspace = true
+portable-pty.workspace = true
+base64 = "0.22"
+ring = "0.17"
+toml = "0.8"
+libc.workspace = true
+gethostname.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
+sha2.workspace = true
+reqwest.workspace = true
+bytes = "1"
+hyper = { version = "1", features = ["http1"] }
+http-body-util = "0.1"
+wavex-plugin-guard.workspace = true
+ignore.workspace = true
+fff-search.workspace = true
+
+same-file = "1"
+tempfile.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+sysinfo = { version = "0.31.4", default-features = false, features = ["system", "disk"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+dunce = "1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tracing-subscriber.workspace = true
+wavex-harness = { workspace = true, features = ["installer-fixture"] }
+tokio = { workspace = true, features = ["test-util"] }
+zip.workspace = true
+tokio-tungstenite.workspace = true
+tar = "0.4"
+flate2 = "1"
+wavex-sync = { workspace = true, features = ["mock-server"] }

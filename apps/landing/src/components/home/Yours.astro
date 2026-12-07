@@ -1,0 +1,47 @@
+---
+import Icon from "../ui/Icon.astro";
+---
+
+<section class="section" id="yours">
+  <div class="wrap">
+    <div class="head">
+      <h2>Make it your own.</h2>
+      <p class="lead">Change how Wavex looks with themes, and what it can do with plugins.</p>
+    </div>
+    <ul>
+      <li>
+        <Icon name="monitor" size={20} />
+        <h3>Frosted glass</h3>
+        <p>The window is translucent, so your desktop shows through it. Prefer it solid? Turn it off.</p>
+      </li>
+      <li>
+        <Icon name="palette" size={20} />
+        <h3>VS Code themes</h3>
+        <p>Import any VS Code theme, including its syntax and terminal colours.</p>
+      </li>
+      <li>
+        <Icon name="plug-circle" size={20} />
+        <h3>Plugins</h3>
+        <p>Add panels, commands and status lines, or ask an agent to write a plugin for you.</p>
+      </li>
+      <li>
+        <Icon name="gallery" size={20} />
+        <h3>Scenes</h3>
+        <p>Put artwork behind new chats that moves with your pointer.</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<style>
+  ul { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 36px 32px; margin-top: clamp(36px, 5vw, 64px); padding-top: 28px; border-top: 1px solid var(--line); }
+  li :global(.icon) { color: var(--accent); }
+  h3 { margin-top: 16px; }
+  p { margin-top: 6px; font-size: 15.5px; line-height: 1.5; color: var(--text-2); text-wrap: pretty; }
+  @media (max-width: 960px) {
+    ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 520px) {
+    ul { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>

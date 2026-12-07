@@ -1,0 +1,100 @@
+local Icon = require("@self/icon")
+
+local recipe = ui.variants {
+	base = {
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		p = 0,
+		rounded = "$wavex.icon_button.radius",
+		bg = "#00000000",
+		cursor = "pointer",
+		hover = { bg = "$hover", color = "$text.primary" },
+		active = { bg = "$pressed", color = "$text.primary" },
+		disabled = { bg = "#00000000", color = "$text.disabled", cursor = "default" },
+	},
+	variants = {
+		size = {
+			sm = { w = "$wavex.icon_button.sm", h = "$wavex.icon_button.sm" },
+			md = { w = "$wavex.icon_button.md", h = "$wavex.icon_button.md" },
+			lg = { w = "$wavex.icon_button.lg", h = "$wavex.icon_button.lg" },
+		},
+		tone = {
+			normal = { color = "$text.secondary" },
+			quiet = { color = "$text.tertiary" },
+			danger = {
+				color = "$text.tertiary",
+				hover = { bg = "$wavex.menu.danger", color = "$danger" },
+				active = { bg = "$wavex.menu.danger", color = "$danger" },
+			},
+			bar = {
+				color = "$wavex.bar.ink",
+				hover = { bg = "$wavex.bar.hover", color = "$wavex.bar.ink" },
+				active = { bg = "$wavex.bar.pressed", color = "$wavex.bar.ink" },
+			},
+		},
+		lit = { [true] = {}, [false] = {} },
+	},
+	compound = {
+		{ lit = true, bg = "$hover", color = "$text.primary" },
+		{ lit = true, tone = "bar", bg = "$wavex.bar.hover", color = "$wavex.bar.ink" },
+	},
+	defaults = { size = "md", tone = "normal", lit = false },
+}
+
+local GLYPH = { sm = "$wavex.icon_button.glyph.sm", md = "$wavex.icon_button.glyph.md", lg = "$wavex.icon_button.glyph.lg" }
+
+export type Size = "sm" | "md" | "lg"
+export type Tone = "normal" | "quiet" | "danger" | "bar"
+export type Side = "top" | "bottom" | "left" | "right"
+export type Props = Merge<ContainerProps, {
+	icon: (Icon.Name | () -> Icon.Name)?,
+	label: Label,
+	size: Size?,
+	tone: Tone?,
+	lit: (boolean | State<boolean> | () -> boolean)?,
+	tooltip: (string | false)?,
+	tooltip_side: Side?,
+	[number]: Child,
+}>
+
+local function glyph_size(size: Size): number
+	return (ui.theme.get(string.sub(GLYPH[size], 2)) :: number?) or if size == "sm" then 14 else 16
+end
+
+local M = {}
+
+function M.placement(side: Side?): { [string]: any }?
+	if side == nil or side == "top" then
+		return nil
+	end
+	return { side = side, align = "center", offset = 6 }
+end
+
+function M.glyph_size(size: Size?): number
+	return glyph_size(size or "md")
+end
+
+function M.IconButton(props: Props): Node
+	local p = table.clone(props) :: any
+	local size: Size = props.size or "md"
+	p.variants = recipe { size = size, tone = props.tone, lit = (props.lit or false) :: any }
+	p.size, p.tone, p.lit, p.icon, p.tooltip_side = nil, nil, nil, nil, nil
+	if props.tooltip == false then
+		p.tooltip = nil
+	elseif props.tooltip == nil then
+		local label: any = props.label
+		p.tooltip = if type(label) == "string" then label elseif typeof(label) == "MessageUd" then label:get() else nil
+	end
+	if p.tooltip then
+		p.tooltip_placement = M.placement(props.tooltip_side)
+	end
+	local icon = props.icon
+	if icon ~= nil and p[1] == nil then
+		local name: Icon.Name | () -> Icon.Name = icon
+		p[1] = Icon { name = name, size = glyph_size(size) }
+	end
+	return ui.button(p)
+end
+
+return M

@@ -1,0 +1,77 @@
+---
+import { AGENTS } from "../../data/agents.ts";
+import { SITE } from "../../data/site.ts";
+
+const agents = AGENTS.map((agent) => agent.name);
+const QUESTIONS = [
+  {
+    q: "Do I need an account?",
+    a: "No. Wavex works without an account and without a network connection. You only sign in if you want to sync sessions between your devices.",
+  },
+  {
+    q: "Which agents does it run?",
+    a: `${agents.slice(0, -1).join(", ")} and ${agents.at(-1)}. Wavex runs each one with the account and configuration it already has on your machine.`,
+  },
+  {
+    q: "Does Wavex charge for model usage?",
+    a: "No. Each agent keeps using the subscription or key you already set up for it, and Wavex itself is free.",
+  },
+  {
+    q: "Where does it run?",
+    a: "On macOS 13 or later with Apple silicon, on Windows and on Linux. The mobile apps run on iOS and Android, and the headless engine runs on Linux servers.",
+  },
+  {
+    q: "Can agents keep working when I close my laptop?",
+    a: "Yes, if they run on a server. Install the headless engine on a Linux machine and it runs as a background service that survives reboots.",
+  },
+  {
+    q: "What does sync share between my devices?",
+    a: "Devices signed in to the same account can read and write each other's workspace files, so only sign in devices you trust. Sessions you made before signing in are never uploaded.",
+  },
+  {
+    q: "Is it really open source?",
+    a: "Yes. The whole app is on GitHub under the MIT License.",
+  },
+];
+---
+
+<section class="section" id="faq" aria-labelledby="faq-title">
+  <div class="wrap split">
+    <div>
+      <h2 id="faq-title">Before you download.</h2>
+      <p class="lead">Something we haven't covered? <a href={`${SITE.github}/issues`}>Ask on GitHub</a> and the people who build Wavex will answer.</p>
+    </div>
+    <div class="list">
+      {
+        QUESTIONS.map((item) => (
+          <details name="faq">
+            <summary>{item.q}<i aria-hidden="true" /></summary>
+            <p>{item.a}</p>
+          </details>
+        ))
+      }
+    </div>
+  </div>
+</section>
+
+<style>
+  .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px clamp(32px, 5vw, 72px); }
+  .lead { margin-top: 18px; max-width: 24em; }
+  .lead a { color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); text-underline-offset: 4px; }
+  .lead a:hover { text-decoration-color: currentColor; }
+  .list { border-top: 1px solid var(--line); }
+  details { border-bottom: 1px solid var(--line); }
+  summary { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding-block: 20px; font-size: 17px; font-weight: 550; letter-spacing: -0.012em; list-style: none; cursor: pointer; }
+  summary::-webkit-details-marker { display: none; }
+  summary i { position: relative; flex: none; width: 14px; height: 14px; color: var(--text-3); }
+  summary i::before, summary i::after { content: ""; position: absolute; left: 0; top: 6px; width: 14px; height: 2px; background: currentColor; border-radius: 1px; transition: rotate 0.2s; }
+  summary i::after { rotate: 90deg; }
+  details[open] summary i::after { rotate: 0deg; }
+  details p { max-width: 38em; padding-bottom: 22px; font-size: 15.5px; line-height: 1.55; color: var(--text-2); text-wrap: pretty; }
+  @media (max-width: 860px) {
+    .split { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    summary i::before, summary i::after { transition: none; }
+  }
+</style>

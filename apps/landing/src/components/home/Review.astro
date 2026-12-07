@@ -1,0 +1,36 @@
+---
+import ChartReply from "../app/ChartReply.astro";
+import SessionWindow from "../app/SessionWindow.astro";
+---
+
+<section class="section" id="review">
+  <div class="wrap">
+    <div class="head">
+      <h2>Review the work without leaving the conversation.</h2>
+      <p class="lead">See what an agent changed and what it found, then commit from the same window.</p>
+    </div>
+    <div class="panels">
+      <article class="span-7">
+        <div class="scene bleed" style="--at: 80% 8%">
+          <SessionWindow class="piece diff" crop={[809, 131, 497, 254]} decorative />
+        </div>
+        <h3>Read every change as it is made</h3>
+        <p>Open the diff of each file an agent touches, stage the changes you want and commit them from the session.</p>
+      </article>
+      <article class="span-5">
+        <div class="scene inset" style="--at: 60% 55%">
+          <ChartReply class="piece reply" />
+        </div>
+        <h3>Get answers as charts and tables</h3>
+        <p>Agents can reply with charts, tables and diagrams, which Wavex draws natively in your theme.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<style>
+  :global(.piece.reply) { background: #161618; }
+  @media (max-width: 600px) {
+    :global(.piece.diff) { --zw: 390 !important; --zh: 300 !important; }
+  }
+</style>
