@@ -133,7 +133,7 @@ draft about 10,000 script calls (its highlighting) and 47 ms a keystroke,
 which is why long drafts are estimated. Focus,
 selection, scroll, caret blink and viewport size alone do not change the
 metric revision. The API is supplied by the immutable ZGX revision pinned in
-[`Cargo.toml`](../Cargo.toml), from `lucabmn/zgx` main (zgx#2148).
+[`Cargo.toml`](../Cargo.toml), from `zeronsh/zgx` main (zgx#2148).
 
 ## Geometry transitions and context changes
 

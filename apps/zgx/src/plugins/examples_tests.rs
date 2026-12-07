@@ -100,7 +100,7 @@ fn gh_answer(world: &serde_json::Value, asked: &serde_json::Value) -> Option<ser
                 None => fail("no git remotes found"),
             };
         }
-        return text(format!("{}\n", world["repository"].as_str().unwrap_or("lucabmn/zgx")));
+        return text(format!("{}\n", world["repository"].as_str().unwrap_or("zeronsh/zgx")));
     }
     if args.iter().any(|a| a.contains("v3.diff")) {
         let diff = world["diff"].as_str().unwrap_or_default().to_string();
@@ -173,7 +173,7 @@ fn gh_answer(world: &serde_json::Value, asked: &serde_json::Value) -> Option<ser
             let q = vars["q"].as_str().unwrap_or_default();
             if let Some(rest) = q.split("head:").nth(1) {
                 let branch = rest.split_whitespace().next().unwrap_or_default();
-                let repo = world["repository"].as_str().unwrap_or("lucabmn/zgx");
+                let repo = world["repository"].as_str().unwrap_or("zeronsh/zgx");
                 let pr = &world["branches"][branch];
                 let found = if pr.is_null() {
                     json!([])
@@ -367,7 +367,7 @@ fn refresh_until(app: &mut TestApp, done: impl Fn(&mut TestApp) -> bool) -> bool
 #[test]
 fn github_shows_each_session_s_pull_request_beside_its_title() {
     let items = vec![builtin("github")];
-    let github = world(json!({ "viewer": "ada", "repository": "lucabmn/zgx", "branches": {} }));
+    let github = world(json!({ "viewer": "ada", "repository": "zeronsh/zgx", "branches": {} }));
     let (mut app, heard) = shell_with(items.clone(), github.clone());
     assert_eq!(app.error(), None, "the shell with GitHub failed");
     publish_records(&app, &items);
@@ -713,7 +713,7 @@ fn reads_of(app: &mut TestApp, id: &str) -> Option<(String, u32)> {
 fn a_pull_request_moving_tells_only_its_own_row() {
     let item = counting_watch();
     let items = vec![item];
-    let github = world(json!({ "viewer": "ada", "repository": "lucabmn/zgx", "branches": {} }));
+    let github = world(json!({ "viewer": "ada", "repository": "zeronsh/zgx", "branches": {} }));
     let (mut app, _heard) = shell_with(items.clone(), github.clone());
     publish_records(&app, &items);
     assert!(app.wait_until(|app| reads_of(app, "a1").is_some() && reads_of(app, "a2").is_some()), "{:?}", app.texts());
@@ -786,7 +786,7 @@ fn github_asks_less_as_its_quota_runs_low_and_not_at_all_near_its_end() {
 #[test]
 fn github_leaves_what_the_engine_watches_to_the_engine() {
     let items = vec![builtin("github")];
-    let github = world(json!({ "viewer": "ada", "repository": "lucabmn/zgx", "branches": {} }));
+    let github = world(json!({ "viewer": "ada", "repository": "zeronsh/zgx", "branches": {} }));
     let (mut app, heard) = shell_with(items.clone(), github.clone());
     publish_records(&app, &items);
     assert!(app.wait_until(|_| runs(&heard).iter().any(|r| ran(r, &["pullRequests(headRefName", "fix/build"]))), "{:?}", runs(&heard));
@@ -828,7 +828,7 @@ fn github_shows_a_session_only_its_own_repository_s_pull_request() {
             "/work/notes": "origin\tgit@github.com:ada/notes.git (fetch)\norigin\tgit@github.com:ada/notes.git (push)\n",
         },
         "by_repo": {
-            "lucabmn/zgx": { "fix/build": branch_pr(1300, "OPEN", json!({ "isCrossRepository": false })) },
+            "zeronsh/zgx": { "fix/build": branch_pr(1300, "OPEN", json!({ "isCrossRepository": false })) },
             "class/lab-3": { "main": unrelated },
         },
         "branches": { "main": unrelated },
@@ -849,7 +849,7 @@ fn github_shows_a_session_only_its_own_repository_s_pull_request() {
 #[test]
 fn github_doesn_t_take_a_fork_s_pull_request_for_a_session_s_own() {
     let items = vec![builtin("github")];
-    let github = world(json!({ "viewer": "ada", "repository": "lucabmn/zgx", "branches": { "fix/build": branch_pr(679, "OPEN", json!({ "isCrossRepository": true })) } }));
+    let github = world(json!({ "viewer": "ada", "repository": "zeronsh/zgx", "branches": { "fix/build": branch_pr(679, "OPEN", json!({ "isCrossRepository": true })) } }));
     let (mut app, heard) = shell_with(items.clone(), github.clone());
     publish_records(&app, &items);
     assert!(app.wait_until(|_| runs(&heard).iter().any(|r| ran(r, &["pullRequests(headRefName", "fix/build"]))), "{:?}", runs(&heard));
@@ -945,7 +945,7 @@ fn github_s_viewer_and_board_can_have_their_words_selected() {
     app.frames(10);
     let page = app.target(".github-board").expect("the board");
     assert!(app.ui.select_all_text(page), "the board's text selects");
-    assert!(app.ui.selected_text().contains("lucabmn/zgx"), "{:?}", app.ui.selected_text());
+    assert!(app.ui.selected_text().contains("zeronsh/zgx"), "{:?}", app.ui.selected_text());
 }
 
 #[test]
@@ -1025,7 +1025,7 @@ fn github_s_viewer_shows_each_file_s_diff_in_code() {
         assert!(tree.contains(&format!("\"{text}\"")), "{text}: {tree}");
     }
     assert!(!tree.contains("\"+one b\""), "only the open file's");
-    assert!(runs(&asked).iter().any(|r| ran(r, &["repos/lucabmn/zgx/pulls/1264", "v3.diff"])), "{:?}", runs(&asked));
+    assert!(runs(&asked).iter().any(|r| ran(r, &["repos/zeronsh/zgx/pulls/1264", "v3.diff"])), "{:?}", runs(&asked));
     app.click("#github-pr-code >> role:button \"ui/b.luau\"");
     app.frames(10);
     let tree = app.tree();
@@ -1083,7 +1083,7 @@ fn github_s_viewer_shows_what_was_said_and_comments_as_you() {
     app.click("#github-pr-activity >> role:button \"Comment\"");
     app.frames(10);
     let runs = runs(&asked);
-    let sent = runs.iter().position(|r| ran(r, &["POST", "repos/lucabmn/zgx/issues/1264/comments", "Thanks!"])).unwrap_or_else(|| panic!("{runs:?}"));
+    let sent = runs.iter().position(|r| ran(r, &["POST", "repos/zeronsh/zgx/issues/1264/comments", "Thanks!"])).unwrap_or_else(|| panic!("{runs:?}"));
     assert!(runs[sent..].iter().any(|r| ran(r, &["pullRequest(number"])), "{runs:?}");
 }
 
@@ -1192,7 +1192,7 @@ fn github_s_viewer_merges_closes_and_reviews_a_pull_request() {
     app.frames(10);
     let all = runs(&asked);
     let merged = all.iter().position(|r| ran(r, &["mergePullRequest", "\"how\":\"SQUASH\"", &head])).unwrap_or_else(|| panic!("{all:?}"));
-    assert!(all[merged..].iter().any(|r| ran(r, &["DELETE", "repos/lucabmn/zgx/git/refs/heads/wavex/primitives"])), "{all:?}");
+    assert!(all[merged..].iter().any(|r| ran(r, &["DELETE", "repos/zeronsh/zgx/git/refs/heads/wavex/primitives"])), "{all:?}");
     assert!(all[merged..].iter().any(|r| ran(r, &["pullRequest(number"])), "{all:?}");
     app.click("role:button \"More\"");
     app.frames(5);
@@ -1397,7 +1397,7 @@ fn github_s_viewer_comments_on_a_line_replies_and_resolves() {
     app.frames(10);
     {
         let runs = runs(&asked);
-        let at = runs.iter().position(|r| ran(r, &["POST", "repos/lucabmn/zgx/pulls/1264/comments"])).unwrap_or_else(|| panic!("{runs:?}"));
+        let at = runs.iter().position(|r| ran(r, &["POST", "repos/zeronsh/zgx/pulls/1264/comments"])).unwrap_or_else(|| panic!("{runs:?}"));
         let body: serde_json::Value = serde_json::from_str(runs[at]["stdin"].as_str().unwrap()).unwrap();
         assert_eq!(
             (body["path"].as_str(), body["line"].as_f64(), body["side"].as_str(), body["commit_id"].as_str(), body["body"].as_str()),
@@ -1477,7 +1477,7 @@ fn board() -> (TestApp, Heard) {
     let calls: Heard = Heard::default();
     let asked = calls.clone();
     let row = |n: u64, title: &str, mine: bool| json!({
-        "number": n, "title": title, "url": format!("https://github.com/zeronsh/zgx/pull/{n}"), "repository": { "nameWithOwner": "lucabmn/zgx" },
+        "number": n, "title": title, "url": format!("https://github.com/zeronsh/zgx/pull/{n}"), "repository": { "nameWithOwner": "zeronsh/zgx" },
         "author": { "login": if mine { "ada" } else { "lin" } }, "isDraft": n == 2, "reviewDecision": if n == 1 { json!("APPROVED") } else { serde_json::Value::Null },
         "mergeable": "MERGEABLE", "additions": 3, "deletions": 1,
         "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] },
@@ -1486,7 +1486,7 @@ fn board() -> (TestApp, Heard) {
         "issueCount": total, "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next }, "nodes": rows,
     });
     let github = world(json!({
-        "viewer": "ada", "repository": "lucabmn/zgx",
+        "viewer": "ada", "repository": "zeronsh/zgx",
         "pr": { "title": "First fix", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1", "number": 1, "state": "OPEN" },
         "list": {
             "authored": page(vec![row(1, "First fix", true), row(2, "Second draft", true)], Some("c2"), 3),
@@ -1568,9 +1568,9 @@ fn github_s_board_lists_a_project_s_pull_requests_by_filter_and_opens_one() {
     app.click("\"Atlas\"");
     app.frames(10);
     assert!(runs(&asked).iter().any(|r| ran(r, &["repo", "view"]) && r["cwd"] == "/work/atlas"), "{:?}", runs(&asked));
-    assert!(runs(&asked).iter().any(|r| ran(r, &["search(", "repo:lucabmn/zgx", "author:@me"])), "{:?}", runs(&asked));
+    assert!(runs(&asked).iter().any(|r| ran(r, &["search(", "repo:zeronsh/zgx", "author:@me"])), "{:?}", runs(&asked));
     let tree = app.tree();
-    for text in ["lucabmn/zgx", "Pull request 1, open", "Pull request 2, draft", "First fix", "Second draft", "ada · Approved · CI passed", "ada · Draft · CI passed", "2 of 3"] {
+    for text in ["zeronsh/zgx", "Pull request 1, open", "Pull request 2, draft", "First fix", "Second draft", "ada · Approved · CI passed", "ada · Draft · CI passed", "2 of 3"] {
         assert!(tree.contains(&format!("\"{text}\"")), "{text}: {tree}");
     }
     assert!(asked.borrow().iter().any(|(k, v)| k == "store_set" && v.contains("\"p1\"")), "{:?}", asked.borrow());
