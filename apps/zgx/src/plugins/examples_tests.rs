@@ -964,7 +964,7 @@ fn github_s_viewer_shows_the_pull_request_s_header_and_description() {
     });
     let (mut app, asked) = viewer_with(json!({ "viewer": "ada", "pr": detail }));
     assert_eq!(app.error(), None);
-    assert!(runs(&asked).iter().any(|r| ran(r, &["graphql", "pullRequest(number", "\"number\":1264", "\"owner\":\"lucabmn\""])), "{:?}", runs(&asked));
+    assert!(runs(&asked).iter().any(|r| ran(r, &["graphql", "pullRequest(number", "\"number\":1264", "\"owner\":\"zeronsh\""])), "{:?}", runs(&asked));
     let tree = app.tree();
     assert!(!tree.contains("\"placeholder\""), "the plugin fills its tab: {tree}");
     for text in ["Pull request 1264, open", "Plugins: class targets", "ada", "plugin/targets", "main", "+120", "−8", "Why", "Selectors by class.", "one", "two", "1 of 3 passed · Tests failed"] {
