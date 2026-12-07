@@ -210,7 +210,11 @@ and picker anchored. Closing the picker releases that compensation with a
 session dock with the same duration, and the composer eases from its new-chat
 form to its docked one on the way (no snap). The send records the session it
 opens, so both effects that see the move (the page mode's and the routed
-chat's) know it for a send whichever runs first. Other route/split-context changes snap;
+chat's) know it for a send whichever runs first. A send "aside" from a new chat
+(⌘↩, or ⌘⇧↩ where ⌘↩ is the send key; `Composer.send_aside`) makes the chat and
+sends its first message without opening it: the chat shows working in the
+sidebar, and the new chat keeps its picks and takes the next message, with no
+page movement at all. Other route/split-context changes snap;
 reduced motion snaps these page movements too. Sidebar/page resizing follows
 layout. The rest height and context settlement use no fixed waiting window.
 

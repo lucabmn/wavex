@@ -107,6 +107,7 @@ local function Composer(): Node
 		return session_id:get() == nil
 	end
 	local slide_to: string? = nil
+	local asides = 0
 	local form_new = ui.state("chat_composer_form_new", session_id:peek() == nil)
 	form_new:set(session_id:peek() == nil)
 	local snap = ui.state("chat_composer_snap", 0)
@@ -765,7 +766,7 @@ local function Composer(): Node
 		end)
 	end)
 
-	local function send(text: string)
+	local function send(text: string, aside: boolean?)
 		if editing:peek() then
 			end_edit("commit")
 			return
@@ -888,9 +889,18 @@ local function Composer(): Node
 		end
 		local plan = where.plan()
 		local failed = function(why: string?)
+			if aside and session_id:peek() ~= nil then
+				return
+			end
 			own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", dismissable = true }
 			if shared.text:peek() == "" then
 				ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
+			end
+		end
+		-- Sent aside (⌘↩): the chat starts and shows in the sidebar, and the new chat stays here for the next one. A message that fails waits in that chat.
+		local function aside_unsent(_e: any)
+			if session_id:peek() == nil then
+				own_notice:set { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
 			end
 		end
 		if plan.cloud then
@@ -903,26 +913,34 @@ local function Composer(): Node
 			req.fresh = true
 			req.message_id = store.new_id()
 			req.worktree = plan.worktree
-			T.sent_here(req.message_id :: string)
 			own_notice:set(nil)
-			store.creating(req)
-			store.open(chat_id)
-			slide_to = chat_id
-			route.open_session(chat_id)
+			if aside then
+				store.creating(req)
+			else
+				T.sent_here(req.message_id :: string)
+				store.creating(req)
+				store.open(chat_id)
+				slide_to = chat_id
+				route.open_session(chat_id)
+			end
 			sessions
 				.create({ id = chat_id, project = plan.project, branch = plan.branch, cloud = true, reach = reach:peek() })
 				:after(function(made: any)
 					local cwd = if type(made) == "table" then made.cwd else nil
 					req.cwd = if type(cwd) == "string" and cwd ~= "" then cwd else nil
-					reach:set(nil)
+					if not aside then
+						reach:set(nil)
+					end
 					store.created(chat_id)
-					store.send(req):after(function() end, function(_e: any) end)
+					store.send(req):after(function() end, if aside then aside_unsent else function(_e: any) end)
 				end, function(e: any)
 					local why = if type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
 						then e.message
 						else nil
 					store.create_failed(chat_id)
-					if route.current:peek().name == "session" and route.current:peek().session == chat_id then
+					if aside then
+						failed(why)
+					elseif route.current:peek().name == "session" and route.current:peek().session == chat_id then
 						route.new_chat(plan.project)
 						ui.after(0, function()
 							failed(why)
@@ -932,6 +950,16 @@ local function Composer(): Node
 			return
 		end
 		own_notice:set { key = "chat.composer.starting", spinner = true }
+		if aside then
+			asides += 1
+		end
+		local function aside_settled()
+			asides -= 1
+			local n = own_notice:peek()
+			if asides == 0 and n and n.key == "chat.composer.starting" then
+				own_notice:set(nil)
+			end
+		end
 		req.project = plan.project
 		req.device = plan.device
 		req.branch = plan.branch
@@ -951,6 +979,9 @@ local function Composer(): Node
 					if warmed then
 						store.unwarm(warmed)
 					end
+					if aside then
+						aside_settled()
+					end
 					failed()
 					return
 				end
@@ -960,9 +991,14 @@ local function Composer(): Node
 				req.session = id
 				req.fresh = true
 				req.message_id = store.new_id()
-				T.sent_here(req.message_id :: string)
 				req.cwd = plan.cwd
 				req.worktree = plan.worktree
+				if aside then
+					aside_settled()
+					store.send(req):after(function() end, aside_unsent)
+					return
+				end
+				T.sent_here(req.message_id :: string)
 				own_notice:set(nil)
 				store.open(id)
 				slide_to = id
@@ -971,6 +1007,9 @@ local function Composer(): Node
 			end, function(e: any)
 				if warmed then
 					store.unwarm(warmed)
+				end
+				if aside then
+					aside_settled()
 				end
 				local why = if plan.cloud and type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
 					then e.message
@@ -1185,6 +1224,9 @@ local function Composer(): Node
 				end
 				History.show(shared.text, shared.atoms, entry)
 				return true
+			end,
+			send_aside = function(): boolean
+				return session_id:peek() == nil
 			end,
 			on_stop = function()
 				local id = session_id:peek()
