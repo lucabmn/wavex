@@ -105,6 +105,8 @@ export type Props = {
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
 	on_send: ((text: string) -> ())?,
+	-- ↑ (-1) and ↓ (1) in the field, when nothing else takes them: true when the owner showed an earlier prompt, so the caret stays where it is.
+	on_history: ((dir: number) -> boolean)?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
@@ -1872,6 +1874,16 @@ return ui.component(function(props: Props): Node
 							return true
 						end
 						return false
+					end
+					if
+						(e.key == "ArrowUp" or e.key == "ArrowDown")
+						and props.on_history
+						and not (e.shift or e.cmd or e.ctrl or e.alt)
+						and not q
+						and not dictating()
+						and props.on_history(if e.key == "ArrowUp" then -1 else 1)
+					then
+						return true
 					end
 					local enter_breaks = props.send_with ~= nil and props.send_with() == "mod_enter" and not e.cmd
 					if e.key == "Enter" and not e.shift and not enter_breaks then

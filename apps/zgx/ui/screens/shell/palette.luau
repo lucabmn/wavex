@@ -3,6 +3,7 @@
 local CommandPalette = require("@ds/command_palette")
 local material = require("@ds/material")
 local locale = require("@ds/locale")
+local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
@@ -437,6 +438,19 @@ local function root(): { Item }
 				})
 			end
 		end
+		table.insert(out, {
+			id = "a-copy-markdown",
+			label = locale.s("shell.palette.copy_markdown"),
+			section = locale.s("shell.palette.actions"),
+			icon = "copy",
+			keywords = "export transcript thread clipboard md share",
+			run = function()
+				local export: any = boundary.load("@app/screens/chat/export")
+				if export then
+					export.copy_open(id)
+				end
+			end,
+		})
 	end
 	local function key_of(id: string): string?
 		local combo = keys.combo(id)
@@ -462,6 +476,20 @@ local function root(): { Item }
 		keywords = "reload refresh scripts ui window",
 		run = function()
 			host.invoke("app.reload_interface")
+		end,
+	})
+	table.insert(out, {
+		id = "a-clear-history",
+		label = locale.s("shell.palette.clear_history"),
+		section = locale.s("shell.palette.app"),
+		icon = "trash-bin-minimalistic",
+		keywords = "prompts sent recall arrow up forget privacy",
+		run = function()
+			local history: any = boundary.load("@app/screens/chat/history")
+			if history then
+				history.clear()
+				toast.show { title = locale.s("shell.palette.history_cleared") }
+			end
 		end,
 	})
 	for _, id in settings.pages:get() do

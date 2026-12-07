@@ -779,7 +779,8 @@
         "asks": "Has a question",
         "failed": "Failed",
         "untitled": "Subagent"
-      }
+      },
+      "reuse_message": "Edit as a new message"
     },
     "user_message": {
       "open_named": "Open {name}",
@@ -2864,7 +2865,10 @@
       "reload_interface": "Reload interface",
       "commands": "Commands",
       "run": "Run",
-      "default_interface": "Use Wavex v3"
+      "default_interface": "Use Wavex v3",
+      "copy_markdown": "Copy conversation as Markdown",
+      "clear_history": "Clear prompt history",
+      "history_cleared": "Prompt history cleared"
     },
     "add_project": {
       "something_went_wrong": "Something went wrong",
@@ -3362,6 +3366,10 @@
       "other": "Something else",
       "failed": "Couldn't answer that subagent",
       "stop_failed": "Couldn't stop that subagent"
+    },
+    "export": {
+      "copied": "Conversation copied as Markdown",
+      "empty": "Nothing in this conversation to copy yet"
     }
   },
   "panel": {

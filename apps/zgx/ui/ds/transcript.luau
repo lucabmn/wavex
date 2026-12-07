@@ -54,6 +54,8 @@ export type Props = {
 	on_mention: ((q: Quote.Quote) -> ())?,
 	on_attach: ((q: Quote.Quote) -> ())?,
 	on_retry: ((id: string) -> ())?,
+	-- A message of yours asked for again: its words go back to the composer, to change and send as a new message.
+	on_reuse: ((m: Message) -> ())?,
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	on_jump: (() -> ())?,
 	on_jump_width: ((w: number?) -> ())?,
@@ -156,7 +158,7 @@ local LANE_TOP = 8
 
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
+local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on_reuse: ((m: Message) -> ())?): Node
 	local mine = m.role == "user"
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
@@ -233,6 +235,34 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean): N
 						},
 					}
 				),
+				if mine and on_reuse
+					then ui.show(
+						function(): boolean
+							local now = row:get()
+							return now.sender == nil and now.waiting == nil and (now.copy or now.text) ~= ""
+						end,
+						ui.button {
+							label = locale.t("ds.transcript.reuse_message"),
+							tooltip = locale.s("ds.transcript.reuse_message"),
+							w = 24,
+							h = 24,
+							p = 0,
+							items = "center",
+							justify = "center",
+							rounded = "$radius.md",
+							bg = "#00000000",
+							color = "$text.secondary",
+							hover = { bg = "$wavex.secondary.bg" },
+							active = { bg = "$wavex.secondary.hover" },
+							focus = control.ring,
+							cursor = "pointer",
+							on_click = function()
+								(on_reuse :: (m: Message) -> ())(row:peek())
+							end,
+							Icon { name = "pen", size = 14 },
+						}
+					)
+					else nil,
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
 		end, { enter = { opacity = { 0, 1 }, duration = 150 } }),
@@ -2151,7 +2181,7 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						strip(m, state, hovered),
+						strip(m, state, hovered, props.on_reuse),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
 					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
