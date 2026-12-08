@@ -120,9 +120,8 @@ ui.command {
 publish()
 
 return ds.Onboarding.Frame {
+	rail = require("@screens/onboarding/route")() :: any,
 	providers {
-		step = 3,
-		count = 3,
 		on_back = function() end,
 		on_continue = function() end,
 	},

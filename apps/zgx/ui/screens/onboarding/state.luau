@@ -39,7 +39,6 @@ M.name_done = ui.state("name_done", false)
 M.claimed = ui.state("claimed", false)
 M.card = ui.state("card", nil :: api.Card?)
 M.card_dealt = ui.state("card_dealt", false)
-M.wall_again = ui.state("wall_again", false)
 
 local visits = require("@app/screens/visits").new("onboarding", function(): string?
 	return M.step:get()

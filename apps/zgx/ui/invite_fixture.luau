@@ -8,9 +8,8 @@ return ui.column {
 	w_full = true,
 	h_full = true,
 	ds.Onboarding.Frame {
+		rail = require("@screens/onboarding/route")() :: any,
 		invite {
-			step = 3,
-			count = 4,
 			on_back = function() end,
 			on_continue = function() end,
 		},

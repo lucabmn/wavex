@@ -5,7 +5,7 @@ local api = require("@account/api")
 local state = require("./state")
 local actions = require("./actions")
 
-export type Props = { step: number?, count: number?, on_back: () -> (), on_continue: () -> () }
+export type Props = { on_back: () -> (), on_continue: () -> () }
 
 local function valid(s: string): boolean
 	return string.match(s, "^[^@%s]+@[^@%s]+%.[^@%s]+$") ~= nil
@@ -96,8 +96,6 @@ return function(props: Props): Node
 	end
 
 	return Onboarding.Step {
-		step = props.step,
-		count = props.count,
 		back = Onboarding.Back { on_click = props.on_back },
 		aside = ui.show(function()
 			return not any_sent()

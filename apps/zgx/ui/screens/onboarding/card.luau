@@ -6,26 +6,23 @@ local api = require("@account/api")
 local state = require("./state")
 
 export type Props = {
-	step: number?,
-	count: number?,
 	on_back: () -> (),
 	on_continue: () -> (),
 }
 
-local WIN_W, WIN_H = 680, 500
-local Z = 0.66
+local Z = 0.6
+local CARD_W, CARD_H = 300 * Z, 420 * Z
 
 local GLOW_BLUR = 36
-local function glow(sky: string): Node
-	local box = { left = 40, right = 40, top = -40, bottom = 40 }
-	local w = WIN_W - box.left - box.right
-	local h = WIN_H - box.top - box.bottom
+local GLOW_OUT = 40
+local function glow(sky: string, w: number): Node
+	local h = CARD_H + 2 * GLOW_OUT
 	return ui.div {
 		absolute = true,
-		left = box.left,
-		right = box.right,
-		top = box.top,
-		bottom = box.bottom,
+		left = 0,
+		right = 0,
+		top = -GLOW_OUT,
+		h = h,
 		overflow = "hidden",
 		fade_sides = { h / 2, w / 2, h / 2, w / 2 },
 		pointer_events = "none",
@@ -36,21 +33,6 @@ local function glow(sky: string): Node
 			opacity = "$wavex.card.glow",
 			ui.image { src = sky, w_full = true, h_full = true, fit = "cover" },
 		},
-	}
-end
-
-local function headline(text: Label): Node
-	return ds.Text { text, style = "title", align = "center", wrap = true, heading = 1 }
-end
-
-local function quiet(text: string | () -> string, tone: string?): Node
-	return ui.text {
-		text,
-		align = "center",
-		wrap = true,
-		text_size = "$font.size.sm",
-		line_height = "$font.line.sm",
-		color = tone or "$text.tertiary",
 	}
 end
 
@@ -65,26 +47,24 @@ local function draft(card: api.Card): string
 	return `https://x.com/intent/post?text={escape(line)}&url={escape(api.link(card.username))}`
 end
 
-local function stage(card: api.Card, shared: State<string>): Node
+local function stage(card: api.Card): Node
 	local face = api.member(card)
 	face.arrive = not state.card_dealt:peek()
 	state.card_dealt:set(true)
-	return ui.div {
-		absolute = true,
-		left = 0,
-		right = 0,
-		top = 0,
-		bottom = 0,
-		glow(card_scenes.layers(card.scene)[1].src),
-		ui.column {
-			absolute = true,
-			left = 0,
-			right = 0,
-			top = Onboarding.TITLE_TOP,
-			items = "center",
-			gap = "$space.3",
+	local w = ui.theme.get("wavex.form.list") :: number
+	return Onboarding.Form {
+		wide = true,
+		title = ui.t("onboarding.card.title") :: any,
+		body = function()
+			return ui.t("onboarding.card.body", { address = api.address(card.username) }):get()
+		end,
+		ui.row {
+			w_full = true,
+			h = CARD_H,
+			relative = true,
+			justify = "center",
+			glow(card_scenes.layers(card.scene)[1].src, w),
 			ui.div { zoom = Z, shrink = 0, ds.MemberCard(face :: any) },
-			quiet(api.address(card.username)),
 		},
 	}
 end
@@ -158,8 +138,6 @@ return function(props: Props): Node
 	})
 
 	return Onboarding.Step {
-		step = props.step,
-		count = props.count,
 		back = if state.welcome then nil else Onboarding.Back { on_click = props.on_back },
 		middle = share,
 		continue = {
@@ -177,28 +155,16 @@ return function(props: Props): Node
 		ui.presence(have, function(there: boolean): Node
 			local c = card:peek()
 			if there and c then
-				return stage(c, shared)
+				return stage(c)
 			end
-			return ui.column {
-				absolute = true,
-				left = 0,
-				right = 0,
-				top = 0,
-				bottom = 0,
-				items = "center",
-				justify = "center",
-				gap = "$space.2",
-				ui.show(function()
-					return failed:get() ~= nil
-				end, ui.column {
-					items = "center",
-					gap = "$space.2",
-					headline(ui.t("onboarding.card.failed_title")),
-					quiet(function()
-						return ui.t("onboarding.card.failed_body", { says = api.says(failed:get()) }):get()
-					end, "$text.secondary"),
-				}),
-			}
-		end, { enter = { opacity = { 0, 1 }, duration = 240 }, exit = { opacity = 0, duration = 160 } }),
+			return ui.show(function()
+				return failed:get() ~= nil
+			end, Onboarding.Form {
+				title = ui.t("onboarding.card.failed_title") :: any,
+				body = function()
+					return ui.t("onboarding.card.failed_body", { says = api.says(failed:get()) }):get()
+				end,
+			})
+		end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 240 }, exit = { opacity = 0, duration = 160 } }),
 	}
 end

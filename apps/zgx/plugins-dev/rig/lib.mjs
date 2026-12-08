@@ -40,7 +40,7 @@ export const ENGINES = [
   return { ...e, port, root, data: join(root, "data"), home: join(root, "home"), pidFile: join(root, "engine.pid") };
 });
 
-const PRODUCTION_PORT = 27654;
+const PRODUCTION_PORT = 27754;
 const PRODUCTION_DATA = [join(homedir(), ".comet-native"), join(homedir(), ".wavex")];
 
 export function guard(port, data) {

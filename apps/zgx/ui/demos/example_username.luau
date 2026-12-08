@@ -148,8 +148,8 @@ return {
 				{ value = "failed", label = "Failed" },
 			},
 			state = shown,
-			w = 680,
-			h = 500,
+			w = 588,
+			h = 520,
 			kit.step {
 				continue = {
 					label = function()

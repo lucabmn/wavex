@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 wavex-proto.workspace = true
 wavex-orb.workspace = true
-wavex-rpc.workspace = true
+wavex-rpc = { workspace = true, optional = true }
 async-trait.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -16,6 +16,9 @@ serde.workspace = true
 serde_json.workspace = true
 futures.workspace = true
 tracing.workspace = true
+
+[features]
+rpc = ["dep:wavex-rpc"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

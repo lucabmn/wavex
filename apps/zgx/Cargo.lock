@@ -5580,7 +5580,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-cli"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5595,7 +5595,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-launch"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -5603,7 +5603,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-notify"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "objc",
  "sha2",
@@ -5611,19 +5611,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "wavex-orb"
+version = "2.1.0"
+
+[[package]]
 name = "wavex-plugin-guard"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "wavex-preview-label"
-version = "2.0.0"
+version = "2.1.0"
 
 [[package]]
 name = "wavex-proto"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "pulldown-cmark 0.12.2",
@@ -5634,7 +5638,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-theme"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5648,7 +5652,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-update"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -5665,7 +5669,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-visual"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -5677,7 +5681,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-visual-gpu"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "pollster",
  "tracing",
@@ -5687,7 +5691,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-voice"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -5702,9 +5706,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "wavex-voice-media"
+version = "2.1.0"
+dependencies = [
+ "async-trait",
+ "semver",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-util",
+ "wavex-proto",
+ "wavex-voice-session",
+]
+
+[[package]]
+name = "wavex-voice-session"
+version = "2.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wavex-orb",
+ "wavex-proto",
+]
+
+[[package]]
 name = "wavex-zgx"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "block",
  "chrono",
@@ -5713,6 +5747,7 @@ dependencies = [
  "embed-resource",
  "fontdb",
  "foreign-types",
+ "futures",
  "image",
  "json5 0.4.1",
  "libc",
@@ -5735,6 +5770,7 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
+ "tokio-util",
  "ttf-parser",
  "tungstenite",
  "ureq 2.12.1",
@@ -5742,6 +5778,7 @@ dependencies = [
  "wavex-cli",
  "wavex-launch",
  "wavex-notify",
+ "wavex-orb",
  "wavex-plugin-guard",
  "wavex-preview-label",
  "wavex-proto",
@@ -5750,6 +5787,8 @@ dependencies = [
  "wavex-visual",
  "wavex-visual-gpu",
  "wavex-voice",
+ "wavex-voice-media",
+ "wavex-voice-session",
  "wavex-zgx-pixels",
  "windows-sys 0.61.2",
  "zatex",
@@ -6670,7 +6709,7 @@ dependencies = [
 
 [[package]]
 name = "zatex"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ttf-parser",
 ]

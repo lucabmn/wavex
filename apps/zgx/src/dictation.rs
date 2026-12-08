@@ -56,6 +56,22 @@ fn access() -> Access {
     Access::Granted
 }
 
+pub(crate) async fn microphone_denied() -> bool {
+    match access() {
+        Access::Granted => false,
+        Access::Refused(why) => why == REFUSED,
+        Access::Asked(answer) => loop {
+            match answer.try_recv() {
+                Ok(granted) => break !granted,
+                Err(mpsc::TryRecvError::Disconnected) => break true,
+                Err(mpsc::TryRecvError::Empty) => {
+                    zgx::timer::sleep(Duration::from_millis(100)).await
+                }
+            }
+        },
+    }
+}
+
 trait Recording {
     fn poll(&mut self) -> Option<wavex_voice::Event>;
     fn finish(&mut self);

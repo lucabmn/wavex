@@ -280,9 +280,28 @@ enum Place {
     Hidden,
 }
 
+fn hosts_voice(device: &Json) -> bool {
+    let capabilities = device["capabilities"].as_array();
+    capabilities.is_some_and(|all| all.iter().any(|c| c == wavex_proto::voice::remote::CAPABILITY))
+}
+
+thread_local! {
+    static VOICE_SHOWN: RefCell<HashSet<String>> = RefCell::default();
+}
+
+pub(crate) fn show_voice_chat(id: &str) {
+    if !id.starts_with(ORCHESTRATOR) || !VOICE_SHOWN.with(|shown| shown.borrow_mut().insert(id.to_owned())) {
+        return;
+    }
+    let sessions = SESSIONS.with(Rc::clone);
+    sessions.chats_replaced();
+    sessions.publish();
+}
+
 fn place_of(chat: &Json) -> Place {
     let id = chat["id"].as_str().unwrap_or_default();
-    let hidden = id.starts_with(ORCHESTRATOR) || !chat["parentChatId"].is_null();
+    let voice = id.starts_with(ORCHESTRATOR) && !VOICE_SHOWN.with(|shown| shown.borrow().contains(id));
+    let hidden = voice || !chat["parentChatId"].is_null();
     if chat["archived"].as_bool().unwrap_or(false) {
         return if hidden { Place::Hidden } else { Place::Gone };
     }
@@ -1058,6 +1077,7 @@ impl Sessions {
                     ("cloud", Value::Bool(is_cloud(d))),
                     ("here", Value::Bool(here.as_deref() == Some(id))),
                     ("online", Value::Bool(online)),
+                    ("voice", Value::Bool(hosts_voice(d))),
                 ];
                 if let Some(at) = seen.filter(|_| !online) {
                     fields.push(("seen", Value::Num(at as f64)));

@@ -44,6 +44,12 @@ zatex = { path = "../../crates/zatex", features = ["bundled"] }
 wavex-theme = { path = "../../crates/theme" }
 wavex-preview-label = { path = "../../crates/preview-label" }
 wavex-voice = { path = "../../crates/voice" }
+wavex-voice-session = { path = "../../crates/voice-session" }
+wavex-voice-media = { path = "../../crates/voice-media" }
+wavex-orb = { path = "../../crates/orb" }
+async-trait = "0.1"
+futures = "0.3"
+tokio-util = "0.7"
 wavex-cli = { path = "../../crates/cli" }
 wavex-launch = { path = "../../crates/launch" }
 wavex-notify = { path = "../../crates/notify" }

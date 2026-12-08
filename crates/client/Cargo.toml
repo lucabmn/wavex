@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-wavex-voice-session.workspace = true
+wavex-voice-session = { workspace = true, features = ["rpc"] }
 wavex-proto.workspace = true
 wavex-doc.workspace = true
 wavex-sync.workspace = true

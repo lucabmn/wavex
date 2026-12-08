@@ -104,7 +104,12 @@ export type Props = {
 	on_reach: ((reach: string) -> ())?,
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
-	on_send: ((text: string) -> ())?,
+	on_send: ((text: string, aside: boolean?) -> ())?,
+	-- Whether a send can go out "aside" right now: the message leaves, the composer stays where it is for the next one (a new chat started without opening it).
+	-- While it can, ⌘↩ sends aside (⌘⇧↩ where ⌘↩ is the send key) and `on_send` is told so.
+	send_aside: (() -> boolean)?,
+	-- ↑ (-1) and ↓ (1) in the field, when nothing else takes them: true when the owner showed an earlier prompt, so the caret stays where it is.
+	on_history: ((dir: number) -> boolean)?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
@@ -939,7 +944,7 @@ return ui.component(function(props: Props): Node
 		end
 		value:set("")
 	end
-	local function send()
+	local function deliver(aside: boolean)
 		if spoken and spoken.before_send() then
 			return
 		end
@@ -955,9 +960,12 @@ return ui.component(function(props: Props): Node
 			return
 		end
 		if props.on_send then
-			props.on_send(text)
+			props.on_send(text, aside)
 		end
 		value:set("")
+	end
+	local function send()
+		deliver(false)
 	end
 	if spoken then
 		spoken.send = send
@@ -1873,7 +1881,22 @@ return ui.component(function(props: Props): Node
 						end
 						return false
 					end
-					local enter_breaks = props.send_with ~= nil and props.send_with() == "mod_enter" and not e.cmd
+					if
+						(e.key == "ArrowUp" or e.key == "ArrowDown")
+						and props.on_history
+						and not (e.shift or e.cmd or e.ctrl or e.alt)
+						and not q
+						and not dictating()
+						and props.on_history(if e.key == "ArrowUp" then -1 else 1)
+					then
+						return true
+					end
+					local mod_sends = props.send_with ~= nil and props.send_with() == "mod_enter"
+					if e.key == "Enter" and e.cmd and (e.shift == true) == mod_sends and props.send_aside ~= nil and props.send_aside() then
+						deliver(true)
+						return true
+					end
+					local enter_breaks = mod_sends and not e.cmd
 					if e.key == "Enter" and not e.shift and not enter_breaks then
 						if e.cmd and not has_text() and not has_cargo() and props.queue and props.on_queue_send then
 							local list = props.queue:peek()

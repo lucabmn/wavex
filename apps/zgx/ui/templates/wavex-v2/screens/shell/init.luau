@@ -21,6 +21,7 @@ for _, module in {
 	"@app/screens/shell/sidebar",
 	"@app/screens/shell/page",
 	"@app/screens/shell/title_bar",
+	"@app/screens/shell/voice",
 	"@app/screens/shell/palette",
 	"@app/screens/shell/add_project",
 	"@app/screens/shell/settings",
@@ -503,6 +504,9 @@ return function(): Node
 				end),
 			}
 		),
+		boundary.screen(boundary.named("shell.boundary.screen.voice"), "@app/screens/shell/voice", function(voice): Node
+			return voice.Card()
+		end, { pass = true }),
 		ds.toast.Host {},
 		MenuAt.Host {},
 		boundary.screen(boundary.named("shell.boundary.screen.update_watch"), "@app/screens/engine/update", function(update): Node

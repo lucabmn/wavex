@@ -1,7 +1,5 @@
 local Button = require("@self/button")
-local control = require("@self/control")
 local Icon = require("@self/icon")
-local Steps = require("@self/steps")
 local Text = require("@self/text")
 local FadeText = require("@self/fade_text")
 local material = require("@self/material")
@@ -11,48 +9,188 @@ local locale = require("@self/locale")
 local M = {}
 
 M.TITLEBAR = 40
-local FOOTER = 72
-local HEADER, HEADER_GAP = 20, 28
-local LEAD = 12
-M.TITLE_TOP = M.TITLEBAR + HEADER + HEADER_GAP + LEAD
+M.RAIL = 212
+local FOOTER = 64
+local ROUTE_ROW = 32
+local BRAND = 20
 
-export type FrameSteps = { count: () -> number, current: () -> number? }
-export type FrameProps = { opaque: (() -> boolean)?, steps: FrameSteps?, [number]: Child }
+export type Rail = {
+	steps: () -> { string },
+	current: () -> string?,
+	label: (id: string) -> string,
+	note: (string | Message | () -> string)?,
+}
+export type FrameProps = { rail: Rail?, [number]: Child }
 
-local function frame_steps(s: FrameSteps): Node
-	local shown = ui.computed(function(): number
-		return if s.current() then 1 else 0
+local function route_row(id: string, rail: Rail): Node
+	local function place(): number
+		local list = rail.steps()
+		local at = table.find(list, rail.current() or "") or 0
+		local mine = table.find(list, id) or 0
+		return if mine < at then -1 elseif mine == at then 0 else 1
+	end
+	local here = ui.computed(function(): number
+		return if place() == 0 then 1 else 0
+	end)
+	local passed = ui.computed(function(): number
+		return if place() < 0 then 1 else 0
 	end)
 	return ui.row {
-		absolute = true,
-		left = 0,
-		right = 0,
-		top = M.TITLEBAR,
-		h = HEADER,
+		class = "route-step",
+		w_full = true,
+		h = ROUTE_ROW,
+		shrink = 0,
+		px = "$space.3",
+		gap = "$space.3",
 		items = "center",
-		justify = "center",
-		pointer_events = "none",
-		opacity = ui.tween(shown, { from = 0, to = 1, duration = 200 }),
-		Steps {
-			count = s.count,
-			current = function()
-				return s.current() or 0
+		ui.row {
+			w = 16,
+			h = 16,
+			shrink = 0,
+			relative = true,
+			items = "center",
+			justify = "center",
+			aria_hidden = true,
+			ui.div {
+				w = 6,
+				h = 6,
+				rounded = "$radius.full",
+				bg = function(): string
+					return if place() == 0 then "$accent" else "$border.strong"
+				end,
+				opacity = ui.tween(passed, { from = 1, to = 0, duration = 160 }),
+				scale = ui.spring(here, { from = 1, to = 1.5, stiffness = 420, damping = 24 }),
+			},
+			ui.row {
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				items = "center",
+				justify = "center",
+				color = "$text.tertiary",
+				opacity = ui.tween(passed, { from = 0, to = 1, duration = 160 }),
+				Icon { name = "check", size = 12 },
+			},
+		},
+		FadeText {
+			function(): string
+				return rail.label(id)
+			end,
+			text_size = "$font.size.md",
+			line_height = "$font.line.md",
+			weight = "$font.weight.medium",
+			color = function(): string
+				local p = place()
+				return if p == 0 then "$text.primary" elseif p < 0 then "$text.secondary" else "$text.tertiary"
 			end,
 		},
 	}
 end
 
-function M.Frame(props: FrameProps): Node
-	local kids: { any } = {}
-	for _, c in ipairs(props :: any) do
-		table.insert(kids, c)
+local function route(rail: Rail): Node
+	local function at(): number?
+		return table.find(rail.steps(), rail.current() or "")
 	end
-	local opaque = props.opaque
-	local frosted = ui.computed(function(): number
-		local held = if opaque then opaque() else false
-		return if material.see_through() and not held then 1 else 0
+	local offset = ui.computed(function(): number
+		return ((at() or 1) - 1) * ROUTE_ROW
+	end)
+	local on_route = ui.computed(function(): number
+		return if at() then 1 else 0
 	end)
 	return ui.column {
+		id = "route",
+		w_full = true,
+		relative = true,
+		ui.div {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			h = ROUTE_ROW,
+			rounded = "$radius.lg",
+			bg = "$wavex.selected.flat.bg",
+			pointer_events = "none",
+			aria_hidden = true,
+			y = ui.spring(offset, { stiffness = 380, damping = 34 }),
+			opacity = ui.tween(on_route, { from = 0, to = 1, duration = 160 }),
+		},
+		ui.each(ui.computed(rail.steps), function(id: string): Node
+			return route_row(id, rail)
+		end, {
+			key = function(id: string): string
+				return id
+			end,
+			w_full = true,
+			animate = { duration = 220, ease = "outCubic" },
+			enter = { opacity = { 0, 1 }, duration = 160 },
+			exit = { opacity = 0, duration = 100 },
+		}),
+	}
+end
+
+local function rail(props: Rail): Node
+	local mac = ui.shared("platform", ""):peek() == "macos"
+	return ui.column {
+		id = "rail",
+		w = M.RAIL,
+		h_full = true,
+		shrink = 0,
+		px = "$space.3",
+		pb = "$space.5",
+		bg = material.pick("$wavex.sidebar.tint", "$wavex.sidebar.solid"),
+		border = 1,
+		border_sides = { 0, 1, 0, 0 },
+		border_color = "$border.subtle",
+		ui.div { h = if mac then M.TITLEBAR else BRAND, w_full = true, shrink = 0 },
+		ui.row {
+			h = ROUTE_ROW,
+			shrink = 0,
+			px = "$space.3",
+			gap = "$space.2",
+			items = "center",
+			ui.svg { src = "assets/icons/wavex-mark.svg", w = BRAND, h = BRAND, shrink = 0 },
+			Text { "Wavex", style = "heading" },
+		},
+		ui.div { h = BRAND, w_full = true, shrink = 0 },
+		route(props),
+		ui.div { grow = 1, min_h = 0 },
+		if props.note
+			then ui.text {
+				props.note,
+				px = "$space.3",
+				wrap = true,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.tertiary",
+			}
+			else nil,
+	}
+end
+
+function M.Frame(props: FrameProps): Node
+	local frosted = ui.computed(function(): number
+		return if material.see_through() then 1 else 0
+	end)
+	local pane: { [any]: any } = { id = "pane", grow = 1, min_w = 0, h_full = true, relative = true }
+	for _, c in ipairs(props :: any) do
+		table.insert(pane, c)
+	end
+	local parts: { any } = {}
+	if props.rail then
+		table.insert(parts, rail(props.rail))
+	end
+	table.insert(parts, ui.column(pane))
+	table.insert(parts, ui.div {
+		absolute = true,
+		left = 0,
+		right = 0,
+		top = 0,
+		h = M.TITLEBAR,
+		window_drag = true,
+	})
+	return ui.row {
 		id = "onboarding",
 		w_full = true,
 		h_full = true,
@@ -61,16 +199,7 @@ function M.Frame(props: FrameProps): Node
 			return look.theme()
 		end,
 		bg = ui.tween(frosted, { from = "$wavex.window", to = "$background", duration = 320, ease = "outQuad" }),
-		table.unpack(kids),
-		ui.div {
-			absolute = true,
-			left = 0,
-			right = 0,
-			top = 0,
-			h = M.TITLEBAR,
-			window_drag = true,
-		},
-		if props.steps then frame_steps(props.steps) else nil,
+		table.unpack(parts),
 	}
 end
 
@@ -84,8 +213,6 @@ export type Forward = {
 }
 
 export type StepProps = {
-	step: number?,
-	count: number?,
 	back: Node?,
 	lead: Node?,
 	aside: Node?,
@@ -93,13 +220,12 @@ export type StepProps = {
 	note: Node?,
 	center: boolean?,
 	middle: Node?,
-	top: boolean?,
 	[number]: Child,
 }
 
 local function footer(props: StepProps): Node
 	local left = ui.row {
-		gap = "$space.4",
+		gap = "$space.2",
 		items = "center",
 		props.back,
 		props.lead,
@@ -112,12 +238,17 @@ local function footer(props: StepProps): Node
 		if props.continue then M.Forward(props.continue) else nil,
 	}
 	return ui.row {
+		id = "footer",
 		h = FOOTER,
 		shrink = 0,
-		px = "$space.6",
+		pl = "$space.5",
+		pr = "$space.6",
 		items = "center",
 		justify = "between",
 		relative = true,
+		border = 1,
+		border_sides = { 1, 0, 0, 0 },
+		border_color = "$border.subtle",
 		left,
 		if props.middle
 			then ui.row {
@@ -137,285 +268,113 @@ local function footer(props: StepProps): Node
 end
 
 function M.Step(props: StepProps): Node
-	local kids: { any } = {}
-	for _, c in ipairs(props :: any) do
-		table.insert(kids, c)
-	end
-	local step = props.step
-	local header = ui.row {
-		id = "steps",
+	local screen: { [any]: any } = {
 		w_full = true,
-		h = HEADER,
-		shrink = 0,
-		mb = ui.raw(HEADER_GAP, "the real frame's room under its header slot"),
-		items = "center",
-		justify = "center",
-		if step
-			then Steps {
-				count = props.count or 3,
-				current = function()
-					return step
-				end,
-			}
-			else nil,
+		grow = 1,
+		min_h = 0,
+		relative = true,
+		items = "start",
+		justify = if props.center then "center" else "start",
+		px = "$space.6",
+		pt = if props.center then nil else "$space.2",
+		pb = if props.center then "$space.5" else nil,
 	}
-	local footer = footer(props)
-	local screen: Node
-	if props.top then
-		screen = ui.scroll {
-			w_full = true,
-			grow = 1,
-			min_h = 0,
-			fade = { 16, 16 },
-			fade_overflow = true,
-			ui.column {
-				w_full = true,
-				items = "center",
-				px = "$space.6",
-				pb = "$space.4",
-				table.unpack(kids),
-			},
-		}
-	else
-		screen = ui.column {
-			w_full = true,
-			grow = 1,
-			min_h = 0,
-			items = "center",
-			justify = if props.center then "center" else "start",
-			pt = if props.center then nil else ui.raw(LEAD, "where every step's title starts"),
-			px = "$space.6",
-			table.unpack(kids),
-		}
+	for _, c in ipairs(props :: any) do
+		table.insert(screen, c)
 	end
 	return ui.column {
 		w_full = true,
 		h_full = true,
 		relative = true,
 		ui.div { h = M.TITLEBAR, w_full = true, shrink = 0 },
-		header,
-		screen,
-		footer,
+		ui.column(screen),
+		footer(props),
 	}
 end
 
-export type ScrollStepProps = Merge<StepProps, { form: FormProps, place: string? }>
+export type FormProps = {
+	title: string | Message | () -> string,
+	body: (string | Message | () -> string)?,
+	tone: (string | () -> string)?,
+	wide: boolean?,
+	measure: number?,
+	[number]: Child,
+}
 
-local LOAD = tostring({})
-local kept_titles = ui.state("onboarding_frame_kept_titles", {} :: { [string]: any })
-local RELOAD_WITHIN = 2000
+local function measure_of(props: FormProps): number?
+	return props.measure or ui.theme.get(if props.wide then "wavex.form.list" else "wavex.form.measure") :: number?
+end
 
-local FOOT = 12
-local TOP_FADE, FOOT_FADE = 32, 40
-local TITLE_OUT, DRIFT = 32, 6
-local SMALL_FROM, SMALL_IN = 28, 16
+local function heading(props: FormProps): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.2",
+		Text { props.title, style = "serif", wrap = true, heading = 1 },
+		if props.body
+			then ui.text {
+				props.body,
+				wrap = true,
+				text_size = "$font.size.md",
+				line_height = "$font.line.md",
+				color = props.tone or "$text.secondary",
+			}
+			else nil,
+	}
+end
 
-local ScrollStep = ui.component(function(props: ScrollStepProps): Node
-	local kids: { any } = {}
+function M.Form(props: FormProps): Node
+	local kids: { [any]: any } = { w_full = true, gap = "$space.4" }
 	for _, c in ipairs(props :: any) do
 		table.insert(kids, c)
 	end
-	local step = props.step
-	local key = if props.place then `{props.place}:{step or 0}` else nil
-	local was = if key then kept_titles:peek()[key] else nil
-	local reloaded = was ~= nil and was.load ~= LOAD and ui.now() - was.left < RELOAD_WITHIN
-	local room = ui.use_state(if reloaded then was.room else 0)
-	local tall = ui.use_state(if reloaded then was.tall else 0)
-	local lifted = ui.computed(function(): boolean
-		return tall:get() > room:get() + 0.5
-	end)
-	local settled = ui.use_state(false)
-	if key then
-		ui.on_cleanup(function()
-			local all = table.clone(kept_titles:peek())
-			all[key :: string] = { room = room:peek(), tall = tall:peek(), settled = settled:peek(), load = LOAD, left = ui.now() }
-			kept_titles:set(all)
-		end)
-	end
-	local function lifted_now(): boolean
-		return lifted:get() and settled:get()
-	end
-	local els: { [string]: Element? } = {}
-	local armed = false
-	local runs: { any }? = nil
-	local placed = false
-	local function at_top()
-		if not (reloaded and runs) or placed then
-			return
-		end
-		placed = true
-		for _, a in runs :: { any } do
-			a:seek(0.01)
-		end
-		settled:set(was.settled == true)
-	end
-	local function mounted(key: string): (el: Element) -> ()
-		return function(el: Element)
-			els[key] = el
-			local big_el, small_el, out_el, in_el = els.big, els.small, els.out, els["in"]
-			if armed or not (els.scroll and big_el and small_el and out_el and in_el) then
-				return
-			end
-			armed = true
-			local function over(run: Element): ScrollObserver
-				return anime.onScroll { target = run, enter = "start start", leave = "start end", sync = true }
-			end
-			local big = anime.animate(big_el, {
-				y = { from = 0, to = -(TITLE_OUT + DRIFT), ease = "linear" },
-				opacity = { from = 1, to = 0, ease = "inOutSine" },
-				scale = { from = 1, to = 0.98, ease = "linear" },
-				duration = 1000,
-				autoplay = over(out_el),
-			})
-			local small = anime.animate(small_el, {
-				opacity = { 0, 1 },
-				y = { 4, 0 },
-				duration = 1000,
-				ease = "inOutSine",
-				autoplay = over(in_el),
-			})
-			runs = { big, small }
-			ui.after(60, function()
-				for _, a in { big, small } do
-					a:seek(0.01)
-				end
-				ui.after(0, function()
-					settled:set(true)
-				end)
-			end)
-		end
-	end
-	local form: { [any]: any } = table.clone(props.form :: any)
-	form.title_hidden = lifted_now
-	for _, k in kids do
-		table.insert(form, k)
-	end
-	local measure = props.form.measure
-		or ui.theme.get(if props.form.wide then "wavex.form.list" else "wavex.form.measure") :: number?
-	local top = ui.column {
+	return ui.column {
 		w_full = true,
-		shrink = 0,
-		ui.row {
-			id = "steps",
-			w_full = true,
-			h = HEADER,
-			shrink = 0,
-			items = "center",
-			justify = "center",
-			if step
-				then Steps {
-					count = props.count or 3,
-					current = function()
-						return step
-					end,
-				}
-				else nil,
-		},
-		ui.row {
-			w_full = true,
-			h = ui.raw(HEADER_GAP, "the real frame's room under its header slot"),
-			shrink = 0,
-			px = "$space.6",
-			items = "center",
-			justify = "center",
-			ui.div {
-				id = "scroll_title",
-				on_mount = mounted("small"),
-				on_resize = function()
-					at_top()
-				end,
-				opacity = 0,
-				invisible = function(): boolean
-					return not settled:get()
-				end,
-				aria_hidden = true,
-				min_w = 0,
-				ui.text {
-					props.form.title,
-					text_size = "$font.size.md",
-					line_height = "$font.line.md",
-					weight = "$font.weight.medium",
-					color = "$text.primary",
-				},
-			},
-		},
+		max_w = measure_of(props),
+		gap = "$space.5",
+		heading(props),
+		ui.column(kids),
 	}
-	local screen = ui.scroll {
-		id = "scroll_step",
-		on_mount = mounted("scroll"),
-		on_resize = function(size: { w: number, h: number })
-			room:set(size.h)
-			at_top()
-		end,
-		w_full = true,
-		grow = 1,
-		min_h = 0,
-		fade = { TOP_FADE, FOOT_FADE },
-		fade_overflow = true,
-		ui.column {
-			w_full = true,
-			min_h = function(): number
-				return room:get()
-			end,
-			relative = true,
-			items = "center",
-			justify = "start",
-			px = "$space.6",
-			ui.column {
-				w_full = true,
-				items = "center",
-				on_resize = function(size: { w: number, h: number })
-					tall:set(size.h)
-				end,
-				ui.div { on_mount = mounted("out"), absolute = true, top = 0, left = 0, w = 1, h = TITLE_OUT, aria_hidden = true },
-				ui.div { on_mount = mounted("in"), absolute = true, top = SMALL_FROM, left = 0, w = 1, h = SMALL_IN, aria_hidden = true },
-				ui.div { w = 1, h = LEAD, shrink = 0 },
-				M.Form(form :: any),
-				ui.div { w = 1, h = FOOT, shrink = 0 },
-			},
-		},
-	}
-	local big = ui.row {
-		absolute = true,
-		top = ui.raw(HEADER + HEADER_GAP + LEAD, "the dots, their room and the lead: where the title rests"),
-		left = 0,
-		right = 0,
-		px = "$space.6",
-		justify = "center",
-		pointer_events = "none",
-		aria_hidden = true,
-		invisible = function(): boolean
-			return not lifted_now()
-		end,
-		ui.column {
-			w_full = true,
-			max_w = measure,
-			items = "center",
-			ui.div {
-				on_mount = mounted("big"),
-				Text { props.form.title, style = "title", align = "center", wrap = true },
-			},
-		},
-	}
+end
+
+export type ScrollStepProps = Merge<StepProps, { form: FormProps }>
+
+function M.ScrollStep(props: ScrollStepProps): Node
+	local measure = measure_of(props.form)
+	local kids: { [any]: any } = { w_full = true, max_w = measure, gap = "$space.4" }
+	for _, c in ipairs(props :: any) do
+		table.insert(kids, c)
+	end
 	return ui.column {
 		w_full = true,
 		h_full = true,
+		relative = true,
 		ui.div { h = M.TITLEBAR, w_full = true, shrink = 0 },
 		ui.column {
 			w_full = true,
+			shrink = 0,
+			px = "$space.6",
+			pt = "$space.2",
+			pb = "$space.3",
+			ui.column { w_full = true, max_w = measure, heading(props.form) },
+		},
+		ui.scroll {
+			id = "scroll_step",
+			w_full = true,
 			grow = 1,
 			min_h = 0,
-			relative = true,
-			top,
-			screen,
-			big,
+			fade = { 12, 24 },
+			fade_overflow = true,
+			ui.column {
+				w_full = true,
+				items = "start",
+				px = "$space.6",
+				pt = "$space.3",
+				pb = "$space.5",
+				ui.column(kids),
+			},
 		},
 		footer(props),
 	}
-end)
-
-function M.ScrollStep(props: ScrollStepProps): Node
-	return ScrollStep(props)
 end
 
 function M.Forward(props: Forward): Node
@@ -463,64 +422,22 @@ function M.Forward(props: Forward): Node
 			label = function()
 				return choices()[choice()] or ""
 			end,
-			tone = "secondary",
-			shape = "pill",
+			tone = "primary",
 			px = "$space.4",
 			max_w = props.max_w,
 			disabled = props.disabled,
 			on_click = props.on_click,
 			stack,
-			Icon { name = "arrow-right", size = 16 },
 		}
 	end
 	return Button {
 		props.label,
-		tone = "secondary",
-		shape = "pill",
+		tone = "primary",
 		px = "$space.4",
+		max_w = props.max_w,
 		disabled = props.disabled,
 		on_click = props.on_click,
-		Icon { name = "arrow-right", size = 16 },
 	}
-end
-
-export type WayIn = Forward & { id: string?, size: ("md" | "lg")? }
-
-local FOCUS = table.clone(control.ring)
-FOCUS.border = nil
-
-local WayInPill = ui.component(function(props: WayIn): Node
-	local size: control.Size = props.size or "md"
-	local pressed = ui.use_state(0)
-	return Button {
-		props.label,
-		id = props.id,
-		tone = "secondary",
-		size = size,
-		shape = "pill",
-		px = if size == "lg" then "$space.5" else "$space.4",
-		bg = "$wavex.scene.pill.tint",
-		color = "$wavex.scene.pill.ink",
-		hover = { bg = "$wavex.scene.pill.hover" },
-		active = { bg = "$wavex.scene.pill.active" },
-		border = 1,
-		border_color = "$wavex.scene.pill.edge",
-		focus = FOCUS,
-		scale = ui.spring(pressed, { from = 1, to = 0.98, stiffness = 520, damping = 30 }),
-		disabled = props.disabled,
-		on_click = props.on_click,
-		on_press = function()
-			pressed:set(1)
-			ui.after(140, function()
-				pressed:set(0)
-			end)
-		end,
-		Icon { name = "arrow-right", size = control.ICON[size] },
-	}
-end)
-
-function M.WayIn(props: WayIn): Node
-	return WayInPill(props)
 end
 
 export type Quiet = {
@@ -533,8 +450,7 @@ function M.Quiet(props: Quiet): Node
 	return Button {
 		props.label,
 		tone = "ghost",
-		shape = "pill",
-		px = "$space.4",
+		px = "$space.2",
 		disabled = props.disabled,
 		on_click = props.on_click,
 	}
@@ -545,13 +461,13 @@ function M.Back(props: { on_click: (() -> ())? }): Node
 		Icon { name = "arrow-left", size = 16 },
 		locale.t("common.back"),
 		tone = "ghost",
-		shape = "pill",
-		px = "$space.4",
+		pl = "$space.2",
+		pr = "$space.3",
 		on_click = props.on_click,
 	}
 end
 
-M.LIST_MEASURE = 560
+M.LIST_MEASURE = 484
 
 function M.Fact(props: { label: string | Message, value: string | Message | () -> string }): Node
 	return ui.row {
@@ -563,45 +479,6 @@ function M.Fact(props: { label: string | Message, value: string | Message | () -
 		justify = "between",
 		ui.text { props.label, shrink = 0, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.secondary" },
 		FadeText { props.value, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary" },
-	}
-end
-
-export type FormProps = {
-	title: string | Message | () -> string,
-	body: (string | Message | () -> string)?,
-	tone: (string | () -> string)?,
-	wide: boolean?,
-	measure: number?,
-	title_hidden: (() -> boolean)?,
-	[number]: Child,
-}
-
-function M.Form(props: FormProps): Node
-	local kids: { any } = {}
-	for _, c in ipairs(props :: any) do
-		table.insert(kids, c)
-	end
-	return ui.column {
-		w_full = true,
-		max_w = props.measure or ui.theme.get(if props.wide then "wavex.form.list" else "wavex.form.measure") :: number?,
-		gap = "$space.6",
-		ui.column {
-			w_full = true,
-			items = "center",
-			gap = "$space.2",
-			Text { props.title, style = "title", align = "center", wrap = true, heading = 1, invisible = props.title_hidden },
-			if props.body
-				then ui.text {
-					props.body,
-					align = "center",
-					wrap = true,
-					text_size = "$font.size.md",
-					line_height = "$font.line.md",
-					color = props.tone or "$text.secondary",
-				}
-				else nil,
-		},
-		ui.column { w_full = true, gap = "$space.4", table.unpack(kids) },
 	}
 end
 

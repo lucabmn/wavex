@@ -134,8 +134,8 @@ return {
 				{ value = "failed", label = "Failed" },
 			},
 			state = shown,
-			w = 680,
-			h = 500,
+			w = 588,
+			h = 520,
 			kit.scroll_step {
 				back = kit.back {},
 				aside = kit.quiet { label = "Sign out" },
@@ -154,8 +154,6 @@ return {
 						return s == "loading" or s == "failed" or (s == "invited" and invite:get() ~= "accepted")
 					end,
 				},
-				step = 1,
-				count = 3,
 				form = {
 					measure = ds.Onboarding.LIST_MEASURE,
 					title = "Choose an organization",

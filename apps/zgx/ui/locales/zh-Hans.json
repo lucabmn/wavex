@@ -779,7 +779,8 @@
         "asks": "有问题",
         "failed": "失败",
         "untitled": "子代理"
-      }
+      },
+      "reuse_message": "作为新消息编辑"
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -2423,6 +2424,20 @@
         "use": "使用",
         "in_use": "使用中",
         "remove": "移除"
+      },
+      "agent": {
+        "title": "语音助手",
+        "description": "与 Codex 的语音通话，可新建会话、查看进度并向你汇报。通话期间，音频会从这台电脑发送到 OpenAI。",
+        "device": {
+          "label": "Codex 语音设备",
+          "description": "通话时运行 Codex 的设备。麦克风和扬声器始终使用这台电脑的。",
+          "here": "这台电脑"
+        },
+        "style": {
+          "label": "声音",
+          "description": "Codex 的音色。",
+          "default": "默认"
+        }
       }
     },
     "mcp": {
@@ -2776,7 +2791,8 @@
         "settings": "设置",
         "update_watch": "更新监视器",
         "search": "搜索",
-        "new_project": "新建项目"
+        "new_project": "新建项目",
+        "voice": "语音"
       }
     },
     "title_bar": {
@@ -2863,7 +2879,10 @@
       "reload_interface": "重新加载界面",
       "commands": "命令",
       "run": "运行",
-      "default_interface": "使用 Wavex v3"
+      "default_interface": "使用 Wavex v3",
+      "copy_markdown": "将对话拷贝为 Markdown",
+      "clear_history": "清除提示词历史",
+      "history_cleared": "已清除提示词历史"
     },
     "add_project": {
       "something_went_wrong": "出错了",
@@ -2988,9 +3007,55 @@
       "waiting_on_chat": "另一个对话",
       "stop_delegated": "停止子代理",
       "stop_delegated_failed": "无法停止子代理"
+    },
+    "voice": {
+      "title": "语音",
+      "start": "与 Codex 通话",
+      "mute": "静音",
+      "unmute": "取消静音",
+      "transcript": "文字记录",
+      "answer": "回答 Codex",
+      "end": "结束",
+      "you": "你",
+      "codex": "Codex",
+      "hint": "询问你的会话，或让 Codex 新建一个。",
+      "connecting_hint": "Codex 接通后会打开你的麦克风。",
+      "status": {
+        "connecting": "正在连接…",
+        "listening": "正在聆听",
+        "speaking": "正在讲话",
+        "working": "正在处理…",
+        "awaiting": "等待你的回答",
+        "muted": "已静音",
+        "ending": "正在结束…"
+      },
+      "ended": {
+        "title": "语音已结束",
+        "microphone_denied": "Wavex 无法使用麦克风。请在系统的隐私设置中允许。",
+        "audio_unavailable": "无法打开麦克风或扬声器。",
+        "runtime_missing": "语音使用这台电脑上由 Codex 官方安装程序安装的音频组件（0.159 或更新版本）。请用它安装或更新 Codex，然后重试。",
+        "sign_in_required": "语音设备上的 Codex 尚未使用 ChatGPT 登录。",
+        "usage_unavailable": "你的 ChatGPT 套餐已没有可用的语音额度。",
+        "busy": "该设备上已有另一通语音通话。",
+        "host_unavailable": "无法连接语音设备。",
+        "host_incompatible": "语音设备需要更新的 Wavex 和 Codex。",
+        "connection_lost": "连接已断开。"
+      }
     }
   },
   "onboarding": {
+    "route": {
+      "signin": "账户",
+      "appearance": "外观",
+      "username": "用户名",
+      "card": "成员卡",
+      "org": "组织",
+      "invite": "团队成员",
+      "github": "GitHub",
+      "providers": "智能体",
+      "done": "完成",
+      "note": "这些都可以稍后在设置中更改。"
+    },
     "skip_for_now": "暂时跳过",
     "not_now": "以后再说",
     "signin": {
@@ -3085,6 +3150,8 @@
       "placeholder": "用户名"
     },
     "card": {
+      "title": "你的成员卡",
+      "body": "它的地址是 {address}。可以分享，也可以自己留着。",
       "draft": "刚刚领取了我的 Wavex 名片",
       "failed_title": "你的名片未能载入",
       "failed_body": "{says}请稍后重试。"
@@ -3099,14 +3166,6 @@
       "this_mac": "此电脑"
     },
     "try_again": "重试"
-  },
-  "intro": {
-    "headline": {
-      "your": "你的",
-      "agents": "智能体，",
-      "anywhere": "随处可用。"
-    },
-    "get_started": "开始使用"
   },
   "chat": {
     "init": {
@@ -3361,6 +3420,10 @@
       "other": "其他",
       "failed": "无法回复该子代理",
       "stop_failed": "无法停止该子代理"
+    },
+    "export": {
+      "copied": "已将对话拷贝为 Markdown",
+      "empty": "此对话中尚无可拷贝的内容"
     }
   },
   "panel": {

@@ -1,7 +1,7 @@
 import base64, json, os, socket, struct, sys
 
 port, data_dir, method, params = int(sys.argv[1]), sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
-assert port not in (27654, 27871), "never the production or staging engine"
+assert port not in (27754, 27871), "never the production or staging engine"
 token = open(os.path.join(data_dir, "ipc-token")).read().strip()
 s = socket.create_connection(("127.0.0.1", port), timeout=120)
 key = base64.b64encode(os.urandom(16)).decode()

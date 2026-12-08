@@ -12,25 +12,25 @@ local invite = require("@self/invite")
 local github = require("@self/github")
 local providers = require("@self/providers")
 local done = require("@self/done")
+local route = require("@self/route")
 
 local function nav(_step: state.Step): { [string]: any }
 	return { on_back = actions.back, on_continue = actions.next }
 end
 
-local arrived = ui.shared("onboarding.arrived", true)
 local signin_seen = ui.state("signin_seen", false)
 
 local STEPS: { [state.Step]: () -> Node } = {
 	signin = function()
 		ui.effect(function()
 			local s = auth.state:get()
-			if s == "signed_out" or s == "waiting" or not arrived:get() then
+			if s == "signed_out" or s == "waiting" then
 				signin_seen:set(true)
 			end
 		end)
 		local hidden = ui.computed(function(): boolean
 			local s = auth.state:get()
-			local shown_once = signin_seen:get() or s == "signed_out" or s == "waiting" or not arrived:get()
+			local shown_once = signin_seen:get() or s == "signed_out" or s == "waiting"
 			return not shown_once and (s == "restoring" or s == "signed_in")
 		end)
 		return ui.show(function()
@@ -54,10 +54,7 @@ local STEPS: { [state.Step]: () -> Node } = {
 		return appearance(nav("appearance") :: any)
 	end,
 	username = function()
-		local n = nav("username")
 		return username {
-			step = n.step,
-			count = n.count,
 			on_back = actions.back,
 			on_not_now = actions.finish,
 			on_claimed = actions.claimed_username,
@@ -66,8 +63,7 @@ local STEPS: { [state.Step]: () -> Node } = {
 		}
 	end,
 	card = function()
-		local n = nav("card")
-		return card { step = n.step, count = n.count, on_back = actions.back, on_continue = actions.next }
+		return card { on_back = actions.back, on_continue = actions.next }
 	end,
 	org = function()
 		return org(nav("org") :: any)
@@ -86,11 +82,10 @@ local STEPS: { [state.Step]: () -> Node } = {
 	end,
 }
 
-
 return function(): Node
 	local skipped = false
 	ui.effect(function()
-		if skipped or auth.state:get() ~= "signed_in" or not arrived:get() then
+		if skipped or auth.state:get() ~= "signed_in" then
 			return
 		end
 		skipped = true
@@ -108,19 +103,7 @@ return function(): Node
 		actions.apply_scheme(state.appearance:get())
 	end)
 	return Onboarding.Frame {
-		opaque = function()
-			return not arrived:get()
-		end,
-		steps = {
-			count = function(): number
-				local _, count = state.position(state.step:get())
-				return count
-			end,
-			current = function(): number?
-				local n = state.position(state.step:get())
-				return n
-			end,
-		},
+		rail = route() :: any,
 		ui.presence(state.step, function(s: state.Step)
 			local build = STEPS[s] or STEPS.signin
 			return build()
@@ -128,8 +111,8 @@ return function(): Node
 			w_full = true,
 			h_full = true,
 			mode = "wait",
-			enter = { opacity = { 0, 1 }, y = { 12, 0 }, blur = { 8, 0 }, duration = 420, ease = "outExpo" },
-			exit = { opacity = 0, y = -8, duration = 160, ease = "inQuad" },
+			enter = { opacity = { 0, 1 }, x = { 12, 0 }, duration = 320, ease = "outExpo" },
+			exit = { opacity = 0, duration = 120, ease = "inQuad" },
 		}),
 	}
 end

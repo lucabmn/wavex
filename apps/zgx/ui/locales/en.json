@@ -779,7 +779,8 @@
         "asks": "Has a question",
         "failed": "Failed",
         "untitled": "Subagent"
-      }
+      },
+      "reuse_message": "Edit as a new message"
     },
     "user_message": {
       "open_named": "Open {name}",
@@ -2424,6 +2425,20 @@
         "use": "Use",
         "in_use": "In use",
         "remove": "Remove"
+      },
+      "agent": {
+        "title": "Voice agent",
+        "description": "A spoken call with Codex that starts sessions, checks on them and reports back. Audio goes from this computer to OpenAI while a call lasts.",
+        "device": {
+          "label": "Codex voice device",
+          "description": "Where Codex runs for the call. The microphone and speaker are always this computer's.",
+          "here": "This computer"
+        },
+        "style": {
+          "label": "Voice",
+          "description": "How Codex sounds.",
+          "default": "Default"
+        }
       }
     },
     "mcp": {
@@ -2777,7 +2792,8 @@
         "settings": "Settings",
         "update_watch": "The update watch",
         "search": "Search",
-        "new_project": "New project"
+        "new_project": "New project",
+        "voice": "Voice"
       }
     },
     "title_bar": {
@@ -2864,7 +2880,10 @@
       "reload_interface": "Reload interface",
       "commands": "Commands",
       "run": "Run",
-      "default_interface": "Use Wavex v3"
+      "default_interface": "Use Wavex v3",
+      "copy_markdown": "Copy conversation as Markdown",
+      "clear_history": "Clear prompt history",
+      "history_cleared": "Prompt history cleared"
     },
     "add_project": {
       "something_went_wrong": "Something went wrong",
@@ -2989,9 +3008,55 @@
       "waiting_on_chat": "Another chat",
       "stop_delegated": "Stop subagents",
       "stop_delegated_failed": "Couldn't stop the subagents"
+    },
+    "voice": {
+      "title": "Voice",
+      "start": "Talk to Codex",
+      "mute": "Mute",
+      "unmute": "Unmute",
+      "transcript": "Transcript",
+      "answer": "Answer Codex",
+      "end": "End",
+      "you": "You",
+      "codex": "Codex",
+      "hint": "Ask about your sessions, or have Codex start one.",
+      "connecting_hint": "Your microphone opens once Codex answers.",
+      "status": {
+        "connecting": "Connecting…",
+        "listening": "Listening",
+        "speaking": "Speaking",
+        "working": "Working…",
+        "awaiting": "Waiting for your answer",
+        "muted": "Muted",
+        "ending": "Ending…"
+      },
+      "ended": {
+        "title": "Voice ended",
+        "microphone_denied": "Wavex has no access to the microphone. Allow it in your system's privacy settings.",
+        "audio_unavailable": "The microphone or speaker couldn't be opened.",
+        "runtime_missing": "Voice uses the audio helper of Codex's own installer (0.159 or newer) on this computer. Install or update Codex with it, then try again.",
+        "sign_in_required": "Codex on the voice device isn't signed in with ChatGPT.",
+        "usage_unavailable": "Your ChatGPT plan has no voice usage left.",
+        "busy": "Another voice call is already running on that device.",
+        "host_unavailable": "The voice device can't be reached.",
+        "host_incompatible": "The voice device needs a newer Wavex and Codex.",
+        "connection_lost": "The connection was lost."
+      }
     }
   },
   "onboarding": {
+    "route": {
+      "signin": "Account",
+      "appearance": "Appearance",
+      "username": "Username",
+      "card": "Member card",
+      "org": "Organization",
+      "invite": "Teammates",
+      "github": "GitHub",
+      "providers": "Agents",
+      "done": "Ready",
+      "note": "You can change all of this later in Settings."
+    },
     "skip_for_now": "Skip for now",
     "not_now": "Not now",
     "signin": {
@@ -3086,6 +3151,8 @@
       "placeholder": "username"
     },
     "card": {
+      "title": "Your member card",
+      "body": "It lives at {address}. Share it, or keep it to yourself.",
       "draft": "Just claimed my Wavex card",
       "failed_title": "Your card didn't load",
       "failed_body": "{says} Try again in a moment."
@@ -3100,14 +3167,6 @@
       "this_mac": "this computer"
     },
     "try_again": "Try again"
-  },
-  "intro": {
-    "headline": {
-      "your": "Your",
-      "agents": "agents,",
-      "anywhere": "anywhere."
-    },
-    "get_started": "Get started"
   },
   "chat": {
     "init": {
@@ -3362,6 +3421,10 @@
       "other": "Something else",
       "failed": "Couldn't answer that subagent",
       "stop_failed": "Couldn't stop that subagent"
+    },
+    "export": {
+      "copied": "Conversation copied as Markdown",
+      "empty": "Nothing in this conversation to copy yet"
     }
   },
   "panel": {

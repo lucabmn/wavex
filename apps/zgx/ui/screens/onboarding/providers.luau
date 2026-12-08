@@ -4,7 +4,7 @@ local toast = require("@ds/toast")
 local state = require("./state")
 local Onboarding = ds.Onboarding
 
-export type Props = { step: number?, count: number?, on_back: () -> (), on_continue: () -> () }
+export type Props = { on_back: () -> (), on_continue: () -> () }
 
 local function now(): agents.Now
 	return agents.now:get() :: agents.Now
@@ -199,9 +199,6 @@ end
 return function(props: Props): Node
 	state.once_a_visit("agents", agents.load)
 	return Onboarding.ScrollStep {
-		place = "providers",
-		step = props.step,
-		count = props.count,
 		back = Onboarding.Back { on_click = props.on_back },
 		aside = ui.show(checked, Onboarding.Quiet { label = ui.t("onboarding.skip_for_now") :: any, on_click = props.on_continue }),
 		continue = {

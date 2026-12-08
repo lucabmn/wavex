@@ -93,8 +93,6 @@ return {
 		end)
 		local function step(count: number): Node
 			return kit.scroll_step {
-				step = count,
-				count = count,
 				back = kit.back {},
 				aside = ui.show(checked, kit.quiet { label = "Skip for now" }),
 				continue = {
@@ -138,8 +136,8 @@ return {
 			},
 			state = shown,
 			also = setup.account_switch(),
-			w = 680,
-			h = 500,
+			w = 588,
+			h = 520,
 			overlays = parts.dialogs(),
 			setup.counted(step),
 		}

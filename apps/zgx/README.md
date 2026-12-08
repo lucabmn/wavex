@@ -18,7 +18,7 @@ the engine zgx starts keeps its data in `~/.wavex-staging`: your production
 account, chats and devices aren't there. `WAVEX_ZGX_ENV=production` points a
 build at production instead (`src/auth.rs` lists the other overrides). Release
 packages build with `--features beta`, which targets production only and uses
-the installed `~/.wavex` data dir and port `27654` (see `dist/README.md`).
+the installed `~/.wavex` data dir and port `27754` (see `dist/README.md`).
 
 You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
 (Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).
@@ -56,9 +56,8 @@ zgx collects the scripts' garbage itself as the window goes idle
 All the ways in:
 
 ```sh
-cargo run --release                 # the intro over the desktop, decoding into sign-in
-cargo run --release -- intro        # the same
-cargo run --release -- onboarding   # setup alone, in its window, from sign-in
+cargo run --release                 # setup, in its window, from sign-in (or the main window once set up)
+cargo run --release -- onboarding   # setup, whatever this machine has finished
 cargo run --release -- main         # the main window: sessions, chats, files
 cargo run --release -- gallery      # the design system, dark and light side by side
 WAVEX_ZGX_STEP=agents cargo run --release -- onboarding
@@ -67,7 +66,7 @@ cargo run --release -- gallery --inspect   # devtools for `zgx inspect` / its MC
 
 A launch signed in goes straight to setup, and once setup has been finished
 on this machine (its "Open Wavex"), to the main window; finishing setup opens it
-too. Signed out, or new, it's the intro and setup again.
+too. Signed out, or new, it's setup again, from sign-in.
 
 ### The engine
 
@@ -80,7 +79,7 @@ otherwise zgx starts `target/debug/wavex-engine` from this checkout's root
 (`cargo build -p wavex --bin wavex-engine` there first), detached, against
 zgx's edge and sign-in client. Signing in restarts it once, to sync. Dev builds
 never touch the production engine unless explicitly requested
-(`WAVEX_ZGX_ENGINE_PRODUCTION=1`): ports 27654/27655, `~/.wavex`,
+(`WAVEX_ZGX_ENGINE_PRODUCTION=1`): ports 27754/27755, `~/.wavex`,
 `~/.comet-native`, and `%LOCALAPPDATA%\Wavex` are refused by default.
 
 ```sh
@@ -113,8 +112,6 @@ ui/
   .luaurc            strict mode; aliases @ds, @screens
   app.luau           the main window: lint on, ds.setup(), the screen
   gallery.luau       every ds component in both themes: work on it here first
-  intro.luau         the onboarding intro (zgx's agents_intro): art, outside the ds;
-                     its exit decodes setup's first screen into the real window
   consent.luau       isolated plugin permission consent window
   template_consent.luau  isolated consent window for keeping/installing templates
   locales/           ICU MessageFormat catalogs (en.json, zh-Hans.json)
@@ -130,8 +127,8 @@ ui/
     mark.luau        a harness mark on its tile
     steps.luau       progress dots
     decode.luau      a screen decoding out of characters (layer shader): transitions
-    onboarding_frame.luau  setup's window and its steps (ds.Onboarding: Frame,
-                     Step and its footer pills, Form)
+    onboarding_frame.luau  setup's window (ds.Onboarding): Frame and its route rail,
+                     Step and its footer, ScrollStep, Form
     card_wall.luau   columns of member cards drifting beside a screen's words
   screens/
     onboarding/      init.luau (the steps in ds.Onboarding.Frame), state.luau,
@@ -267,45 +264,24 @@ audit; each line names the mistake it keeps out):
 - **Checks:** `zgx lint ui` (performance rules) and `zgx check ui` (types, needs
   luau-lsp).
 
-## The intro's hand-off
+## Setup's window
 
-Taking "Get started" opens setup's window (680 by 500, fixed) under the
-scene, at a rect the intro picks (`prepare`, staged while only the drift
-moves). The scene is opaque there, so the window's first frame and macOS's
-open animation stay hidden. The intro draws setup's first screen, sign-in,
-over that rect: the same `@screens/onboarding` module in the same theme.
-The moment is built round sign-in's member card:
+Setup opens in one small window (800 by 520, fixed): there is no intro in
+front of it. `ds.Onboarding.Frame` draws it in two parts:
 
-- A still picture of the scene, taken at the click, closes onto the
-  window's rounded rect through characters from the screen's edges inward
-  (`decode.collapse`): the sunrise's light ends at the window's edge.
-- Sign-in decodes out of the same characters from its card outward
-  (`decode.shader`, opened off-centre, `decode.full`): the card's sky is
-  drawn in them, so the sea's glyphs settle into the card first.
-- "Your agents, anywhere.", "Get started" (ds.Onboarding.WayIn, the
-  forward pill in glass) and the agents are in that picture too (it is the
-  window as last shown, `snapshot`), so the live ones stop drawing as it
-  stands in, and they go with it: with the closing front, or under the
-  screen decoding over them. Kept live and moving, they left the picture's
-  copies doubled behind them.
-- The decoded screen fades onto the real window, which shows the same
-  pixels: while the host's `onboarding.arrived` is false, setup holds its
-  card wall at its start and its frame opaque, and the cards' art drifts by
-  the clock, so both copies are on one frame. The host sets it at `done`:
-  the card catches the light once, the wall starts drifting and a frosted
-  window clears to its glass.
+- **The route**, a rail down the left edge on the sidebar's tint: Wavex's
+  mark, then the steps still ahead by name (`screens/onboarding/state.luau`'s
+  `order()`, so it grows once someone signs in and drops what their account
+  already has). One wash marks the step shown and springs to the next as
+  setup moves on; steps passed keep a tick.
+- **The step**, to its right: its title in the serif (`ds.Text`'s `serif`),
+  its words and its form set flush left, and a footer under a hairline with
+  the way back on the left and the way on, filled, on the right.
 
-The collapse runs on a still picture, never on the live scene: a layer
-shader over the live scene would push it through an offscreen layer every
-frame, resampling its characters off their grid. While it waits, the scene
-keeps drifting: the camera, each cloud bank, and the breathing edge of
-characters. The intro window is capped at 60 fps. Tune the screen's decode
-in the gallery's DECODE section (scrub or Play).
-
-Devtools serve one window a process: the intro keeps them, so run
-`onboarding` to inspect setup. The intro overlay only draws on the Space
-it opened on. From a fullscreen app it is covered and waits; zgx's
-`covers_display` window doesn't join the active Space yet.
+A step is `Onboarding.Step` (or `ScrollStep`, whose title stays put while a
+long list scrolls under it) holding an `Onboarding.Form`. `WAVEX_ZGX_STEP`
+opens setup at a step; `fixture=providers_fixture.luau` and the other
+fixtures show one with made-up data.
 
 ## Plugins and templates
 

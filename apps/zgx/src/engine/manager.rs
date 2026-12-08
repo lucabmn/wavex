@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 const PRODUCTION_DATA: &[&str] = &[".wavex", ".comet-native"];
 
-const PRODUCTION_PORTS: &[u16] = &[wavex_cli::DEFAULT_IPC_PORT, 27655];
+const PRODUCTION_PORTS: &[u16] = &[wavex_cli::DEFAULT_IPC_PORT, 27755];
 
 fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = PRODUCTION_DATA.iter().map(|dir| home.join(dir)).collect();
@@ -16,6 +16,10 @@ fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<Pa
 
 const STAGING_PORT: u16 = 27871;
 const STAGING_DATA: &str = ".wavex-staging";
+
+/// Wavex 2.0.0's IPC port. An engine that restarts itself keeps the port it was started with, so
+/// one updated from 2.0.0 may still be serving here.
+const PREVIOUS_PORT: u16 = 27654;
 
 const BETA: bool = cfg!(feature = "beta");
 
@@ -45,6 +49,10 @@ impl Config {
 
     pub fn follows_bundle(&self) -> bool {
         self.managed
+    }
+
+    pub fn previous_port(&self) -> Option<u16> {
+        (self.managed && self.port == wavex_cli::DEFAULT_IPC_PORT).then_some(PREVIOUS_PORT)
     }
 }
 
@@ -359,12 +367,12 @@ mod tests {
     fn a_development_build_refuses_the_production_engine() {
         let home = Path::new("/Users/someone");
         let edge = "https://staging.wavex.codes";
-        assert!(config_of(&[("WAVEX_ZGX_ENGINE_PORT", "27654")], home, None, edge).is_err());
+        assert!(config_of(&[("WAVEX_ZGX_ENGINE_PORT", "27754")], home, None, edge).is_err());
         assert!(config_of(&[("WAVEX_ZGX_ENGINE_DATA", "~/.wavex")], home, None, edge).is_err());
         assert!(config_of(&[("WAVEX_ZGX_ENGINE_DATA", "~/.comet-native")], home, None, edge).is_err());
-        assert!(config_of(&[("WAVEX_ZGX_ENGINE_PORT", "27655")], home, None, edge).is_err());
-        let production = config_of(&[("WAVEX_ZGX_ENGINE_PORT", "27655"), ("WAVEX_ZGX_ENGINE_DATA", "~/.wavex"), ("WAVEX_ZGX_ENGINE_PRODUCTION", "1")], home, None, edge).unwrap();
-        assert_eq!((production.port, production.data_dir.clone()), (27655, home.join(".wavex")));
+        assert!(config_of(&[("WAVEX_ZGX_ENGINE_PORT", "27755")], home, None, edge).is_err());
+        let production = config_of(&[("WAVEX_ZGX_ENGINE_PORT", "27755"), ("WAVEX_ZGX_ENGINE_DATA", "~/.wavex"), ("WAVEX_ZGX_ENGINE_PRODUCTION", "1")], home, None, edge).unwrap();
+        assert_eq!((production.port, production.data_dir.clone()), (27755, home.join(".wavex")));
         if cfg!(windows) {
             let local = [("LOCALAPPDATA", r"C:\Users\someone\AppData\Local"), ("WAVEX_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Wavex")];
             assert!(config_of(&local, home, None, edge).is_err());
@@ -374,6 +382,7 @@ mod tests {
         let staging = config_of(&[], home, None, edge).unwrap();
         assert_eq!((staging.port, staging.data_dir.clone()), (STAGING_PORT, home.join(STAGING_DATA)));
         assert!(!staging.follows_bundle());
+        assert_eq!(staging.previous_port(), None);
     }
 
     #[cfg(feature = "beta")]
@@ -388,11 +397,13 @@ mod tests {
         let home = Path::new("/Users/someone");
         let prod = crate::auth::production();
         let beta = config_of(&[], home, Some(&exe), &prod.edge).unwrap();
-        assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".wavex")));
+        assert_eq!((beta.port, beta.data_dir.clone()), (27754, home.join(".wavex")));
         assert_eq!(beta.startable(), Some(macos.join("Wavex Engine").as_path()));
-        assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), 27641));
+        assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), 27741));
         assert!(beta.follows_bundle());
+        assert_eq!(beta.previous_port(), Some(27654));
         let moved = config_of(&[("WAVEX_DATA_DIR", "/tmp/z"), ("WAVEX_IPC_PORT", "27700"), ("WAVEX_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
+        assert_eq!(moved.previous_port(), None);
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
         assert!(config_of(&[("WAVEX_IPC_PORT", "27871")], home, Some(&exe), &prod.edge).is_err());
         assert!(config_of(&[("WAVEX_DATA_DIR", "/Users/someone/.wavex-staging")], home, Some(&exe), &prod.edge).is_err());
