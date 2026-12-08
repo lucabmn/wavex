@@ -25,7 +25,7 @@ src/
     site/          Nav, Footer, GitHubStars
     app/           the session window, recreated in HTML (generated)
     home/          one file per section of the landing page
-  data/            releases (every download), agents, voices, site links
+  data/            releases (every download), agents, site links
   lib/downloads    which build a visitor is offered; tested, no DOM
   scripts/         downloads.ts points the page's links at the latest release
   styles/global    the tokens, the section layout and the scene panels
