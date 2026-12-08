@@ -10,6 +10,7 @@ local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
 local keys = require("@app/screens/shell/keys")
 local dictation = require("@app/screens/chat/dictation")
+local sessions = require("@account/sessions")
 
 local M = {}
 
@@ -22,6 +23,7 @@ search.index(M.ID, ui.t("settings.voice.title"), ui.t("settings.voice.terms"), {
 	{ key = "microphone", title = ui.t("settings.voice.microphone") },
 	{ key = "shortcut", title = ui.t("settings.voice.shortcut.label") },
 	{ key = "model", title = ui.t("settings.voice.model.title") },
+	{ key = "agent", title = ui.t("settings.voice.agent.title") },
 })
 
 local models = ui.state("settings_voice_models", {} :: { any })
@@ -317,6 +319,50 @@ local function model_rows(): Node
 	})
 end
 
+-- The voice agent (screens/shell/voice.luau): which device's Codex answers the call, and how it sounds. The styles are the ones the phones offer (crates/proto voice.rs, DEFAULT_VOICES).
+local STYLES = { "Juniper", "Maple", "Spruce", "Ember", "Vale", "Breeze", "Arbor", "Sol", "Cove" }
+local function voice_devices(): { any }
+	local saved = prefs.voice_host:get()
+	local options = { { value = "", label = ui.t("settings.voice.agent.device.here"):get() } }
+	local listed = saved == ""
+	for _, d in sessions.devices:get() do
+		local device: any = d
+		if device.voice == true and not device.cloud and not device.here then
+			table.insert(options, { value = device.id, label = device.name })
+			listed = listed or device.id == saved
+		end
+	end
+	if not listed then
+		table.insert(options, { value = saved, label = ui.t("settings.voice.disconnected"):get() })
+	end
+	return options
+end
+local function voice_styles(): { any }
+	local options = { { value = "", label = ui.t("settings.voice.agent.style.default"):get() } }
+	for _, name in STYLES do
+		table.insert(options, { value = string.lower(name), label = name })
+	end
+	return options
+end
+local function agent_rows(): Node
+	return search.anchor("agent", ds.Settings.Section {
+		title = ui.t("settings.voice.agent.title"),
+		description = ui.t("settings.voice.agent.description"),
+		ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.voice.agent.device.label"),
+				description = ui.t("settings.voice.agent.device.description"),
+				control = ds.Select { value = prefs.voice_host, options = voice_devices, name = ui.t("settings.voice.agent.device.label"), w = 200 },
+			},
+			ds.Settings.Row {
+				label = ui.t("settings.voice.agent.style.label"),
+				description = ui.t("settings.voice.agent.style.description"),
+				control = ds.Select { value = prefs.voice_style, options = voice_styles, name = ui.t("settings.voice.agent.style.label"), w = 200 },
+			},
+		},
+	})
+end
+
 function M.view(): Node
 	visits.once(M.ID, refresh)
 	return ds.Settings.Page {
@@ -374,6 +420,7 @@ function M.view(): Node
 			},
 		},
 		model_rows(),
+		agent_rows(),
 	}
 end
 

@@ -12,6 +12,7 @@ mod chat;
 mod cloud;
 mod dev;
 mod dictation;
+mod voice_call;
 mod completion;
 mod desktop_blur;
 mod engine;
@@ -280,6 +281,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !relaunch::asked() {
         quit_prompt::after_quit();
     }
+    voice_call::quit();
     wavex_voice::release_models();
     about::install_on_quit();
     relaunch::after_quit();
@@ -535,6 +537,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     engine_update::install(cx, &host);
     chat::install(cx, &host);
     dictation::install(cx, &host);
+    voice_call::install(cx, &host);
     visuals::install(cx, &host);
     settings::install(cx, &host);
     fonts::install(&host);

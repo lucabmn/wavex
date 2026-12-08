@@ -3326,6 +3326,15 @@ impl RpcService for EngineRpc {
         }
         match method {
             methods::ENGINE_INFO => RpcReply::value(&self.engine_info),
+            methods::VOICE_CLIENT_CODEX_V2 => {
+                let executable =
+                    tokio::task::spawn_blocking(wavex_harness::codex::resolve_codex_executable)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|path| path.to_string_lossy().into_owned());
+                RpcReply::value(&serde_json::json!({ "executable": executable }))
+            }
             methods::LIST_CLOUD_BRANCHES => Box::pin(self.cloud_branches(params)).await,
             methods::ENGINE_READY => RpcReply::value(&serde_json::json!({ "ready": true })),
             methods::LIST_HARNESSES => {

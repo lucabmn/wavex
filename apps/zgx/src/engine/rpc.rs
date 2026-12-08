@@ -96,9 +96,9 @@ impl Frames {
     }
 }
 
-type Socket = tungstenite::WebSocket<TcpStream>;
+pub(crate) type Socket = tungstenite::WebSocket<TcpStream>;
 
-fn dial(port: u16, token: Option<&str>) -> Result<Socket, DialError> {
+pub(crate) fn dial(port: u16, token: Option<&str>) -> Result<Socket, DialError> {
     dial_within(port, token, DIAL_TIMEOUT)
 }
 

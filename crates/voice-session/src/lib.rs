@@ -7,8 +7,9 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 pub use view::{Caption, SpeakerActivity, VoiceView, orb_state};
-use wavex_proto::voice::{remote as wire, *};
-use wavex_rpc::{RpcClient, methods};
+use wavex_proto::voice::{remote as wire, remote::methods, *};
+#[cfg(feature = "rpc")]
+use wavex_rpc::RpcClient;
 
 #[async_trait]
 pub trait VoiceMediaEndpoint: Send + Sync {
@@ -32,10 +33,12 @@ pub trait VoiceControlTransport: Send + Sync {
         lease: &wire::Lease,
     ) -> Result<BoxStream<'static, Result<VoiceEvent, VoiceRejection>>, VoiceRejection>;
 }
+#[cfg(feature = "rpc")]
 pub struct RpcTransport {
     pub client: Arc<RpcClient>,
     pub host: String,
 }
+#[cfg(feature = "rpc")]
 #[async_trait]
 impl VoiceControlTransport for RpcTransport {
     async fn call(
@@ -83,9 +86,9 @@ impl VoiceControlTransport for RpcTransport {
         )
     }
 }
-pub fn rejection(error: wavex_rpc::RpcError) -> VoiceRejection {
-    let message = error.to_string();
-    for reason in [
+/// The rejection a host's error message names, as its engine words them (`voice unavailable: Busy`).
+pub fn named_rejection(message: &str) -> Option<VoiceRejection> {
+    [
         VoiceRejection::Disabled,
         VoiceRejection::NativeRuntimeUnavailable,
         VoiceRejection::ChatgptRequired,
@@ -95,10 +98,14 @@ pub fn rejection(error: wavex_rpc::RpcError) -> VoiceRejection {
         VoiceRejection::WrongHarness,
         VoiceRejection::Unsupported,
         VoiceRejection::Overflow,
-    ] {
-        if message.contains(&format!("{reason:?}")) {
-            return reason;
-        }
+    ]
+    .into_iter()
+    .find(|reason| message.contains(&format!("{reason:?}")))
+}
+#[cfg(feature = "rpc")]
+pub fn rejection(error: wavex_rpc::RpcError) -> VoiceRejection {
+    if let Some(reason) = named_rejection(&error.to_string()) {
+        return reason;
     }
     if matches!(error, wavex_rpc::RpcError::UnknownMethod(_)) {
         VoiceRejection::Unsupported

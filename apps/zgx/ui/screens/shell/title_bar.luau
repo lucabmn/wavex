@@ -5,6 +5,7 @@ local route = require("@app/screens/shell/route")
 local fit = require("@app/screens/shell/fit")
 local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
+local voice = require("@app/screens/shell/voice")
 
 local actions_width = ui.state("shell_titlebar_actions_w", 0)
 
@@ -61,6 +62,7 @@ return function(props: Props): Node
 		id = "titlebar-actions",
 		items = "center",
 		gap = "$wavex.island.gap",
+		voice.Button(size),
 		ui.show(
 			function(): boolean
 				local l = lanes()

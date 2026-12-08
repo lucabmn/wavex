@@ -75,6 +75,7 @@ return {
 	Tile = require("@self/tile"),
 	TitleBar = require("@self/title_bar"),
 	IconButton = require("@self/icon_button").IconButton,
+	Orb = require("@self/orb").Orb,
 	ToggleButton = require("@self/toggle_button"),
 	Menu = require("@self/menu"),
 	Glass = require("@self/glass").Panel,

@@ -2424,6 +2424,20 @@
         "use": "使用",
         "in_use": "使用中",
         "remove": "移除"
+      },
+      "agent": {
+        "title": "语音助手",
+        "description": "与 Codex 的语音通话，可新建会话、查看进度并向你汇报。通话期间，音频会从这台电脑发送到 OpenAI。",
+        "device": {
+          "label": "Codex 语音设备",
+          "description": "通话时运行 Codex 的设备。麦克风和扬声器始终使用这台电脑的。",
+          "here": "这台电脑"
+        },
+        "style": {
+          "label": "声音",
+          "description": "Codex 的音色。",
+          "default": "默认"
+        }
       }
     },
     "mcp": {
@@ -2777,7 +2791,8 @@
         "settings": "设置",
         "update_watch": "更新监视器",
         "search": "搜索",
-        "new_project": "新建项目"
+        "new_project": "新建项目",
+        "voice": "语音"
       }
     },
     "title_bar": {
@@ -2992,6 +3007,40 @@
       "waiting_on_chat": "另一个对话",
       "stop_delegated": "停止子代理",
       "stop_delegated_failed": "无法停止子代理"
+    },
+    "voice": {
+      "title": "语音",
+      "start": "与 Codex 通话",
+      "mute": "静音",
+      "unmute": "取消静音",
+      "transcript": "文字记录",
+      "answer": "回答 Codex",
+      "end": "结束",
+      "you": "你",
+      "codex": "Codex",
+      "hint": "询问你的会话，或让 Codex 新建一个。",
+      "connecting_hint": "Codex 接通后会打开你的麦克风。",
+      "status": {
+        "connecting": "正在连接…",
+        "listening": "正在聆听",
+        "speaking": "正在讲话",
+        "working": "正在处理…",
+        "awaiting": "等待你的回答",
+        "muted": "已静音",
+        "ending": "正在结束…"
+      },
+      "ended": {
+        "title": "语音已结束",
+        "microphone_denied": "Wavex 无法使用麦克风。请在系统的隐私设置中允许。",
+        "audio_unavailable": "无法打开麦克风或扬声器。",
+        "runtime_missing": "语音使用这台电脑上由 Codex 官方安装程序安装的音频组件（0.159 或更新版本）。请用它安装或更新 Codex，然后重试。",
+        "sign_in_required": "语音设备上的 Codex 尚未使用 ChatGPT 登录。",
+        "usage_unavailable": "你的 ChatGPT 套餐已没有可用的语音额度。",
+        "busy": "该设备上已有另一通语音通话。",
+        "host_unavailable": "无法连接语音设备。",
+        "host_incompatible": "语音设备需要更新的 Wavex 和 Codex。",
+        "connection_lost": "连接已断开。"
+      }
     }
   },
   "onboarding": {
