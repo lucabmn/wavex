@@ -1,4 +1,4 @@
--- The voice agent: a spoken call with Codex that works across chats, as the phones have it (src/voice_call.rs runs it; this computer owns the microphone and speaker). The title bar's button starts one and shows its orb while it lasts; the card under it has the orb, who is speaking, the last words, and mute, transcript and end. The call goes on with the card put away.
+-- The voice agent: a spoken call with Codex that works across chats, as the phones have it (src/voice_call.rs runs it; this computer owns the microphone and speaker). The sidebar's foot starts one; its card, under the title bar at the right, has the orb, who is speaking, the last words, and mute, transcript and end. The call goes on with the card put away, a small orb standing where it was to bring it back.
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
@@ -169,23 +169,24 @@ ui.effect(function()
 	}
 end)
 
-function M.Button(size: number): Node
-	return ds.IconButton {
-		id = "titlebar-voice",
-		label = function(): string
-			return if M.live() then M.status() else locale.s("shell.voice.start")
-		end,
-		tooltip_side = "bottom",
-		w = size,
-		h = size,
-		tone = "bar",
-		lit = function(): boolean
-			return M.open:get() and M.live()
-		end,
-		on_click = M.toggle,
-		ui.show(M.live, function(): Node
-			return ds.Orb { id = "titlebar-voice-orb", preset = "inline", size = ui.raw(18, "the orb at the bar's glyph size") }
-		end, ds.Icon { name = "waveform", size = 16 }),
+-- The sidebar's foot starts a call and, while one lasts, says its state and brings the card back. (Both ends of the title bar are measured to the controls they hold, so the call's button isn't there.)
+function M.Row(): Node
+	return ui.row {
+		w_full = true,
+		shrink = 0,
+		pb = "$space.1",
+		ds.Button {
+			id = "sidebar-voice",
+			tone = "ghost",
+			size = "sm",
+			on_click = M.toggle,
+			ui.show(M.live, function(): Node
+				return ds.Orb { id = "sidebar-voice-orb", preset = "inline", size = ui.raw(16, "the orb at the row's glyph size") }
+			end, ds.Icon { name = "waveform", size = 16 }),
+			function(): string
+				return if M.live() then M.status() else locale.s("shell.voice.start")
+			end,
+		},
 	}
 end
 
@@ -299,6 +300,26 @@ local function controls(): Node
 	}
 end
 
+local function pill(): Node
+	return ui.show(M.live, function(): Node
+		return ui.row(ds.glass({
+			id = "voice-pill",
+			role = "button",
+			label = M.status,
+			absolute = true,
+			right = ds.island.metrics().inset,
+			top = ui.raw(38 + ds.island.metrics().inset, "under the title bar"),
+			p = "$space.1",
+			rounded = "$radius.full",
+			cursor = "pointer",
+			on_click = function()
+				M.open:set(true)
+			end,
+			ds.Orb { id = "voice-pill-orb", preset = "avatar", size = ui.raw(28, "the call's orb, small, where its card opens") },
+		}))
+	end)
+end
+
 function M.Card(): Node
 	return ui.show(function(): boolean
 		return M.open:get() and M.live()
@@ -332,7 +353,7 @@ function M.Card(): Node
 			caption(),
 			controls(),
 		}))
-	end)
+	end, pill())
 end
 
 return M

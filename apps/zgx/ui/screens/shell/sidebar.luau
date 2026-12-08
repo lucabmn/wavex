@@ -647,6 +647,9 @@ local function foot_notes(): Node
 		w_full = true,
 		shrink = 0,
 		connection_line(),
+		boundary.screen(boundary.named("shell.boundary.screen.voice"), "@app/screens/shell/voice", function(voice): Node
+			return voice.Row()
+		end, { pass = true }),
 		ui.div {
 			w_full = true,
 			on_resize = function(size)
