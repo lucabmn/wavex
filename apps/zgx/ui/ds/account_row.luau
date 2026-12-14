@@ -12,6 +12,9 @@ export type Props = {
 	user_open: () -> boolean,
 	on_settings: () -> (),
 	settings_open: () -> boolean,
+	-- Activity and usage, beside the settings, as at the sidebar's foot.
+	on_usage: (() -> ())?,
+	usage_open: (() -> boolean)?,
 }
 
 local SLOT = 30
@@ -24,6 +27,17 @@ return function(props: Props): Node
 			on:set(v)
 		end
 	end)
+	local usage_on = ui.use_state(props.usage_open ~= nil and props.usage_open())
+	if props.usage_open then
+		local open = props.usage_open
+		ui.effect(function()
+			local v = open()
+			if usage_on:peek() ~= v then
+				usage_on:set(v)
+			end
+		end)
+	end
+	local on_usage = props.on_usage
 	return ui.row {
 		w_full = true,
 		gap = "$wavex.list.gap",
@@ -68,6 +82,21 @@ return function(props: Props): Node
 				color = "$text.primary",
 			},
 		},
+		if on_usage
+			then ToggleButton {
+				on = usage_on,
+				label = locale.s("ds.account_row.usage"),
+				icon = "chart",
+				tone = "quiet",
+				w = SLOT,
+				h = SLOT,
+				rounded = "$radius.lg",
+				shrink = 0,
+				on_change = function()
+					on_usage()
+				end,
+			}
+			else nil,
 		ToggleButton {
 			on = on,
 			label = locale.s("ds.account_row.settings"),

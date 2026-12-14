@@ -1,8 +1,12 @@
--- Needs you, beside the office: everything still open on the person, short, with the way to it, counted as the tab counts it. What finished without a word waits on the Needs you page alone. A chat opens from here, and what its agent said it needs the person for is put away; a request is only ever answered on the Needs you page, where all it would change is shown and asked about once more, so here it is reviewed and not approved.
+-- Needs you, beside the office: everything still open on the person, short, with the way to it, counted as the tab counts it. What finished without a word waits on the Needs you page alone. Each card opens to all it says and what can be done about it: a chat is opened, and what its agent said it needs the person for is put away; a request is approved or declined through the same review as on the Needs you page, which shows all it would change and asks once more before it answers; a write is reviewed there.
 
 local ds = require("@ds")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
+local control = require("@ds/control")
+local Seat = require("@ds/agent_seat")
+local Office = require("@ds/office")
+local Status = require("@ds/status")
 local mcp = require("@account/mcp")
 local roster = require("@account/roster")
 local sessions = require("@account/sessions")
@@ -10,6 +14,13 @@ local model = require("@app/screens/agents/model")
 local parts = require("@app/screens/agents/parts")
 local agent_text = require("@app/screens/settings/agent_text")
 local request = require("@app/screens/settings/mcp_request")
+local review = require("@app/screens/settings/request_review")
+local private = require("@app/screens/agents/private_cloud")
+
+-- The office's own measures and inks, after dontbemichael's studio and GESTALTUNG: kept as they are, off the spacing scale on purpose.
+local function R(v: any): any
+	return ui.raw(v, "the office's own measure, after its reference")
+end
 
 local M = {}
 
@@ -17,7 +28,7 @@ local M = {}
 M.open = ui.persist("agents_needs_open", true)
 
 -- The column's width, and the least room the office keeps beside it before the column folds away.
-M.W = 300
+M.W = 320
 M.ROOM = 600
 
 export type Item = {
@@ -31,6 +42,8 @@ export type Item = {
 	at: number?,
 	status: string?,
 	chat: string?,
+	-- The request itself, for a request to change the agents or the MCP servers: answered in its card through the same review as on the Needs you page.
+	row: any?,
 }
 
 local KNOWN: { [string]: boolean } = { create = true, update = true, archive = true, allowIntegration = true, allowMcpServer = true, delete = true }
@@ -97,6 +110,7 @@ M.items = ui.computed(function(): { Item }
 			title = request_title(r, who),
 			note = if r.reason and r.reason ~= "" then agent_text.shown(r.reason) else nil,
 			at = r.at,
+			row = r,
 		})
 	end
 	for _, r in model.servers:get() do
@@ -112,6 +126,7 @@ M.items = ui.computed(function(): { Item }
 			who = who,
 			title = ui.t(`agents.mcp.title.{server_kind(r)}`, { who = who, name = request.shown(r.title) }):get(),
 			note = if r.reason and r.reason ~= "" then request.shown(r.reason) else nil,
+			row = r,
 		})
 	end
 	for _, card in model.inbox:get() do
@@ -168,44 +183,146 @@ local function ago(at: number?): string
 	return locale.ago_short(os.time() - at)
 end
 
-local function item_row(on_review: () -> (), on_open: (chat: string) -> ())
-	return function(_i: Item, _n: number, now: State<Item>): Node
-		local first = now:peek()
-		local putting = ui.state(`agents_needs_putting_{first.key}`, false)
-		local function asks(): boolean
-			local i = now:get()
-			return i.kind ~= "chat"
+-- Which card is open: the first one until the person opens or closes one, then the one they opened, or none ("-").
+local opened = ui.state("agents_needs_opened", "")
+
+local function is_open(key: string, peek: boolean?): boolean
+	local o = if peek then opened:peek() else opened:get()
+	if o == "" then
+		local list = if peek then M.items:peek() else M.items:get()
+		return list[1] ~= nil and list[1].key == key
+	end
+	return o == key
+end
+
+-- What a request can be answered with in its card: declining always, approving where the Needs you page would offer it too. Either way the review that follows shows all it would change and asks once more.
+local function approvable(i: Item): boolean
+	local r = i.row
+	if not r then
+		return false
+	end
+	if i.kind == "server" then
+		return true
+	end
+	if not KNOWN[r.kind :: string] then
+		return false
+	end
+	local target = roster.agent(r.targetId)
+	local cloud = target ~= nil and target.place == "cloud"
+	return not (cloud and (r.kind == "allowIntegration" or r.kind == "delete" or private.locked(r.targetId or "")))
+end
+
+-- A chat's state as a pill with its word, not a dot alone.
+local function chat_pill(now: State<Item>): Node
+	local function kind(): Status.Kind
+		local s = now:get().status or ""
+		return if s == "failed" or s == "done" then s :: Status.Kind else "input"
+	end
+	return Seat.Pill {
+		kind = kind,
+		text = function(): string
+			return Status.KINDS[kind()].label
+		end,
+	}
+end
+
+type CardProps = { now: State<Item>, on_review: () -> (), on_open: (chat: string) -> () }
+
+local Card = ui.component(function(props: CardProps): Node
+	local now = props.now
+	local first = now:peek()
+	local putting = ui.state(`agents_needs_putting_{first.key}`, false)
+	local row = ui.computed(function(): any
+		return now:get().row
+	end)
+	-- A request is answered through the review the Needs you page answers it through: Approve or Decline first shows all it would change, and only the second click answers it.
+	local decision = if first.row then review.new(if first.kind == "server" then "mcp" else "agent", row) else nil
+	local function title(): string
+		return now:get().title
+	end
+	local function open(): boolean
+		return is_open(now:get().key)
+	end
+	local function toggle()
+		local key = now:peek().key
+		opened:set(if is_open(key, true) then "-" else key)
+	end
+	local function kind(): string
+		return now:get().kind
+	end
+	-- Only what the agent said it needs the person for is put away, as on the Needs you page: a chat stopped on a question is answered in it, and one that went wrong is opened.
+	local function noted(): boolean
+		local i = now:get()
+		return i.kind == "chat" and (i.note or "") ~= ""
+	end
+	local function answer(approve: boolean)
+		if not decision or decision.busy:peek() then
+			return
 		end
-		-- Only what the agent said it needs the person for is put away, as on the Needs you page: a chat stopped on a question is answered in it, and one that went wrong is opened.
-		local function noted(): boolean
-			local i = now:get()
-			return i.kind == "chat" and (i.note or "") ~= ""
-		end
-		return ui.column {
-			class = "agents-needs-item",
+		decision.start(approve, function(answered: any)
+			if answered and answered.status == "failed" then
+				toast.show { title = ui.t("agents.requests.failed"):get(), body = answered.error or "", tone = "danger" }
+			end
+		end)
+	end
+	local function busy(): boolean
+		return decision ~= nil and decision.busy:get()
+	end
+	local card = ui.column {
+		class = "agents-needs-item",
+		w_full = true,
+		rounded = "$radius.xl",
+		bg = "$surface.raised",
+		border = 1,
+		border_color = "$border.subtle",
+		role = "group",
+		label = title,
+		-- The head opens and closes the card.
+		ui.button {
+			class = "agents-needs-head",
+			label = title,
+			expanded = open,
+			selectable = false,
 			w_full = true,
+			items = "start",
 			gap = "$space.2",
-			p = "$space.3",
+			px = "$space.3",
+			pt = "$space.3",
+			pb = "$space.2",
 			rounded = "$radius.xl",
-			bg = "$surface.raised",
-			border = 1,
-			border_color = "$border.subtle",
-			role = "group",
-			label = function(): string
-				return now:get().title
-			end,
+			bg = "#00000000",
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			focus = control.ring,
+			cursor = "pointer",
+			on_click = toggle,
 			ds.Text {
-				function(): string
-					return now:get().title
-				end,
+				title,
 				style = "body",
-				weight = "$font.weight.medium",
+				weight = "$font.weight.semibold",
 				wrap = true,
 				lines = 2,
 				truncate = true,
 				literal = true,
-				w_full = true,
+				grow = 1,
+				min_w = 0,
 			},
+			ui.div {
+				shrink = 0,
+				mt = R(2),
+				rotate = function(): number
+					return if open() then 180 else 0
+				end,
+				aria_hidden = true,
+				ds.Icon { name = "alt-arrow-down", size = 14, color = "$text.tertiary" },
+			},
+		},
+		ui.column {
+			w_full = true,
+			gap = "$space.2",
+			px = "$space.3",
+			pb = "$space.3",
+			-- Who asks, and since when.
 			ui.row {
 				w_full = true,
 				items = "center",
@@ -213,7 +330,7 @@ local function item_row(on_review: () -> (), on_open: (chat: string) -> ())
 				ui.row {
 					items = "center",
 					gap = "$space.1",
-					pl = "$space.1",
+					pl = R(3),
 					pr = "$space.2",
 					h = 22,
 					rounded = "$radius.full",
@@ -244,53 +361,87 @@ local function item_row(on_review: () -> (), on_open: (chat: string) -> ())
 					end,
 					style = "label",
 					tone = "tertiary",
+					tabular = true,
 					shrink = 0,
 				},
 				ui.div { grow = 1 },
 				ui.show(function(): boolean
-					return now:get().kind == "chat"
-				end, ui.switch(function(): string
-					local s = now:get().status or ""
-					return if s == "failed" or s == "done" or s == "input" then s else "input"
-				end, {
-					input = function(): Node
-						return ds.StatusDot { kind = "input", size = 8 }
-					end,
-					failed = function(): Node
-						return ds.StatusDot { kind = "failed", size = 8 }
-					end,
-					done = function(): Node
-						return ds.StatusDot { kind = "done", size = 8 }
-					end,
-				})),
+					-- A question needs no word more here; a chat that went wrong says so.
+					return kind() == "chat" and now:get().status == "failed"
+				end, chat_pill(now)),
 			},
+			-- What it asks, in its own words: a glance closed, all of it open.
 			ui.show(function(): boolean
 				return (now:get().note or "") ~= ""
-			end, ds.Text {
-				function(): string
-					return now:get().note or ""
+			end, ui.switch(function(): string
+				return if open() then "open" else "shut"
+			end, {
+				open = function(): Node
+					return ds.Text {
+						function(): string
+							return now:get().note or ""
+						end,
+						style = "body",
+						tone = "secondary",
+						wrap = true,
+						lines = 8,
+						truncate = true,
+						literal = true,
+						w_full = true,
+					}
 				end,
-				style = "caption",
-				tone = "secondary",
-				wrap = true,
-				lines = 3,
-				truncate = true,
-				literal = true,
-				w_full = true,
-			}),
-			ui.row {
+				shut = function(): Node
+					return ds.Text {
+						function(): string
+							return now:get().note or ""
+						end,
+						style = "body",
+						tone = "secondary",
+						wrap = true,
+						lines = 2,
+						truncate = true,
+						literal = true,
+						w_full = true,
+					}
+				end,
+			})),
+			-- What the person can do about it, in the card itself.
+			ui.show(open, ui.row {
+				class = "agents-needs-actions",
 				w_full = true,
 				justify = "end",
 				gap = "$space.2",
-				ui.show(
-					asks,
-					ds.Button {
-						ui.t("agents.office.review") :: any,
-						tone = "primary",
-						size = "sm",
-						on_click = on_review,
-					}
-				),
+				pt = "$space.1",
+				ui.show(function(): boolean
+					return kind() == "write"
+				end, ds.Button {
+					ui.t("agents.office.review") :: any,
+					tone = "primary",
+					size = "sm",
+					on_click = props.on_review,
+				}),
+				ui.show(function(): boolean
+					return kind() == "request" or kind() == "server"
+				end, ds.Button {
+					ui.t("agents.requests.decline") :: any,
+					tone = "secondary",
+					size = "sm",
+					disabled = busy,
+					on_click = function()
+						answer(false)
+					end,
+				}),
+				ui.show(function(): boolean
+					return (kind() == "request" or kind() == "server") and approvable(now:get())
+				end, ds.Button {
+					ui.t("agents.requests.approve") :: any,
+					tone = "primary",
+					size = "sm",
+					busy = busy,
+					on_click = function()
+						answer(true)
+					end,
+				}),
 				ui.show(
 					noted,
 					ds.Button {
@@ -314,7 +465,7 @@ local function item_row(on_review: () -> (), on_open: (chat: string) -> ())
 					}
 				),
 				ui.show(function(): boolean
-					return not asks()
+					return kind() == "chat"
 				end, ds.Button {
 					ui.t("agents.detail.open_chat") :: any,
 					tone = "secondary",
@@ -322,12 +473,19 @@ local function item_row(on_review: () -> (), on_open: (chat: string) -> ())
 					on_click = function()
 						local id = now:peek().chat
 						if id then
-							on_open(id)
+							props.on_open(id)
 						end
 					end,
 				}),
-			},
-		}
+			}),
+		},
+	}
+	return if decision then decision.wrap(card) else card
+end)
+
+local function item_row(on_review: () -> (), on_open: (chat: string) -> ())
+	return function(_i: Item, _n: number, now: State<Item>): Node
+		return Card { now = now, on_review = on_review, on_open = on_open }
 	end
 end
 
@@ -343,13 +501,14 @@ local function header(fold: () -> ()): Node
 			n = function(): number
 				return model.needing:get()
 			end,
-			tone = "danger",
-			solid = true,
+			-- A count in a head is grey: the cards below say what waits.
+			tone = "neutral",
 		}),
 		ui.div { grow = 1 },
 		ds.IconButton {
 			icon = "split-columns",
-			size = "sm",
+			-- The xs step, 24 square: as the folded strip's own.
+			size = "md",
 			tone = "quiet",
 			label = ui.t("agents.office.needs_hide"),
 			on_click = fold,
@@ -362,11 +521,17 @@ local function chips(): Node
 		w_full = true,
 		gap = "$space.1",
 		flex_wrap = true,
+		-- A quiet frame of a thin rule, on the page's own ground.
+		p = R(5),
+		rounded = "$radius.lg",
+		border = 1,
+		border_color = "$border.subtle",
 		ui.each(tally :: any, function(_t: Tally, _i: number, now: State<Tally>): Node
 			return ui.row {
+				class = "agents-needs-chip",
 				items = "center",
-				gap = "$space.1",
-				h = 22,
+				gap = R(6),
+				h = 24,
 				px = "$space.2",
 				rounded = "$radius.full",
 				bg = "$surface.raised",
@@ -392,10 +557,12 @@ local function chips(): Node
 				},
 				ds.Text {
 					function(): string
-						return tostring(now:get().n)
+						local n = now:get().n
+						return if n > 99 then "99+" else tostring(n)
 					end,
 					style = "label",
 					tone = "tertiary",
+					tabular = true,
 				},
 			}
 		end, {
@@ -415,7 +582,8 @@ local function column(props: { on_review: () -> (), on_open: (chat: string) -> (
 		min_h = 0,
 		shrink = 0,
 		gap = "$space.3",
-		p = if props.overlay then "$space.3" else nil,
+		-- Beside the stage it sits on the stage's ground: its head as far down from the top as the stage's bar is up from the foot, and the cards as far from either side.
+		p = if props.overlay then "$space.3" else "$space.4",
 		rounded = if props.overlay then "$radius.xl" else nil,
 		bg = if props.overlay then "$surface.overlay" else nil,
 		border = if props.overlay then 1 else nil,
@@ -463,7 +631,8 @@ local function folded(unfold: () -> ()): Node
 		shrink = 0,
 		items = "center",
 		gap = "$space.2",
-		pt = "$space.1",
+		pt = "$space.4",
+		px = "$space.2",
 		ds.IconButton {
 			icon = "inbox",
 			size = "md",
@@ -492,6 +661,7 @@ end
 -- The office with Needs you beside it: the column folds into a strip when the person folds it, or when the window is too small to hold both.
 local Beside = ui.component(function(props: BesideProps): Node
 	local width = ui.use_state(0)
+	local office_w = ui.use_state(0)
 	-- Opened over the office in a window too small to hold it beside: for as long as this office shows, until it is closed, or the window grows or shrinks past where it fits.
 	local over = ui.use_state(false)
 	local function narrow(): boolean
@@ -521,19 +691,38 @@ local Beside = ui.component(function(props: BesideProps): Node
 		over:set(false)
 		props.on_review()
 	end
+	-- One page: the stage and the column on the same ground, in one rounded field.
 	return ui.row {
 		w_full = true,
 		h_full = true,
 		min_h = 0,
-		gap = "$space.3",
 		relative = true,
+		rounded = "$radius.xl",
+		overflow = "hidden",
+		bg = function(): string
+			return R(Office.ground())
+		end,
 		on_resize = function(to: Size)
 			if narrow_at(to.w) ~= narrow_at(width:peek()) then
 				over:set(false)
 			end
 			width:set(to.w)
 		end,
-		ui.column { grow = 1, min_w = 0, h_full = true, props.office },
+		-- The floor under both, its light where the office has it.
+		Office.Room {
+			center = function(): number
+				return office_w:get() / 2
+			end,
+		},
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			h_full = true,
+			on_resize = function(to: Size)
+				office_w:set(to.w)
+			end,
+			props.office,
+		},
 		ui.switch(shown, {
 			open = function(): Node
 				return column { on_review = review, on_open = props.on_open, fold = fold, overlay = false }

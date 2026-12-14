@@ -68,8 +68,14 @@ function M.token(text: string, caret: number): Token?
 		end
 		at -= 1
 	end
+	-- Inside inline code (an odd number of backticks before it on its line, outside a fence) nothing is a mention.
+	local function coded(upto: number): boolean
+		local _, ticks = string.gsub(string.sub(before, 1, upto - 1), "`", "")
+		local _, fences = string.gsub(string.sub(before, 1, upto - 1), "```", "")
+		return (ticks - fences * 3) % 2 == 1
+	end
 	local trigger = string.sub(before, at, at)
-	if (trigger == "@" or trigger == "$") and starts(at) then
+	if (trigger == "@" or trigger == "$") and starts(at) and not coded(at) then
 		local query = string.sub(before, at + 1)
 		local to = ends(WORD)
 		if trigger == "$" and string.match(string.sub(text, base + at + 1, to), "^%d") then
@@ -81,7 +87,7 @@ function M.token(text: string, caret: number): Token?
 		return { trigger = trigger :: Trigger, query = query, from = base + at - 1, to = to }
 	end
 	local s = string.find(before, "/[%w%._:%-]*$")
-	if s and starts(s) and not fenced(text, base + s) then
+	if s and starts(s) and not coded(s) and not fenced(text, base + s) then
 		return { trigger = "/", query = string.sub(before, s + 1), from = base + s - 1, to = ends("[%w%._:%-]") }
 	end
 	return nil
@@ -102,26 +108,140 @@ function M.pick(text: string, caret: number, item: Item, sources: Sources): (num
 	return t.from, t.to, replacement, token
 end
 
-function M.filter(items: { Item }, query: string): { Item }
-	local q = string.lower(query)
-	if q == "" then
-		return items
+-- A span of `text` a query took, in bytes from 1, both ends in.
+export type Span = { number }
+
+local BOUNDARY = "[%s_%-%./:%(%[]"
+
+local function boundary(text: string, at: number): boolean
+	if at <= 1 then
+		return true
 	end
-	local starts: { Item } = {}
-	local holds: { Item } = {}
-	for _, it in items do
-		local label = string.lower(it.label)
-		local value = string.lower(it.value)
-		if string.sub(label, 1, #q) == q or string.sub(value, 1, #q) == q then
-			table.insert(starts, it)
-		elseif string.find(label, q, 1, true) or string.find(value, q, 1, true) then
-			table.insert(holds, it)
+	local prev, this = string.sub(text, at - 1, at - 1), string.sub(text, at, at)
+	return string.match(prev, BOUNDARY) ~= nil or (string.match(prev, "%l") ~= nil and string.match(this, "%u") ~= nil)
+end
+
+-- Whether `a` becomes `b` by at most one slip: a letter wrong, left out, one too many, or two swapped.
+local function one_slip(a: string, b: string): boolean
+	if a == b then
+		return true
+	end
+	local la, lb = #a, #b
+	if math.abs(la - lb) > 1 then
+		return false
+	end
+	local i = 1
+	while i <= la and i <= lb and string.byte(a, i) == string.byte(b, i) do
+		i += 1
+	end
+	if la == lb then
+		if string.sub(a, i + 1) == string.sub(b, i + 1) then
+			return true
+		end
+		return string.sub(a, i, i) == string.sub(b, i + 1, i + 1)
+			and string.sub(a, i + 1, i + 1) == string.sub(b, i, i)
+			and string.sub(a, i + 2) == string.sub(b, i + 2)
+	end
+	return if la > lb then string.sub(a, i + 1) == string.sub(b, i) else string.sub(a, i) == string.sub(b, i + 1)
+end
+
+-- How well `query` names `text`, case aside: a score (higher is better) and the spans of `text` it took, or nil where it doesn't. The whole query in one piece beats it spread out; at the start, or at a word's start, beats elsewhere; a query of four letters or more also finds a name it misspells once.
+function M.match(text: string, query: string): (number?, { Span })
+	if query == "" then
+		return 0, {}
+	end
+	local t, q = string.lower(text), string.lower(query)
+	local s = string.find(t, q, 1, true)
+	if s then
+		local score = 2000 - s - (#t - #q) * 0.25
+		if s == 1 then
+			score += 600
+		elseif boundary(text, s) then
+			score += 300
+		end
+		return score, { { s, s + #q - 1 } }
+	end
+	local spans: { Span } = {}
+	local j, score, last = 1, 1000, -1
+	local first = nil :: number?
+	for i = 1, #t do
+		if j > #q then
+			break
+		end
+		if string.byte(t, i) == string.byte(q, j) then
+			first = first or i
+			if boundary(text, i) then
+				score += 20
+			end
+			if last == i - 1 and #spans > 0 then
+				spans[#spans][2] = i
+				score += 10
+			else
+				table.insert(spans, { i, i })
+			end
+			last = i
+			j += 1
 		end
 	end
-	for _, it in holds do
-		table.insert(starts, it)
+	if j > #q then
+		return score - #spans * 15 - (last - (first or 1)) - #t * 0.25, spans
 	end
-	return starts
+	if #q >= 4 then
+		for _, from in { 1, (string.match(t, "^.*/()") or 1) :: number } do
+			for len = #q - 1, #q + 1 do
+				local piece = string.sub(t, from, from + len - 1)
+				if #piece == len and one_slip(piece, q) then
+					return 500 - #t * 0.25, {}
+				end
+			end
+		end
+	end
+	return nil, {}
+end
+
+-- How well `query` names `item` by its label or, a little less, by its value; nil where it names neither.
+function M.score(item: Item, query: string): number?
+	local by_label = M.match(item.label, query)
+	local by_value = M.match(item.value, query)
+	local best = math.max(by_label or -math.huge, if by_value then by_value - 100 else -math.huge)
+	return if best > -math.huge then best else nil
+end
+
+function M.filter(items: { Item }, query: string): { Item }
+	if query == "" then
+		return items
+	end
+	local scored: { { item: Item, score: number, at: number } } = {}
+	for i, it in items do
+		local best = M.score(it, query) or -math.huge
+		if best > -math.huge then
+			table.insert(scored, { item = it, score = best, at = i })
+		end
+	end
+	table.sort(scored, function(a, b): boolean
+		if a.score ~= b.score then
+			return a.score > b.score
+		end
+		return a.at < b.at
+	end)
+	local out: { Item } = {}
+	for _, s in scored do
+		table.insert(out, s.item)
+	end
+	return out
+end
+
+-- `text` cut to about `most` characters by leaving out its middle: a long path keeps where it starts and where it ends.
+function M.middle(text: string, most: number): string
+	local n = utf8.len(text) or #text
+	if n <= most then
+		return text
+	end
+	local head = math.ceil((most - 1) / 2)
+	local tail = most - 1 - head
+	local head_end = (utf8.offset(text, head + 1) or (head + 1)) - 1
+	local tail_from = utf8.offset(text, n - tail + 1) or (#text - tail + 1)
+	return string.sub(text, 1, head_end) .. "…" .. string.sub(text, tail_from)
 end
 
 function M.short(items: { Item }, item: Item): string

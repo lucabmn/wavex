@@ -1,8 +1,4 @@
-local Icon = require("@self/icon")
-local FileIcon = require("@self/file_icons")
-local FadeText = require("@self/fade_text")
 local Menu = require("@self/menu")
-local Skeleton = require("@self/skeleton")
 local Launcher = require("@self/mention_launcher")
 
 local M = {}
@@ -23,8 +19,6 @@ M.filter = tokens.filter
 M.short = tokens.short
 M.highlight = tokens.highlight
 
-local ROWS, ROW, WIDTH = 7, 32, 320
-
 export type Use = {
 	field: any,
 	value: State<string>,
@@ -33,13 +27,59 @@ export type Use = {
 	titles: { [string]: string }?,
 	empty: { [string]: string }?,
 	on_choose: ((item: Item, trigger: Trigger, token: string) -> ())?,
+	-- Told the mention being typed at the caret (nil once there is none): what a search for it should look for.
+	on_token: ((token: Token?) -> ())?,
 	enabled: ((trigger: Trigger) -> boolean)?,
 	in_view: (() -> boolean)?,
+	-- How far the text's top stands below the card's.
+	lift: (() -> number)?,
 	key: (() -> any)?,
 	sections: { [string]: { Launcher.Section } }?,
+	-- A row's face where it has one (an agent's), drawn by the app.
+	face: ((item: Item) -> Node?)?,
 }
 
-local ALL_EACH = 6
+-- Rows a group shows before anything is typed, and once something is.
+local EACH_IDLE, EACH_TYPED = 5, 12
+
+-- Where `byte` (from 0) of the editor `el` shows, from its top left: found through where clicks land, as the editor tells nothing else of its layout.
+local function point_of(el: any, byte: number, line_h: number): (number?, number?)
+	local ex, ey, ew, eh = el.x, el.y, el.width, el.height
+	if type(ex) ~= "number" or type(ey) ~= "number" or type(ew) ~= "number" or type(eh) ~= "number" or ew <= 0 then
+		return nil, nil
+	end
+	local function at(x: number, y: number): number?
+		local ok, o = pcall(ui.editor.offset_at, el, x, y)
+		return if ok and type(o) == "number" then o else nil
+	end
+	local lines = math.max(1, math.floor(eh / line_h + 0.5))
+	local lo, hi, line = 1, lines, 1
+	while lo <= hi do
+		local mid = (lo + hi) // 2
+		local o = at(ex + 0.5, ey + (mid - 0.5) * line_h)
+		if o == nil then
+			return nil, nil
+		end
+		if o <= byte then
+			line = mid
+			lo = mid + 1
+		else
+			hi = mid - 1
+		end
+	end
+	local y = ey + (line - 0.5) * line_h
+	local l, r = ex, ex + ew
+	for _ = 1, 14 do
+		local m = (l + r) / 2
+		local o = at(m, y)
+		if o ~= nil and o >= byte then
+			r = m
+		else
+			l = m
+		end
+	end
+	return r - ex, (line - 1) * line_h
+end
 
 function M.use(opts: Use)
 	local function sources(): any
@@ -47,7 +87,7 @@ function M.use(opts: Use)
 		if type(given) == "userdata" then
 			return given:get()
 		end
-		return given
+		return given or {}
 	end
 	local caret = ui.use_state(0)
 	local focused = ui.use_state(false)
@@ -81,74 +121,114 @@ function M.use(opts: Use)
 		end
 		return t
 	end)
-	local scope = ui.use_state("all")
-	local function sections_of(t: Token?): { Launcher.Section }?
-		return if t and opts.sections then opts.sections[t.trigger] else nil
+	if opts.on_token then
+		local tell = opts.on_token
+		local said = ""
+		ui.effect(function()
+			local t = token:get()
+			local now = if t then `{t.trigger}{t.from}:{t.query}` else ""
+			if now ~= said then
+				said = now
+				tell(t)
+			end
+		end)
 	end
-	local matched = ui.computed(function(): { [string]: { Item } }?
-		local t = token:get()
-		local secs = sections_of(t)
-		if not t or not secs then
-			return nil
+	local function title(trigger: string): string
+		local titles = opts.titles or {}
+		return titles[trigger]
+			or locale.s(if trigger == "@" then "ds.composer_mentions.files" elseif trigger == "/" then "ds.composer_mentions.commands" else "ds.composer_mentions.skills")
+	end
+	-- The groups the list of `t`'s trigger falls into, in order: its own, or one named for the trigger.
+	local function sections_of(t: Token?): { Launcher.Section }
+		local own = if t and opts.sections then opts.sections[t.trigger] else nil
+		if own and #own > 0 then
+			return own
 		end
-		local by: { [string]: { Item } } = {}
-		for _, item in M.filter(sources()[t.trigger] or {}, t.query) do
-			local id = (item :: any).section or ""
-			by[id] = by[id] or {}
-			table.insert(by[id], item)
-		end
-		return by
-	end)
+		return { { id = "", label = if t then title(t.trigger) else "" } }
+	end
 	local shown = ui.computed(function(): { Item }
 		local t = token:get()
 		if not t then
 			return {}
 		end
-		local by = matched:get()
 		local secs = sections_of(t)
-		if by and secs then
-			local out: { Item } = {}
-			local only = scope:get()
-			for _, sec in secs do
-				if only == "all" or only == sec.id then
-					for n, item in by[sec.id] or {} do
-						if only == "all" and n > ALL_EACH then
-							break
-						end
-						table.insert(out, item)
-					end
-				end
+		local all = sources()[t.trigger] or {}
+		local by: { [string]: { Item } } = {}
+		local known: { [string]: boolean } = {}
+		for _, s in secs do
+			known[s.id] = true
+		end
+		for _, item in all do
+			local id = (item :: any).section or ""
+			if not known[id] then
+				id = secs[1].id
 			end
-			return out
+			by[id] = by[id] or {}
+			table.insert(by[id], item)
 		end
-		local items = sources()[t.trigger]
-		if not items then
-			return {}
+		local each = if #secs > 1 then (if t.query == "" then EACH_IDLE else EACH_TYPED) else math.huge
+		-- Each group's hits, best first; once something is typed the group with the best hit comes first, so the marked row is the one the words name best (ties keep the groups' own order).
+		local groups: { { s: Launcher.Section, hits: { Item }, best: number, at: number } } = {}
+		for at, s in secs do
+			local hits = M.filter(by[s.id] or {}, t.query)
+			local best = if t.query ~= "" and hits[1] then tokens.score(hits[1], t.query) or 0 else 0
+			table.insert(groups, { s = s, hits = hits, best = best, at = at })
 		end
-		return M.filter(items, t.query)
-	end)
-	local function counts(): { [string]: number }
-		local out: { [string]: number } = { all = 0 }
-		for id, list in matched:get() or {} do
-			out[id] = #list
-			out.all += #list
+		if t.query ~= "" then
+			table.sort(groups, function(a, b): boolean
+				if a.best ~= b.best then
+					return a.best > b.best
+				end
+				return a.at < b.at
+			end)
+		end
+		local out: { Item } = {}
+		for _, g in groups do
+			for n, item in g.hits do
+				if n > each then
+					break
+				end
+				local row = table.clone(item) :: any
+				row.section = g.s.id
+				table.insert(out, row)
+			end
 		end
 		return out
-	end
-	local scope_for = ""
-	ui.effect(function()
-		local t = token:get()
-		local at = if t then `{t.trigger}{t.from}` else ""
-		if at ~= scope_for then
-			scope_for = at
-			if scope:peek() ~= "all" then
-				scope:set("all")
-			end
-		end
 	end)
-	local function loading(): boolean
+	-- The groups still looking for theirs: the whole list where its source hasn't answered.
+	local function loading(): { [string]: boolean }
 		local t = token:get()
-		return t ~= nil and sources()[t.trigger] == nil
+		if not t then
+			return {}
+		end
+		local src = sources()
+		if src[t.trigger] == nil then
+			return { [sections_of(t)[1].id] = true }
+		end
+		local said = if type(src.loading) == "table" then src.loading[t.trigger] else nil
+		return if type(said) == "table" then said else {}
+	end
+	local entries = ui.computed(function(): { Launcher.Entry }
+		local t = token:get()
+		return Launcher.arrange(shown:get(), sections_of(t), loading())
+	end)
+	local function empty(): string?
+		local t = token:get()
+		if not t or t.query ~= "" or #entries:get() > 0 then
+			return nil
+		end
+		local says = opts.empty or {}
+		local what = says[t.trigger]
+		if what == nil and t.trigger == "@" and opts.sections and opts.sections["@"] then
+			return locale.s("ds.mention_launcher.empty.all")
+		end
+		what = what
+			or locale.s(
+				if t.trigger == "@" then "ds.composer_mentions.what.files"
+				elseif t.trigger == "/" then "ds.composer_mentions.what.commands"
+				else "ds.composer_mentions.what.skills"
+			)
+		return locale.s("ds.composer_mentions.none_available", { what = what })
 	end
 	local function live(): boolean
 		if not focused:get() or ui.window.active:get() == false then
@@ -168,27 +248,75 @@ function M.use(opts: Use)
 			away += 1
 		end
 	end)
-	local function open(): boolean
-		local t = token:get()
-		return t ~= nil and away_from() ~= t.from and live()
+
+	-- Where the menu stands: at the mention's first character, found once it is laid out, and kept there while its word is typed.
+	local place = ui.use_state({ from = -1, x = 0, y = 0 })
+	local function line_h(): number
+		local v = ui.theme.get("wavex.composer.line")
+		return if type(v) == "number" then v else 22
 	end
-	local offset = ui.use_state(0)
-	local function reveal(i: number)
+	local function settle_place()
 		local t = token:peek()
-		if sections_of(t) then
-			Launcher.reveal(offset, shown:peek(), scope:peek() == "all", i)
+		local el = opts.field:peek()
+		if not t or not el then
 			return
 		end
-		local lines = {}
-		for _ = 1, #shown:peek() do
-			table.insert(lines, "row")
+		local x, y = point_of(el, t.from, line_h())
+		local was = place:peek()
+		local nx, ny = x or 0, y or 0
+		if was.from ~= t.from or math.abs(was.x - nx) >= 0.5 or math.abs(was.y - ny) >= 0.5 then
+			place:set({ from = t.from, x = nx, y = ny })
 		end
-		Menu.reveal(offset, lines, i, ROWS, ROW)
+	end
+	ui.effect(function()
+		local t = token:get()
+		if t then
+			ui.after(0, settle_place)
+		end
+	end)
+
+	local function open(): boolean
+		local t = token:get()
+		if t == nil or away_from() == t.from or not live() or place:get().from ~= t.from then
+			return false
+		end
+		return #entries:get() > 0 or t.query == ""
+	end
+	local offset = ui.use_state(0)
+	local function shape(list: { Launcher.Entry }): { string }
+		local lines = {}
+		for _, e in list do
+			table.insert(lines, if e.heading then "heading" else "row")
+		end
+		return lines
+	end
+	local function reveal(i: number)
+		local list = entries:peek()
+		for n, e in list do
+			if e.i == i then
+				Menu.reveal(offset, shape(list), n, Launcher.ROWS, Launcher.ROW)
+				return
+			end
+		end
 	end
 	ui.effect(function()
 		token:get()
 		active:set(1)
 		offset:set(0)
+	end)
+	-- Its height: the tallest it was since the mention began, so that typing never makes it jump.
+	local tallest, tallest_for = 0, ""
+	local height = ui.computed(function(): number
+		local t = token:get()
+		local key = if t then `{t.trigger}{t.from}` else ""
+		if key ~= tallest_for then
+			tallest_for = key
+			tallest = 0
+		end
+		local list = entries:get()
+		local h = if #list > 0 then Menu.list_height(shape(list), Launcher.ROWS, Launcher.ROW) else Launcher.ROW
+		tallest = math.max(tallest, h)
+		return tallest
 	end)
 	local was_key = key_now()
 	ui.effect(function()
@@ -270,38 +398,26 @@ function M.use(opts: Use)
 		end
 	end
 	local function keys(e: any): boolean
-		if not open() then
+		if not open() or e.cmd or e.ctrl or e.alt then
 			return false
 		end
 		local list = shown:peek()
-		local secs = sections_of(token:peek())
-		if secs and e.key == "Tab" then
-			local order = { "all" }
-			for _, sec in secs do
-				table.insert(order, sec.id)
-			end
-			local at = table.find(order, scope:peek()) or 1
-			scope:set(order[(at - 1 + (if e.shift then -1 else 1)) % #order + 1])
-			active:set(1)
-			offset:set(0)
-			return true
-		end
 		if e.key == "ArrowDown" or e.key == "ArrowUp" then
 			if #list == 0 then
-				return true
+				return false
 			end
 			local step = if e.key == "ArrowDown" then 1 else -1
 			local i = (active:peek() - 1 + step) % #list + 1
 			active:set(i)
 			reveal(i)
 			return true
-		elseif e.key == "Enter" or e.key == "Tab" then
+		elseif (e.key == "Enter" and not e.shift) or (e.key == "Tab" and not e.shift) then
 			local item = list[active:peek()]
 			if item then
 				choose(item)
 				return true
 			end
-			return e.key == "Tab"
+			return false
 		elseif e.key == "Escape" then
 			local t = token:peek()
 			if t then
@@ -322,91 +438,27 @@ function M.use(opts: Use)
 	local function descendant(): string?
 		return if open() and shown:get()[active:get()] then `mention-{active:get()}` else nil
 	end
-	local function row(item: Item, i: number): Node
-		local lead: Node
-		if item.file then
-			lead = FileIcon { name = item.label, dir = item.dir, size = 16 }
-		else
-			lead = Icon { name = item.icon or "command", size = 16 }
-		end
-		return ui.button {
-			id = `mention-{i}`,
-			role = "option",
-			selected = function()
-				return active:get() == i
+	-- The menu, as a popover's props: anchored at a mark of its own where the mention begins (place it in the box the editor fills, from its top left).
+	local function popover(): { [any]: any }
+		local mark = ui.div {
+			id = "mention-anchor",
+			absolute = true,
+			left = function(): number
+				return math.max(0, place:get().x - Launcher.INSET)
 			end,
-			label = item.label,
-			h = ROW,
-			w_full = true,
-			px = "$space.2",
-			gap = "$space.2",
-			items = "center",
-			rounded = Menu.row_radius(),
-			bg = function()
-				return if active:get() == i then "$hover" else "#00000000"
-			end,
-			hover = {},
-			active = { bg = "$pressed" },
-			focus = { outline = 0, border = 0 },
-			cursor = "pointer",
-			on_hover = function(inside: boolean)
-				if inside then
-					active:set(i)
+			-- On the first line it stands at the card's top, so the menu clears the card rather than covering its edge.
+			top = function(): number
+				local y = place:get().y
+				if y < line_h() * 0.5 and opts.lift then
+					return -opts.lift()
 				end
+				return y
 			end,
-			on_click = function()
-				choose(item)
-			end,
-			ui.div { w = 18, h = 18, shrink = 0, items = "center", justify = "center", color = "$text.secondary", lead },
-			FadeText { item.label, literal = true, shrink = 0, max_w = 180, text_size = "$font.size.md", color = "$text.primary" },
-			if item.detail
-				then FadeText { item.detail, literal = true, grow = 1, text_size = "$font.size.sm", color = "$text.tertiary" }
-				else nil,
+			w = 1,
+			h = line_h,
+			pointer_events = "none",
+			aria_hidden = true,
 		}
-	end
-	local function popover(anchor: Node): { [any]: any }
-		local function title(): string
-			local t = token:get()
-			if not t then
-				return ""
-			end
-			local titles = opts.titles or {}
-			return titles[t.trigger]
-				or locale.s(if t.trigger == "@" then "ds.composer_mentions.files" elseif t.trigger == "/" then "ds.composer_mentions.commands" else "ds.composer_mentions.skills")
-		end
-		local function empty(): string
-			local t = token:get()
-			if not t then
-				return ""
-			end
-			local says = opts.empty or {}
-			local what = says[t.trigger]
-				or locale.s(
-					if t.trigger == "@" then "ds.composer_mentions.what.files"
-					elseif t.trigger == "/" then "ds.composer_mentions.what.commands"
-					else "ds.composer_mentions.what.skills"
-				)
-			return locale.s(if t.query == "" then "ds.composer_mentions.none_available" else "ds.composer_mentions.none_matching", { what = what })
-		end
-		local placed = ui.computed(function(): { { item: Item, i: number } }
-			local out = {}
-			for i, item in shown:get() do
-				table.insert(out, { item = item, i = i })
-			end
-			return out
-		end)
-		local rows = ui.each(placed, function(entry: { item: Item, i: number }): Node
-			return row(entry.item, entry.i)
-		end, {
-			key = function(entry: { item: Item, i: number }): string
-				return tostring(entry.i)
-			end,
-			gap = "$wavex.list.gap",
-		})
-		local skeleton: { Node } = {}
-		for _ = 1, 3 do
-			table.insert(skeleton, Skeleton.Row { lead = 18, line = 0 })
-		end
 		return Menu.panel {
 			id = "mention-popover",
 			open = open,
@@ -423,64 +475,26 @@ function M.use(opts: Use)
 					end
 				end)
 			end,
+			-- At its mark, which holds no editor: the caret's ways (no focus taken, keys left to the field, clicks elsewhere passing through) at a place that doesn't move as the word is typed.
 			at_caret = true,
 			autofocus = false,
 			w = function(): number
-				return if sections_of(token:get()) then Launcher.width() else WIDTH
+				return Launcher.width()
 			end,
-			placement = { side = "top", align = "start", offset = 8 },
-			anchor = anchor,
-			ui.show(function(): boolean
-				return sections_of(token:get()) ~= nil
-			end, Launcher.Panel {
+			placement = { side = "top", align = "start", offset = 6 },
+			anchor = mark,
+			Launcher.Panel {
 				token = token,
-				shown = shown,
+				entries = entries,
 				active = active,
 				offset = offset,
-				scope = scope,
-				sections = ((opts.sections or {}) :: any)["@"] or {},
-				counts = counts,
-				loading = loading,
-				empty = function(which: string, q: string): string
-					return locale.s(
-						if q == "" then `ds.mention_launcher.empty.{which}` else `ds.mention_launcher.none.{which}`,
-						{ q = q }
-					)
+				height = function(): number
+					return height:get()
 				end,
+				empty = empty,
 				choose = choose,
-			}, ui.column {
-				id = "mention-panel",
-				focus_on_press = false,
-				w_full = true,
-				gap = 0,
-				Menu.List {
-					id = "mention-list",
-					before = {
-						Menu.Heading { title, first = true },
-						ui.show(loading, ui.column { gap = "$wavex.list.gap", table.unpack(skeleton) }),
-						ui.show(function()
-							return not loading() and #shown:get() == 0
-						end, ui.row {
-							id = "mention-empty",
-							h = ROW,
-							px = "$space.2",
-							items = "center",
-							ui.text { empty, text_size = "$font.size.sm", color = "$text.tertiary" },
-						}),
-					},
-					lines = rows,
-					h = function(): number
-						local lines = {}
-						for _ = 1, #shown:get() do
-							table.insert(lines, "row")
-						end
-						return Menu.list_height(lines, ROWS, ROW)
-					end,
-					offset = offset,
-					role = "listbox",
-					label = title,
-				},
-			}),
+				face = opts.face,
+			},
 		}
 	end
 	return {

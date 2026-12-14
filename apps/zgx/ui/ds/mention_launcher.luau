@@ -1,20 +1,20 @@
+-- The list a mention's trigger opens in the composer (`@`, `/`, `$`): one quiet list, its groups under small headings, a row of one fixed height for each thing (its sign or face, its name with what the query took in it, a grey word on where it is), and nothing else.
 local Icon = require("@self/icon")
 local FileIcon = require("@self/file_icons")
 local Menu = require("@self/menu")
-local Kbd = require("@self/kbd")
-local Tile = require("@self/tile")
+local Skeleton = require("@self/skeleton")
+local tokens = require("@self/mention_tokens")
 local locale = require("@self/locale")
 
 local M = {}
 
-local ROWS, PLACE = 8, 34
-local function row_h(): number
-	return (ui.theme.get("wavex.menu.row") :: number?) or 28
-end
+-- Rows shown at most before it scrolls, the height of each, and how far its rows' signs stand in from its edge.
+M.ROWS, M.ROW, M.INSET = 8, 32, 12
+local WIDTH, LEAST = 380, 240
+-- Characters a row's grey word keeps before its middle gives way.
+local DETAIL = 34
 
 function M.width(): number
-	local own = (ui.theme.get("wavex.menu.launcher.width") :: number?) or 440
-	local least = (ui.theme.get("wavex.menu.launcher.min_width") :: number?) or 320
 	local margin = (ui.theme.get("space.4") :: number?) or 16
 	local window = (ui :: any).window
 	local state = if type(window) == "table" or type(window) == "userdata" then window.size else nil
@@ -23,59 +23,72 @@ function M.width(): number
 	end)
 	local w = if ok and type(v) == "table" and type(v.width) == "number" then v.width else 0
 	if w <= 1 then
-		return own
+		return WIDTH
 	end
-	return math.max(least, math.min(own, w - 2 * margin))
+	return math.max(LEAST, math.min(WIDTH, w - 2 * margin))
 end
 
 export type Section = { id: string, label: any }
-export type Entry = { item: any, i: number }
+-- A line of the list: a group's heading, a row for item `i` of those shown, or a group still looking.
+export type Entry = { heading: string?, label: any?, first: boolean?, item: any?, i: number?, loading: string? }
 
-local function arrange(items: { any }, all: boolean): { any }
-	local out = {}
-	local last: string? = nil
+-- The lines for `items` (in their groups' order), with a heading over each group where there is more than one, and a looking row for a group that has none yet.
+function M.arrange(items: { any }, sections: { Section }, loading: { [string]: boolean }): { Entry }
+	local out: { Entry } = {}
+	local titled = #sections > 1
+	local by: { [string]: { Entry } } = {}
+	local rank: { [string]: number } = {}
+	local seen = 0
 	for i, item in items do
-		if all and item.section ~= last then
-			last = item.section
-			table.insert(out, { heading = item.section or "", first = #out == 0 })
+		local id = item.section or ""
+		if by[id] == nil then
+			seen += 1
+			rank[id] = seen
 		end
-		table.insert(out, { item = item, i = i })
+		by[id] = by[id] or {}
+		table.insert(by[id], { item = item, i = i })
+	end
+	-- The groups in the order their rows come; one without rows keeps its place after the group before it.
+	local keyed: { { s: Section, key: number, at: number } } = {}
+	local prev = 0
+	for at, s in sections do
+		local key = rank[s.id] or (prev + 0.001)
+		prev = key
+		table.insert(keyed, { s = s, key = key, at = at })
+	end
+	table.sort(keyed, function(a, b): boolean
+		if a.key ~= b.key then
+			return a.key < b.key
+		end
+		return a.at < b.at
+	end)
+	for _, k in keyed do
+		local s = k.s
+		local rows = by[s.id]
+		local looking = loading[s.id] == true and rows == nil
+		if rows or looking then
+			if titled then
+				local label: any = s.label
+				local words = if type(label) == "string" then label elseif label ~= nil then tostring(label:get()) else ""
+				table.insert(out, { heading = s.id, label = words, first = #out == 0 })
+			end
+			if rows then
+				for _, e in rows do
+					table.insert(out, e)
+				end
+			else
+				table.insert(out, { loading = s.id })
+			end
+		end
 	end
 	return out
 end
-local function shape(entries: { any }): { string }
-	local lines = {}
-	for _, entry in entries do
-		table.insert(lines, if entry.heading then "heading" else "row")
-	end
-	return lines
-end
 
-function M.reveal(offset: State<number>, items: { any }, all: boolean, i: number)
-	local entries = arrange(items, all)
-	for n, entry in entries do
-		if entry.i == i then
-			Menu.reveal(offset, shape(entries), n, ROWS, row_h())
-			return
-		end
-	end
-end
-
-export type Props = {
-	token: any,
-	shown: any,
-	active: State<number>,
-	offset: State<number>?,
-	scope: State<string>,
-	sections: { Section },
-	counts: () -> { [string]: number },
-	loading: () -> boolean,
-	empty: (scope: string, query: string) -> string,
-	choose: (item: any) -> (),
-}
-
-local function spans(label: string, from: number, to: number, s: number?, e: number?): { Node }
+-- The text nodes of `label` from byte `from` to `to`, what `spans` took in it set in a heavier weight.
+local function pieces(label: string, from: number, to: number, spans: { tokens.Span }): { Node }
 	local out: { Node } = {}
+	-- Where something was typed, what it took stands out by weight and the rest steps back a shade.
+	local searched = #spans > 0
 	local function add(a: number, b: number, bold: boolean)
 		if a > b then
 			return
@@ -84,15 +97,23 @@ local function spans(label: string, from: number, to: number, s: number?, e: num
 			string.sub(label, a, b),
 			literal = true,
 			weight = if bold then "$font.weight.semibold" :: any else nil,
+			color = if searched and not bold then "$text.secondary" :: any else nil,
 		})
 	end
-	if not s or not e or e < from or s > to then
-		add(from, to, false)
-		return out
+	local at = from
+	for _, s in spans do
+		local a, b = math.max(s[1], from), math.min(s[2], to)
+		-- Whole characters only.
+		while b < to and (string.byte(label, b + 1) or 0) >= 0x80 and (string.byte(label, b + 1) or 0) < 0xC0 do
+			b += 1
+		end
+		if a <= b and a >= at then
+			add(at, a - 1, false)
+			add(a, b, true)
+			at = b + 1
+		end
 	end
-	add(from, math.max(from, s) - 1, false)
-	add(math.max(from, s), math.min(to, e), true)
-	add(math.min(to, e) + 1, to, false)
+	add(at, to, false)
 	return out
 end
 
@@ -104,15 +125,11 @@ local function extension(label: string): number?
 	return nil
 end
 
-local function title(label: string, query: string, keep_ext: boolean): Node
-	local s, e = nil, nil
-	if query ~= "" then
-		s, e = string.find(string.lower(label), string.lower(query), 1, true)
-	end
-	local look = { text_size = "$font.size.md", color = "$text.primary" }
-	local at = if keep_ext then extension(label) else nil
+-- A row's name, what `query` took in it heavier; a file's extension kept whole as its name gives way.
+local function name(label: string, query: string, keep_ext: boolean): Node
+	local _, spans = tokens.match(label, query)
 	local function rich(from: number, to: number, cut: boolean): Node
-		local r: { [any]: any } = { text_size = look.text_size, color = look.color }
+		local r: { [any]: any } = { text_size = "$font.size.md", color = "$text.primary" }
 		if cut then
 			r.shrink = 1
 			r.min_w = 0
@@ -120,11 +137,12 @@ local function title(label: string, query: string, keep_ext: boolean): Node
 		else
 			r.shrink = 0
 		end
-		for _, n in spans(label, from, to, s, e) do
+		for _, n in pieces(label, from, to, spans) do
 			table.insert(r, n)
 		end
 		return ui.rich(r)
 	end
+	local at = if keep_ext then extension(label) else nil
 	if not at then
 		return rich(1, #label, true)
 	end
@@ -137,204 +155,49 @@ local function title(label: string, query: string, keep_ext: boolean): Node
 	}
 end
 
-local function place(text: string): string
-	local n = utf8.len(text) or #text
-	if n <= PLACE then
-		return text
+-- What kind of thing a row is, at a glance: its face where `face` draws one (an agent's, by the app's own picture of it), a file's own icon, a sign for the rest.
+local function lead(item: any, face: ((item: any) -> Node?)?): Node
+	local inner: Node? = if face then face(item) else nil
+	if inner == nil then
+		inner = if item.file or item.dir or item.file_icon
+			then FileIcon { name = item.file_icon or item.label, dir = item.dir, size = 16 }
+			else ui.div { color = "$text.secondary", Icon { name = item.icon or "paperclip", size = 16 } }
 	end
-	local from = utf8.offset(text, n - PLACE + 2) or 1
-	return "…" .. string.sub(text, from)
+	return ui.div { w = 20, h = 20, shrink = 0, items = "center", justify = "center", inner }
 end
 
-local function tile(item: any): Node
-	local t = item.tile
-	if t then
-		return Tile { label = t.label, hue = t.hue, src = t.src, emoji = t.emoji, project = t.project, size = 18 }
-	end
-	local lead: Node
-	if item.file or item.dir or item.file_icon then
-		lead = FileIcon { name = item.file_icon or item.label, dir = item.dir, size = 14 }
-	else
-		lead = Icon { name = item.icon or "paperclip", size = 14 }
-	end
-	return ui.div {
-		w = "$wavex.menu.glyph.box",
-		h = "$wavex.menu.glyph.box",
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		rounded = "$radius.md",
-		bg = "$wavex.chip.well",
-		color = "$text.secondary",
-		lead,
-	}
-end
+export type Props = {
+	token: any,
+	entries: any,
+	active: State<number>,
+	offset: State<number>?,
+	height: () -> number,
+	empty: () -> string?,
+	choose: (item: any) -> (),
+	-- A row's face, 20 points across, where it has one (nil: its sign).
+	face: ((item: any) -> Node?)?,
+}
 
 function M.Panel(props: Props): Node
 	local function query(): string
 		local t = props.token:get()
 		return if t then t.query else ""
 	end
-	local function trigger(): string
-		local t = props.token:get()
-		return if t then t.trigger else "@"
-	end
-	local function count_text(n: number): string
-		return locale.s(if n == 1 then "ds.mention_launcher.result" else "ds.mention_launcher.results", { n = n })
-	end
-	local function band(child: Node): Node
-		return ui.column { w_full = true, shrink = 0, p = "$space.1", child }
-	end
-	local head = band(ui.row {
-		h = "$wavex.menu.row",
-		w_full = true,
-		px = "$space.2",
-		gap = "$space.2",
-		items = "center",
-		ui.row {
-			w = "$wavex.menu.glyph.box",
-			shrink = 0,
-			justify = "center",
-			ui.text { trigger, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.tertiary" },
-		},
-		ui.row {
-			grow = 1,
-			min_w = 0,
-			gap = "$space.2",
-			items = "center",
-			ui.row {
-				grow = 1,
-				min_w = 0,
-				items = "center",
-				ui.show(function(): boolean
-					return query() ~= ""
-				end, ui.text {
-					query,
-					min_w = 0,
-					truncate = true,
-					text_size = "$font.size.md",
-					line_height = "$font.line.md",
-					color = "$text.primary",
-				}, ui.text {
-					locale.t("ds.mention_launcher.placeholder"),
-					min_w = 0,
-					truncate = true,
-					text_size = "$font.size.md",
-					line_height = "$font.line.md",
-					color = "$text.tertiary",
-				}),
-			},
-			ui.text {
-				function(): string
-					return count_text(props.counts()[props.scope:get()] or 0)
-				end,
-				shrink = 0,
-				tabular = true,
-				text_size = "$font.size.xs",
-				line_height = "$font.line.xs",
-				color = "$text.tertiary",
-			},
-		},
-	})
-	local scope_list: { Section } = { { id = "all", label = locale.t("ds.mention_launcher.all") } }
-	for _, s in props.sections do
-		table.insert(scope_list, s)
-	end
-	local scopes: { [any]: any } = {
-		w_full = true,
-		gap = "$wavex.space.hair",
-		items = "center",
-		role = "tablist",
-	}
-	for _, s in scope_list do
-		local function chosen(): boolean
-			return props.scope:get() == s.id
-		end
-		table.insert(
-			scopes,
-			ui.button {
-				role = "tab",
-				selected = chosen,
-				label = s.label,
-				h = "$wavex.menu.launcher.tab",
-				px = "$space.2",
-				gap = "$wavex.space.tight",
-				items = "center",
-				rounded = Menu.row_radius(),
-				bg = function(): string
-					return if chosen() then "$wavex.menu.selected" else "#00000000"
-				end,
-				hover = { bg = "$hover" },
-				focus = { outline = 0, border = 0 },
-				focusable = false,
-				on_click = function()
-					props.scope:set(s.id)
-					props.active:set(1)
-				end,
-				ui.row {
-					gap = "$wavex.space.tight",
-					items = "center",
-					ui.text {
-						s.label,
-						text_size = "$font.size.sm",
-						line_height = "$font.line.sm",
-						weight = "$font.weight.medium",
-						color = function(): string
-							return if chosen() then "$text.primary" else "$text.secondary"
-						end,
-					},
-					ui.text {
-						function(): string
-							return tostring(props.counts()[s.id] or 0)
-						end,
-						tabular = true,
-						text_size = "$font.size.xs",
-						line_height = "$font.line.xs",
-						color = "$text.tertiary",
-					},
-				},
-			}
-		)
-	end
-	local labels: { [string]: any } = {}
-	for _, s in props.sections do
-		labels[s.id] = s.label
-	end
-	local placed = ui.computed(function(): { any }
-		return arrange(props.shown:get(), props.scope:get() == "all")
-	end)
 	local function row(item: any, i: number): Node
 		local function lit(): boolean
 			return props.active:get() == i
 		end
-		local line = ui.ref()
-		local function key_room(): number
-			local key = (ui.theme.get("wavex.menu.launcher.key") :: number?) or 18
-			local gap = (ui.theme.get("wavex.space.tight") :: number?) or 6
-			return key + gap
-		end
-		local function full(): number?
-			local w = line.width
-			return if w and w > 0 then w else nil
-		end
-		local meta: { [any]: any } = { shrink = 100, min_w = 0, gap = "$space.2", items = "baseline", justify = "end" }
-		if item.detail then
-			table.insert(meta, ui.text {
-				place(item.detail),
+		local words: { [any]: any } = { grow = 1, min_w = 0, gap = "$space.2", items = "baseline" }
+		table.insert(words, ui.row { shrink = 1, min_w = 0, name(item.label, query(), item.file == true or item.dir == true) })
+		if item.detail and item.detail ~= "" then
+			table.insert(words, ui.text {
+				tokens.middle(item.detail, DETAIL),
 				literal = true,
-				shrink = 1,
+				shrink = 100,
 				min_w = 0,
 				truncate = true,
 				text_size = "$font.size.sm",
 				color = "$text.tertiary",
-			})
-		end
-		if item.side then
-			table.insert(meta, ui.row {
-				w = "$wavex.menu.launcher.time",
-				shrink = 0,
-				justify = "end",
-				ui.text { item.side, literal = true, tabular = true, text_size = "$font.size.sm", color = "$text.tertiary" },
 			})
 		end
 		return ui.button {
@@ -342,8 +205,9 @@ function M.Panel(props: Props): Node
 			role = "option",
 			selected = lit,
 			label = item.label,
-			h = "$wavex.menu.row",
+			h = M.ROW,
 			w_full = true,
+			shrink = 0,
 			px = "$space.2",
 			gap = "$space.2",
 			items = "center",
@@ -354,6 +218,7 @@ function M.Panel(props: Props): Node
 			hover = {},
 			active = { bg = "$pressed" },
 			focus = { outline = 0, border = 0 },
+			focus_on_press = false,
 			cursor = "pointer",
 			on_hover = function(inside: boolean)
 				if inside then
@@ -363,119 +228,85 @@ function M.Panel(props: Props): Node
 			on_click = function()
 				props.choose(item)
 			end,
-			tile(item),
-			ui.row {
-				grow = 1,
-				min_w = 0,
-				relative = true,
-				ui.row {
-					ref = line,
-					grow = 1,
-					min_w = 0,
-					ui.row {
-						grow = 1,
-						min_w = 0,
-						overflow = "hidden",
-						max_w = function(): number?
-							local width = full()
-							return if lit() and width then math.max(0, width - key_room()) else nil
-						end,
-						fade_x = function(): { number }
-							return { 0, if lit() and full() then ((ui.theme.get("space.4") :: number?) or 16) else 0 }
-						end,
-						ui.row {
-							w = full,
-							shrink = 0,
-							grow = 1,
-							min_w = 0,
-							gap = "$space.2",
-							items = "baseline",
-							ui.row { grow = 1, min_w = 0, title(item.label, query(), item.section ~= "chats") },
-							if item.detail or item.side then ui.row(meta) else nil,
-						},
-					},
-				},
-				ui.row {
-					absolute = true,
-					top = 0,
-					bottom = 0,
-					right = 0,
-					items = "center",
-					pointer_events = "none",
-					ui.show(lit, Kbd { keys = "enter", tone = "quiet" }),
-				},
-			},
+			lead(item, props.face),
+			ui.row(words),
+			if item.side
+				then ui.text {
+					item.side,
+					literal = true,
+					shrink = 0,
+					tabular = true,
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+				}
+				else nil,
 		}
 	end
-	local rows = ui.each(placed, function(entry: any): Node
+	local function looking(id: string): Node
+		return ui.row {
+			id = "mention-loading",
+			h = M.ROW,
+			w_full = true,
+			shrink = 0,
+			px = "$space.2",
+			gap = "$space.2",
+			items = "center",
+			label = locale.t("ds.mention_launcher.loading"),
+			Skeleton.Bar { w = 16, h = 16, rounded = "$radius.sm" },
+			Skeleton.Bar { w = 140, h = 8 },
+		}
+	end
+	local lines = ui.each(props.entries, function(entry: Entry): Node
 		if entry.heading then
-			return Menu.Heading { labels[entry.heading] or "", first = entry.first }
+			return Menu.Heading { entry.label or "", first = entry.first }
+		elseif entry.loading then
+			return looking(entry.loading)
 		end
-		return row(entry.item, entry.i)
+		return row(entry.item, entry.i :: number)
 	end, {
-		key = function(entry: any): string
-			return if entry.heading then `h:{entry.heading}:{entry.first}` else `r:{entry.i}:{entry.item.section or ""}:{entry.item.value}`
+		key = function(entry: Entry): string
+			if entry.heading then
+				return `h:{entry.heading}`
+			elseif entry.loading then
+				return `l:{entry.loading}`
+			end
+			return `r:{entry.i}:{entry.item.section or ""}:{entry.item.value}`
 		end,
 		gap = "$wavex.list.gap",
 	})
-	local function list_cap(): number
-		return Menu.list_height(shape(placed:get()), ROWS, row_h())
-	end
-	local function legend(keys: Node, what: string): Node
-		return ui.row {
-			gap = "$wavex.space.tight",
-			items = "center",
-			shrink = 0,
-			keys,
-			ui.text { what, text_size = "$font.size.xs", line_height = "$font.line.xs", color = "$text.tertiary" },
-		}
-	end
-	local foot = band(ui.row {
-		h = "$wavex.menu.row",
-		w_full = true,
-		px = "$space.2",
-		gap = "$space.4",
-		items = "center",
-		legend(ui.row { gap = "$wavex.space.hair", Kbd { keys = "up" }, Kbd { keys = "down" } }, locale.s("ds.mention_launcher.navigate")),
-		legend(Kbd { keys = "enter" }, locale.s("ds.mention_launcher.insert")),
-		legend(Kbd { keys = "tab" }, locale.s("ds.mention_launcher.switch_tab")),
-	})
-	local function note(words: any, id: string?): Node
-		return ui.row {
-			id = id,
-			h = "$wavex.menu.row",
-			w_full = true,
-			px = "$space.2",
-			items = "center",
-			ui.text { words, text_size = "$font.size.sm", color = "$text.tertiary" },
-		}
-	end
 	return ui.column {
 		id = "mention-launcher",
 		focus_on_press = false,
 		w_full = true,
 		gap = 0,
-		head,
-		band(ui.row(scopes)),
-		Menu.Rule(),
 		Menu.List {
 			id = "mention-list",
 			before = {
-				ui.show(props.loading, note(locale.t("ds.mention_launcher.loading"))),
 				ui.show(function(): boolean
-					return not props.loading() and #props.shown:get() == 0
-				end, note(function(): string
-					return props.empty(props.scope:get(), query())
-				end, "mention-empty")),
+					return props.empty() ~= nil
+				end, ui.row {
+					id = "mention-empty",
+					h = M.ROW,
+					w_full = true,
+					px = "$space.2",
+					items = "center",
+					ui.text {
+						function(): string
+							return props.empty() or ""
+						end,
+						text_size = "$font.size.sm",
+						color = "$text.tertiary",
+					},
+				}),
 			},
-			lines = rows,
-			h = list_cap,
+			lines = lines,
+			h = function(): number
+				return if props.empty() ~= nil then 0 else props.height()
+			end,
 			offset = props.offset,
 			role = "listbox",
 			label = locale.t("ds.mention_launcher.results_label"),
 		},
-		Menu.Rule(),
-		foot,
 	}
 end
 

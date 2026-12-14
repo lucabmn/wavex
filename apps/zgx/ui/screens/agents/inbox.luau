@@ -1,6 +1,7 @@
 -- Needs you: what agents ask to change about the agents, their chats that are stopped on the person, whose agent said it needs them, or that went wrong, then the ones that finished and haven't been looked at.
 
 local ds = require("@ds")
+local Status = require("@ds/status")
 local toast = require("@ds/toast")
 local roster = require("@account/roster")
 local model = require("@app/screens/agents/model")
@@ -38,6 +39,10 @@ local function row(on_open: (chat: string) -> ())
 			status = function(): string
 				local status = now:get().chat.status or ""
 				return if status ~= "failed" and noted() then "input" else status
+			end,
+			-- Said as the office says it on its cards.
+			pill = function(kind: string): string
+				return if kind == "input" then ui.t("agents.mood.needs"):get() else Status.KINDS[kind :: any].label
 			end,
 			face = parts.Face {
 				size = 32,

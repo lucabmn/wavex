@@ -182,9 +182,13 @@ export type Props = {
 	model_open: State<boolean>?,
 	mention_enabled: ((trigger: string) -> boolean)?,
 	on_mention: ((item: any, trigger: string, token: string) -> ())?,
+	-- Told the mention typed at the caret as it changes (nil once there is none): what to search for it.
+	on_mention_token: ((token: any) -> ())?,
 	mention_empty: { [string]: string }?,
 	draft_key: (() -> any)?,
 	mention_sections: { [string]: { { id: string, label: any } } }?,
+	-- A mention row's face where it has one (an agent's), 20 points across, as the app draws it.
+	mention_face: ((item: any) -> Node?)?,
 }
 
 local BRANCH_MIN = 156
@@ -978,6 +982,8 @@ return ui.component(function(props: Props): Node
 		return running ~= nil and running:get() and not has_text() and not has_cargo() and not asking() and not dictating()
 	end
 
+	-- The text's top in the card, once the geometry below is made.
+	local geometry_seen: { get: (() -> number)? } = {}
 	local m = mentions.use {
 		field = field,
 		value = value,
@@ -986,10 +992,16 @@ return ui.component(function(props: Props): Node
 		enabled = props.mention_enabled,
 		empty = props.mention_empty,
 		on_choose = props.on_mention,
+		on_token = props.on_mention_token,
 		key = props.draft_key,
 		sections = props.mention_sections,
+		face = props.mention_face,
 		in_view = function(): boolean
 			return (pill_w:get() or 0) > 0
+		end,
+		lift = function(): number
+			local g = geometry_seen.get
+			return if g then g() else 0
 		end,
 	}
 	if props.atoms then
@@ -1091,6 +1103,9 @@ return ui.component(function(props: Props): Node
 			text = { left = g.text.left, right = g.text.right, top = g.text.top, height = clip_h },
 			controls = g.controls, tray_inset = g.tray_inset }
 	end)
+	geometry_seen.get = function(): number
+		return view_geometry:get().text.top
+	end
 	local function presented(select: (ViewGeometry) -> number): () -> number
 		return function(): number
 			return select(view_geometry:get())
@@ -1602,15 +1617,29 @@ return ui.component(function(props: Props): Node
 		return if type(own) == "string" then own else own:get()
 	end
 
-	local function to_draft()
+	-- A press on the card around the text: the caret to the text, on the line beside the press (its nearest end), else at the end of it.
+	local function to_draft(e: any?)
 		local el = field:peek()
-		if el then
-			el:focus()
-			local n = #value:peek()
-			el:set_selection_bytes(n, n)
+		if not el then
+			return
 		end
+		el:focus()
+		local at: number? = nil
+		local x, y = if type(e) == "table" then e.x else nil, if type(e) == "table" then e.y else nil
+		local ex, ey, ew, eh = el.x, el.y, el.width, el.height
+		if type(x) == "number" and type(y) == "number" and type(ex) == "number" and type(ey) == "number"
+			and type(ew) == "number" and type(eh) == "number" and eh > 0 and y >= ey and y <= ey + eh then
+			local ok, o = pcall(ui.editor.offset_at, el, math.clamp(x, ex + 0.5, ex + ew - 0.5), y)
+			if ok and type(o) == "number" then
+				at = o
+			end
+		end
+		local n = at or #value:peek()
+		el:set_selection_bytes(n, n)
 	end
 
+	-- Whether the text has the keyboard: the card's edge says so, a step darker, with no ring.
+	local typing_here = ui.use_state(false)
 	local hovered_atom: any = nil
 	local drag_restore_sel: { number }? = nil
 	local drop_restore_sel: { number }? = nil
@@ -1819,12 +1848,18 @@ return ui.component(function(props: Props): Node
 					else m.on_caret,
 				on_change = if spoken then spoken.on_change else nil,
 				on_focus = function()
+					if not typing_here:peek() then
+						typing_here:set(true)
+					end
 					m.on_focus(true)
 					if spoken and spoken.on_focus then
 						spoken.on_focus()
 					end
 				end,
 				on_blur = function()
+					if typing_here:peek() then
+						typing_here:set(false)
+					end
 					m.on_focus(false)
 					if spoken and spoken.on_blur then
 						spoken.on_blur()
@@ -1940,6 +1975,16 @@ return ui.component(function(props: Props): Node
 					return false
 				end,
 			}, { takes_paste = props.on_paste_image ~= nil or props.on_files ~= nil })),
+			-- The mention menu's mark, over the text from its top left, where the mention being typed begins.
+			ui.div {
+				absolute = true,
+				left = 0,
+				top = 0,
+				right = 0,
+				bottom = 0,
+				pointer_events = "none",
+				ui.popover(m.popover()),
+			},
 		},
 		ui.div {
 			absolute = true,
@@ -2340,6 +2385,7 @@ return ui.component(function(props: Props): Node
 			shrink = 0,
 			relative = true,
 			ui.div {
+				id = "composer-card",
 				absolute = true,
 				left = 0,
 				right = 0,
@@ -2348,7 +2394,9 @@ return ui.component(function(props: Props): Node
 				pointer_events = "none",
 				rounded = "$wavex.composer.radius",
 				border = 1,
-				border_color = "$wavex.composer.edge",
+				border_color = function(): string
+					return if typing_here:get() and not disabled() then "$border.strong" else "$wavex.composer.edge"
+				end,
 				bg = function()
 					return if material.see_through() then "$wavex.composer.tint" else "$wavex.composer.solid"
 				end,
@@ -2360,7 +2408,7 @@ return ui.component(function(props: Props): Node
 				end,
 			},
 			ui.column { ref = deck_size, w_full = true, shrink = 0, trays },
-			ui.popover(m.popover(surface)),
+			surface,
 		},
 		ui.column { ref = footer_size, w_full = true, shrink = 0, footer },
 		if tray_pill

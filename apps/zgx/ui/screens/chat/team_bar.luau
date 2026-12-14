@@ -4,6 +4,7 @@ local ds = require("@ds")
 local Menu = require("@ds/menu")
 local toast = require("@ds/toast")
 local team = require("@account/team")
+local agents_model = require("@app/screens/agents/model")
 local route = require("@app/screens/shell/route")
 
 local FACE = 28
@@ -228,13 +229,17 @@ function M.Bar(props: { chat: () -> string? }): Node
 				},
 				ds.AgentCard.Face {
 					size = FACE,
+					seed = function(): string?
+						local a = agent()
+						return if a then a.id else nil
+					end,
 					name = function(): string
 						local a = agent()
 						return if a then a.name else ""
 					end,
 					hue = function(): string?
 						local a = agent()
-						return if a and a.icon then a.icon.hue else nil
+						return if a then agents_model.hue(a) else nil
 					end,
 					emoji = function(): string?
 						local a = agent()

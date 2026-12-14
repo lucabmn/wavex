@@ -77,6 +77,8 @@ local function ui_glyph_of(data: ChipData): string
 	end
 	if data.kind == "chat" then
 		return "side-chat"
+	elseif data.kind == "agent" then
+		return "user-rounded"
 	elseif data.kind == "image" then
 		return "gallery"
 	elseif data.kind == "annotation" then
@@ -211,6 +213,15 @@ function M.from_mention(item: any, trigger: string, token: string): ChipSpec?
 				mention = item.mention,
 				icon = item.icon,
 				file_icon = item.file_icon,
+				trigger = "@",
+				value = item.value,
+			}
+		elseif item.section == "agents" then
+			data = {
+				kind = "agent",
+				label = item.label,
+				link = item.link or `@{item.value}`,
+				icon = "user-rounded",
 				trigger = "@",
 				value = item.value,
 			}

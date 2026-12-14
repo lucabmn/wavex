@@ -131,7 +131,9 @@ return function(props: Props): Node
 		),
 		ui.show(
 			function(): boolean
-				return callee() ~= nil
+				-- An agent's own main chat has its head, which calls it: the bar does so only where there is none.
+				local a = callee()
+				return a ~= nil and route.agent_open:get() ~= a.id
 			end,
 			ds.IconButton {
 				id = "titlebar-call",

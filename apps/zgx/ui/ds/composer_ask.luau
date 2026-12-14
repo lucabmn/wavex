@@ -54,7 +54,8 @@ local function head(kind: string | () -> string, page: string?, on_close: (() ->
 				icon = "close",
 				label = locale.t("ds.composer_ask.close"),
 				tooltip = if close_hint then close_hint() else locale.s("ds.composer_ask.close"),
-				size = "sm",
+				-- The xs step, 24 square.
+				size = "md",
 				tone = "quiet",
 				mr = ui.raw(-4, "the ×'s glyph sits on the text's edge, its box past it"),
 				on_click = on_close,

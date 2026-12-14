@@ -7,7 +7,7 @@
 //!
 //! The window is zgx's: transparent, frameless, over other windows. What zgx
 //! can't say of a window yet is `dock_win32.rs` on Windows (no taskbar
-//! button, no focus taken, a shape the pointer goes through); macOS has the
+//! button, focus only for chat, a shape the pointer goes through); macOS has the
 //! window without those, and Linux has no dock (zgx-asks/dock-window).
 //!
 //! Its host is a small one of its own, not the main window's: several of the
@@ -108,6 +108,36 @@ fn save(settings: &Settings) {
 /// A rectangle in the desktop's pixels: left, top, right, bottom.
 type Edges = (i32, i32, i32, i32);
 
+/// AppKit reports the usable frame in points from the lower left of the
+/// primary screen. winit uses the upper left and the target display's scale.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+fn visible_frame(origin: (i32, i32), scale: f64) -> Option<Edges> {
+    use core_graphics::geometry::CGRect;
+    use objc::{class, msg_send, runtime::Object, sel, sel_impl};
+    let px = |points: f64| (points * scale).round() as i32;
+    // Called on the AppKit thread as part of arranging the window.
+    unsafe {
+        let screens: *mut Object = msg_send![class!(NSScreen), screens];
+        let count: usize = msg_send![screens, count];
+        if count == 0 {
+            return None;
+        }
+        let primary: *mut Object = msg_send![screens, objectAtIndex: 0usize];
+        let main: CGRect = msg_send![primary, frame];
+        let top = |r: CGRect| px(main.size.height - r.origin.y - r.size.height);
+        for i in 0..count {
+            let screen: *mut Object = msg_send![screens, objectAtIndex: i];
+            let frame: CGRect = msg_send![screen, frame];
+            if (px(frame.origin.x), top(frame)) == origin {
+                let free: CGRect = msg_send![screen, visibleFrame];
+                return Some((px(free.origin.x), top(free), px(free.origin.x + free.size.width), px(main.size.height - free.origin.y)));
+            }
+        }
+    }
+    None
+}
+
 /// Where a window of `size` stands in `work`: against its edge, `at` of the
 /// way down the room that is left.
 fn placed(work: Edges, size: (i32, i32), edge: Edge, at: f64) -> (i32, i32) {
@@ -119,7 +149,7 @@ fn placed(work: Edges, size: (i32, i32), edge: Edge, at: f64) -> (i32, i32) {
     (x, work.1 + (f64::from(room) * at.clamp(0., 1.)).round() as i32)
 }
 
-/// The edge and the height a window let go at `frame` belongs to.
+/// The edge and the height the strip let go at `frame` belongs to.
 fn dropped(work: Edges, frame: Edges) -> (Edge, f64) {
     let edge = if frame.0 + frame.2 < work.0 + work.2 { Edge::Left } else { Edge::Right };
     let room = (work.3 - work.1) - (frame.3 - frame.1);
@@ -128,7 +158,6 @@ fn dropped(work: Edges, frame: Edges) -> (Edge, f64) {
 }
 
 /// A window dragged to `frame`, kept whole inside `work`.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn kept_inside(work: Edges, frame: Edges) -> (i32, i32) {
     let (w, h) = (frame.2 - frame.0, frame.3 - frame.1);
     (frame.0.clamp(work.0, (work.2 - w).max(work.0)), frame.1.clamp(work.1, (work.3 - h).max(work.1)))
@@ -141,24 +170,38 @@ fn kept_inside(work: Edges, frame: Edges) -> (i32, i32) {
 struct Layout {
     count: usize,
     size: (f64, f64),
+    anchor: [f64; 4],
     solid: Vec<[f64; 4]>,
 }
 
 impl Layout {
     fn read(said: &Value) -> Self {
         let number = |from: &Value, key: &str| from.field(key).and_then(Value::as_f64).filter(|n| n.is_finite()).unwrap_or(0.);
+        let rect = |r: &Value| [number(r, "x"), number(r, "y"), number(r, "w"), number(r, "h")];
+        let size = (number(said, "w"), number(said, "h"));
+        let anchor = said.field("anchor").map(rect)
+            .filter(|&[x, y, w, h]| x >= 0. && y >= 0. && w > 0. && h > 0. && x + w <= size.0 && y + h <= size.1)
+            .unwrap_or([0., 0., size.0, size.1]);
         Self {
             count: number(said, "count").max(0.) as usize,
-            size: (number(said, "w"), number(said, "h")),
-            solid: said
-                .field("solid")
-                .map(|rects| rects.list().iter().map(|r| [number(r, "x"), number(r, "y"), number(r, "w"), number(r, "h")]).collect())
-                .unwrap_or_default(),
+            size,
+            anchor,
+            solid: said.field("solid").map(|rects| rects.list().iter().map(rect).collect()).unwrap_or_default(),
         }
     }
 
     fn shows(&self) -> bool {
         self.count > 0 && self.size.0 >= 1. && self.size.1 >= 1.
+    }
+
+    fn pixels(&self, scale: f64) -> Geometry {
+        let px = |points: f64| (points * scale).round() as i32;
+        let [x, y, w, h] = self.anchor;
+        Geometry {
+            size: (px(self.size.0).max(1), px(self.size.1).max(1)),
+            anchor: (px(x), px(y), px(x + w), px(y + h)),
+            scale,
+        }
     }
 
     /// Its solid parts in pixels, at `scale` pixels a point.
@@ -169,9 +212,41 @@ impl Layout {
     }
 }
 
+/// Window size and strip edges relative to its corner, in display pixels.
+struct Geometry {
+    size: (i32, i32),
+    anchor: Edges,
+    scale: f64,
+}
+
+impl Geometry {
+    fn strip(&self, (x, y): (i32, i32)) -> Edges {
+        let (l, t, r, b) = self.anchor;
+        (x + l, y + t, x + r, y + b)
+    }
+
+    /// Pin the strip first, then keep the surrounding panel on screen.
+    fn corner(&self, work: Edges, (left, top): (i32, i32)) -> (i32, i32) {
+        let (x, y) = (left - self.anchor.0, top - self.anchor.1);
+        kept_inside(work, (x, y, x + self.size.0, y + self.size.1))
+    }
+
+    fn place(&self, work: Edges, edge: Edge, at: f64) -> (i32, i32) {
+        let (l, t, r, b) = self.anchor;
+        self.corner(work, placed(work, (r - l, b - t), edge, at))
+    }
+
+    fn metrics(&self, work: Edges, corner: (i32, i32)) -> (f64, f64) {
+        (f64::from(work.3 - work.1) / self.scale, f64::from(self.strip(corner).1 - work.1) / self.scale)
+    }
+}
+
 /// Where the dock sends the app: an agent's page, what needs the person, or
 /// just to the front.
 fn target_of(said: &Value) -> Option<Target> {
+    if let Some(chat) = said.field("chat").map(text).filter(|id| !id.is_empty()) {
+        return Some(Target::Chat(chat));
+    }
     if let Some(agent) = said.field("agent").map(text).filter(|id| !id.is_empty()) {
         return Some(Target::Agent(agent));
     }
@@ -208,11 +283,15 @@ struct Open {
     info: WindowInfo,
     /// The place and size last asked of zgx for it.
     asked: Cell<Option<((i32, i32), (u32, u32))>>,
-    /// The pointer and the window's corner as a drag began.
+    /// The pointer and the strip's corner as a drag began.
     grab: Cell<Option<((i32, i32), (i32, i32))>>,
+    /// Work area height and strip offset in points.
+    metrics: Cell<(f64, f64)>,
     tray: RefCell<Option<Tray>>,
     #[cfg(windows)]
     native: Cell<Option<crate::dock_win32::Native>>,
+    #[cfg(windows)]
+    active: Shared,
 }
 
 #[cfg(windows)]
@@ -222,7 +301,14 @@ impl Open {
         if self.native.get().is_none()
             && let Some(found) = crate::dock_win32::Native::find(TITLE)
         {
-            found.float();
+            let (tasks, active) = (self.tasks.clone(), self.active.clone());
+            found.float(move |on| {
+                // Leave the native message before running any Luau effects.
+                let active = active.clone();
+                tasks.spawn(async move {
+                    active.set(Value::from(on));
+                });
+            });
             self.native.set(Some(found));
         }
         self.native.get()
@@ -256,6 +342,14 @@ const AVAILABLE: bool = cfg!(any(windows, target_os = "macos"));
 /// Whether the window can be cut to its content, with room in it for what
 /// shows beside an agent on hover. Without it the window is the strip alone.
 const SHAPED: bool = cfg!(windows);
+
+/// The transcript reads these even when it has no open session yet.
+fn install_transcript(host: &ScriptHost) {
+    zgx_run::install_fetcher(host);
+    crate::math::install(host);
+    crate::mermaid::install(host);
+    crate::tool_details::install(host);
+}
 
 pub(crate) fn options() -> WindowOptions {
     WindowOptions {
@@ -298,12 +392,14 @@ impl Dock {
 
     fn value(&self) -> Value {
         let settings = self.settings.get();
+        let (room, top) = self.open.borrow().as_ref().map_or((ROOM, 0.), |open| open.metrics.get());
         Value::record([
             ("on", Value::from(settings.on)),
             ("available", Value::from(AVAILABLE)),
             ("edge", Value::from(settings.edge.name())),
             ("shaped", Value::from(SHAPED)),
-            ("room", Value::from(self.room())),
+            ("room", Value::from(room)),
+            ("top", Value::from(top)),
         ])
     }
 
@@ -314,15 +410,10 @@ impl Dock {
         }
     }
 
-    /// How tall the dock may be, in points: the desktop's height without the taskbar.
-    fn room(&self) -> f64 {
-        #[cfg(windows)]
-        if let Some(native) = self.open.borrow().as_ref().and_then(|open| open.native.get())
-            && let Some(work) = native.work_area()
-        {
-            return f64::from(work.3 - work.1) / native.scale();
+    fn measured(&self, open: &Open, metrics: (f64, f64)) {
+        if open.metrics.replace(metrics) != metrics {
+            self.publish();
         }
-        ROOM
     }
 
     fn main_window(&self) -> Option<WindowHandle> {
@@ -393,6 +484,9 @@ impl Dock {
         // What agents ask of this computer's MCP servers counts with what needs the person.
         crate::mcp::install(&host);
         crate::sessions::install(cx, &host);
+        // serve_sheet installs images, clipboard and previews for this window.
+        install_transcript(&host);
+        crate::chat::install(cx, &host);
         // The call button: the same call the main window's pages start and its card shows, which goes on here
         // when that window closes.
         crate::voice_call::install(cx, &host);
@@ -406,13 +500,40 @@ impl Dock {
             info: cx.window_info.clone(),
             asked: Cell::new(None),
             grab: Cell::new(None),
+            metrics: Cell::new((ROOM, 0.)),
             tray: RefCell::new(None),
             #[cfg(windows)]
             native: Cell::new(None),
+            #[cfg(windows)]
+            active: host.shared("dock.active", false),
         });
         *self.open.borrow_mut() = Some(open.clone());
         self.shared.borrow_mut().push(host.shared("dock", self.value()));
         *self.locale_shared.borrow_mut() = Some(host.shared("dock.locale", self.locale.borrow().as_str()));
+
+        // The native window starts hidden. Track actual focus, including
+        // activation of a pinned panel by a subsequent click.
+        #[cfg(not(windows))]
+        let activity = {
+            cx.ui.set_window_active(false);
+            let active = cx.ui.observe_window_active();
+            let state = host.shared("dock.active", false);
+            cx.ui.runtime.effect(move || {
+                state.set(Value::from(active.get()));
+            })
+        };
+        let at = Rc::downgrade(&open);
+        host.action("dock.focus", move |on| {
+            let Some(open) = at.upgrade() else { return };
+            #[cfg(windows)]
+            if let Some(native) = open.native() {
+                native.focus(on.truthy());
+                return;
+            }
+            if on.truthy() {
+                open.window.request_focus();
+            }
+        });
 
         let (me, at) = (Rc::downgrade(self), Rc::downgrade(&open));
         host.action("dock.layout", move |said| {
@@ -459,11 +580,12 @@ impl Dock {
 
         // The window is arranged once it exists, and again whenever it was
         // sized or moved: its place follows its size.
-        let (me, at, bounds, ready) =
-            (Rc::downgrade(self), Rc::downgrade(&open), cx.window_info.bounds.clone(), cx.window_info.ready.clone());
+        let (me, at, info) = (Rc::downgrade(self), Rc::downgrade(&open), cx.window_info.clone());
         let follow = cx.ui.runtime.effect(move || {
-            ready.get();
-            bounds.get();
+            info.ready.get();
+            info.bounds.get();
+            info.current_display.get();
+            info.displays.get();
             if let (Some(dock), Some(open)) = (me.upgrade(), at.upgrade()) {
                 dock.arrange(&open);
             }
@@ -474,6 +596,8 @@ impl Dock {
 
         let me = Rc::downgrade(self);
         cx.on_closed(move || {
+            #[cfg(not(windows))]
+            drop(activity);
             drop(follow);
             let Some(dock) = me.upgrade() else { return };
             dock.open.borrow_mut().take();
@@ -524,26 +648,27 @@ impl Dock {
     fn place(&self, open: &Open) {
         #[cfg(windows)]
         if let Some(native) = open.native() {
-            let layout = open.layout.borrow();
-            native.shape(&layout.solid_pixels(native.scale()));
-            if open.grab.get().is_some() {
-                return;
-            }
+            let scale = native.scale();
+            native.shape(&open.layout.borrow().solid_pixels(scale));
             if let (Some(frame), Some(work)) = (native.frame(), native.work_area()) {
+                let geometry = open.layout.borrow().pixels(scale);
                 let settings = self.settings.get();
-                let (x, y) = placed(work, (frame.2 - frame.0, frame.3 - frame.1), settings.edge, settings.at);
+                let (x, y) = if open.grab.get().is_some() {
+                    (frame.0, frame.1)
+                } else {
+                    geometry.place(work, settings.edge, settings.at)
+                };
                 if (x, y) != (frame.0, frame.1) {
                     native.move_to(x, y);
                 }
+                self.measured(open, geometry.metrics(work, (x, y)));
             }
             return;
         }
         self.place_by_zgx(open);
     }
 
-    /// The same through zgx alone, on the display the window is on: every
-    /// system but Windows. zgx tells a display's whole area, not what its
-    /// menu bar and Dock leave free (zgx-asks/dock-window).
+    /// Place through zgx on the display the window is on.
     fn place_by_zgx(&self, open: &Open) {
         let info = &open.info;
         let displays = info.displays.with_untracked(Clone::clone);
@@ -551,17 +676,19 @@ impl Dock {
         let Some(display) = on.and_then(|on| displays.get(on)).or_else(|| displays.iter().find(|display| display.primary)) else {
             return;
         };
-        let layout = open.layout.borrow();
-        let pixels = |points: f64| (points * display.scale_factor).round().max(1.) as u32;
-        let size = (pixels(layout.size.0), pixels(layout.size.1));
+        let geometry = open.layout.borrow().pixels(display.scale_factor);
+        let size = (geometry.size.0 as u32, geometry.size.1 as u32);
         let (left, top) = display.position;
         let work = (left, top, left + display.size.0 as i32, top + display.size.1 as i32);
+        #[cfg(target_os = "macos")]
+        let work = visible_frame(display.position, display.scale_factor).unwrap_or(work);
         let settings = self.settings.get();
-        let wanted = placed(work, (size.0 as i32, size.1 as i32), settings.edge, settings.at);
+        let wanted = geometry.place(work, settings.edge, settings.at);
         // Asked once for each place: a system that stands the window elsewhere isn't argued with.
         if open.asked.replace(Some((wanted, size))) != Some((wanted, size)) {
             open.window.set_bounds(WindowBounds { position: Some(wanted), size });
         }
+        self.measured(open, geometry.metrics(work, wanted));
     }
 
     #[cfg(windows)]
@@ -570,20 +697,23 @@ impl Dock {
         let (Some(pointer), Some(frame), Some(work)) = (crate::dock_win32::pointer(), native.frame(), native.work_area()) else {
             return;
         };
+        let geometry = open.layout.borrow().pixels(native.scale());
+        let strip = geometry.strip((frame.0, frame.1));
         match phase {
-            "start" => open.grab.set(Some((pointer, (frame.0, frame.1)))),
+            "start" => open.grab.set(Some((pointer, (strip.0, strip.1)))),
             "move" => {
                 let Some((from, corner)) = open.grab.get() else { return };
                 let (x, y) = (corner.0 + pointer.0 - from.0, corner.1 + pointer.1 - from.1);
-                let (x, y) = kept_inside(work, (x, y, x + frame.2 - frame.0, y + frame.3 - frame.1));
+                let (x, y) = geometry.corner(work, (x, y));
                 native.move_to(x, y);
+                self.measured(open, geometry.metrics(work, (x, y)));
             }
             _ => {
                 if open.grab.take().is_none() {
                     return;
                 }
                 let mut settings = self.settings.get();
-                (settings.edge, settings.at) = dropped(work, frame);
+                (settings.edge, settings.at) = dropped(work, strip);
                 self.settings.set(settings);
                 save(&settings);
                 // Its content turns to its new edge, then says where its parts are.
@@ -775,12 +905,70 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_panel_grows_around_the_strip_at_either_edge() {
+        let work = (-1600, 40, 0, 1040);
+        let alone = Layout::read(&Value::from_json(r#"{"w":60,"h":200}"#).unwrap()).pixels(1.);
+        for (edge, x) in [(Edge::Left, 0.), (Edge::Right, 388.)] {
+            let layout = Layout::read(&crate::plugins::json_value(&serde_json::json!({
+                "count": 2, "w": 448, "h": 560,
+                "anchor": { "x": x, "y": 180, "w": 60, "h": 200 }
+            })));
+            assert_eq!(layout.anchor, [x, 180., 60., 200.]);
+            let panel = layout.pixels(1.);
+            let corner = panel.place(work, edge, 0.5);
+            assert_eq!(panel.strip(corner), alone.strip(alone.place(work, edge, 0.5)));
+            assert_eq!(panel.metrics(work, corner), (1000., 400.));
+            assert_eq!(panel.place(work, edge, 0.).1, 40);
+            assert_eq!(panel.place(work, edge, 1.).1, 480);
+        }
+    }
+
+    #[test]
+    fn dragging_and_dropping_use_the_strip_center_and_height_in_display_pixels() {
+        let work = (100, -1500, 2500, 0);
+        let panel = Layout { size: (448., 560.), anchor: [388., 100., 60., 200.], ..Layout::default() }.pixels(1.5);
+        let dragged = panel.corner(work, (1400, -1200));
+        // The window's centre is left of the middle, its strip is on the right.
+        assert!(dragged.0 + panel.size.0 / 2 < 1300);
+        let (edge, at) = dropped(work, panel.strip(dragged));
+        assert_eq!((edge, at), (Edge::Right, 0.25));
+        assert_eq!(panel.metrics(work, dragged), (1000., 200.));
+        assert_eq!(panel.place(work, edge, at), (1828, -1350));
+        assert_eq!(panel.corner(work, (0, -1600)), (100, -1500));
+        assert_eq!(panel.corner(work, (2600, 200)), (1828, -840));
+    }
+
+    #[test]
+    fn the_dock_transcript_knows_the_chat_reply_and_tool_actions() {
+        let app = zgx_script::testing::TestApp::new(|runtime| {
+            let host = ScriptHost::inline(runtime, "dock-chat.luau", r#"
+                ui.call_sync("chat.reply_blocks", "")
+                ui.call_sync("chat.reply_run", {})
+                ui.call_sync("chat.reply_run_of", {})
+                for _, name in {"chat.tool_output", "chat.tool_blob"} do
+                    ui.call(name, {}):after(function() end, function(err) ui.invoke("failure", err) end)
+                end
+                return ui.text("dock")
+            "#);
+            install_transcript(&host);
+            // TestApp has no desktop WindowContext. Install the same reply
+            // functions as chat::install without opening an engine connection.
+            crate::chat::reply_functions(&host);
+            host.action("failure", |err| assert!(matches!(text(&err).as_str(), "failed" | "no ref")));
+            host
+        });
+        app.frames(5);
+        assert_eq!(app.error(), None);
+    }
+
+    #[test]
     fn the_content_says_what_of_the_window_is_there() {
         let said = Value::from_json(r#"{"count":3,"w":320,"h":212,"solid":[{"x":260,"y":0,"w":60,"h":212},{"x":0,"y":40,"w":252,"h":64}]}"#)
             .expect("a table");
         let layout = Layout::read(&said);
         assert!(layout.shows());
         assert_eq!(layout.size, (320., 212.));
+        assert_eq!(layout.anchor, [0., 0., 320., 212.]);
         assert_eq!(layout.solid_pixels(1.5), vec![(390, 0, 480, 318), (0, 60, 378, 156)]);
         // No agents, nothing to show.
         assert!(!Layout::read(&Value::from_json(r#"{"count":0,"w":320,"h":212}"#).expect("a table")).shows());
@@ -906,7 +1094,7 @@ pub(crate) mod tests {
         let told = told.clone();
         let app = TestApp::new(move |runtime: &zgx::reactive::Runtime| {
             let host = crate::plugins::lend_design_system(ScriptHost::new(runtime, path.clone()), &path);
-            host.shared("zgx.window.size", zgx_script::window_size_value(308., 400.));
+            host.shared("zgx.window.size", zgx_script::window_size_value(484., 640.));
             host.shared(
                 "dock",
                 Value::record([
@@ -917,7 +1105,7 @@ pub(crate) mod tests {
                     ("room", Value::from(640.)),
                 ]),
             );
-            for name in ["dock.layout", "dock.open", "dock.drag", "dock.words"] {
+            for name in ["dock.layout", "dock.open", "dock.drag", "dock.words", "dock.focus", "chat.open", "sessions.seen"] {
                 let told = told.clone();
                 host.action(name, move |said| told.borrow_mut().push((name.to_owned(), crate::plugins::value_json(&said))));
             }
@@ -925,7 +1113,7 @@ pub(crate) mod tests {
             host
         });
         assert_eq!(app.error(), None);
-        app.ui.scene.borrow_mut().resize(308., 400.);
+        app.ui.scene.borrow_mut().resize(484., 640.);
         app.frames(20);
         app
     }
@@ -1043,16 +1231,46 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_click_in_the_dock_tells_the_app_where_to_open() {
+    fn a_click_opens_chat_in_the_dock_until_the_person_asks_for_the_main_window() {
         let told = Told::default();
         let mut app = dock_made(&told, true);
         app.click("role:button \"Scout, Needs you\"");
-        app.frames(4);
-        assert_eq!(target_of(&crate::plugins::json_value(&last(&told, "dock.open"))), Some(Target::Agent("scout".into())));
+        app.frames(20);
+        assert_eq!(last(&told, "dock.focus"), true);
+        assert_eq!(last(&told, "chat.open"), "scout-main");
+        assert_eq!(last(&told, "sessions.seen"), "scout-main");
+        assert!(last(&told, "dock.open").is_null());
+        let panel = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
+        assert_eq!(panel.solid.len(), 2);
+        assert_eq!(panel.anchor, panel.solid[0]);
+        app.click("#dock-panel-main");
+        app.frames(10);
+        assert_eq!(target_of(&crate::plugins::json_value(&last(&told, "dock.open"))), Some(Target::Chat("scout-main".into())));
+        assert_eq!(last(&told, "dock.focus"), false);
         app.click("#dock-needs");
         app.frames(4);
         assert_eq!(target_of(&crate::plugins::json_value(&last(&told, "dock.open"))), Some(Target::NeedsYou));
         assert_eq!(told.borrow().iter().filter(|(said, _)| said == "dock.open").count(), 2);
+    }
+
+    #[test]
+    fn losing_activation_closes_only_an_unpinned_panel() {
+        let told = Told::default();
+        let app = dock_made(&told, true);
+        let active = app.host.shared("dock.active", false);
+        for (command, pinned) in [("dock_fixture.open", false), ("dock_fixture.pinned", true)] {
+            assert!(app.host.run_command(command));
+            app.frames(8);
+            assert_eq!(last(&told, "dock.focus"), true);
+            active.set(Value::Bool(true));
+            app.frames(4);
+            active.set(Value::Bool(false));
+            app.frames(8);
+            assert_eq!(last(&told, "dock.focus"), pinned);
+            let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
+            assert_eq!(layout.solid.len(), if pinned { 2 } else { 1 });
+        }
+        assert_eq!(app.error(), None);
     }
 
     #[test]
@@ -1063,23 +1281,24 @@ pub(crate) mod tests {
         assert!(layout.shows());
         assert_eq!(layout.count, 3);
         // A grip, the count, three agents, the call button and a foot, with room beside them for the card.
-        assert_eq!(layout.size, (308., 246.));
-        assert_eq!(layout.solid, vec![[248., 0., 52., 246.]], "the strip alone, against the right edge");
+        assert_eq!(layout.size, (314., 297.));
+        assert_eq!(layout.solid, vec![[242., 0., 64., 297.]], "the strip alone, against the right edge");
+        assert_eq!(layout.anchor, layout.solid[0]);
         let strip = app.bounds("#dock-strip");
-        assert_eq!((strip.x, strip.y, strip.width, strip.height), (248., 0., 52., 246.));
+        assert_eq!((strip.x, strip.y, strip.width, strip.height), (242., 0., 64., 297.));
 
         // At the other edge the strip is on the left and the card's room on its right.
         app.host.run_command("dock_fixture.left");
         app.frames(10);
         let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
-        assert_eq!(layout.solid, vec![[8., 0., 52., 246.]]);
+        assert_eq!(layout.solid, vec![[8., 0., 64., 297.]]);
 
         // Where the window can't be cut to its content, it is the strip alone.
         app.host.run_command("dock_fixture.whole");
         app.frames(10);
         let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
-        assert_eq!(layout.size, (60., 246.));
-        assert_eq!(layout.solid, vec![[0., 0., 52., 246.]]);
+        assert_eq!(layout.size, (72., 297.));
+        assert_eq!(layout.solid, vec![[0., 0., 64., 297.]]);
         app.hover("role:button \"Scout, Needs you\"");
         app.frames(6);
         assert!(app.find("#dock-card").is_none(), "no room for a card: {}", app.tree());
@@ -1108,8 +1327,8 @@ pub(crate) mod tests {
         let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
         assert_eq!(layout.solid.len(), 2, "{layout:?}");
         let (card, row) = (app.bounds("#dock-card"), app.bounds("role:button \"Scout, Needs you\""));
-        assert_eq!(layout.solid[1], [f64::from(card.x), f64::from(card.y), 240., 72.]);
-        assert!(card.x + card.width <= 248. && card.y <= row.y && row.y + row.height <= card.y + card.height, "{card:?} {row:?}");
+        assert_eq!(layout.solid[1], [f64::from(card.x), f64::from(card.y), 232., 60.]);
+        assert!(card.x + card.width <= 242. && card.y <= row.y && row.y + row.height <= card.y + card.height, "{card:?} {row:?}");
 
         // On the count it says how much waits.
         app.hover("#dock-needs");
@@ -1133,7 +1352,7 @@ pub(crate) mod tests {
         let mut app = dock_made(&told, true);
         // The button takes a row of its own under the agents, and names who it reaches. It is there whether or not
         // the app's own window is open beside the dock: the call is the app's (`voice_call.rs`).
-        assert_eq!(Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout"))).size, (308., 246.));
+        assert_eq!(Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout"))).size, (314., 297.));
         assert!(app.find("role:button \"Call Ada\"").is_some(), "{}", app.tree());
         let (call, lowest) = (app.bounds("#dock-call"), app.bounds("role:button \"Otto, Something went wrong\""));
         assert!(call.y >= lowest.y + lowest.height, "{call:?} {lowest:?}");
@@ -1154,7 +1373,7 @@ pub(crate) mod tests {
         assert!(said.iter().any(|t| t == "Ada") && said.iter().any(|t| t == "Start a call"), "{said:?}");
         let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
         let card = app.bounds("#dock-card");
-        assert_eq!(layout.solid.get(1), Some(&[f64::from(card.x), f64::from(card.y), 240., 72.]), "{layout:?}");
+        assert_eq!(layout.solid.get(1), Some(&[f64::from(card.x), f64::from(card.y), 232., 60.]), "{layout:?}");
 
         // While the call is on, the button says so and how it stands, and a click ends it.
         app.host.run_command("dock_fixture.in_call");
@@ -1172,7 +1391,7 @@ pub(crate) mod tests {
         app.host.run_command("dock_fixture.nobody_to_call");
         app.frames(10);
         assert!(app.find("#dock-call").is_none(), "{}", app.tree());
-        assert_eq!(Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout"))).size, (308., 202.));
+        assert_eq!(Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout"))).size, (314., 243.));
         assert_eq!(app.error(), None);
         assert_eq!(warned(&app), Vec::<String>::new());
     }

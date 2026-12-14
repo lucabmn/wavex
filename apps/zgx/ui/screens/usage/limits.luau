@@ -1,0 +1,629 @@
+-- Plan limits: each provider's accounts on the device shown, every window of each (its share used, a bar, when it resets), what the provider said when it couldn't be asked, the Codex resets kept in the bank, and the cloud's credits when the cloud is on.
+
+local ds = require("@ds")
+local locale = require("@ds/locale")
+local agents = require("@account/agents")
+local cloud = require("@account/cloud")
+local route = require("@app/screens/shell/route")
+local model = require("@app/screens/usage/model")
+local parts = require("@app/screens/usage/parts")
+
+local M = {}
+
+export type Window = { label: string, used: number, resets: number? }
+export type Account = {
+	id: string,
+	email: string,
+	plan: string,
+	active: boolean,
+	key: boolean,
+	windows: { Window },
+	fetched: number?,
+	error: string?,
+	banked: number?,
+	resets: { any }?,
+	reset: any?,
+	session: number,
+	week: number,
+	session_resets: number?,
+	week_resets: number?,
+}
+export type Group = { name: string?, accounts: { Account } }
+export type Provider = { harness: string, name: string, mark: string?, groups: { Group }, count: number }
+
+-- The accounts' key in `agents.on_device`: "" for this device, "cloud" for the cloud's.
+local function device_key(): string
+	return model.device:get()
+end
+
+local function windows_of(a: any): { Window }
+	local out: { Window } = {}
+	if type(a.windows) == "table" then
+		for _, w in a.windows do
+			table.insert(out, { label = tostring(w.label or ""), used = math.clamp(tonumber(w.used) or 0, 0, 1), resets = tonumber(w.resets) })
+		end
+		return out
+	end
+	if a.key == true then
+		if a.credit_meter == true then
+			table.insert(out, { label = ui.t("usage.limits.credit"):get(), used = a.session or 0 })
+		end
+		return out
+	end
+	table.insert(out, { label = ui.t("usage.limits.session"):get(), used = a.session or 0, resets = a.session_resets })
+	table.insert(out, { label = ui.t("usage.limits.week"):get(), used = a.week or 0, resets = a.week_resets })
+	return out
+end
+
+local function account_of(a: any): Account
+	return {
+		id = tostring(a.id or a.email or ""),
+		email = tostring(a.email or ""),
+		plan = tostring(a.plan or ""),
+		active = a.active == true,
+		key = a.key == true,
+		windows = windows_of(a),
+		fetched = tonumber(a.fetched),
+		error = if type(a.error) == "string" and a.error ~= "" then a.error else nil,
+		banked = tonumber(a.banked),
+		resets = a.resets,
+		reset = a.reset,
+		session = a.session or 0,
+		week = a.week or 0,
+		session_resets = a.session_resets,
+		week_resets = a.week_resets,
+	}
+end
+
+local function groups_of(list: { any }, by_group: { any }?): ({ Group }, number)
+	local out: { Group } = {}
+	local count = 0
+	if by_group and #by_group > 0 then
+		for _, g in by_group do
+			local accounts: { Account } = {}
+			for _, a in g.accounts or {} do
+				table.insert(accounts, account_of(a))
+			end
+			if #accounts > 0 then
+				table.insert(out, { name = g.name, accounts = accounts })
+				count += #accounts
+			end
+		end
+		return out, count
+	end
+	local accounts: { Account } = {}
+	for _, a in list do
+		table.insert(accounts, account_of(a))
+	end
+	if #accounts > 0 then
+		table.insert(out, { accounts = accounts })
+	end
+	return out, #accounts
+end
+
+-- The providers with accounts on the device shown, in the order the accounts come.
+function M.providers(): { Provider }
+	local key = device_key()
+	local out: { Provider } = {}
+	local list = agents.now:get().list or {}
+	if key == "" then
+		for _, a in list do
+			local groups, count = groups_of(a.accounts or {}, a.groups)
+			if count > 0 then
+				table.insert(out, { harness = a.id, name = a.name, mark = a.mark, groups = groups, count = count })
+			end
+		end
+		return out
+	end
+	local on = agents.on_device:get()[key]
+	if not on then
+		return out
+	end
+	local names: { [string]: any } = {}
+	for _, a in list do
+		names[a.id] = a
+	end
+	local harnesses: { string } = {}
+	for harness in on do
+		table.insert(harnesses, harness)
+	end
+	table.sort(harnesses)
+	for _, harness in harnesses do
+		local rows = on[harness] or {}
+		-- Accounts of a harness that signs in to several providers come with the provider's name: one group each.
+		local by: { any } = {}
+		local index: { [string]: any } = {}
+		for _, a in rows do
+			local g = a.group
+			if type(g) == "string" and g ~= "" then
+				if not index[g] then
+					index[g] = { name = g, accounts = {} }
+					table.insert(by, index[g])
+				end
+				table.insert(index[g].accounts, a)
+			end
+		end
+		local groups, count = groups_of(rows, if #by > 0 then by else nil)
+		if count > 0 then
+			local known = names[harness]
+			table.insert(out, { harness = harness, name = if known then known.name else harness, mark = if known then known.mark else nil, groups = groups, count = count })
+		end
+	end
+	return out
+end
+
+function M.loading(): boolean
+	local key = device_key()
+	if key == "" then
+		return agents.now:get().state == "looking"
+	end
+	return agents.on_device:get()[key] == nil
+end
+
+-- Asks the providers again how much is used: this device's accounts, or the device's shown.
+function M.refresh()
+	local key = model.device:peek()
+	if key == "" then
+		agents.load()
+	else
+		agents.refresh_device(key)
+	end
+end
+
+-- How full a window is, as a level: below 80% plain, from 80% near its limit, from 95% at it.
+local function level(used: number): string
+	return if used >= 0.95 then "danger" elseif used >= 0.8 then "warning" else "accent"
+end
+
+-- When a window starts over, in words: "Resets in 42 min", "Resets in 3 h · 2:00 pm", "Resets Mon 2:00 pm", "Resets Dec 20".
+local function resets_words(at: number?, now: number): string?
+	if not at then
+		return nil
+	end
+	local left = at - now
+	if left <= 0 then
+		return ui.t("usage.limits.resets_now"):get()
+	elseif left < 3600 then
+		return ui.t("usage.limits.resets_in_minutes", { n = math.max(1, math.floor(left / 60 + 0.5)) }):get()
+	elseif left < 22 * 3600 then
+		return ui.t("usage.limits.resets_in_hours", { n = math.floor(left / 3600 + 0.5), at = locale.clock(at) }):get()
+	elseif left < 7 * 86400 then
+		return ui.t("usage.limits.resets_on", { when = `{locale.weekday(at)} {locale.clock(at)}` }):get()
+	end
+	return ui.t("usage.limits.resets_on", { when = locale.month_day(at) }):get()
+end
+
+local function level_words(used: number): string?
+	if used >= 1 then
+		return ui.t("usage.limits.at_limit"):get()
+	elseif used >= 0.95 then
+		return ui.t("usage.limits.almost"):get()
+	elseif used >= 0.8 then
+		return ui.t("usage.limits.near"):get()
+	end
+	return nil
+end
+
+-- One window: its name and share on a line, the bar under it, and when it resets under that; past 80% the share takes a warning's ink and a sign, and the line says so in words.
+local function window_row(w: Window): Node
+	local tone = level(w.used)
+	local warned = tone ~= "accent"
+	return ui.column {
+		class = "usage-window",
+		w_full = true,
+		gap = "$space.1",
+		ui.row {
+			w_full = true,
+			h = 20,
+			items = "center",
+			gap = "$space.2",
+			ds.Text { w.label, style = "caption", tone = "secondary", literal = true, truncate = true, grow = 1, min_w = 0 },
+			if warned
+				then ui.div {
+					color = `$wavex.tone.{tone}.ink`,
+					ds.Icon { name = "danger-triangle", size = 12 },
+				}
+				else nil,
+			ui.text {
+				model.percent(w.used),
+				literal = true,
+				tabular = true,
+				shrink = 0,
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+				color = if warned then `$wavex.tone.{tone}.ink` else "$text.primary",
+			},
+		},
+		parts.bar(function(): number
+			return w.used
+		end, function(): string
+			return tone
+		end, ui.t("usage.limits.window_said", { label = w.label, percent = model.percent(w.used) }):get()),
+		ui.row {
+			w_full = true,
+			h = 18,
+			items = "center",
+			gap = "$space.1",
+			if warned
+				then ui.text {
+					level_words(w.used) or "",
+					literal = true,
+					shrink = 0,
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+					color = `$wavex.tone.{tone}.ink`,
+				}
+				else nil,
+			ui.text {
+				function(): string
+					local words = resets_words(w.resets, model.clock:get())
+					if not words then
+						return ""
+					end
+					return if warned then `· {words}` else words
+				end,
+				literal = true,
+				truncate = true,
+				min_w = 0,
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			},
+		},
+	}
+end
+
+local function badge_row(a: Account): Node
+	return ui.row {
+		w_full = true,
+		h = 24,
+		items = "center",
+		gap = "$space.2",
+		-- An email is private (the screen may be shared); a key's name the person gave isn't.
+		if a.key
+			then ds.Text { a.email, style = "body", weight = "$font.weight.medium", literal = true, truncate = true, min_w = 0, shrink = 1 }
+			else ds.PrivateText {
+				a.email,
+				truncate = true,
+				min_w = 0,
+				shrink = 1,
+				text_size = "$font.size.md",
+				weight = "$font.weight.medium",
+			},
+		if a.plan ~= "" then ds.Badge { a.plan, tone = "neutral" } else nil,
+		if a.active then ds.Badge { ui.t("usage.limits.in_use") :: any, tone = "accent" } else nil,
+		ui.div { grow = 1 },
+		if a.fetched
+			then ui.text {
+				function(): string
+					return ui.t("usage.limits.checked", { ago = locale.ago(model.clock:get() - (a.fetched :: number)) }):get()
+				end,
+				literal = true,
+				shrink = 0,
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			}
+			else nil,
+	}
+end
+
+local reset_open = ui.state("usage_reset_open", false)
+local reset_for = ui.state("usage_reset_for", nil :: any)
+local reset_choice = ui.state("usage_reset_choice", "")
+
+-- The Codex resets kept in the bank: how many, and (at a limit) the way to spend one.
+local function banked_row(a: Account): Node?
+	local n = a.banked or (if a.resets then #a.resets else 0)
+	if n <= 0 then
+		return nil
+	end
+	local at_limit = false
+	for _, w in a.windows do
+		at_limit = at_limit or w.used >= 1
+	end
+	return ui.row {
+		w_full = true,
+		h = 28,
+		items = "center",
+		gap = "$space.2",
+		ui.div { color = if at_limit then "$wavex.tone.warning.ink" else "$text.tertiary", ds.Icon { name = "refresh", size = 14 } },
+		ds.Text { ui.t("usage.limits.banked", { n = n }) :: any, style = "caption", tone = "secondary", grow = 1, min_w = 0, truncate = true },
+		if at_limit and a.resets and #a.resets > 0
+			then ds.Button {
+				ui.t("usage.limits.use_reset") :: any,
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					reset_for:set(a)
+					reset_open:set(true)
+				end,
+			}
+			else nil,
+	}
+end
+
+local function error_row(a: Account): Node
+	return ui.row {
+		w_full = true,
+		min_h = 28,
+		items = "center",
+		gap = "$space.2",
+		ui.div { color = "$wavex.tone.warning.ink", ds.Icon { name = "danger-triangle", size = 14 } },
+		ds.Text { a.error or "", style = "caption", tone = "secondary", literal = true, wrap = true, grow = 1, min_w = 0 },
+		ds.Button { ui.t("common.try_again") :: any, tone = "ghost", size = "sm", on_click = M.refresh },
+	}
+end
+
+local function account_block(a: Account): Node
+	local rows: { [any]: any } = {
+		class = "usage-account",
+		w_full = true,
+		gap = "$space.2",
+		badge_row(a),
+	}
+	if a.error then
+		table.insert(rows, error_row(a))
+	end
+	for _, w in a.windows do
+		table.insert(rows, window_row(w))
+	end
+	if #a.windows == 0 and not a.error then
+		table.insert(rows, ds.Text {
+			ui.t(if a.key then "usage.limits.pay_as_you_go" else "usage.limits.none_reported") :: any,
+			style = "caption",
+			tone = "tertiary",
+		})
+	end
+	local bank = banked_row(a)
+	if bank then
+		table.insert(rows, bank)
+	end
+	return ui.column(rows)
+end
+
+local function provider_block(p: Provider): Node
+	local inner: { [any]: any } = {
+		w_full = true,
+		gap = "$space.3",
+		ui.row {
+			w_full = true,
+			h = 24,
+			items = "center",
+			gap = "$space.2",
+			parts.mark(p.harness, 16),
+			ds.Text { p.name, style = "body", weight = "$font.weight.semibold", literal = true, truncate = true, grow = 1, min_w = 0 },
+			ds.Text { ui.t("usage.limits.accounts", { n = p.count }) :: any, style = "caption", tone = "tertiary", shrink = 0 },
+		},
+	}
+	local first = true
+	for _, g in p.groups do
+		local named = g.name ~= nil and g.name ~= ""
+		if named then
+			-- A provider's own heading, over its accounts: the rule goes above it, not between it and them.
+			if not first then
+				table.insert(inner, parts.rule())
+			end
+			table.insert(inner, ds.Text { g.name, style = "label", tone = "tertiary", literal = true })
+		end
+		for i, a in g.accounts do
+			if not first and not (named and i == 1) then
+				table.insert(inner, parts.rule())
+			end
+			first = false
+			table.insert(inner, account_block(a))
+		end
+	end
+	return parts.frame {
+		class = "usage-provider",
+		id = `usage-provider-{p.harness}`,
+		role = "group",
+		label = p.name,
+		w_full = true,
+		h_full = true,
+		p = "$space.4",
+		ui.column(inner),
+	}
+end
+
+-- The cloud's credits: what is left, and what the range used.
+local cloud_used = ui.state("usage_cloud_used", nil :: { credits: number, balance: number }?)
+local function cloud_block(): Node
+	local page: any = require("@app/screens/settings/cloud")
+	ui.effect(function()
+		local r = model.range:get()
+		model.report:get()
+		local window = if r == "day" then "7d" elseif r == "month" then "30d" else "7d"
+		local from, to = page.days(window, os.time())
+		if r == "day" then
+			from = to
+		end
+		cloud.usage(from, to):after(function(u: any)
+			if type(u) == "table" and u.available then
+				cloud_used:set({ credits = u.credits or 0, balance = u.balance or 0 })
+			end
+		end, function() end)
+	end)
+	return parts.frame {
+		id = "usage-cloud-credits",
+		role = "group",
+		label = ui.t("usage.limits.cloud"),
+		w_full = true,
+		h_full = true,
+		p = "$space.4",
+		ui.column {
+			w_full = true,
+			gap = "$space.3",
+			ui.row {
+				w_full = true,
+				h = 24,
+				items = "center",
+				gap = "$space.2",
+				ui.div { color = "$text.secondary", ds.Icon { name = "cloud", size = 16 } },
+				ds.Text { ui.t("usage.limits.cloud") :: any, style = "body", weight = "$font.weight.semibold", grow = 1 },
+			},
+			ui.text {
+				function(): string
+					local u = cloud_used:get()
+					local balance = if u then u.balance else ((cloud.now:get().status or {}) :: any).credits
+					return if balance then page.credits(balance) else "—"
+				end,
+				literal = true,
+				tabular = true,
+				text_size = "$font.size.xl",
+				line_height = "$font.line.xl",
+				weight = "$font.weight.semibold",
+			},
+			ds.Text {
+				function(): string
+					local u = cloud_used:get()
+					if not u then
+						return ui.t("usage.limits.cloud_left"):get()
+					end
+					local r = model.range:get()
+					local key = if r == "day" then "usage.limits.cloud_used_day" elseif r == "month" then "usage.limits.cloud_used_month" else "usage.limits.cloud_used_week"
+					return ui.t(key, { credits = page.credits(u.credits) }):get()
+				end,
+				style = "caption",
+				tone = "tertiary",
+			},
+		},
+	}
+end
+
+local function signature(list: { Provider }): string
+	local out: { string } = {}
+	for _, p in list do
+		table.insert(out, p.harness)
+		for _, g in p.groups do
+			table.insert(out, g.name or "")
+			for _, a in g.accounts do
+				table.insert(out, `{a.id}|{a.email}|{a.plan}|{a.active}|{a.error or ""}|{a.fetched or ""}|{a.banked or ""}|{#(a.resets or {})}`)
+				for _, w in a.windows do
+					table.insert(out, `{w.label}:{w.used}:{w.resets or ""}`)
+				end
+			end
+		end
+	end
+	return table.concat(out, ";")
+end
+
+-- Pairs the blocks into rows of two (one in a row when narrow), each row as tall as its taller block, so their edges line up.
+local function grid(blocks: { () -> Node }): Node
+	return ui.presence(function(): string
+		return if parts.wide() then "2" else "1"
+	end, function(cols: string): Node
+		local n = tonumber(cols) :: number
+		local rows: { [any]: any } = { w_full = true, gap = "$space.3" }
+		local i = 1
+		while i <= #blocks do
+			local row: { [any]: any } = { w_full = true, gap = "$space.3", items = "stretch" }
+			for j = i, math.min(i + n - 1, #blocks) do
+				table.insert(row, ui.column { grow = 1, basis = 0, min_w = 0, blocks[j]() })
+			end
+			if n == 2 and i + 1 > #blocks then
+				table.insert(row, ui.div { grow = 1, basis = 0, min_w = 0 })
+			end
+			table.insert(rows, ui.row(row))
+			i += n
+		end
+		return ui.column(rows)
+	end, { w_full = true })
+end
+
+function M.Section(): Node
+	local providers = ui.computed(M.providers)
+	ui.effect(function()
+		local key = device_key()
+		if key ~= "" then
+			agents.watch_device(key)
+		end
+	end)
+	return parts.Section {
+		id = "usage-limits",
+		title = ui.t("usage.limits.title"),
+		line = ui.t("usage.limits.line"),
+		trail = ds.Button {
+			id = "usage-manage-providers",
+			ui.t("usage.limits.manage") :: any,
+			tone = "ghost",
+			size = "sm",
+			on_click = function()
+				route.settings("providers")
+			end,
+		},
+		ui.presence(function(): string
+			local list = providers:get()
+			if #list == 0 then
+				return if M.loading() then "loading" else "none"
+			end
+			return `list:{cloud.on()}:{signature(list)}`
+		end, function(key: string): Node
+			if key == "loading" then
+				local blocks: { () -> Node } = {}
+				for _ = 1, 2 do
+					table.insert(blocks, function(): Node
+						return parts.frame {
+							w_full = true,
+							p = "$space.4",
+							ui.column {
+								w_full = true,
+								gap = "$space.3",
+								ds.Skeleton { w = 120, h = 14 },
+								ds.Skeleton { w_full = true, h = 4 },
+								ds.Skeleton { w = 160, h = 10 },
+								ds.Skeleton { w_full = true, h = 4 },
+								ds.Skeleton { w = 140, h = 10 },
+							},
+						}
+					end)
+				end
+				return ui.column { w_full = true, label = ui.t("common.loading"), live = "polite", grid(blocks) }
+			end
+			local blocks: { () -> Node } = {}
+			for _, p in (if key == "none" then {} else providers:peek()) do
+				table.insert(blocks, function(): Node
+					return provider_block(p)
+				end)
+			end
+			if cloud.on() then
+				table.insert(blocks, cloud_block)
+			end
+			if #blocks == 0 then
+				return parts.frame {
+					id = "usage-limits-none",
+					w_full = true,
+					p = "$space.4",
+					ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$space.3",
+						ds.Text { ui.t("usage.limits.none") :: any, style = "caption", tone = "secondary", wrap = true, grow = 1, min_w = 0 },
+						ds.Button {
+							ui.t("usage.limits.add") :: any,
+							tone = "secondary",
+							size = "sm",
+							on_click = function()
+								route.settings("providers")
+							end,
+						},
+					},
+				}
+			end
+			return grid(blocks)
+		end, { w_full = true }),
+		ds.ProviderCard.ResetsDialog {
+			open = reset_open,
+			account = function(): any
+				return reset_for:get()
+			end,
+			choice = reset_choice,
+			on_use = function(a: any, credit: string)
+				if a.id then
+					agents.use_reset(a.id, credit)
+				end
+				reset_open:set(false)
+			end,
+		},
+	}
+end
+
+return M

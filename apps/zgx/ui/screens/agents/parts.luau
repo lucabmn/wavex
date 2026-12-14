@@ -34,18 +34,28 @@ function M.mood_words(mood: model.Mood, offline: boolean): string
 	return ui.t(`agents.mood.{mood}`):get()
 end
 
--- How an agent is doing, as the one status a list shows at its picture: by its chats alone, as these lists always have. (The office's seats also say when an agent is away or asleep: stage.luau.)
+-- How an agent is doing, as the one status a list shows at its picture: by its chats, and away when its device can't be reached. (The office's seats also say when an agent is asleep: stage.luau.)
 function M.status(id: string): ds.StatusKind
-	return State.status(model.standing_of(id).mood)
+	local st = model.standing_of(id)
+	return State.status(st.mood, st.offline)
 end
 
--- An agent's face: its tile, with its status at the corner unless `mood` is false.
-function M.Face(props: { agent: () -> roster.Agent?, size: number?, mood: boolean? }): Node
+-- An agent's face: its round picture (its own, its emoji, or the figure drawn for it), with its status at the corner unless `mood` is false. `ring` names the surface it stands on, for the ring around that sign; `status` puts one worked out elsewhere (the office's, which also knows sleep) in place of the chats' own.
+function M.Face(props: { agent: () -> roster.Agent?, size: number?, mood: boolean?, ring: string?, status: (() -> ds.StatusKind)? }): Node
 	local function agent(): roster.Agent?
 		return props.agent()
 	end
 	return ds.AgentCard.Face {
 		size = props.size or 40,
+		ring = props.ring,
+		seed = function(): string?
+			local a = agent()
+			return if a then a.id else nil
+		end,
+		image = function(): string?
+			local a = agent()
+			return if a and a.icon then a.icon.image else nil
+		end,
 		-- An agent that is gone has no name to draw a letter from.
 		name = (function(): string?
 			local a = agent()
@@ -61,11 +71,46 @@ function M.Face(props: { agent: () -> roster.Agent?, size: number?, mood: boolea
 		end,
 		status = if props.mood == false
 			then nil
+			elseif props.status then props.status
 			else function(): ds.StatusKind
 				local a = agent()
 				return if a then M.status(a.id) else "idle"
 			end,
 	}
+end
+
+-- What several places mount but must show once (an agent's dialogs: the sidebar, a page and a chat each want them at hand): the first of them still mounted shows it, the rest stand by.
+local holders = ui.state("agents_once_holders", {} :: { [string]: { number } })
+local next_holder = 0
+local Once = ui.component(function(props: { key: string, build: () -> Node }): Node
+	next_holder += 1
+	local me = next_holder
+	local key = props.key
+	local function first(): boolean
+		local list = holders:get()[key]
+		return list ~= nil and list[1] == me
+	end
+	ui.on_mount(function()
+		local all = table.clone(holders:peek())
+		local list = table.clone(all[key] or {})
+		table.insert(list, me)
+		all[key] = list
+		holders:set(all)
+	end)
+	ui.on_cleanup(function()
+		local all = table.clone(holders:peek())
+		local list = table.clone(all[key] or {})
+		local at = table.find(list, me)
+		if at then
+			table.remove(list, at)
+			all[key] = list
+			holders:set(all)
+		end
+	end)
+	return ui.div { ui.show(first, props.build) }
+end)
+function M.Once(key: string, build: () -> Node): Node
+	return Once { key = key, build = build }
 end
 
 -- What went wrong, in words a toast can carry: the engine's own sentence, or why it couldn't be asked.

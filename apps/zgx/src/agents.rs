@@ -1558,6 +1558,14 @@ fn account_value(account: &Json, reset: Option<&Reset>, cloud: bool) -> Value {
         ("plan", Value::from(account["planLabel"].as_str().unwrap_or(""))),
         ("credit_meter", Value::Bool(account["authKind"].as_str() == Some("api-key")
             && windows.first().and_then(|w| w["label"].as_str()) == Some("Credit used"))),
+        ("windows", Value::List(windows.iter().map(|w| Value::record([
+            ("label", Value::from(w["label"].as_str().unwrap_or_default())),
+            ("used", Value::from(if started_over { 0. } else { fraction(Some(w)).clamp(0., 1.) })),
+            ("resets", w["resetsAt"].as_str().and_then(epoch_secs)
+                .map_or(Value::Nil, |at| Value::from(at as f64))),
+        ])).collect::<Vec<_>>().into())),
+        ("fetched", account["usageFetchedAt"].as_i64().map_or(Value::Nil, |ms| Value::from(ms as f64 / 1000.))),
+        ("error", account["usageError"].as_str().map_or(Value::Nil, Value::from)),
         ("session", Value::from(session)),
         ("week", Value::from(week_used)),
         ("active", Value::Bool(account["active"].as_bool().unwrap_or(false))),
@@ -1968,7 +1976,18 @@ mod tests {
     #[test]
     fn a_reset_shows_what_it_did_until_fresh_usage_lands() {
         let used = Reset { state: "reset", why: None, credit: "soon".into(), at: 2000, generation: 1 };
-        let value = account_value(&codex(1000), Some(&used), false);
+        let mut account = codex(1000);
+        account["usageError"] = json!("stale");
+        account["usageWindows"].as_array_mut().unwrap().push(json!({
+            "label":"Extra", "usedFraction":0.55, "resetsAt":"2026-11-04T00:00:00Z"
+        }));
+        let value = account_value(&account, Some(&used), false);
+        assert_eq!(value.field("fetched").and_then(Value::as_f64), Some(1.));
+        assert_eq!(value.field("error").map(text).as_deref(), Some("stale"));
+        let Some(Value::List(windows)) = value.field("windows") else { panic!("no windows") };
+        assert_eq!(windows.len(), 3);
+        assert!(windows.iter().all(|w| w.field("used").and_then(Value::as_f64) == Some(0.)));
+        assert_eq!(windows[2].field("resets").and_then(Value::as_f64), Some(1_793_750_400.));
         assert_eq!(value.field("session").and_then(Value::as_f64), Some(0.));
         assert_eq!(value.field("week").and_then(Value::as_f64), Some(0.));
         assert_eq!(value.field("banked").and_then(Value::as_f64), Some(2.));

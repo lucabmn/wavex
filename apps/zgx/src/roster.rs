@@ -741,6 +741,8 @@ pub(crate) mod tests {
     mod consent;
     #[path = "office.rs"]
     mod office;
+    #[path = "sidebar_switch.rs"]
+    mod sidebar_switch;
 
     #[test]
     fn the_pages_see_loading_until_the_engine_has_said_who_there_is() {
@@ -844,11 +846,11 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.open");
         app.frames(30);
         // An agent that runs on the computer itself has no such row.
-        app.click("role:button \"Ada, Idle\"");
+        go(&app, "/agent/ada/profile");
         app.frames(30);
         assert_eq!(app.error(), None);
         assert!(app.find("#agent-machine").is_none(), "{}", app.tree());
-        app.click("role:button \"All agents\"");
+        go(&app, "/office");
         app.frames(30);
 
         app.click("role:button \"Boxed, Idle\"");
@@ -1102,6 +1104,12 @@ pub(crate) mod tests {
         app
     }
 
+    /// Goes where the sidebar, the office or the palette would take the person: `/office`, `/office/needs`, `/tasks`, `/devices`, `/agent/<id>/<tab>`.
+    pub(super) fn go(app: &zgx_script::testing::TestApp, path: &str) {
+        assert!(app.host.open_route(path), "no route to {path}");
+        app.frames(30);
+    }
+
     /// What the scripts were warned about in the agents pages' own files.
     fn warned(app: &zgx_script::testing::TestApp) -> Vec<String> {
         const OWN: [&str; 16] = [
@@ -1263,7 +1271,7 @@ pub(crate) mod tests {
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
-        for words in ["Core team", "No group", "Ada", "Scout", "Otto", "Chief of staff", "Office", "Board", "Needs you"] {
+        for words in ["Core team", "No group", "Ada", "Scout", "Otto", "Chief of staff", "Office", "Tasks", "Devices", "Needs you"] {
             assert!(texts.iter().any(|t| t == words), "missing {words}: {texts:?}");
         }
         assert!(!texts.iter().any(|t| t == "Retired"), "an archived agent has no desk: {texts:?}");
@@ -1272,15 +1280,23 @@ pub(crate) mod tests {
         assert!(app.find("role:button \"Otto, Something went wrong\"").is_some(), "{}", app.tree());
         assert!(app.find("role:button \"Ada, Idle\"").is_some(), "{}", app.tree());
 
-        // A seat opens its agent's own page, with its tasks and no one else's.
+        // A seat opens its agent's main chat under its head; its tasks are a tab of its own, with no one else's, and what it is told is its profile.
         app.click("role:button \"Scout, Needs you\"");
         app.frames(30);
         assert_eq!(app.error(), None);
+        assert!(app.find("#agent-head").is_some(), "{}", app.tree());
+        for tab in ["Chat", "Tasks", "Routines", "Profile"] {
+            assert!(app.find(&format!("#agent-head >> role:tab \"{tab}\"")).is_some(), "missing {tab}: {}", app.tree());
+        }
+        go(&app, "/agent/scout/tasks");
+        assert_eq!(app.error(), None);
         let texts = app.texts();
-        for words in ["Open chat", "New task", "Instructions", "No instructions yet.", "Read the Q3 report", "Draft the summary"] {
+        for words in ["New task", "Read the Q3 report", "Draft the summary"] {
             assert!(texts.iter().any(|t| t == words), "missing {words}: {texts:?}");
         }
         assert!(app.find("#agent-page >> \"Cut the release\"").is_none(), "another agent's task: {texts:?}");
+        go(&app, "/agent/scout/profile");
+        assert!(has(&mut app, "Instructions") && has(&mut app, "No instructions yet."), "{:?}", app.texts());
 
         app.click("role:button \"New task\"");
         app.frames(20);
@@ -1299,7 +1315,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.team");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        app.click("role:tab \"Board\"");
+        go(&app, "/tasks");
         app.frames(30);
         assert_eq!(app.error(), None);
         for (lane, task) in [
@@ -1322,7 +1338,7 @@ pub(crate) mod tests {
             Some(("roster.set_task".to_owned(), json!({ "chat": "t-summary", "lane": "done" })))
         );
 
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
@@ -1337,12 +1353,7 @@ pub(crate) mod tests {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let mut app = pages(asked.clone());
         app.host.run_command("agents_page.team");
-        app.host.run_command("agents_page.open");
-        app.frames(30);
-        app.click("role:button \"Scout, Needs you\"");
-        app.frames(30);
-        app.click("role:tab \"Routines\"");
-        app.frames(30);
+        go(&app, "/agent/scout/routines");
         assert_eq!(app.error(), None);
         // The page asks for this agent's routines, and waits for them.
         assert_eq!(
@@ -1443,7 +1454,7 @@ pub(crate) mod tests {
         }]}));
         app.host.shared("roster.requests", Value::Nil).set(json_value(&requests));
         app.frames(30);
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert!(has(&mut app, "Read notes"), "{:?}", app.texts());
         assert!(has(&mut app, "Reader"), "{:?}", app.texts());
@@ -1466,7 +1477,7 @@ pub(crate) mod tests {
             "lines": [{"field": "to", "value": "user\u{200b}@example.test"}]
         }]})));
         app.frames(30);
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         for expected in [r"Read\u{202e}notes", r"Was: Read\u{200b}mail", r"user\u{200b}@example.test"] {
             assert!(has(&mut app, expected), "{:?}", app.texts());
@@ -1486,7 +1497,7 @@ pub(crate) mod tests {
         }]}));
         app.host.shared("roster.requests", Value::Nil).set(json_value(&requests));
         app.frames(30);
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert!(app.find("#agent-requests >> role:button \"Decline\"").is_some());
         assert!(app.find("#agent-requests >> role:button \"Approve\"").is_none(), "{:?}", app.texts());
@@ -1502,8 +1513,8 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.open");
         app.frames(30);
         // Two requests wait beside the two chats that need the person.
-        assert!(app.find("role:tab \"Needs you\"").is_some(), "{}", app.tree());
-        app.click("role:tab \"Needs you\"");
+        assert_eq!(needs_count(&mut app), Some(4), "{}", app.tree());
+        go(&app, "/office/needs");
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
@@ -1564,7 +1575,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.unknown_request");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
@@ -1608,7 +1619,7 @@ pub(crate) mod tests {
         // One more integration: which one, by the name the engine gave it.
         app.host.run_command("agents_page.ask_allow_integration");
         app.frames(20);
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
@@ -1665,7 +1676,7 @@ pub(crate) mod tests {
         assert_eq!(app.error(), None);
         // Ada is at rest, and still needs the person.
         assert!(app.find("role:button \"Ada, Needs you\"").is_some(), "{}", app.tree());
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert_eq!(app.error(), None);
         let line = "Pick a date for the launch: the 3rd or the 5th?";
@@ -1693,7 +1704,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.writes");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
@@ -1829,10 +1840,12 @@ pub(crate) mod tests {
         assert_eq!(warned(&app), Vec::<String>::new());
     }
 
-    /// The number the "Needs you" tab shows, none when it shows none.
+    /// The number the sidebar's "Office" row shows, none when it shows none.
     fn needs_count(app: &mut zgx_script::testing::TestApp) -> Option<u32> {
-        count_in(app, "role:tab \"Needs you\"")
+        count_in(app, OFFICE_ROW)
     }
+
+    const OFFICE_ROW: &str = "role:button \"Office\"";
 
     fn count_in(app: &mut zgx_script::testing::TestApp, selector: &str) -> Option<u32> {
         let at = app.find(selector)?;
@@ -1847,7 +1860,7 @@ pub(crate) mod tests {
         let mut app = pages(Default::default());
         app.host.run_command("agents_page.open");
         app.frames(30);
-        let row = ".app-page-row";
+        let row = OFFICE_ROW;
         assert!(app.shown(row));
         assert_eq!(count_in(&mut app, row), None);
         for (command, total) in [("team", 2), ("requests", 4), ("writes", 6), ("mcp_asked", 8), ("requests", 8)] {
@@ -1856,7 +1869,7 @@ pub(crate) mod tests {
             assert_eq!(needs_count(&mut app), Some(total), "{command}");
             assert_eq!(count_in(&mut app, row), Some(total), "{command}");
         }
-        assert_eq!(count_in(&mut app, "role:button \"Scout, Needs you\""), Some(1));
+        assert_eq!(count_in(&mut app, "#agent-row-scout"), Some(1), "its row in the sidebar counts what it needs");
         assert_eq!(app.error(), None);
     }
 
@@ -1883,7 +1896,7 @@ pub(crate) mod tests {
         app.frames(20);
         // The two that wait count with the rest of what needs the person; the one answered doesn't.
         assert_eq!(needs_count(&mut app), Some(before + 2), "{}", app.tree());
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
@@ -1954,7 +1967,7 @@ pub(crate) mod tests {
         app.frames(30);
         app.host.run_command("agents_page.mcp_asked_full");
         app.frames(20);
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert_eq!(app.error(), None);
 
@@ -2024,7 +2037,7 @@ pub(crate) mod tests {
                 "status": "pending", "chatId": "t-report", "createdAt": 100}]
         })));
         app.frames(30);
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert!(has(&mut app, "https://reports.example.test/mcp"), "{:?}", app.texts());
         assert!(!has(&mut app, "https://docs.example.test/mcp"));
@@ -2044,7 +2057,7 @@ pub(crate) mod tests {
         app.frames(30);
         app.host.run_command("agents_page.mcp_asked_sly");
         app.frames(20);
-        app.click("role:tab \"Needs you\"");
+        go(&app, "/office/needs");
         app.frames(30);
         assert_eq!(app.error(), None);
 
@@ -2102,10 +2115,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.team");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        app.click("role:button \"Scout, Needs you\"");
-        app.frames(30);
-        app.click("role:tab \"Routines\"");
-        app.frames(30);
+        go(&app, "/agent/scout/routines");
         app.host.run_command("agents_page.routines");
         app.frames(30);
         assert_eq!(app.error(), None);
@@ -2141,7 +2151,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.boxed_running");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        app.click("role:tab \"Devices\"");
+        go(&app, "/devices");
         app.frames(40);
         assert_eq!(app.error(), None);
         let texts = app.texts();
@@ -2201,7 +2211,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.team");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        app.click("role:tab \"Devices\"");
+        go(&app, "/devices");
         app.frames(40);
         assert_eq!(app.error(), None);
 
@@ -2231,7 +2241,7 @@ pub(crate) mod tests {
         assert!(card.lines().take(8).any(|line| line.contains("text \"Preferred\"")), "{tree}");
 
         // A new agent starts out on the computer the person prefers, and they may still pick another.
-        app.click("role:tab \"Office\"");
+        go(&app, "/office");
         app.frames(20);
         app.click("role:button \"New agent\"");
         app.frames(30);
@@ -2298,7 +2308,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.team");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        app.click("role:tab \"Devices\"");
+        go(&app, "/devices");
         app.frames(40);
         assert_eq!(app.error(), None);
 
@@ -3006,7 +3016,10 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.groups");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        app.click("role:button \"Manage groups\"");
+        // The office keeps them in its own menu.
+        app.click("#office-more");
+        app.frames(20);
+        menu_row(&mut app, "Manage groups");
         app.frames(30);
         assert_eq!(app.error(), None);
         // Nobody has ordered them: they stand by their age, each with who is in it.
@@ -3087,7 +3100,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.ranked");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        app.click("role:tab \"Board\"");
+        go(&app, "/tasks");
         app.frames(30);
         assert_eq!(app.error(), None);
         app
@@ -3208,7 +3221,7 @@ pub(crate) mod tests {
         app.frames(30);
         app.click("role:button \"Scout, Needs you\"");
         app.frames(30);
-        app.click("role:button \"More\"");
+        app.click("#agent-more");
         app.frames(20);
         menu_row(&mut app, "Archive main chat and continue");
         app.frames(30);
@@ -3249,7 +3262,7 @@ pub(crate) mod tests {
         assert_eq!(app.error(), None);
 
         // Archiving stops its machine, so it asks; nothing is archived until the person says so.
-        app.click("role:button \"More\"");
+        app.click("#agent-more");
         app.frames(20);
         menu_row(&mut app, "Archive");
         app.frames(30);
@@ -3264,7 +3277,7 @@ pub(crate) mod tests {
         assert_eq!(all(&asked, "roster.set_archived"), vec![json!({ "id": "boxed", "archived": true })]);
 
         // Deleting takes the machine and its disk, and leaves the folder, which was never in it.
-        app.click("role:button \"More\"");
+        app.click("#agent-more");
         app.frames(20);
         menu_row(&mut app, "Delete");
         app.frames(30);
@@ -3277,16 +3290,16 @@ pub(crate) mod tests {
         app.frames(30);
 
         // An agent on the computer itself has no machine to speak of: archived at once, deleted with the words it always had.
-        app.click("role:button \"All agents\"");
+        go(&app, "/office");
         app.frames(30);
         app.click("role:button \"Scout, Needs you\"");
         app.frames(30);
-        app.click("role:button \"More\"");
+        app.click("#agent-more");
         app.frames(20);
         menu_row(&mut app, "Archive");
         app.frames(20);
         assert_eq!(all(&asked, "roster.set_archived").last(), Some(&json!({ "id": "scout", "archived": true })));
-        app.click("role:button \"More\"");
+        app.click("#agent-more");
         app.frames(20);
         menu_row(&mut app, "Delete");
         app.frames(30);
@@ -3303,6 +3316,9 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.boxed_away");
         app.host.run_command("agents_page.open");
         app.frames(30);
+        // Far and Lost rest, on the one line those at rest share: it rolls out into their rows under the pointer.
+        app.hover("role:button \"2 idle: Far, Lost\"");
+        app.frames(10);
         app.click("role:button \"Far, Idle\"");
         assert!(app.wait_until(|app| has(app, "Its sandbox is stopped")), "{:?} {:?}", app.error(), app.texts());
         assert_eq!(all(&asked, "roster.sandboxes_on").first(), Some(&json!({ "device": "box" })));
@@ -3324,8 +3340,10 @@ pub(crate) mod tests {
 
         // One that can't be reached says that, and is no error.
         app.host.run_command("agents_page.server_boxes");
-        app.click("role:button \"All agents\"");
+        go(&app, "/office");
         app.frames(30);
+        app.hover("role:button \"2 idle: Far, Lost\"");
+        app.frames(10);
         app.click("role:button \"Lost, Idle\"");
         assert!(
             app.wait_until(|app| has(app, "build box can't be reached right now, so how its sandbox stands isn't known.")),
@@ -3337,5 +3355,57 @@ pub(crate) mod tests {
         assert!(app.find("#agent-machine >> role:button").is_none(), "{}", app.tree());
         assert_eq!(app.error(), None);
         assert_eq!(warned(&app), Vec::<String>::new());
+    }
+
+    /// "Create your chief" in an office with no chief opens the editor on the chief's template: its name, its role and instructions, and the chief's switch on. "Hire" beside a chief alone opens it blank.
+    #[test]
+    fn create_your_chief_starts_the_editor_from_the_chief_template() {
+        let editor_text = |app: &mut zgx_script::testing::TestApp| -> String {
+            let at = app.find("#agent-edit").unwrap_or_else(|| panic!("no editor:\n{}", app.tree()));
+            let options = zgx_script::driver::TreeOptions { budget: 100_000, ..Default::default() };
+            let (lines, hidden) = zgx_script::driver::tree_lines(&app.ui, &app.handle, Some(at), &options);
+            zgx_script::driver::tree_lines_text(&lines, hidden)
+        };
+        let mut app = pages(Default::default());
+        assert!(app.host.run_command("agents_page.studio_no_chief"));
+        app.host.run_command("agents_page.open");
+        app.frames(40);
+        app.click("#agents-office-invite >> role:button \"Create your chief\"");
+        app.frames(30);
+        assert_eq!(app.error(), None);
+        let text = editor_text(&mut app);
+        assert!(text.contains("Runs the team and hands out work"), "{text}");
+        let chief = text.lines().find(|l| l.contains("switch") && l.contains("\"Chief")).unwrap_or_else(|| panic!("no chief switch:\n{text}"));
+        assert!(chief.contains("checked"), "{chief}");
+
+        let mut app = pages(Default::default());
+        assert!(app.host.run_command("agents_page.studio_solo"));
+        app.host.run_command("agents_page.open");
+        app.frames(40);
+        app.click("#agents-office-invite >> role:button \"Hire\"");
+        app.frames(30);
+        let text = editor_text(&mut app);
+        assert!(!text.contains("Runs the team and hands out work"), "{text}");
+        assert_eq!(app.error(), None);
+    }
+
+    /// A page opened while the composer had focus (from the palette, a shortcut, a command: no click to say it was the pointer) takes focus itself: the composer leaves with the chat, and focus falling back would land on the title bar's "Toggle sidebar", ringed and showing its tooltip.
+    #[test]
+    fn a_page_opened_from_the_chat_lights_nothing_in_the_title_bar() {
+        let mut app = pages(Default::default());
+        app.host.run_command("agents_page.nav");
+        app.frames(30);
+        let toggle = app.find("role:button \"Toggle sidebar\"").expect("the title bar's toggle");
+        let before = app.ui.input.focused();
+        assert!(before.is_some() && before != Some(toggle), "the composer has focus first");
+        for path in ["/tasks", "/office", "/devices", "/agent/theo/profile", "/office/needs"] {
+            go(&app, path);
+            app.frames(40);
+            let now = app.ui.input.focused();
+            assert_ne!(now, Some(toggle), "{path}: focus fell back to the title bar");
+            assert_eq!(now, app.find(".agents-page-focus"), "{path}: the page holds focus");
+            assert!(app.find("role:tooltip").is_none(), "{path}: no tooltip opens\n{}", app.tree());
+        }
+        assert_eq!(app.error(), None);
     }
 }

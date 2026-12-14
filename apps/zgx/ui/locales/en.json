@@ -205,7 +205,8 @@
       }
     },
     "account_row": {
-      "settings": "Settings"
+      "settings": "Settings",
+      "usage": "Activity & usage"
     },
     "card_actions": {
       "share_x": "Share on X",
@@ -506,7 +507,8 @@
       "empty_projects": "{n, plural, one {# empty project} other {# empty projects}}",
       "activity": "Activity",
       "working": "Working",
-      "asleep": "Asleep"
+      "asleep": "Asleep",
+      "usage": "Activity & usage"
     },
     "git": {
       "pull_request": "Pull request",
@@ -1136,27 +1138,11 @@
       "first_weekday": "1"
     },
     "mention_launcher": {
-      "all": "All",
-      "result": "{n} result",
-      "results": "{n} results",
       "results_label": "Results",
-      "navigate": "Navigate",
-      "insert": "Insert",
-      "switch_tab": "Switch tab",
       "loading": "Looking…",
       "empty": {
-        "all": "Nothing to mention yet",
-        "files": "No files",
-        "chats": "No other chats",
-        "attachments": "Nothing attached to this message"
-      },
-      "none": {
-        "all": "Nothing matches “{q}”",
-        "files": "No files match “{q}”",
-        "chats": "No chats match “{q}”",
-        "attachments": "No attachments match “{q}”"
-      },
-      "placeholder": "Search files, chats, attachments"
+        "all": "Nothing to mention yet"
+      }
     },
     "seat": {
       "needs": "{n} waiting for you",
@@ -1166,6 +1152,13 @@
       "label": "Office",
       "chief": "Chief",
       "ungrouped": "No group",
+      "team": "Team",
+      "bubble": {
+        "typing": "{name} is writing"
+      },
+      "resting": "{n} idle",
+      "from": "from {name}",
+      "with": "with {name}",
       "count": "{n, plural, one {# agent} other {# agents}}",
       "zoom_in": "Zoom in",
       "zoom_out": "Zoom out",
@@ -2758,6 +2751,10 @@
     "sidebar": {
       "unknown_device": "Unknown device",
       "chats": "Chats",
+      "side": {
+        "label": "Sidebar view",
+        "agents_needing": "Agents, {n, plural, one {# needs you} other {# need you}}"
+      },
       "local": "Local",
       "you": "You",
       "filter": {
@@ -2907,7 +2904,8 @@
         "search": "Search",
         "new_project": "New project",
         "voice": "Voice",
-        "agents": "Agents"
+        "agents": "Agents",
+        "usage": "Activity and usage"
       }
     },
     "title_bar": {
@@ -2942,11 +2940,15 @@
         "shell_palette": "Search",
         "shell_check_updates": "Check for Updates…",
         "shell_settings": "Settings",
+        "shell_office": "Office",
+        "shell_tasks": "Tasks",
+        "shell_devices": "Devices",
         "shell_find": "Find",
         "shell_close": "Close",
         "shell_reload": "Reload Wavex",
         "shell_reload_interface": "Reload interface",
-        "shell_dictate": "Hold to dictate"
+        "shell_dictate": "Hold to dictate",
+        "shell_usage": "Activity & usage"
       },
       "group": {
         "sessions": "Sessions",
@@ -2983,6 +2985,8 @@
       "actions": "Actions",
       "new_project": "New project",
       "toggle_sidebar": "Toggle sidebar",
+      "show_chats": "Show chats",
+      "show_agents": "Show agents",
       "archive_session": "Archive session",
       "settings": "Settings",
       "settings_page": "Settings: {title}",
@@ -3487,9 +3491,13 @@
       "commands_or_skills": "commands or skills",
       "drop_to_mention": "Drop to mention",
       "mention_sections": {
+        "agents": "Agents",
         "files": "Files",
         "chats": "Chats",
-        "attachments": "Attachments"
+        "attachments": "Attachments",
+        "commands": "Commands",
+        "skills": "Skills",
+        "wavex": "Wavex"
       },
       "attachment_kind": {
         "comment": "Comment",
@@ -4451,15 +4459,39 @@
     }
   },
   "agents": {
+    "nav": {
+      "tasks": "Tasks",
+      "tasks_line": "Every task handed to an agent, by where it stands.",
+      "needs_line": "What agents asked you, what went wrong and what finished.",
+      "devices_line": "Where your agents live and run.",
+      "back_to_office": "Back to the office",
+      "empty": "No agents yet.",
+      "working_on": "Working on {title}",
+      "needs_n": "{n, plural, one {Needs you once} other {Needs you # times}}",
+      "with_open": "{words} · {n, plural, one {# open task} other {# open tasks}}",
+      "go": "Go to",
+      "tab": {
+        "chat": "Chat",
+        "profile": "Profile"
+      },
+      "profile": {
+        "place": "Where it works",
+        "settings": "Settings",
+        "group": "Group",
+        "no_group": "No group",
+        "harness": "Harness",
+        "model": "Model",
+        "voice": "Voice",
+        "default": "Default"
+      }
+    },
     "title": "Agents",
     "new": "New agent",
     "chief": "Chief",
     "offline_title": "Agents aren't available right now",
     "archive_failed": "Couldn't archive the agent",
     "tabs": {
-      "label": "Agents views",
       "stage": "Office",
-      "board": "Board",
       "inbox": "Needs you",
       "devices": "Devices"
     },
@@ -5038,6 +5070,18 @@
     },
     "office": {
       "nothing_now": "Nothing right now",
+      "for_you_n": "{n} for you",
+      "doing": "{n, plural, one {# task running} other {# tasks running}}",
+      "talk": "Talk to {name}…",
+      "talk_label": "Message to {name}",
+      "talk_failed": "Couldn't send the message",
+      "send": "Send",
+      "next": "Next:",
+      "hire": "Hire",
+      "open_chat": "Open chat",
+      "invite_hire": "Only {name} is here so far. Hire the first agent for the team.",
+      "invite_chief": "No chief yet. A chief hands out the work and keeps the board.",
+      "create_chief": "Create your chief",
       "for_you": "for you",
       "review": "Review",
       "needs_hide": "Hide Needs you",
@@ -5070,6 +5114,187 @@
       "start": "Start a call",
       "end": "End the call",
       "end_with": "End the call with {name}"
+    },
+    "panel": {
+      "label": "Chat with {name}",
+      "pin": "Keep open",
+      "unpin": "Don't keep open",
+      "call": "Call {name}",
+      "call_busy": "In a call with {name}",
+      "open_main": "Open in the main window",
+      "close": "Close",
+      "working": "Working…",
+      "typing": "{name} is working",
+      "empty": "No messages yet. Write to {name}.",
+      "placeholder": "Message {name}",
+      "answer": "Answer {name}",
+      "send": "Send",
+      "send_answer": "Send answer",
+      "stop": "Stop",
+      "approve": "Approve",
+      "decline": "Decline",
+      "not_sent": "Not sent"
+    }
+  },
+  "usage": {
+    "title": "Activity & usage",
+    "head": {
+      "reading": "Reading what ran…",
+      "line": "What your plans allow, and what ran",
+      "updated": "Updated {ago}",
+      "refresh": "Check again"
+    },
+    "device": {
+      "here": "This device",
+      "cloud": "Cloud",
+      "name": "Device"
+    },
+    "range": {
+      "name": "Range",
+      "day": "Today",
+      "week": "7 days",
+      "month": "30 days"
+    },
+    "change": {
+      "new": "new",
+      "new_said": "new in this period",
+      "flat_said": "the same as the period before",
+      "up_said": "up {amount} on the period before",
+      "down_said": "down {amount} on the period before",
+      "vs_day": "vs yesterday",
+      "vs_week": "vs the 7 days before",
+      "vs_month": "vs the 30 days before"
+    },
+    "unknown": "Unknown",
+    "limits": {
+      "title": "Plan limits",
+      "line": "How much of each plan is used, and when each window starts over.",
+      "manage": "Manage providers",
+      "credit": "Credit",
+      "session": "Session",
+      "week": "Week",
+      "resets_now": "Resetting now",
+      "resets_in_minutes": "{n, plural, one {Resets in # minute} other {Resets in # minutes}}",
+      "resets_in_hours": "{n, plural, one {Resets in # hour, at {at}} other {Resets in # hours, at {at}}}",
+      "resets_on": "Resets {when}",
+      "at_limit": "At its limit",
+      "almost": "Almost at its limit",
+      "near": "Near its limit",
+      "window_said": "{label}: {percent} used",
+      "in_use": "In use",
+      "checked": "Checked {ago}",
+      "banked": "{n, plural, one {# reset in the bank} other {# resets in the bank}}",
+      "use_reset": "Use a reset",
+      "pay_as_you_go": "Pay as you go: no plan limit to show.",
+      "none_reported": "The provider reported no limits.",
+      "accounts": "{n, plural, one {# account} other {# accounts}}",
+      "cloud": "Wavex Cloud",
+      "cloud_left": "Credits left",
+      "cloud_used_day": "Credits left · {credits} used today",
+      "cloud_used_week": "Credits left · {credits} used in the last 7 days",
+      "cloud_used_month": "Credits left · {credits} used in the last 30 days",
+      "none": "No provider accounts on this device yet. Sign in to a provider to see its plan limits here.",
+      "add": "Add a provider"
+    },
+    "numbers": {
+      "title": "Overview",
+      "line": "The range at a glance. Arrows compare each number with the period before it.",
+      "turns": "Turns",
+      "in_chats": "{n, plural, one {in # chat} other {in # chats}}",
+      "tokens": "Tokens",
+      "since": "counted since {date}",
+      "in_out": "{input} in · {output} out",
+      "active": "Active time",
+      "active_sub": "agents at work",
+      "busiest": "Busiest hour",
+      "busiest_sub": "{time} active · {n, plural, one {# turn} other {# turns}}",
+      "longest": "Longest turn"
+    },
+    "map": {
+      "title": "Activity",
+      "line": "One row per agent or provider, one square per half hour. Darker means more of it at work.",
+      "today": "Today",
+      "day_before": "The day before",
+      "day_after": "The day after",
+      "less": "Less",
+      "more": "More",
+      "hint": "Point at a square, or use the arrow keys, to read it.",
+      "readout": "{name} · {span} · {active} active",
+      "readout_later": "{name} · {span} · still to come",
+      "tip": "{span} · {active} active",
+      "tip_later": "{span} · still to come",
+      "row_total": "{active} · {n, plural, one {# turn} other {# turns}}",
+      "busiest": "Busiest hour today",
+      "busiest_words": "{span} · {active} active",
+      "longest_wait": "Longest wait",
+      "no_wait": "Nothing waited on you.",
+      "wait_words": "{time} on “{title}”, from {at}",
+      "empty": "No agent ran on this day",
+      "empty_line": "Pick another day with the arrows above.",
+      "busiest_that_day": "Busiest hour that day",
+      "over_week": "over the last 7 days",
+      "over_month": "over the last 30 days"
+    },
+    "rhythm": {
+      "title": "Rhythm",
+      "line": "When work happens across the range, by weekday and hour.",
+      "tip": "{day} {hour}:00 · {active} active"
+    },
+    "tokens": {
+      "title": "Tokens over time",
+      "line": "Each bar stacks the providers' tokens, in and out.",
+      "n": "{n} tokens",
+      "peak": "Highest {n}",
+      "none": "No tokens counted in this range",
+      "none_line": "Some providers don't report tokens; their turns still show above.",
+      "since": "Tokens are counted since {date}. Turns before then show their activity, not their tokens.",
+      "untracked": "{n, plural, one {# turn ran without a token count.} other {# turns ran without a token count.}}"
+    },
+    "by": {
+      "title": "Where it went",
+      "line": "Each one's tokens, its share of all of them, and how that moved.",
+      "providers": "Providers",
+      "models": "Models",
+      "accounts": "Accounts",
+      "no_tokens": "Reports no tokens",
+      "untracked": "{n, plural, one {# turn without a token count} other {# turns without a token count}}",
+      "share_said": "{name}: {percent} of the tokens",
+      "none": "Nothing to break down in this range.",
+      "col": {
+        "providers": "Provider",
+        "models": "Model",
+        "accounts": "Account",
+        "tokens": "Tokens",
+        "share": "Share",
+        "change": "Change",
+        "turns": "Turns",
+        "active": "Active"
+      }
+    },
+    "chats": {
+      "title": "Busiest chats",
+      "line": "The ten chats that worked longest in the range. Open one to read it.",
+      "untitled": "Untitled chat",
+      "col": {
+        "chat": "Chat",
+        "last": "Last active"
+      }
+    },
+    "failed": {
+      "title": "Couldn't read the activity",
+      "body": "The engine didn't answer. Try again in a moment."
+    },
+    "unavailable": {
+      "title": "Activity isn't available here",
+      "offline": "That device is offline. Its activity shows once it's back.",
+      "unsupported": "That device runs an older Wavex that doesn't count activity yet.",
+      "other": "This device can't report its activity right now."
+    },
+    "empty": {
+      "title": "Nothing ran yet",
+      "body_day": "No agent or chat worked today. Turns, time and tokens show here as soon as one does.",
+      "body_week": "No agent or chat worked in the last 7 days. Turns, time and tokens show here as soon as one does.",
+      "body_month": "No agent or chat worked in the last 30 days. Turns, time and tokens show here as soon as one does."
     }
   }
 }

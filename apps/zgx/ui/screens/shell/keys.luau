@@ -33,6 +33,11 @@ M.LIST = {
 for i = 1, 9 do
 	table.insert(M.LIST, { id = `shell.session_{i}`, title = `Session {i}`, key = `cmd+{i}`, group = "Go", menu = "Go", reserved = true })
 end
+-- The agents' own pages.
+table.insert(M.LIST, { id = "shell.office", title = "Office", key = "cmd+shift+o", group = "Go", menu = "Go", rule = true })
+table.insert(M.LIST, { id = "shell.tasks", title = "Tasks", key = "", group = "Go", menu = "Go" })
+table.insert(M.LIST, { id = "shell.devices", title = "Devices", key = "", group = "Go", menu = "Go" })
+table.insert(M.LIST, { id = "shell.usage", title = "Activity & usage", key = "", group = "Go", menu = "Go" })
 for _, k in
 	{
 		{ id = "shell.palette", title = "Search", key = "cmd+k", group = "App", menu = "File", reserved = true },

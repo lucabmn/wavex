@@ -4,6 +4,8 @@ local integrations = require("@account/integrations")
 local mcp = require("@account/mcp")
 local roster = require("@account/roster")
 local sessions = require("@account/sessions")
+local team = require("@account/team")
+local ds = require("@ds")
 local rank = require("@app/screens/agents/rank")
 
 local M = {}
@@ -330,16 +332,149 @@ end
 local HUES = { "violet", "indigo", "blue", "sky", "cyan", "teal", "emerald", "lime", "amber", "orange", "rose", "pink" }
 M.HUES = HUES
 
--- An agent's own colour: the one it was given, or one its id always lands on.
+-- Where an id starts looking for its colour: the one it always landed on.
+local function hue_start(id: string): number
+	local sum = 0
+	for i = 1, #id do
+		sum = (sum * 31 + string.byte(id, i)) % 9973
+	end
+	return sum % #HUES
+end
+
+-- The outline and colour each agent was given, by its id: kept from launch to launch, so an agent keeps its figure whoever comes or goes.
+export type Figure = { shape: number, hue: string }
+local kept = ui.persist("agent_figures", {} :: { [string]: Figure })
+M.figures = kept
+
+-- Gives each agent of the person's and of the team's that has none yet a figure, oldest first: the first outline in its own order no other agent here has, and the first colour no other agent of that outline has (its own colour, when it was given one). Who has one keeps it.
+local function cast(list: { { id: string, icon: roster.Icon?, createdAt: string? } }, was: { [string]: Figure }): { [string]: Figure }
+	table.sort(list, function(a, b)
+		local x, y = a.createdAt or "", b.createdAt or ""
+		if x ~= y then
+			return x < y
+		end
+		return a.id < b.id
+	end)
+	local out: { [string]: Figure } = table.clone(was)
+	local shapes: { [number]: number } = {}
+	local pairs_: { [string]: boolean } = {}
+	local hues: { [string]: number } = {}
+	local function take(f: Figure)
+		shapes[f.shape] = (shapes[f.shape] or 0) + 1
+		pairs_[`{f.shape}:{f.hue}`] = true
+		hues[f.hue] = (hues[f.hue] or 0) + 1
+	end
+	local at: { [string]: number } = {}
+	for i, h in HUES do
+		at[h] = i
+	end
+	-- How far a colour is from the nearest one taken, round the wheel `HUES` is (neighbours there look alike), less for each agent that already has it.
+	local function apart(h: string): number
+		if hues[h] then
+			return -hues[h]
+		end
+		local near = #HUES
+		for other in hues do
+			local d = math.abs(at[h] - (at[other] or at[h]))
+			near = math.min(near, d, #HUES - d)
+		end
+		return near
+	end
+	local fresh: { any } = {}
+	for _, a in list do
+		local f = was[a.id]
+		if f then
+			local given = if a.icon and a.icon.hue then a.icon.hue else f.hue
+			f = if given ~= f.hue then { shape = f.shape, hue = given } else f
+			out[a.id] = f
+			take(f)
+		else
+			table.insert(fresh, a)
+		end
+	end
+	local n = ds.AgentCard.SHAPES
+	for _, a in fresh do
+		local from = ds.AgentCard.seed_of(a.id) % n
+		local given = if a.icon and a.icon.hue then a.icon.hue else nil
+		local h0 = hue_start(a.id)
+		-- The least used outline, first in the agent's own order, with a colour beside it no other has.
+		local best, best_n, best_hue = from, math.huge, given or HUES[h0 + 1]
+		for i = 0, n - 1 do
+			local s = (from + i) % n
+			local used = shapes[s] or 0
+			if used < best_n then
+				local hue: string? = nil
+				if given then
+					hue = if pairs_[`{s}:{given}`] then nil else given
+				else
+					local far = -math.huge
+					for j = 0, #HUES - 1 do
+						local h = HUES[(h0 + j) % #HUES + 1]
+						if not pairs_[`{s}:{h}`] and apart(h) > far then
+							hue, far = h, apart(h)
+						end
+					end
+				end
+				if hue then
+					best, best_n, best_hue = s, used, hue
+				end
+			end
+		end
+		local f = { shape = best, hue = best_hue }
+		out[a.id] = f
+		take(f)
+	end
+	return out
+end
+M.cast = cast
+
+ui.effect(function()
+	local list: { any } = {}
+	for _, a in roster.now:get().agents or {} do
+		table.insert(list, a)
+	end
+	for _, a in team.agents:get() do
+		table.insert(list, a)
+	end
+	if #list == 0 then
+		return
+	end
+	local was = kept:peek()
+	local out = cast(list, was)
+	local changed = false
+	local drawn = ds.AgentCard.figures:peek()
+	local redraw = false
+	local shapes: { [string]: number } = {}
+	for id, f in out do
+		shapes[id] = f.shape
+		-- The sidebar knows a team's agent as `team:<id>`.
+		shapes[`team:{id}`] = f.shape
+		local o = was[id]
+		if not o or o.shape ~= f.shape or o.hue ~= f.hue then
+			changed = true
+		end
+		if drawn[id] ~= f.shape or drawn[`team:{id}`] ~= f.shape then
+			redraw = true
+		end
+	end
+	if changed then
+		kept:set(out)
+	end
+	if redraw then
+		ds.AgentCard.figures:set(shapes)
+	end
+end)
+
+-- An agent's own colour: the one it was given, else the one it was cast with (`M.figures`), else one its id always lands on.
 function M.hue(a: { id: string, icon: roster.Icon? }): string
 	if a.icon and a.icon.hue then
 		return a.icon.hue
 	end
-	local sum = 0
-	for i = 1, #a.id do
-		sum = (sum * 31 + string.byte(a.id, i)) % 9973
+	local f = kept:get()[a.id]
+	if f then
+		return f.hue
 	end
-	return HUES[sum % #HUES + 1]
+	return HUES[hue_start(a.id) + 1]
 end
 
 return M

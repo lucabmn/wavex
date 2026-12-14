@@ -1943,7 +1943,7 @@ async fn run_session(session: Session) {
     let mut interrupt_requested = false;
     let mut stopping = false;
     let mut stop_teardown = false;
-    let mut pending_usage: Option<AgentEvent> = None;
+    let mut pending_usage = HashMap::<String, (u64, u64)>::new();
     let mut done_sent = false;
 
     let mut abort_deadline: Option<tokio::time::Instant> = None;
@@ -1954,12 +1954,14 @@ async fn run_session(session: Session) {
                 continue $label;
             }
             turn.active = false;
-            if let Some(usage) = pending_usage.take()
-                && !interrupt_requested
-                && !stopping
-                && !send(&event_tx, usage).await
-            {
-                break $label;
+            if !pending_usage.is_empty() {
+                let (input_tokens, output_tokens) = pending_usage.drain().fold(
+                    (0u64, 0u64),
+                    |(i, o), (_, (a, b))| (i.saturating_add(a), o.saturating_add(b)),
+                );
+                if !send(&event_tx, AgentEvent::Usage { input_tokens, output_tokens }).await {
+                    break $label;
+                }
             }
             if interrupt_requested || stopping {
                 settle_children(&mut children, &event_tx, DoneStatus::Interrupted).await;
@@ -3124,7 +3126,7 @@ struct BusCtx<'a> {
     pending_spawns: &'a mut VecDeque<PendingSpawn>,
     unbound_children: &'a mut HashMap<String, String>,
     turn: &'a mut TurnState,
-    pending_usage: &'a mut Option<AgentEvent>,
+    pending_usage: &'a mut HashMap<String, (u64, u64)>,
     context_windows: &'a HashMap<String, u64>,
     seen_requests: &'a mut std::collections::HashSet<String>,
     generation: u64,
@@ -3398,11 +3400,10 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                     }
                     let input = tokens.get("input").and_then(Value::as_u64).unwrap_or(0);
                     let output = tokens.get("output").and_then(Value::as_u64).unwrap_or(0);
-                    if input > 0 || output > 0 {
-                        *pending_usage = Some(AgentEvent::Usage {
-                            input_tokens: input,
-                            output_tokens: output,
-                        });
+                    // Repeated updates replace a message's counters. Each
+                    // assistant step in the same turn has its own message.
+                    if turn.active && (input > 0 || output > 0) {
+                        pending_usage.insert(message.to_owned(), (input, output));
                     }
                 }
                 let events = replay_pending(main_feed, message, true, turn);
@@ -4490,7 +4491,7 @@ fn normalize_v2_frame_with_session_models(
             }
             let mut info = json!({
                 "sessionID": session(),
-                "id": "usage",
+                "id": data["assistantMessageID"].as_str().unwrap_or("usage"),
                 "role": "assistant",
                 "tokens": tokens,
             });

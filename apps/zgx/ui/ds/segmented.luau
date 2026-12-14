@@ -1,4 +1,5 @@
-export type Option = { value: any, label: string | Message | () -> string }
+-- `count` stands grey after the label while above zero; `said` is what a reader hears for the segment in place of its label (the count in words: a number is never said by its colour alone).
+export type Option = { value: any, label: string | Message | () -> string, id: string?, count: (() -> number)?, said: (() -> string)? }
 export type Props = {
 	value: State<any>,
 	options: { Option },
@@ -6,6 +7,8 @@ export type Props = {
 	fill: boolean?,
 	id: string?,
 	label: Label?,
+	-- Its height, where it stands among rows of another (a sidebar's); 26 without.
+	h: number?,
 }
 
 local H = 26
@@ -32,6 +35,7 @@ local recipe = ui.variants {
 return function(props: Props): Node
 	local value = props.value
 	local fixed = props.segment
+	local H = props.h or H
 	local PAD = ui.theme.get("wavex.space.hair") :: number
 	local index = ui.computed(function(): number
 		local v = value:get()
@@ -44,17 +48,55 @@ return function(props: Props): Node
 	end)
 	local segments: { Node } = {}
 	local refs: { any } = {}
-	for _, option in props.options do
+	-- Left and right go to the segment beside and choose it, as a radio group's arrows do.
+	local function step(from: number, by: number)
+		local n = #props.options
+		local to = ((from - 1 + by) % n) + 1
+		value:set(props.options[to].value)
+		local el = refs[to]:peek()
+		if el then
+			el:focus()
+		end
+	end
+	for i, option in props.options do
 		local function chosen(): boolean
 			return value:get() == option.value
 		end
 		local ref = ui.ref()
 		table.insert(refs, ref)
+		local count = option.count
+		local words: Node = ui.text {
+			option.label,
+			text_size = "$font.size.sm",
+			weight = "$font.weight.medium",
+		}
+		if count then
+			words = ui.row {
+				items = "center",
+				gap = "$space.1",
+				min_w = 0,
+				words,
+				ui.show(function(): boolean
+					return count() > 0
+				end, function(): Node
+					return ui.text {
+						function(): string
+							return tostring(count())
+						end,
+						aria_hidden = true,
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					}
+				end),
+			}
+		end
 		table.insert(
 			segments,
 			ui.div {
 				ref = ref,
+				id = option.id,
 				role = "radio",
+				label = option.said,
 				checked = chosen,
 				focusable = true,
 				variants = recipe { chosen = chosen },
@@ -74,14 +116,16 @@ return function(props: Props): Node
 					if e.key == " " or e.key == "Enter" then
 						value:set(option.value)
 						return true
+					elseif e.key == "ArrowRight" or e.key == "ArrowDown" then
+						step(i, 1)
+						return true
+					elseif e.key == "ArrowLeft" or e.key == "ArrowUp" then
+						step(i, -1)
+						return true
 					end
 					return false
 				end,
-				ui.text {
-					option.label,
-					text_size = "$font.size.sm",
-					weight = "$font.weight.medium",
-				},
+				words,
 			}
 		)
 	end

@@ -1,752 +1,885 @@
--- The office as drawn: the floor with its edges and rule, a room per part, a workplace at every desk (platform, desk, screens, chair, now and then a plant or a lamp), the chief's glass office, and what stands about the room. Paint only: where everything goes is the plan's (ds/office_plan), and what an agent is doing shows on its screens alone, drawn on their own so a change of status draws nothing else.
+-- The office as drawn, on the fixed stage of ds/office_plan: the floating floor with its grid, a pod per group (pad, desks, glass screens, keyboards, mugs, chairs, a plant, the group's plate lying on the pad), the chief's glass office with its desk, screens, chair, floor rings, the board of the five lanes and the clock on its back walls and the plate with the chief's name, and plants and a water cooler about the floor. Everything is boxes and ellipses on the grid, as in dontbemichael's studio (MIT, see THIRD_PARTY_NOTICES.md). Paint only: what moves (scrolling screens, breathing glows, swaying plants) is laid over it by ds/office as nodes.
 
 local Palette = require("@self/palette")
 local Plan = require("@self/office_plan")
 
 local M = {}
 
-local A, B = Plan.TILE_W / 2, Plan.TILE_H / 2
+local P = Plan.P
+local S = Plan.S
 
--- A workplace as the floor shows it: its tile, its colour, whether it is the chief's.
-export type Desk = { id: string, i: number, j: number, hue: string?, chief: boolean }
-export type Room = { key: string, kind: string, i: number, j: number, cols: number, rows: number, hue: string?, also: { i: number, j: number, cols: number, rows: number }? }
--- `bounds` is the floor as drawn; on an island, `free` is what no one sits at and `glass` how far the chief's room reaches past its desk.
-export type Scene = { desks: { Desk }, rooms: { Room }, grid: Plan.Grid, bounds: Plan.Rect, island: boolean?, free: { Plan.Free }?, glass: number? }
-
--- The neutral inks of each scheme: the floor's violet tint, wood, metal and glass.
-local DARK = {
-	back = "#7c5fd038",
-	ground = "#17142a",
-	ground_low = "#0f0d1a",
-	floor = "#23202e",
-	floor_hi = "#3b3452",
-	grid = "#ffffff0d",
-	rim = "#ffffff2e",
-	lip = "#c6bbfe24",
-	strip = "#ad98fe55",
-	side_l = "#1a1822",
-	side_l2 = "#121118",
-	side_r = "#131119",
-	side_r2 = "#0c0b10",
-	shadow = "#000000aa",
-	desk_t = "#4c4759",
-	desk_l = "#373343",
-	desk_r = "#2b2834",
-	desk_edge = "#ffffff1f",
-	mon = "#18161e",
-	mon_s = "#0f0e13",
-	key = "#5a5568",
-	chair = "#2f2c38",
-	chair_d = "#232029",
-	pot = "#3d3749",
-	pot_d = "#2d2836",
-	wood_t = "#5b4838",
-	wood_l = "#47382c",
-	wood_r = "#3a2e24",
-	glass = "#ad98fe1a",
-	glass_front = "#ad98fe10",
-	glass_edge = "#c6bbfeaa",
-	glass_floor = "#2c2740",
-	cool = "#8bd0f4aa",
-	white = "#e8e6ef",
-	white_d = "#c9c6d4",
-	sofa = "#3a3550",
-	sofa_d = "#2c2840",
-	sofa_t = "#4a4466",
-	shade = 800,
-	shade_l = 900,
-	shade_r = 950,
-	edge = 400,
-	glow = "40",
-	rug = "16",
-	rug_edge = "55",
+-- The scene's own neutrals, light and dark: illustration faces, not the interface's tokens.
+export type Tokens = { [string]: any }
+local LIGHT: Tokens = {
+	rim = "#ffffffbf",
+	plat_sh = "#8a82c938",
+	plat_l = "#d7d3ef",
+	plat_r = "#c6c0e6",
+	band = "#ffffff73",
+	floor0 = "#f1effb",
+	floor1 = "#e4e1f5",
+	grid = "#ffffffb3",
+	edge_f = "#ffffff",
+	edge_b = "#d9d5ef",
+	pap_sh = "#3a317021",
+	desk = "#ffffff",
+	metal = { "#5a5570", "#4a4560", "#3c3852" },
+	kbase = "#6a6582",
+	kb = "#eceaf5",
+	kb_bd = "#d5d1e8",
+	mug = "#ffffff",
+	seat = { "#ffffff", "#dad6ee", "#c4bfe0" },
+	back = { "#ffffff", "#e6e3f4", "#cfcae6" },
+	pot = { "#ffffff", "#e7e4f3", "#d1cce7" },
+	spill = "1a",
+	inset = "#ffffffcc",
+	hb_base = { "#f4f2fd", "#cfc9f0", "#bdb6ea" },
+	hb_floor = { "#fdfdff", "#d9d4f5", "#c6bfef" },
+	ring = "#7c6cf2",
+	board = "#ffffff",
+	board_bd = "#d7d2f2",
+	wall = "#ffffff",
+	hdesk = { "#ffffff", "#cfc8f7", "#b5acef" },
+	tray = { "#ffffff", "#dcd7f6", "#c8c1f1" },
+	tray2 = { "#ffffff", "#eeebfb", "#e0dbf8" },
+	hseat = { "#ffffff", "#cfc8f7", "#b5acef" },
+	hback = { "#ffffff", "#dcd6fa", "#c4bcf3" },
+	refl = { "47", "40" },
+	mbg = "#1e1b2e",
+	glass_b = { "#ffffffc7", "#dcd7fa6b" },
+	glass_f = { "#ffffff6b", "#e9e5ff1f" },
+	glow = { "6b", "24" },
+	tok_bg = "#ffffff",
+	stem = "#a9a3cf",
+	pole = "#b9b4d3",
+	req = "#5b55c9",
+	coral = "#ff5a5f",
+	green = "#1fb872",
+	blue = "#4c6fff",
+	violet = "#8b5cf6",
+	amber = "#f2a93b",
+	indigo = "#6c5ce7",
+	todo = "#9c97cc",
+	room = "#ffffff",
+	back_room = "#f6f5fb",
+	-- A card over the stage: the scene's own surface and its thin edge, so it belongs to the stage, and the dashed rule between its rows.
+	card = "#fdfcff",
+	card_bd = "#e4e1f3",
+	card_rule = "#dcd8ee",
+	-- Two at work together: the arc between their desks, and the light on the floor under each.
+	link = "#7c6cf2",
+	link_floor = "#7c6cf22e",
 }
-local LIGHT = {
-	back = "#9579ee24",
-	ground = "#f1eefb",
-	ground_low = "#e6e1f6",
-	floor = "#f3f1f9",
-	floor_hi = "#ffffff",
-	grid = "#4d3b8414",
-	rim = "#ffffffff",
-	lip = "#7c5fd02a",
-	strip = "#9579ee66",
-	side_l = "#ddd8ea",
-	side_l2 = "#cfc9df",
-	side_r = "#cbc4dc",
-	side_r2 = "#bdb5d1",
-	shadow = "#3a2c6438",
-	desk_t = "#ffffff",
-	desk_l = "#e6e2ee",
-	desk_r = "#d4cfe0",
-	desk_edge = "#ffffffff",
-	mon = "#3a3745",
-	mon_s = "#2a2832",
-	key = "#c9c4d6",
-	chair = "#5e5a6b",
-	chair_d = "#4b4757",
-	pot = "#eee9f6",
-	pot_d = "#dad3e6",
-	wood_t = "#ead8c3",
-	wood_l = "#d8c1a5",
-	wood_r = "#c7ac8c",
-	glass = "#9579ee16",
-	glass_front = "#9579ee0c",
-	glass_edge = "#7c5fd099",
-	glass_floor = "#ece8f8",
-	cool = "#54b7e6aa",
-	white = "#ffffff",
-	white_d = "#e2deea",
-	sofa = "#c6bbfe",
-	sofa_d = "#ad98fe",
-	sofa_t = "#dcd6ff",
-	shade = 100,
-	shade_l = 200,
-	shade_r = 300,
-	edge = 400,
-	glow = "38",
-	rug = "1c",
-	rug_edge = "66",
-}
-M.DARK, M.LIGHT = DARK, LIGHT
-
-local function ink(hue: string?, shade: number): string
-	local h = (Palette :: any)[hue or "violet"] or Palette.violet
-	return h[tostring(shade)]
+local DARK: Tokens = table.clone(LIGHT)
+for k, v in
+	{
+		rim = "#ffffff21",
+		plat_sh = "#0000008c",
+		plat_l = "#231f36",
+		plat_r = "#1c1a2c",
+		band = "#ffffff14",
+		floor0 = "#302b49",
+		floor1 = "#26223b",
+		grid = "#ffffff0d",
+		edge_f = "#4e4870",
+		edge_b = "#2c2842",
+		pap_sh = "#00000059",
+		desk = "#433f5e",
+		metal = { "#6c6786", "#57526f", "#47425e" },
+		kbase = "#6c6786",
+		kb = "#56526f",
+		kb_bd = "#6b6788",
+		mug = "#d8d5e6",
+		seat = { "#4c4868", "#3a3653", "#2f2b45" },
+		back = { "#55516f", "#423e5a", "#36324c" },
+		pot = { "#4c4868", "#3a3653", "#2f2b45" },
+		spill = "38",
+		inset = "#ffffff1a",
+		hb_base = { "#2f2b47", "#25223a", "#1e1b2f" },
+		hb_floor = { "#38335a", "#2b2745", "#231f39" },
+		ring = "#9d90ff",
+		board = "#1f1e2b",
+		board_bd = "#3c3a55",
+		wall = "#7a70c8",
+		hdesk = { "#46406a", "#34304f", "#2a2742" },
+		tray = { "#4c4868", "#3a3653", "#2f2b45" },
+		tray2 = { "#5a5578", "#46425f", "#3a3653" },
+		hseat = { "#4c4868", "#3a3653", "#2f2b45" },
+		hback = { "#55516f", "#423e5a", "#36324c" },
+		refl = { "0f", "0d" },
+		mbg = "#0f0e17",
+		glass_b = { "#a99ff533", "#6c5ce714" },
+		glass_f = { "#b8aeff1a", "#6c5ce708" },
+		glow = { "9e", "38" },
+		tok_bg = "#1f1e2b",
+		stem = "#5e5a7c",
+		pole = "#6c6786",
+		req = "#8f89f2",
+		green = "#34cd8a",
+		blue = "#8fa3ff",
+		violet = "#b69cff",
+		amber = "#f2b45a",
+		indigo = "#9d90ff",
+		room = "#211f31",
+		back_room = "#16151f",
+		card = "#1f1c30",
+		card_bd = "#ffffff17",
+		card_rule = "#ffffff1f",
+		link = "#a99ff5",
+		link_floor = "#a99ff533",
+	} :: { [string]: any }
+do
+	DARK[k] = v
 end
-M.ink = ink
+M.LIGHT, M.DARK = LIGHT, DARK
+function M.tokens(dark: boolean): Tokens
+	return if dark then DARK else LIGHT
+end
 
--- Leaves, the same in both schemes.
-local LEAF = { "#27ac7a", "#039062", "#5dc496", "#86b241" }
+-- Frameless glass screens: a faint clear pane at rest, tinted with lines at work.
+local GLASS_TOP, GLASS_LEFT, GLASS_RIGHT = "#dce4f659", "#e2eafa33", "#c8d2ec59"
+local GLASS_IDLE, GLASS_SHINE = "#e2eafa61", "#ffffff8c"
+local LEAVES = { "#4db97e", "#3fa463", "#6bcb94", "#86d9a8" }
 
--- A stable number for a name, so the same office is furnished the same way every time.
-local function seed(text: string): number
-	local n = 7
-	for k = 1, #text do
-		n = (n * 31 + string.byte(text, k)) % 104729
+-- Colour arithmetic, on #rrggbb and #rrggbbaa.
+local function parse(hex: string): (number, number, number, string)
+	local r, g, b = string.match(hex, "^#(%x%x)(%x%x)(%x%x)")
+	if not r then
+		return 128, 128, 128, ""
 	end
-	return n
+	return tonumber(r, 16) :: number, tonumber(g, 16) :: number, tonumber(b, 16) :: number, string.sub(hex, 8, 9)
 end
-M.seed = seed
+local function hex(r: number, g: number, b: number, a: string?): string
+	local function to(v: number): string
+		return string.format("%02x", math.clamp(math.floor(v + 0.5), 0, 255))
+	end
+	return "#" .. to(r) .. to(g) .. to(b) .. (a or "")
+end
+function M.mix(a: string, b: string, t: number): string
+	local r1, g1, b1, al = parse(a)
+	local r2, g2, b2 = parse(b)
+	return hex(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t, al)
+end
+-- `a` (#rrggbb) at opacity `o`, 0 to 1.
+function M.alpha(a: string, o: number): string
+	return string.sub(a, 1, 7) .. string.format("%02x", math.clamp(math.floor(o * 255 + 0.5), 0, 255))
+end
+local alpha = M.alpha
 
--- A pen on a canvas: points of the floor by tile, offset to the canvas.
-type Pen = { c: any, ox: number, oy: number, look: typeof(DARK) }
-
-local function at(p: Pen, u: number, v: number, z: number?): (number, number)
-	return (u - v) * A - p.ox, (u + v) * B - p.oy - (z or 0)
+-- A colour taken to lightness `L` and saturation `s`, keeping its hue (the dark twins of the groups' colours).
+local function hls(color: string, L: number, s: number): string
+	local r, g, b = parse(color)
+	r, g, b = r / 255, g / 255, b / 255
+	local mx, mn = math.max(r, g, b), math.min(r, g, b)
+	local h = 0
+	if mx ~= mn then
+		local d = mx - mn
+		if mx == r then
+			h = ((g - b) / d) % 6
+		elseif mx == g then
+			h = (b - r) / d + 2
+		else
+			h = (r - g) / d + 4
+		end
+		h /= 6
+		if h < 0 then
+			h += 1
+		end
+	end
+	local q = if L < 0.5 then L * (1 + s) else L + s - L * s
+	local p = 2 * L - q
+	local function f(t: number): number
+		local x = t
+		if x < 0 then
+			x += 1
+		end
+		if x > 1 then
+			x -= 1
+		end
+		if x < 1 / 6 then
+			return p + (q - p) * 6 * x
+		elseif x < 1 / 2 then
+			return q
+		elseif x < 2 / 3 then
+			return p + (q - p) * (2 / 3 - x) * 6
+		end
+		return p
+	end
+	return hex(f(h + 1 / 3) * 255, f(h) * 255, f(h - 1 / 3) * 255)
 end
 
-local function quad(x1: number, y1: number, x2: number, y2: number, x3: number, y3: number, x4: number, y4: number): any
-	return ui.path():move(x1, y1):line(x2, y2):line(x3, y3):line(x4, y4):close()
+-- A group's family of colours in a theme: its pad's top, sides and accent, and the lit screen's colours. From the group's own hue in the palette; the team's is a quiet violet grey.
+export type Family = { l: string, m: string, d: string, acc: string, lit: string, lit_m: string }
+local TEAM = { l = "#edebf6", m = "#d8d5ea", d = "#c4c0de", acc = "#6c6884" }
+function M.family(hue: string?, dark: boolean): Family
+	local h = if hue then (Palette :: any)[hue] else nil
+	local c = if h then { l = h["100"], m = h["200"], d = h["300"], acc = h["500"] } else TEAM
+	if not dark then
+		return { l = c.l, m = c.m, d = c.d, acc = c.acc, lit = c.l, lit_m = c.m }
+	end
+	return { l = hls(c.m, 0.36, 0.34), m = hls(c.m, 0.28, 0.3), d = hls(c.m, 0.22, 0.28), acc = hls(c.acc, 0.7, 0.8), lit = c.l, lit_m = c.m }
 end
 
--- The flat diamond of `u0`..`u1` by `v0`..`v1`, `z` above the floor.
-local function flat(p: Pen, u0: number, v0: number, u1: number, v1: number, z: number?): any
-	local ax, ay = at(p, u0, v0, z)
-	local bx, by = at(p, u1, v0, z)
-	local cx, cy = at(p, u1, v1, z)
-	local dx, dy = at(p, u0, v1, z)
-	return quad(ax, ay, bx, by, cx, cy, dx, dy)
+-- How a desk shows its agent's state.
+export type DeskState = "working" | "needs" | "done" | "failed" | "idle" | "away"
+function M.desk_state(status: string): DeskState
+	if status == "working" or status == "connecting" or status == "waiting" then
+		return "working"
+	elseif status == "input" or status == "approval" or status == "plan" then
+		return "needs"
+	elseif status == "done" then
+		return "done"
+	elseif status == "failed" or status == "limited" then
+		return "failed"
+	elseif status == "asleep" or status == "offline" then
+		return "away"
+	end
+	return "idle"
 end
 
--- A block standing on `u0`..`u1` by `v0`..`v1`, from `z0` up by `h`: its two near sides, then its top. Light comes from behind the viewer's left.
-local function block(p: Pen, u0: number, v0: number, u1: number, v1: number, z0: number, h: number, top: any?, left: any?, right: any?, edge: string?)
-	local c = p.c
+-- A pen: the canvas, the scene's colours, and what every colour goes through (a quiet pod's is greyed, an away desk's dimmed).
+type Pen = { c: any, T: Tokens, dark: boolean, fx: ((string) -> string)? }
+
+local function ink(p: Pen, color: string): string
+	local f = p.fx
+	return if f then f(color) else color
+end
+
+-- Colours greyed (`s` of their saturation left) and lightened or darkened toward `toward` by `t`.
+local function quieted(s: number, toward: string, t: number): (string) -> string
+	return function(color: string): string
+		local r, g, b, a = parse(color)
+		local l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+		local q = hex(l + (r - l) * s, l + (g - l) * s, l + (b - l) * s, a)
+		return M.mix(q, toward, t)
+	end
+end
+local function idle_fx(p: Pen): (string) -> string
+	return if p.dark then quieted(0.45, "#3a3653", 0.05) else quieted(0.25, "#e4e1f5", 0.18)
+end
+local function away_fx(p: Pen): (string) -> string
+	return quieted(0.3, "#000000", 0.34)
+end
+
+local function path(points: { number }): any
+	local pa = ui.path():move(points[1], points[2])
+	for k = 3, #points, 2 do
+		pa = pa:line(points[k], points[k + 1])
+	end
+	return pa:close()
+end
+local function grid_path(list: { { number } }): any
+	local flat: { number } = {}
+	for _, g in list do
+		local x, y = P(g[1], g[2], g[3])
+		table.insert(flat, x)
+		table.insert(flat, y)
+	end
+	return path(flat)
+end
+
+-- A filled face; the stroke in its own colour closes the seams anti-aliasing leaves between neighbours.
+local function poly(p: Pen, list: { { number } }, fill: string)
+	local pa = grid_path(list)
+	local f = ink(p, fill)
+	p.c:fill(pa, f)
+	p.c:stroke(pa, f, 0.6, { join = "round" })
+end
+
+-- A box on the grid: corner (gx, gy), size (w, d, h), standing at height z0. Its left and right faces, its top, and the near rim of its top.
+local function box(p: Pen, gx: number, gy: number, w: number, d: number, h: number, z0: number, top: string, left: string, right: string, rim: boolean?)
 	local z1 = z0 + h
-	if left then
-		local ax, ay = at(p, u0, v1, z0)
-		local bx, by = at(p, u1, v1, z0)
-		local cx, cy = at(p, u1, v1, z1)
-		local dx, dy = at(p, u0, v1, z1)
-		c:fill(quad(ax, ay, bx, by, cx, cy, dx, dy), left)
-	end
-	if right then
-		local ax, ay = at(p, u1, v0, z0)
-		local bx, by = at(p, u1, v1, z0)
-		local cx, cy = at(p, u1, v1, z1)
-		local dx, dy = at(p, u1, v0, z1)
-		c:fill(quad(ax, ay, bx, by, cx, cy, dx, dy), right)
-	end
-	if top then
-		c:fill(flat(p, u0, v0, u1, v1, z1), top)
-	end
-	if edge then
-		-- The two near edges of its top catch the light.
-		local ax, ay = at(p, u0, v1, z1)
-		local bx, by = at(p, u1, v1, z1)
-		local cx, cy = at(p, u1, v0, z1)
-		c:stroke(ui.path():move(ax, ay):line(bx, by):line(cx, cy), edge, 1, { join = "round" })
+	poly(p, { { gx, gy + d, z0 }, { gx + w, gy + d, z0 }, { gx + w, gy + d, z1 }, { gx, gy + d, z1 } }, left)
+	poly(p, { { gx + w, gy, z0 }, { gx + w, gy + d, z0 }, { gx + w, gy + d, z1 }, { gx + w, gy, z1 } }, right)
+	poly(p, { { gx, gy, z1 }, { gx + w, gy, z1 }, { gx + w, gy + d, z1 }, { gx, gy + d, z1 } }, top)
+	if rim ~= false then
+		local ax, ay = P(gx, gy + d, z1)
+		local bx, by = P(gx + w, gy + d, z1)
+		local cx, cy = P(gx + w, gy, z1)
+		p.c:stroke(ui.path():move(ax, ay):line(bx, by):line(cx, cy), p.T.rim, 1, { join = "round" })
 	end
 end
 
-local function glow(p: Pen, u: number, v: number, z: number, r: number, color: string)
-	local x, y = at(p, u, v, z)
-	p.c:fill(ui.path():ellipse(x - r, y - r / 2, r * 2, r), ui.radial(x, y, r, { color, string.sub(color, 1, 7) .. "00" }, { ry = r / 2 }))
+-- A flat ellipse of grid radius r at (gx, gy, z): its box on the stage.
+local function ellipse(gx: number, gy: number, z: number, r: number): (number, number, number, number)
+	local x, y = P(gx, gy, z)
+	local rx = r * S * math.sqrt(2)
+	return x, y, rx, rx / 2
+end
+local function ellipse_fill(p: Pen, gx: number, gy: number, z: number, r: number, fill: string)
+	local x, y, rx, ry = ellipse(gx, gy, z, r)
+	p.c:fill(ui.path():ellipse(x - rx, y - ry, 2 * rx, 2 * ry), ink(p, fill))
+end
+local function ellipse_line(p: Pen, gx: number, gy: number, z: number, r: number, color: string, width: number, dash: { number }?)
+	local x, y, rx, ry = ellipse(gx, gy, z, r)
+	p.c:stroke(ui.path():ellipse(x - rx, y - ry, 2 * rx, 2 * ry), ink(p, color), width, if dash then { dash = dash } else nil)
 end
 
-local function plant(p: Pen, u: number, v: number, size: number, n: number)
-	local L = p.look
-	local w = 0.035 * size
-	block(p, u - w, v - w, u + w, v + w, 0, 12 * size, L.pot, L.pot, L.pot_d)
-	local x, y = at(p, u, v, 12 * size)
-	local c = p.c
-	local leaves = { { -7, -6, 9 }, { 6, -8, 8 }, { 0, -15, 10 }, { -3, -22, 7 }, { 5, -18, 6 } }
-	for k, l in leaves do
-		local r = l[3] * size
-		local cx, cy = x + l[1] * size, y + l[2] * size
-		local tone = LEAF[(n + k) % #LEAF + 1]
-		c:circle(cx, cy, r, ui.radial(cx - r * 0.35, cy - r * 0.4, r * 1.3, { tone, LEAF[2] }))
-	end
+-- A soft glow on the floor: `colors` from its middle out.
+local function glow(c: any, gx: number, gy: number, r: number, colors: { string })
+	local x, y, rx, ry = ellipse(gx, gy, 0, r)
+	c:fill(ui.path():ellipse(x - rx, y - ry, 2 * rx, 2 * ry), ui.radial(x, y, rx, colors, { ry = ry }))
 end
 
-local function lamp(p: Pen, u: number, v: number, z: number)
-	local L = p.look
-	block(p, u - 0.012, v - 0.012, u + 0.012, v + 0.012, z, 16, L.mon, L.mon, L.mon_s)
-	local x, y = at(p, u, v, z + 18)
-	glow(p, u, v, z + 2, 26, "#f5c28366")
-	p.c:circle(x, y, 4.5, "#fbdab3")
+-- A matrix mapping a flat drawing into a plane of the stage: (a, b, c, d, e, f) as SVG's.
+type Matrix = { a: number, b: number, c: number, d: number, e: number, f: number }
+local function at_m(m: Matrix, x: number, y: number): (number, number)
+	return m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f
+end
+local function m_rect(m: Matrix, x: number, y: number, w: number, h: number): any
+	local ax, ay = at_m(m, x, y)
+	local bx, by = at_m(m, x + w, y)
+	local cx, cy = at_m(m, x + w, y + h)
+	local dx, dy = at_m(m, x, y + h)
+	return path({ ax, ay, bx, by, cx, cy, dx, dy })
+end
+local function m_circle(m: Matrix, cx: number, cy: number, r: number): any
+	local flat: { number } = {}
+	for k = 0, 23 do
+		local t = k / 24 * math.pi * 2
+		local x, y = at_m(m, cx + math.cos(t) * r, cy + math.sin(t) * r)
+		table.insert(flat, x)
+		table.insert(flat, y)
+	end
+	return path(flat)
+end
+local function m_line(c: any, m: Matrix, x1: number, y1: number, x2: number, y2: number, color: string, width: number)
+	local ax, ay = at_m(m, x1, y1)
+	local bx, by = at_m(m, x2, y2)
+	c:line(ax, ay, bx, by, color, width, { cap = "round" })
 end
 
--- The screens a desk has, each as the face it shows the room: from `u0` to `u1` along the back of the desk, from `zb` up to `zt`.
-export type Screen = { u0: number, u1: number, v: number, zb: number, zt: number }
-local DESK_Z = 30
-function M.screens(d: Desk): { Screen }
-	local u, v = d.i, d.j
-	local out: { Screen } = {}
-	local spans = if d.chief then { { 0.27, 0.41 }, { 0.43, 0.57 }, { 0.59, 0.73 } } else { { 0.27, 0.48 }, { 0.52, 0.73 } }
-	for _, s in spans do
-		table.insert(out, { u0 = u + s[1], u1 = u + s[2], v = v + 0.285, zb = DESK_Z + 7, zt = DESK_Z + 7 + (if d.chief then 30 else 34) })
+-- The floor: its shadow, its two sides with a band of light, its top in a gradient with the grid on it, and its edges.
+function M.platform(c: any, dark: boolean)
+	local T = M.tokens(dark)
+	local p: Pen = { c = c, T = T, dark = dark }
+	local A, TH = 5, 22
+	local function at(gx: number, gy: number, z: number?): (number, number)
+		return P(gx, gy, z)
 	end
-	return out
+	local s = {}
+	for _, g in { { -A, -A }, { A, -A }, { A, A }, { -A, A } } do
+		local x, y = at(g[1], g[2], -TH - 10)
+		table.insert(s, x)
+		table.insert(s, y + 26)
+	end
+	c:shadow(path(s), { blur = 28, color = T.plat_sh })
+	poly(p, { { -A, A, 0 }, { A, A, 0 }, { A, A, -TH }, { -A, A, -TH } }, T.plat_l)
+	poly(p, { { A, -A, 0 }, { A, A, 0 }, { A, A, -TH }, { A, -A, -TH } }, T.plat_r)
+	local b1x, b1y = at(-A, A, -TH + 6)
+	local b2x, b2y = at(A, A, -TH + 6)
+	local b3x, b3y = at(A, -A, -TH + 6)
+	c:stroke(ui.path():move(b1x, b1y):line(b2x, b2y):line(b3x, b3y), T.band, 1)
+	local x0 = at(-A, A)
+	local x1 = at(A, -A)
+	local _, y0 = at(-A, -A)
+	local _, y1 = at(A, A)
+	c:fill(grid_path({ { -A, -A }, { A, -A }, { A, A }, { -A, A } }), ui.linear(x0, y0, x1, y1, { T.floor0, T.floor1 }))
+	for i = -4, 4 do
+		local ax, ay = at(i, -A)
+		local bx, by = at(i, A)
+		c:line(ax, ay, bx, by, T.grid, 1)
+		local cx, cy = at(-A, i)
+		local dx, dy = at(A, i)
+		c:line(cx, cy, dx, dy, T.grid, 1)
+	end
+	local fx, fy = at(-A, A)
+	local gx, gy = at(A, A)
+	local hx, hy = at(A, -A)
+	local kx, ky = at(-A, -A)
+	c:stroke(ui.path():move(fx, fy):line(gx, gy):line(hx, hy), T.edge_f, 1.6, { join = "round" })
+	c:stroke(ui.path():move(fx, fy):line(kx, ky):line(hx, hy), T.edge_b, 1, { join = "round" })
 end
 
--- A workplace: the platform in its part's colour, the desk with its screens' backs and stands, a keyboard, the chair before it, and now and then a plant or a lamp.
-local function workplace(p: Pen, d: Desk)
-	local L = p.look
-	local u, v = d.i, d.j
-	local n = seed(d.id)
-	local hue = d.hue
-	if not d.chief then
-		glow(p, u + 0.5, v + 0.5, 0, A * 0.98, ink(hue, 500) .. L.glow)
-		block(p, u + 0.08, v + 0.08, u + 0.92, v + 0.92, 0, 9, ink(hue, L.shade), ink(hue, L.shade_l), ink(hue, L.shade_r), ink(hue, L.edge) .. "99")
-	end
-	local z = if d.chief then 0 else 9
-	-- The desk: a top on two side panels.
-	local du0, dv0, du1, dv1 = u + 0.2, v + 0.2, u + 0.8, v + 0.44
-	block(p, du0, dv0, du0 + 0.03, dv1, z, DESK_Z - z - 4, nil, L.desk_l, L.desk_r)
-	block(p, du1 - 0.03, dv0, du1, dv1, z, DESK_Z - z - 4, nil, L.desk_l, L.desk_r)
-	block(p, du0 + 0.03, dv0 + 0.02, du1 - 0.03, dv0 + 0.05, z, DESK_Z - z - 8, nil, L.desk_r, L.desk_r)
-	block(p, du0, dv0, du1, dv1, DESK_Z - 4, 4, L.desk_t, L.desk_l, L.desk_r, L.desk_edge)
-	-- The screens: a stand each, a bezel, and the face the screens drawing fills.
-	for _, s in M.screens(d) do
-		local mid = (s.u0 + s.u1) / 2
-		block(p, mid - 0.015, s.v - 0.035, mid + 0.015, s.v - 0.005, DESK_Z, 7, L.mon, L.mon, L.mon_s)
-		block(p, mid - 0.045, s.v - 0.045, mid + 0.045, s.v + 0.0, DESK_Z, 1.5, L.mon_s, L.mon, L.mon_s)
-		block(p, s.u0, s.v - 0.02, s.u1, s.v, s.zb, s.zt - s.zb, L.mon, L.mon, L.mon_s)
-	end
-	-- Keyboard and mouse.
-	block(p, u + 0.36, v + 0.34, u + 0.6, v + 0.4, DESK_Z, 1.5, L.key, L.desk_r, L.desk_r)
-	local mx, my = at(p, u + 0.66, v + 0.37, DESK_Z + 1.5)
-	p.c:fill(ui.path():ellipse(mx - 3, my - 1.8, 6, 3.6), L.key)
-	-- A mug or a lamp at the desk's end.
-	if n % 3 == 0 then
-		lamp(p, u + 0.25, v + 0.33, DESK_Z)
-	else
-		local cx, cy = at(p, u + 0.73, v + 0.36, DESK_Z + 6)
-		p.c:rect(cx - 3, cy, 6, 6, ink(hue, if L == DARK then 400 else 500), 1.5)
-		p.c:fill(ui.path():ellipse(cx - 3, cy - 1.5, 6, 3), ink(hue, if L == DARK then 300 else 300))
-	end
-	-- The chair, turned to the desk: its foot, its seat, its back to the room.
-	local cu, cv = u + 0.5, v + 0.6
-	local fx, fy = at(p, cu, cv, z)
-	p.c:fill(ui.path():ellipse(fx - 16, fy - 6, 32, 12), "#0000002a")
-	block(p, cu - 0.01, cv - 0.01, cu + 0.01, cv + 0.01, z, 12, nil, L.chair_d, L.chair_d)
-	block(p, cu - 0.075, cv - 0.07, cu + 0.075, cv + 0.07, z + 12, 5, ink(hue, if L == DARK then 600 else 400), L.chair, L.chair_d)
-	block(p, cu - 0.075, cv + 0.06, cu + 0.075, cv + 0.085, z + 17, 22, L.chair, L.chair, L.chair_d, L.desk_edge)
-	-- A plant in the back corner of some.
-	if not d.chief and n % 2 == 1 then
-		plant(p, u + 0.86, v + 0.16, 0.9, n)
-	end
+-- The light of the room behind the floor, in the stage's colours; `w` by `h` around it.
+-- `cx`: where the light stands across, for a page that draws the room wider than the office; the middle without it.
+function M.backdrop(c: any, w: number, h: number, dark: boolean, cx: number?)
+	local T = M.tokens(dark)
+	c:rect(0, 0, w, h, T.back_room)
+	c:rect(0, 0, w, h, ui.radial(cx or w / 2, h * 0.48, 900, { T.room, alpha(T.room, 0) }, { ry = 520 }))
 end
 
--- The chief's office: a glass room around its desk, reaching `g` past the desk's tile (on the island it is the middle of the floor and the largest room on it), `H` high. Its floor and back walls go first, then what stands inside, then each front wall in its own place among the desks before it.
-local function glass_room(p: Pen, d: Desk, part: "back" | "left" | "right", g: number, H: number)
-	local L = p.look
-	local c = p.c
-	local u0, v0, u1, v1 = d.i - g, d.j - g, d.i + 1 + g, d.j + 1 + g
-	local panes = math.max(4, math.floor((u1 - u0) / 0.3 + 0.5))
-	local function wall(ua: number, va: number, ub: number, vb: number, fill: string, door: boolean?)
-		local ax, ay = at(p, ua, va, 0)
-		local bx, by = at(p, ub, vb, 0)
-		local cx, cy = at(p, ub, vb, H)
-		local dx, dy = at(p, ua, va, H)
-		c:fill(quad(ax, ay, bx, by, cx, cy, dx, dy), ui.linear(0, dy, 0, ay, { fill, string.sub(fill, 1, 7) .. "05" }))
-		-- A sill and a head rail, with mullions between the panes; the door is the pane left open.
-		c:line(ax, ay, bx, by, L.glass_edge, 2)
-		c:line(dx, dy, cx, cy, L.glass_edge, 1.5)
-		local gap = if door then panes // 2 else -1
-		for k = 1, panes - 1 do
-			if k ~= gap then
-				local t = k / panes
-				local x1, y1 = ax + (bx - ax) * t, ay + (by - ay) * t
-				c:line(x1, y1, x1, y1 - H, L.glass_edge, if door and k == gap + 1 then 1.5 else 1)
-			end
-		end
-		c:line(ax, ay, dx, dy, L.glass_edge, 1.5)
-		c:line(bx, by, cx, cy, L.glass_edge, 1.5)
+-- A desk: its block in the group's colour, the stand, the keyboard base, the glass screen and what it shows when nothing on it moves, the keyboard, a mug, the chair, and a plant beside the first desk of a small pod. Returns the screen, for what scrolls over it.
+export type Screen = { x: number, y: number, w: number, h: number, ink: string }
+local function station(p: Pen, gx: number, gy: number, st: DeskState, sc: number, plant: boolean, fam: Family, scrolls: boolean): Screen?
+	local T = p.T
+	local mz0 = 33
+	local mh = if sc >= 1 then 24 else 21
+	local mw = 0.36 * sc
+	local iw = mw - 0.008
+	local inset = 0.6
+	local scr = {
+		{ gx - iw, gy - 0.37, mz0 + inset },
+		{ gx + iw, gy - 0.37, mz0 + inset },
+		{ gx + iw, gy - 0.37, mz0 + mh - inset },
+		{ gx - iw, gy - 0.37, mz0 + mh - inset },
+	}
+	local on = st ~= "idle" and st ~= "away"
+	local fill = if st == "working" then fam.acc .. "22"
+		elseif st == "needs" or st == "failed" then "#ff5a5f29"
+		elseif st == "done" then alpha(T.green, 0.14)
+		else GLASS_IDLE
+	local line_ink = if st == "needs" or st == "failed" then T.coral elseif st == "done" then T.green else fam.acc
+	box(p, gx - 0.5 * sc, gy - 0.48, 1.0 * sc, 0.56, 22, 6, T.desk, fam.m, fam.d)
+	box(p, gx - 0.04, gy - 0.38, 0.08, 0.05, 5, 28, T.metal[1], T.metal[2], T.metal[3], false)
+	box(p, gx - 0.14 * sc, gy - 0.42, 0.28 * sc, 0.12, 1.5, 28, T.kbase, T.metal[2], T.metal[3], false)
+	box(p, gx - mw, gy - 0.4, 2 * mw, 0.02, mh, mz0, GLASS_TOP, GLASS_LEFT, GLASS_RIGHT, false)
+	local face = grid_path(scr)
+	if p.dark and on then
+		p.c:shadow(face, { blur = 12, spread = 2, color = alpha(ink(p, line_ink), 0.3) })
 	end
-	if part == "back" then
-		glow(p, d.i + 0.5, d.j + 0.5, 0, A * (1.15 + 1.4 * g), ink("violet", 500) .. (if g > 0 then "48" else "30"))
-		block(p, u0, v0, u1, v1, 0, 6, L.glass_floor, ink("violet", if L == DARK then 900 else 200), ink("violet", if L == DARK then 950 else 300), L.glass_edge)
-		local inset = 0.13 + 0.5 * math.max(0, g)
-		local p6 = flat(p, u0 + inset, v0 + inset, u1 - inset, v1 - inset, 6)
-		c:stroke(p6, ink("violet", if L == DARK then 400 else 300) .. "66", 1, { dash = { 5, 5 } })
-		-- A light over the room, seen on its floor.
-		glow(p, d.i + 0.5, d.j + 0.5, 6, A * (0.7 + g), ink("violet", 300) .. (if L == DARK then "26" else "30"))
-		wall(u0, v0, u1, v0, L.glass)
-		wall(u0, v0, u0, v1, L.glass)
-		if g > 0 then
-			-- On the back walls, the team at a glance: bars on one, lines of news on the other.
-			local zb, zt = H * 0.34, H * 0.78
-			local a0, a1 = u0 + (u1 - u0) * 0.18, u0 + (u1 - u0) * 0.56
-			local ax, ay = at(p, a0, v0 + 0.01, zb)
-			local bx, by = at(p, a1, v0 + 0.01, zb)
-			c:fill(quad(ax, ay, bx, by, bx, by - (zt - zb), ax, ay - (zt - zb)), L.mon)
-			c:stroke(quad(ax, ay, bx, by, bx, by - (zt - zb), ax, ay - (zt - zb)), L.glass_edge, 1)
-			for k = 0, 6 do
-				local t0 = a0 + (a1 - a0) * (0.08 + k * 0.125)
-				local t1 = t0 + (a1 - a0) * 0.07
-				local h = (zt - zb) * (0.2 + ((k * 37) % 7) / 10)
-				local x1, y1 = at(p, t0, v0 + 0.012, zb + 3)
-				local x2, y2 = at(p, t1, v0 + 0.012, zb + 3)
-				c:fill(quad(x1, y1, x2, y2, x2, y2 - h, x1, y1 - h), (if k % 3 == 0 then "#5dc496" elseif k % 3 == 1 then "#ad98fe" else "#8bd0f4") .. "cc")
-			end
-			local b0, b1 = v0 + (v1 - v0) * 0.3, v0 + (v1 - v0) * 0.7
-			local cx, cy = at(p, u0 + 0.01, b0, zb)
-			local dx, dy = at(p, u0 + 0.01, b1, zb)
-			c:fill(quad(cx, cy, dx, dy, dx, dy - (zt - zb), cx, cy - (zt - zb)), L.mon)
-			c:stroke(quad(cx, cy, dx, dy, dx, dy - (zt - zb), cx, cy - (zt - zb)), L.glass_edge, 1)
-			for row = 0, 4 do
-				local z = zt - 6 - row * 5.5
-				local len = 0.45 + ((row * 3) % 4) * 0.12
-				local x1, y1 = at(p, u0 + 0.012, b0 + (b1 - b0) * 0.1, z)
-				local x2, y2 = at(p, u0 + 0.012, b0 + (b1 - b0) * (0.1 + 0.8 * len), z)
-				c:line(x1, y1, x2, y2, (if row == 0 then "#f5c283" else "#c6bbfe") .. "bb", 1.6, { cap = "round" })
-			end
-		end
-		return
-	end
-	if part == "left" then
-		wall(u0, v1, u1, v1, L.glass_front, true)
-		-- A plaque by the door.
-		local px, py = at(p, u0 + (u1 - u0) * 0.72, v1, H * 0.62)
-		c:rect(px - 1, py - 1, 3, 10, "#f5c283", 1)
-		return
-	end
-	wall(u1, v0, u1, v1, L.glass_front)
-	-- The room's crown: its top edge lit all round.
-	local ax, ay = at(p, u0, v0, H)
-	local bx, by = at(p, u1, v0, H)
-	local cx, cy = at(p, u1, v1, H)
-	local dx, dy = at(p, u0, v1, H)
-	c:stroke(quad(ax, ay, bx, by, cx, cy, dx, dy), L.glass_edge, if g > 0 then 2 else 1.5, { join = "round" })
-end
-
-local function shelf(p: Pen, u: number, v: number, n: number)
-	local L = p.look
-	block(p, u, v, u + 0.36, v + 0.1, 0, 46, L.wood_t, L.wood_l, L.wood_r, L.desk_edge)
-	-- Books on two shelves, seen from the room.
-	for row = 0, 1 do
-		local z = 8 + row * 20
-		local at_u = u + 0.03
-		local k = 0
-		while at_u < u + 0.32 do
-			k += 1
-			local w = 0.02 + ((n + k * 7 + row * 3) % 3) * 0.008
-			local h = 11 + (n + k * 5) % 5
-			local tone = ink(({ "violet", "sky", "amber", "rose", "teal", "indigo" })[(n + k + row) % 6 + 1], if L == DARK then 600 else 400)
-			local ax, ay = at(p, at_u, v + 0.1, z)
-			local bx, by = at(p, at_u + w, v + 0.1, z)
-			p.c:fill(quad(ax, ay, bx, by, bx, by - h, ax, ay - h), tone)
-			at_u += w + 0.006
+	p.c:fill(face, ink(p, fill))
+	if not on then
+		poly(p, {
+			{ gx - iw * 0.55, gy - 0.37, mz0 + mh - inset },
+			{ gx - iw * 0.2, gy - 0.37, mz0 + mh - inset },
+			{ gx - iw * 0.75, gy - 0.37, mz0 + inset },
+			{ gx - iw, gy - 0.37, mz0 + inset },
+		}, GLASS_SHINE)
+	elseif not scrolls then
+		for i, span in { { -0.72, 0.33 }, { -0.72, 0.55 }, { -0.72, 0.05 } } do
+			local zz = mz0 + mh - 7 - (i - 1) * 5
+			local ax, ay = P(gx + span[1] * iw, gy - 0.37, zz)
+			local bx, by = P(gx + span[2] * iw, gy - 0.37, zz)
+			p.c:line(ax, ay, bx, by, alpha(ink(p, line_ink), 0.9 - (i - 1) * 0.2), 1.6, { cap = "round" })
 		end
 	end
+	if on then
+		poly(p, {
+			{ gx - 0.34 * sc, gy - 0.3, 28.2 },
+			{ gx + 0.34 * sc, gy - 0.3, 28.2 },
+			{ gx + 0.3 * sc, gy + 0.02, 28.2 },
+			{ gx - 0.3 * sc, gy + 0.02, 28.2 },
+		}, line_ink .. T.spill)
+	end
+	local kb = grid_path({ { gx - 0.2 * sc, gy - 0.12, 28.3 }, { gx + 0.18 * sc, gy - 0.12, 28.3 }, { gx + 0.18 * sc, gy, 28.3 }, { gx - 0.2 * sc, gy, 28.3 } })
+	p.c:fill(kb, ink(p, T.kb))
+	p.c:stroke(kb, ink(p, T.kb_bd), 0.8)
+	box(p, gx + 0.38 * sc - 0.08, gy - 0.08, 0.1, 0.1, 7, 28, T.mug, fam.acc, fam.d, false)
+	-- The chair, turned to the desk.
+	local cw = 0.19 * math.min(sc, 1)
+	box(p, gx - 0.03, gy + 0.3, 0.06, 0.06, 12, 6, T.metal[1], T.metal[2], T.metal[3], false)
+	box(p, gx - cw, gy + 0.2, 2 * cw, 0.32, 4, 16, T.seat[1], T.seat[2], T.seat[3])
+	box(p, gx - cw, gy + 0.46, 2 * cw, 0.07, 20, 20, T.back[1], T.back[2], T.back[3])
+	if plant then
+		local px, py = gx - 0.47 * sc, gy - 0.45
+		box(p, px, py, 0.12, 0.12, 7, 28, T.pot[1], T.pot[2], T.pot[3], false)
+		local x, y = P(px + 0.06, py + 0.06, 42)
+		p.c:circle(x - 3, y + 2, 5.2, ink(p, LEAVES[3]))
+		p.c:circle(x + 3, y, 5.5, ink(p, LEAVES[1]))
+		p.c:circle(x, y - 4, 4.8, ink(p, LEAVES[4]))
+	end
+	if st == "done" then
+		local x, y = P(gx, gy - 0.4, 74)
+		p.c:circle(x, y, 11, T.green)
+		p.c:stroke(ui.path():move(x - 4.5, y):line(x - 1.5, y + 3):line(x + 4.5, y - 3), "#ffffff", 2, { cap = "round", join = "round" })
+	elseif st == "failed" then
+		local x, y = P(gx, gy - 0.4, 78)
+		p.c:line(x, y + 10, x, y + 18, T.coral, 1.5)
+		local tri = path({ x, y - 9, x + 9.5, y + 7, x - 9.5, y + 7 })
+		p.c:fill(tri, T.coral)
+		p.c:stroke(tri, T.coral, 2, { join = "round" })
+		p.c:text("!", x, y + 1.5, { size = 10, color = "#ffffff", align = "center", baseline = "middle", weight = 700 })
+	end
+	if on and scrolls then
+		local ax, ay = P(gx - iw, gy - 0.37, mz0 + mh - inset)
+		local bx = P(gx + iw, gy - 0.37, mz0 + mh - inset)
+		return { x = ax, y = ay, w = bx - ax, h = mh - 2 * inset, ink = line_ink }
+	end
+	return nil
 end
 
-local function cooler(p: Pen, u: number, v: number)
-	local L = p.look
-	block(p, u - 0.05, v - 0.05, u + 0.05, v + 0.05, 0, 34, L.white, L.white_d, L.white_d)
-	local x, y = at(p, u, v, 34)
-	p.c:rect(x - 9, y - 26, 18, 26, L.cool, 7)
-	p.c:fill(ui.path():ellipse(x - 9, y - 30, 18, 8), L.cool)
-	glow(p, u, v, 0, 30, ink("sky", 400) .. "30")
+-- The coral light on a pole at the back of a pod whose agent needs the person.
+local function beacon(p: Pen, gx: number, gy: number)
+	local T = p.T
+	local ax, ay = P(gx, gy, 28)
+	local bx, by = P(gx, gy, 76)
+	p.c:line(ax, ay, bx, by, T.pole, 2, { cap = "round" })
+	p.c:stroke(ui.path():ellipse(bx - 16, by - 16, 32, 32), alpha(T.coral, 0.5), 1.6)
+	p.c:circle(bx, by, 13, alpha(T.coral, 0.18))
+	p.c:circle(bx, by, 7.5, T.coral)
+	p.c:circle(bx - 2.2, by - 2.4, 2.4, "#ffffffbf")
 end
 
-local function sofa(p: Pen, u: number, v: number)
-	local L = p.look
-	block(p, u, v, u + 0.42, v + 0.18, 0, 12, L.sofa_t, L.sofa, L.sofa_d)
-	block(p, u, v, u + 0.42, v + 0.05, 12, 14, L.sofa_t, L.sofa, L.sofa_d, L.desk_edge)
-	block(p, u, v + 0.05, u + 0.05, v + 0.18, 12, 8, L.sofa_t, L.sofa, L.sofa_d)
-	block(p, u + 0.37, v + 0.05, u + 0.42, v + 0.18, 12, 8, L.sofa_t, L.sofa, L.sofa_d)
-	-- A low table before it.
-	block(p, u + 0.1, v + 0.28, u + 0.32, v + 0.4, 0, 9, L.desk_t, L.desk_l, L.desk_r, L.desk_edge)
+-- A group's plate, lying flat on its pad in the floor's plane, in the group's colour.
+local function plate(p: Pen, x: number, y: number, word: string, w: number, latin: boolean, fam: Family)
+	local m: Matrix = { a = 1, b = 0.5, c = -1, d = 0.5, e = x, f = y }
+	local face = m_rect(m, -w / 2, -4.5, w, 9)
+	p.c:fill(face, ink(p, if p.dark then "#24222feb" else "#ffffffeb"))
+	p.c:stroke(face, ink(p, fam.acc), 0.7, { join = "round" })
+	p.c:text(word, 0, 0.3, {
+		size = 5.8,
+		weight = 700,
+		color = ink(p, fam.acc),
+		align = "center",
+		baseline = "middle",
+		letter_spacing = if latin then 0.5 else 0,
+		transform = { m.a, m.b, m.c, m.d, m.e, m.f },
+	})
 end
 
-local function rack(p: Pen, u: number, v: number, n: number)
-	local L = p.look
-	block(p, u, v, u + 0.12, v + 0.12, 0, 58, L.mon, L.mon, L.mon_s, L.desk_edge)
-	for k = 0, 4 do
-		local ax, ay = at(p, u + 0.02, v + 0.12, 8 + k * 10)
-		local bx, by = at(p, u + 0.1, v + 0.12, 8 + k * 10)
-		p.c:line(ax, ay, bx, by, L.desk_r, 1)
-		local lx, ly = at(p, u + 0.03, v + 0.12, 11 + k * 10)
-		p.c:circle(lx, ly, 1.4, if (n + k) % 3 == 0 then "#f5c283" else "#5dc496")
+export type PodDraw = { gx: number, gy: number, states: { DeskState }, hue: string?, label: string?, scrolls: boolean }
+
+-- A pod: its pad with the inset line, its desks, its plate and, when someone in it needs the person, the light on its pole. Returns the screens that scroll.
+function M.pod(c: any, pod: PodDraw, dark: boolean): { Screen }
+	local T = M.tokens(dark)
+	local fam = M.family(pod.hue, dark)
+	local n = #pod.states
+	local all_idle, all_away, needs = true, true, false
+	for _, s in pod.states do
+		all_idle = all_idle and (s == "idle" or s == "away")
+		all_away = all_away and s == "away"
+		needs = needs or s == "needs"
+	end
+	local p: Pen = { c = c, T = T, dark = dark }
+	if all_away then
+		p.fx = away_fx(p)
+	elseif all_idle then
+		p.fx = idle_fx(p)
+	end
+	local gx, gy = pod.gx, pod.gy
+	local pad = Plan.pad(n, pod.label)
+	box(p, gx - pad.hw, gy - pad.hd, 2 * pad.hw, 2 * pad.hd + pad.front, 6, 0, fam.l, fam.m, fam.d)
+	local il = grid_path({
+		{ gx - pad.hw + 0.1, gy - pad.hd + 0.1, 6 },
+		{ gx + pad.hw - 0.1, gy - pad.hd + 0.1, 6 },
+		{ gx + pad.hw - 0.1, gy + pad.hd + pad.front - 0.1, 6 },
+		{ gx - pad.hw + 0.1, gy + pad.hd + pad.front - 0.1, 6 },
+	})
+	c:stroke(il, ink(p, T.inset), 1)
+	local screens: { Screen } = {}
+	for i, sp in Plan.desk_spots(n) do
+		local st = pod.states[i]
+		local desk: Pen = p
+		if not all_idle and st == "idle" then
+			desk = { c = c, T = T, dark = dark, fx = idle_fx(p) }
+		elseif not all_away and st == "away" then
+			desk = { c = c, T = T, dark = dark, fx = away_fx(p) }
+		end
+		local s = station(desk, gx + sp.dx, gy + sp.dy, st, sp.sc, i == 1 and n <= 2, fam, pod.scrolls)
+		if s then
+			table.insert(screens, s)
+		end
+	end
+	if pad.word then
+		local x, y = P(gx, gy + pad.plate, 6)
+		local _, _, latin = Plan.plate_size(pod.label :: string)
+		plate(p, x, y, pad.word, pad.plate_w, latin, fam)
+	end
+	if needs then
+		beacon(p, gx + 0.42, gy - pad.hd + 0.2)
+	end
+	return screens
+end
+
+-- The light on the floor under a pod: coral where someone needs the person, the group's colour where someone works or just finished. Its box on the stage and how to draw it there.
+export type Glow = { gx: number, gy: number, r: number, colors: { string } }
+function M.pod_glow(pod: PodDraw, dark: boolean): Glow?
+	local T = M.tokens(dark)
+	local working, needs = false, false
+	for _, s in pod.states do
+		working = working or s == "working" or s == "done"
+		needs = needs or s == "needs"
+	end
+	if needs then
+		return { gx = pod.gx, gy = pod.gy, r = 1.3, colors = { alpha(T.coral, 0.4), alpha(T.coral, 0.12), alpha(T.coral, 0) } }
+	elseif working then
+		local acc = M.family(pod.hue, dark).acc
+		return { gx = pod.gx, gy = pod.gy, r = 1.25, colors = { acc .. T.glow[1], acc .. T.glow[2], acc .. "00" } }
+	end
+	return nil
+end
+-- A glow's box on the stage.
+function M.glow_box(g: Glow): Plan.Rect
+	local x, y, rx, ry = ellipse(g.gx, g.gy, 0, g.r)
+	return { x = x - rx, y = y - ry, w = 2 * rx, h = 2 * ry }
+end
+-- A glow drawn in its own box.
+function M.draw_glow(c: any, g: Glow)
+	local b = M.glow_box(g)
+	c:fill(ui.path():ellipse(0, 0, b.w, b.h), ui.radial(b.w / 2, b.h / 2, b.w / 2, g.colors, { ry = b.h / 2 }))
+end
+
+-- A plant on the floor: its pot, and its leaves unless they are drawn apart to sway.
+function M.plant(c: any, gx: number, gy: number, dark: boolean, leaves: boolean)
+	local T = M.tokens(dark)
+	local p: Pen = { c = c, T = T, dark = dark }
+	ellipse_fill(p, gx, gy, 0, 0.24, T.pap_sh)
+	box(p, gx - 0.13, gy - 0.13, 0.26, 0.26, 16, 0, T.pot[1], T.pot[2], T.pot[3])
+	if leaves then
+		local x, y = P(gx, gy, 30)
+		M.leaves(c, x, y)
 	end
 end
-
--- What stands on a tile no one sits at: a plant, a shelf, a water cooler, a sofa, a rack, picked by the tile so it stays.
-local function furnish(p: Pen, key: string, i: number, j: number)
-	local n = seed(`{key}:{i}:{j}`)
-	local kind = n % 6
-	if kind == 0 or kind == 1 then
-		plant(p, i + 0.5, j + 0.5, 1.5, n)
-	elseif kind == 2 then
-		shelf(p, i + 0.32, j + 0.3, n)
-	elseif kind == 3 then
-		cooler(p, i + 0.5, j + 0.5)
-		plant(p, i + 0.25, j + 0.75, 1.1, n)
-	elseif kind == 4 then
-		sofa(p, i + 0.3, j + 0.3)
-	else
-		rack(p, i + 0.44, j + 0.36, n)
-		plant(p, i + 0.75, j + 0.7, 1, n)
-	end
+-- A floor plant's leaves around (x, y).
+function M.leaves(c: any, x: number, y: number)
+	c:circle(x - 7, y + 2, 8, LEAVES[1])
+	c:circle(x + 7, y, 8.5, LEAVES[2])
+	c:circle(x, y - 7, 8, LEAVES[3])
+	c:circle(x + 1, y + 4, 6.5, LEAVES[4])
 end
 
--- A round table with two stools, for the chief's room.
-local function meeting(p: Pen, u: number, v: number)
-	local L = p.look
-	local c = p.c
-	local sx, sy = at(p, u - 0.13, v + 0.02, 6)
-	local tx, ty = at(p, u + 0.02, v + 0.15, 6)
-	for _, s in { { sx, sy }, { tx, ty } } do
-		c:fill(ui.path():ellipse(s[1] - 7, s[2] - 10, 14, 7), L.chair)
-		c:rect(s[1] - 1.5, s[2] - 6, 3, 6, L.chair_d)
-	end
-	local x, y = at(p, u, v, 6)
-	c:fill(ui.path():ellipse(x - 13, y - 4, 26, 10), "#0000002a")
-	c:rect(x - 1.5, y - 16, 3, 16, L.desk_r)
-	c:fill(ui.path():ellipse(x - 17, y - 22, 34, 14), L.desk_l)
-	c:fill(ui.path():ellipse(x - 17, y - 24, 34, 14), L.desk_t)
+local function cooler(c: any, gx: number, gy: number, dark: boolean)
+	local T = M.tokens(dark)
+	local p: Pen = { c = c, T = T, dark = dark }
+	ellipse_fill(p, gx, gy, 0, 0.26, T.pap_sh)
+	box(p, gx - 0.14, gy - 0.14, 0.28, 0.28, 34, 0, T.seat[1], T.seat[2], T.seat[3])
+	box(p, gx + 0.1, gy - 0.06, 0.02, 0.12, 4, 20, "#3d8be6", "#3d8be6", "#2f6fbf", false)
+	local bx, by = P(gx, gy, 34)
+	c:rect(bx - 9, by - 25, 18, 24, "#b4d5f8eb", 7)
+	c:rect(bx - 4, by - 22, 3, 16, "#ffffffa6", 1.5)
 end
 
--- What stands where no one sits on an island: a corner to rest on an empty side, a corner's plants, cooler, shelf or rack, and a place to sit in the middle of an island with no chief. Picked by the place, so it stays.
-local function furnish_free(p: Pen, f: Plan.Free)
-	local n = seed(`{f.kind}:{f.at}`)
-	local mu, mv = f.i + f.cols / 2, f.j + f.rows / 2
-	if f.kind == "side" then
-		-- The long way of the side runs along the chief's room: a sofa, its table, a plant at each end and a cooler or a shelf.
-		local along_u = f.cols >= f.rows
-		if along_u then
-			sofa(p, mu - 0.42, mv - 0.32)
-			plant(p, f.i + 0.22, mv, 1.3, n)
-			if n % 2 == 0 then
-				cooler(p, f.i + f.cols - 0.3, mv - 0.15)
-			else
-				shelf(p, f.i + f.cols - 0.55, f.j + 0.12, n)
-			end
+-- The board's five lanes and the chief's three numbers.
+export type Board = { todo: number, doing: number, waiting: number, blocked: number, done: number }
+export type Stats = { delegated: number, to_you: number, kept: number }
+export type Hub = { name: string?, board: Board, stats: Stats?, busy: boolean, scrolls: boolean?, lit: boolean, hour: number, minute: number }
+
+-- The clock on the chief's back wall, at the real time, in the wall's plane.
+local function clock(p: Pen, x: number, y: number, hour: number, minute: number)
+	local T = p.T
+	local m: Matrix = { a = 1, b = -0.5, c = 0, d = 1, e = x, f = y }
+	local face = m_circle(m, 0, 0, 12)
+	p.c:fill(face, T.tok_bg)
+	p.c:stroke(face, alpha(T.req, 0.55), 1.8)
+	for k = 0, 3 do
+		local t = k * math.pi / 2
+		m_line(p.c, m, math.sin(t) * 8, -math.cos(t) * 8, math.sin(t) * 10, -math.cos(t) * 10, T.stem, 1.2)
+	end
+	local h = (hour % 12) + minute / 60
+	local ha, ma = math.rad(h * 30), math.rad(minute * 6)
+	m_line(p.c, m, 0, 0, math.sin(ha) * 5.5, -math.cos(ha) * 5.5, T.req, 1.9)
+	m_line(p.c, m, 0, 0, math.sin(ma) * 8.5, -math.cos(ma) * 8.5, T.req, 1.3)
+	p.c:fill(m_circle(m, 0, 0, 1.2), T.req)
+end
+
+-- The chief's numbers on the right glass wall: handed out today, waiting on the person, kept.
+local function stats_sign(p: Pen, x: number, y: number, s: Stats)
+	local T = p.T
+	local m: Matrix = { a = 1, b = 0.5, c = 0, d = 1, e = x, f = y }
+	local W, H = 80, 17
+	p.c:fill(m_rect(m, 0, 0, W, H), if p.dark then "#0f0e17" else "#1e1b2e")
+	p.c:stroke(m_rect(m, 0, 0, W, H), alpha(T.req, 0.6), 0.8)
+	local items = {
+		{ s.delegated, "#c9c3ff", "out" },
+		{ s.to_you, if s.to_you > 0 then "#ff8c90" else "#c9c3ff", "bell" },
+		{ s.kept, "#c9c3ff", "pin" },
+	}
+	for i, it in items do
+		local ox = 4 + (i - 1) * 25.5
+		local col = it[2] :: string
+		local function l(x1: number, y1: number, x2: number, y2: number)
+			m_line(p.c, m, ox + x1, 3 + y1, ox + x2, 3 + y2, col, 1.1)
+		end
+		if it[3] == "out" then
+			l(2, 7, 7, 2)
+			l(4, 2, 7, 2)
+			l(7, 2, 7, 5)
+			l(1, 3, 1, 8)
+			l(1, 8, 6, 8)
+		elseif it[3] == "bell" then
+			l(2, 6, 2.5, 3)
+			l(2.5, 3, 4.5, 2)
+			l(4.5, 2, 6.5, 3)
+			l(6.5, 3, 7, 6)
+			l(1, 7, 8, 7)
+			l(3.6, 8.5, 5.4, 8.5)
 		else
-			sofa(p, mu - 0.3, mv - 0.42)
-			plant(p, mu, f.j + 0.22, 1.3, n)
-			if n % 2 == 0 then
-				cooler(p, mu + 0.1, f.j + f.rows - 0.3)
-			else
-				rack(p, mu - 0.1, f.j + f.rows - 0.4, n)
-			end
+			l(4.5, 1, 7, 3.5)
+			l(7, 3.5, 4, 6.5)
+			l(4, 6.5, 2.5, 5)
+			l(2.5, 5, 4.5, 1)
+			l(3, 6, 1, 8)
 		end
-		return
-	elseif f.kind == "middle" then
-		meeting(p, mu, mv)
-		plant(p, mu - 0.55, mv - 0.55, 1.5, n)
-		plant(p, mu + 0.55, mv + 0.5, 1.3, n + 1)
-		return
-	end
-	if f.at == "top" then
-		plant(p, mu - 0.1, mv - 0.1, 1.6, n)
-		plant(p, mu + 0.3, mv - 0.3, 1.1, n + 2)
-	elseif f.at == "right" then
-		shelf(p, mu - 0.2, mv - 0.35, n)
-		plant(p, mu + 0.25, mv + 0.15, 1.3, n)
-	elseif f.at == "bottom" then
-		rack(p, mu - 0.15, mv - 0.15, n)
-		plant(p, mu + 0.2, mv + 0.25, 1.2, n)
-	else
-		cooler(p, mu, mv - 0.1)
-		plant(p, mu - 0.3, mv + 0.25, 1.4, n)
+		p.c:text(tostring(it[1]), ox + 11, 3 + 8.5, { size = 10, color = col, weight = 600, font = "$font.mono", baseline = "bottom", transform = { m.a, m.b, m.c, m.d, m.e, m.f } })
 	end
 end
 
-type Thing = { depth: number, draw: () -> () }
+-- The plate with the chief's name, on the front glass by the door: dark, the name in white, a light that glows while the chief works.
+local function name_plate(p: Pen, name: string, busy: boolean, lit: boolean)
+	local T = p.T
+	local x, y = P(Plan.plate_at(name))
+	local w = Plan.plate_width(name)
+	local m: Matrix = { a = 1, b = 0.5, c = 0, d = 1, e = x, f = y }
+	if lit then
+		p.c:fill(m_rect(m, -w / 2 - 2.5, -8.5, w + 5, 17), alpha(T.indigo, 0.22))
+	end
+	p.c:fill(m_rect(m, -w / 2, -6, w, 12), if p.dark then "#0f0e17" else T.mbg)
+	p.c:stroke(m_rect(m, -w / 2, -6, w, 12), if lit then T.indigo else alpha(T.req, 0.55), if lit then 1.2 else 0.7)
+	p.c:fill(m_circle(m, -w / 2 + 5.5, 0, 1.8), if busy then "#7cf0b4" else "#8a86a3")
+	p.c:text(Plan.plate_name(name), -w / 2 + 10, 0.4, { size = 8, color = "#ffffff", weight = 600, baseline = "middle", transform = { m.a, m.b, m.c, m.d, m.e, m.f } })
+end
 
--- The whole floor: its shadow, its slab and top with the rule on it, a rug per part, and everything that stands on it in the order of its depth.
-function M.draw(c: any, scene: Scene, dark: boolean)
-	local L = if dark then DARK else LIGHT
-	local b = scene.bounds
-	local p: Pen = { c = c, ox = b.x, oy = b.y, look = L }
-	local g = scene.grid
-	local tx, ty = at(p, g.i0, g.j0)
-	local rx, ry = at(p, g.i1, g.j0)
-	local bx, by = at(p, g.i1, g.j1)
-	local lx, ly = at(p, g.i0, g.j1)
-	local S = Plan.SLAB
-	local top = quad(tx, ty, rx, ry, bx, by, lx, ly)
-	c:shadow(quad(tx, ty + S, rx, ry + S, bx, by + S, lx, ly + S), { y = 28, blur = 70, color = L.shadow })
-	c:fill(ui.path():move(lx, ly):line(bx, by):line(bx, by + S):line(lx, ly + S):close(), ui.linear(0, by, 0, by + S, { L.side_l, L.side_l2 }))
-	c:fill(ui.path():move(bx, by):line(rx, ry):line(rx, ry + S):line(bx, by + S):close(), ui.linear(0, by, 0, by + S, { L.side_r, L.side_r2 }))
-	c:fill(top, L.floor)
-	-- A pool of light over the middle of the floor.
-	local cx, cy = (lx + rx) / 2, (ty + by) / 2
-	c:fill(top, ui.radial(cx, cy, (rx - lx) * 0.5, { L.floor_hi .. (if dark then "66" else "aa"), L.floor_hi .. "00" }, { ry = (by - ty) * 0.5 }))
-	-- The rule, every half tile.
-	for k = math.ceil(g.i0 * 2) + 1, math.floor(g.i1 * 2) - 1 do
-		local ax, ay = at(p, k / 2, g.j0)
-		local zx, zy = at(p, k / 2, g.j1)
-		c:line(ax, ay, zx, zy, L.grid, 1)
+-- The chief's glass office in the middle of the floor. Empty, with no plate, when there is no chief. Returns its two screens, for what scrolls over them.
+function M.hub(c: any, hub: Hub, dark: boolean): { Screen }
+	local T = M.tokens(dark)
+	local p: Pen = { c = c, T = T, dark = dark }
+	local a, ph, wh = 1.05, 14, 72
+	local z0, z1 = ph, ph + wh
+	local bz0, bz1 = z0 + 18, z0 + 62
+	glow(c, 0, 0, 2.2, { "#7c6cf24d", "#7c6cf214", "#7c6cf200" })
+	box(p, -a - 0.12, -a - 0.12, 2 * a + 0.24, 2 * a + 0.24, 5, 0, T.hb_base[1], T.hb_base[2], T.hb_base[3])
+	box(p, -a, -a, 2 * a, 2 * a, ph - 5, 5, T.hb_floor[1], T.hb_floor[2], T.hb_floor[3])
+	ellipse_line(p, 0, 0, ph, 0.92, alpha(T.ring, 0.35), 1.5)
+	ellipse_line(p, 0, 0, ph, 0.72, alpha(T.ring, 0.18), 1, { 2, 4 })
+	local function wall(list: { { number } }, colors: { string })
+		local pa = grid_path(list)
+		local _, top = P(list[3][1], list[3][2], list[3][3])
+		local _, bottom = P(list[1][1], list[1][2], list[1][3])
+		c:fill(pa, ui.linear(0, top, 0, bottom, colors))
 	end
-	for k = math.ceil(g.j0 * 2) + 1, math.floor(g.j1 * 2) - 1 do
-		local ax, ay = at(p, g.i0, k / 2)
-		local zx, zy = at(p, g.i1, k / 2)
-		c:line(ax, ay, zx, zy, L.grid, 1)
-	end
-	-- The rim: the near edges catch the light, and a strip of it runs under them.
-	c:stroke(ui.path():move(lx, ly):line(bx, by):line(rx, ry), L.rim, 1.5, { join = "round" })
-	c:stroke(ui.path():move(tx, ty):line(rx, ry), L.rim, 1)
-	c:stroke(ui.path():move(tx, ty):line(lx, ly), L.rim, 1)
-	c:stroke(ui.path():move(lx, ly + S * 0.55):line(bx, by + S * 0.55):line(rx, ry + S * 0.55), L.strip, 1, { join = "round" })
-	if scene.island then
-		-- An island's edge runs all the way round: a lip just inside its rim, lit on its near sides.
-		local e = 0.14
-		local ax, ay = at(p, g.i0 + e, g.j0 + e)
-		local bx2, by2 = at(p, g.i1 - e, g.j0 + e)
-		local cx2, cy2 = at(p, g.i1 - e, g.j1 - e)
-		local dx2, dy2 = at(p, g.i0 + e, g.j1 - e)
-		c:stroke(quad(ax, ay, bx2, by2, cx2, cy2, dx2, dy2), L.lip, 1.5, { join = "round" })
-		c:stroke(ui.path():move(dx2, dy2):line(cx2, cy2):line(bx2, by2), L.strip, 1, { join = "round" })
-	end
-
-	-- A rug for each part in its colour, on each side it takes; the chief's room is glass.
-	local function spot(i: number, j: number): string
-		return string.format("%.2f,%.2f", i, j)
-	end
-	local taken: { [string]: boolean } = {}
-	for _, d in scene.desks do
-		taken[spot(d.i, d.j)] = true
-	end
-	local function floors(r: Room): { { i: number, j: number, cols: number, rows: number } }
-		local list = { { i = r.i, j = r.j, cols = r.cols, rows = r.rows } }
-		if r.also then
-			table.insert(list, r.also)
+	wall({ { -a, -a, z0 }, { -a, a, z0 }, { -a, a, z1 }, { -a, -a, z1 } }, T.glass_b)
+	wall({ { -a, -a, z0 }, { a, -a, z0 }, { a, -a, z1 }, { -a, -a, z1 } }, T.glass_b)
+	-- The board on the back glass: each lane's count at its head and a sticky per task, up to four.
+	local board = grid_path({ { -a + 0.01, -0.97, bz0 }, { -a + 0.01, 0.47, bz0 }, { -a + 0.01, 0.47, bz1 }, { -a + 0.01, -0.97, bz1 } })
+	c:fill(board, T.board)
+	c:stroke(board, T.board_bd, 1)
+	local cw = 0.8
+	local b = hub.board
+	local lanes = { { T.todo, b.todo }, { T.blue, b.doing }, { T.amber, b.waiting }, { T.coral, b.blocked }, { T.green, b.done } }
+	for i, lane in lanes do
+		local g0 = 0.47 - 0.32 * cw - (i - 1) * 0.36 * cw
+		local col, n = lane[1] :: string, lane[2] :: number
+		local tx, ty = P(-a + 0.02, g0 + 0.155 * cw, bz1 - 13)
+		c:text(tostring(n), 0, 0, {
+			size = 11,
+			color = col,
+			weight = 600,
+			font = "$font.mono",
+			align = "center",
+			baseline = "bottom",
+			transform = { 1, -0.5, 0, 1, tx, ty },
+		})
+		for j = 0, math.min(n, 4) - 1 do
+			local zz = bz1 - 19 - j * 6
+			c:fill(grid_path({ { -a + 0.02, g0 + 0.03 * cw, zz - 4.2 }, { -a + 0.02, g0 + 0.28 * cw, zz - 4.2 }, { -a + 0.02, g0 + 0.28 * cw, zz }, { -a + 0.02, g0 + 0.03 * cw, zz } }), alpha(col, 0.9))
 		end
-		return list
 	end
-	for _, r in scene.rooms do
-		if r.kind ~= "head" then
-			local tone = if r.kind == "loose" then ink("violet", 400) else ink(r.hue, 500)
-			for _, f in floors(r) do
-				local rug = flat(p, f.i + 0.03, f.j + 0.03, f.i + f.cols - 0.03, f.j + f.rows - 0.03)
-				c:fill(rug, tone .. L.rug)
-				c:stroke(rug, tone .. L.rug_edge, 1, { dash = { 8, 6 } })
+	local cx, cy = P(-a + 0.01, 0.8, z1 - 30)
+	clock(p, cx, cy, hub.hour, hub.minute)
+	if hub.stats and hub.name then
+		local sx, sy = P(-0.6, -a + 0.01, z1 - 3)
+		stats_sign(p, sx, sy, hub.stats :: Stats)
+	end
+	for _, e in { { -a, a }, { -a, -a }, { a, -a } } do
+		local x0, y0 = P(e[1], e[2], z0)
+		local x1, y1 = P(e[1], e[2], z1)
+		c:line(x0, y0, x1, y1, T.wall, 1.4)
+	end
+	local r1x, r1y = P(-a, a, z1)
+	local r2x, r2y = P(-a, -a, z1)
+	local r3x, r3y = P(a, -a, z1)
+	c:stroke(ui.path():move(r1x, r1y):line(r2x, r2y):line(r3x, r3y), T.wall, 1.6)
+	-- The desk, its two screens, keyboard, tray and chair: none in an office with no chief in it.
+	local screens: { Screen } = {}
+	if hub.name then
+		box(p, -0.62, -0.5, 1.24, 0.6, 22, ph, T.hdesk[1], T.hdesk[2], T.hdesk[3])
+		for _, ox in { -0.36, 0.12 } do
+			box(p, ox + 0.1, -0.42, 0.06, 0.05, 5, ph + 22, T.metal[1], T.metal[2], T.metal[3], false)
+			box(p, ox - 0.07, -0.43, 0.46, 0.02, 22, ph + 27, GLASS_TOP, GLASS_LEFT, GLASS_RIGHT, false)
+			local scr = grid_path({ { ox - 0.065, -0.4, ph + 27.6 }, { ox + 0.385, -0.4, ph + 27.6 }, { ox + 0.385, -0.4, ph + 48.4 }, { ox - 0.065, -0.4, ph + 48.4 } })
+			if dark and hub.name then
+				c:shadow(scr, { blur = 12, spread = 2, color = "#8c80f040" })
 			end
-		end
-	end
-
-	-- Everything that stands, back to front.
-	local things: { Thing } = {}
-	local function add(depth: number, f: () -> ())
-		table.insert(things, { depth = depth, draw = f })
-	end
-	local reach = scene.glass or -0.05
-	local wall_h = if scene.island then Plan.WALL else 70
-	for _, d in scene.desks do
-		if d.chief then
-			local u0, u1 = d.i - reach, d.i + 1 + reach
-			local v0, v1 = d.j - reach, d.j + 1 + reach
-			add(u0 + v0 - 0.01, function()
-				glass_room(p, d, "back", reach, wall_h)
-			end)
-			add(d.i + d.j, function()
-				workplace(p, d)
-			end)
-			if scene.island then
-				-- Inside, a table to meet at and a plant in the back corner.
-				add(d.i + d.j - 0.005, function()
-					plant(p, u0 + 0.22, v0 + 0.22, 1.2, 4)
-				end)
-				add(d.i + d.j + 0.01, function()
-					meeting(p, u0 + 0.36, v1 - 0.4)
-				end)
-			end
-			-- Each front wall in its place: before what stands beyond it, after what stands within.
-			add(math.max(d.i + d.j + 0.02, u1 + (v0 + v1) / 2 - 1), function()
-				glass_room(p, d, "right", reach, wall_h)
-			end)
-			add(math.max(d.i + d.j + 0.03, v1 + (u0 + u1) / 2 - 1), function()
-				glass_room(p, d, "left", reach, wall_h)
-			end)
-		else
-			add(d.i + d.j, function()
-				workplace(p, d)
-			end)
-		end
-	end
-	for _, r in scene.rooms do
-		if r.kind ~= "head" then
-			for _, f in floors(r) do
-				-- Counted in whole tiles from the room's corner: a corner like 1.8 plus a tile less one is not quite 1.8 again.
-				for a = 0, f.cols - 1 do
-					for b2 = 0, f.rows - 1 do
-						local ti, tj = f.i + a, f.j + b2
-						if not taken[spot(ti, tj)] then
-							add(ti + tj, function()
-								furnish(p, r.key, ti, tj)
-							end)
-						end
-					end
+			c:fill(scr, if hub.busy then "#6c5ce724" else GLASS_IDLE)
+			if hub.busy and hub.scrolls then
+				local ax, ay = P(ox - 0.04, -0.4, ph + 46.5)
+				local bx = P(ox + 0.36, -0.4, ph + 46.5)
+				table.insert(screens, { x = ax, y = ay, w = bx - ax, h = 17, ink = "#6c5ce7" })
+			elseif hub.name then
+				for i = 0, if hub.busy then 2 else 1 do
+					local zz = ph + 42 - i * 5
+					local ax, ay = P(ox + 0.01, -0.4, zz)
+					local bx, by = P(ox + 0.24 - i * 0.08, -0.4, zz)
+					c:line(ax, ay, bx, by, "#6c5ce7cc", 1.5, { cap = "round" })
 				end
 			end
 		end
+		local kb = grid_path({ { -0.2, -0.16, ph + 22.3 }, { 0.2, -0.16, ph + 22.3 }, { 0.2, -0.04, ph + 22.3 }, { -0.2, -0.04, ph + 22.3 } })
+		c:fill(kb, T.kb)
+		c:stroke(kb, T.kb_bd, 0.8)
+		box(p, 0.36, -0.2, 0.2, 0.16, 3, ph + 22, T.tray[1], T.tray[2], T.tray[3], false)
+		box(p, 0.38, -0.18, 0.16, 0.12, 2, ph + 25, T.tray2[1], T.tray2[2], T.tray2[3], false)
+		box(p, -0.03, 0.28, 0.06, 0.06, 12, ph, T.metal[1], T.metal[2], T.metal[3], false)
+		box(p, -0.2, 0.18, 0.4, 0.34, 4, ph + 10, T.hseat[1], T.hseat[2], T.hseat[3])
+		box(p, -0.2, 0.46, 0.4, 0.07, 20, ph + 14, T.hback[1], T.hback[2], T.hback[3])
 	end
-	if scene.island then
-		for _, f in scene.free or {} do
-			add(f.i + f.j + (f.cols + f.rows) / 2 - 1, function()
-				furnish_free(p, f)
-			end)
-		end
-	else
-		-- Beside the chief's office, a corner to sit in and a plant.
-		for _, d in scene.desks do
-			if d.chief then
-				add(d.i + d.j + 1, function()
-					sofa(p, d.i + 1.25, d.j + 0.2)
-					plant(p, d.i + 1.85, d.j + 0.25, 1.3, 3)
-				end)
-				add(d.i + d.j + 0.5, function()
-					plant(p, d.i - 0.3, d.j + 0.6, 1.4, 5)
-				end)
+	-- The front glass, its reflections, the plate and the crown.
+	wall({ { -a, a, z0 }, { a, a, z0 }, { a, a, z1 }, { -a, a, z1 } }, T.glass_f)
+	wall({ { a, -a, z0 }, { a, a, z0 }, { a, a, z1 }, { a, -a, z1 } }, T.glass_f)
+	for _, g in { { -0.7, -0.45 }, { -0.3, -0.2 } } do
+		c:fill(grid_path({ { g[1], a, z0 + 6 }, { g[2], a, z0 + 6 }, { g[2] + 0.25, a, z1 - 6 }, { g[1] + 0.25, a, z1 - 6 } }), "#ffffff" .. T.refl[1])
+	end
+	c:fill(grid_path({ { a, 0.2, z0 + 6 }, { a, 0.38, z0 + 6 }, { a, 0.13, z1 - 6 }, { a, -0.05, z1 - 6 } }), "#ffffff" .. T.refl[2])
+	if hub.name then
+		name_plate(p, hub.name :: string, hub.busy, hub.lit)
+	end
+	local f1x, f1y = P(-a, a, z1)
+	local f2x, f2y = P(a, a, z1)
+	local f3x, f3y = P(a, -a, z1)
+	c:stroke(ui.path():move(f1x, f1y):line(f2x, f2y):line(f3x, f3y), T.wall, 1.8)
+	local cx0, cy0 = P(a, a, z0)
+	local cx1, cy1 = P(a, a, z1)
+	c:line(cx0, cy0, cx1, cy1, T.wall, 1.6)
+	local d0x, d0y = P(-0.25, a, z0)
+	local d1x, d1y = P(0.25, a, z0)
+	c:line(d0x, d0y, d1x, d1y, "#7c6cf280", 2, { cap = "round" })
+	return screens
+end
+
+-- What stands on the floor, back to front: the pods, the chief's office and the decor, each by how deep it lies. `sway` names the plants whose leaves are drawn apart. Returns every screen that scrolls.
+export type Scene = { pods: { PodDraw }, hub: Hub, sway: { [number]: boolean } }
+function M.scene(c: any, scene: Scene, dark: boolean): { Screen }
+	type Thing = { depth: number, draw: () -> () }
+	local things: { Thing } = {}
+	local screens: { Screen } = {}
+	for i, d in Plan.DECOR do
+		table.insert(things, {
+			depth = d.gx + d.gy,
+			draw = function()
+				if d.kind == "plant" then
+					M.plant(c, d.gx, d.gy, dark, not scene.sway[i])
+				else
+					cooler(c, d.gx, d.gy, dark)
+				end
+			end,
+		})
+	end
+	for _, pod in scene.pods do
+		table.insert(things, {
+			depth = pod.gx + pod.gy,
+			draw = function()
+				for _, s in M.pod(c, pod, dark) do
+					table.insert(screens, s)
+				end
+			end,
+		})
+	end
+	table.insert(things, {
+		depth = 0,
+		draw = function()
+			for _, s in M.hub(c, scene.hub, dark) do
+				table.insert(screens, s)
 			end
-		end
-	end
+		end,
+	})
 	table.sort(things, function(x: Thing, y: Thing): boolean
 		return x.depth < y.depth
 	end)
 	for _, t in things do
 		t.draw()
 	end
+	return screens
 end
 
--- What a screen shows, by how its agent is doing: work scrolling in its colour, a question in amber, a failure in red, a check in green, little at rest, nothing while away.
-local SCREEN: { [string]: { bg: string, ink: string?, lit: boolean } } = {
-	working = { bg = "#0f1a2b", ink = nil, lit = true },
-	connecting = { bg = "#0f1a2b", ink = nil, lit = true },
-	waiting = { bg = "#0f1a2b", ink = nil, lit = true },
-	input = { bg = "#2a1c05", ink = "#f5c283", lit = true },
-	approval = { bg = "#2a1c05", ink = "#f5c283", lit = true },
-	plan = { bg = "#1c1640", ink = "#c6bbfe", lit = true },
-	failed = { bg = "#2d1112", ink = "#f9837b", lit = true },
-	limited = { bg = "#2d1112", ink = "#f9837b", lit = true },
-	done = { bg = "#06261a", ink = "#5dc496", lit = true },
-	woke = { bg = "#17151f", ink = "#aaaab0", lit = false },
-	idle = { bg = "#17151f", ink = "#77777d", lit = false },
-	asleep = { bg = "#07070a", ink = nil, lit = false },
-	offline = { bg = "#07070a", ink = nil, lit = false },
-}
-
-export type Lit = { desk: Desk, status: string }
-
--- Every desk's screens as its agent is doing now.
-function M.draw_screens(c: any, list: { Lit }, bounds: Plan.Rect, dark: boolean)
-	local L = if dark then DARK else LIGHT
-	local p: Pen = { c = c, ox = bounds.x, oy = bounds.y, look = L }
-	for _, item in list do
-		local d = item.desk
-		local look = SCREEN[item.status] or SCREEN.idle
-		local line = look.ink or ink(d.hue, 300)
-		local n = seed(d.id)
-		for k, s in M.screens(d) do
-			local inset = 0.008
-			local ax, ay = at(p, s.u0 + inset, s.v, s.zb + 2)
-			local bx, by = at(p, s.u1 - inset, s.v, s.zb + 2)
-			local cx, cy = at(p, s.u1 - inset, s.v, s.zt - 2)
-			local dx, dy = at(p, s.u0 + inset, s.v, s.zt - 2)
-			local face = quad(ax, ay, bx, by, cx, cy, dx, dy)
-			if look.lit then
-				local gx, gy = at(p, (s.u0 + s.u1) / 2, s.v + 0.05, 30)
-				c:fill(ui.path():ellipse(gx - 34, gy - 10, 68, 20), ui.radial(gx, gy, 34, { line .. "40", line .. "00" }, { ry = 10 }))
-			end
-			c:fill(face, ui.linear(dx, dy, ax, ay, { look.bg, "#000000" }))
-			if look.ink ~= nil or item.status == "working" or item.status == "connecting" or item.status == "waiting" then
-				local span = s.u1 - s.u0 - 2 * inset - 0.02
-				local alpha = if look.lit then "dd" else "55"
-				if k % 2 == 0 and look.lit then
-					-- A chart on the second screen: bars rising from its foot.
-					for bar = 0, 5 do
-						local bu = s.u0 + inset + 0.012 + bar * span / 6
-						local h = 5 + ((n + bar * 7) % 6) * 3.2
-						local x1, y1 = at(p, bu, s.v, s.zb + 5)
-						local x2, y2 = at(p, bu + span / 9, s.v, s.zb + 5)
-						c:fill(quad(x1, y1, x2, y2, x2, y2 - h, x1, y1 - h), line .. alpha)
-					end
-				else
-					-- Lines of work, as text runs on a page.
-					for row = 0, 5 do
-						local z = s.zt - 6 - row * 4.6
-						if z <= s.zb + 3 then
-							break
-						end
-						local indent = ((n + row * 3) % 3) * 0.012
-						local len = span * (0.35 + ((n + row * 5) % 6) * 0.1)
-						local x1, y1 = at(p, s.u0 + inset + 0.01 + indent, s.v, z)
-						local x2, y2 = at(p, s.u0 + inset + 0.01 + indent + math.min(len, span - indent), s.v, z)
-						c:line(x1, y1, x2, y2, if row == 0 then line else line .. alpha, 1.6, { cap = "round" })
-					end
-				end
-			else
-				-- Away or asleep: the screen is off, a standby light on its bezel.
-				local x, y = at(p, s.u1 - 0.02, s.v, s.zb + 1)
-				c:circle(x, y, 1.3, if item.status == "offline" then "#909097" else "#9579ee")
-			end
-			c:stroke(face, "#ffffff14", 0.8)
-		end
-	end
-end
-
--- A card floating over the island, as the light under it shows: its place, its desk's colour, and the point of its desk it belongs to.
-export type Halo = { x: number, y: number, w: number, h: number, hue: string?, to: { x: number, y: number }? }
-
--- The light the cards give: a soft glow of each card's colour around it, and a faint thread down to its desk.
-function M.draw_halos(c: any, list: { Halo }, dark: boolean)
-	for _, h in list do
-		local tone = ink(h.hue, 500)
-		c:shadow(ui.path():rect(h.x, h.y, h.w, h.h, 10), { blur = 26, spread = -2, color = tone .. (if dark then "4a" else "30") })
-		local to = h.to
-		if to then
-			local left = to.x < h.x
-			local right = to.x > h.x + h.w
-			if left or right then
-				local fx = if left then h.x else h.x + h.w
-				local fy = math.clamp(to.y, h.y + 12, h.y + h.h - 12)
-				c:line(fx, fy, to.x, to.y, ink(h.hue, 300) .. (if dark then "55" else "77"), 1, { dash = { 2, 4 }, cap = "round" })
-				c:circle(to.x, to.y, 2.5, ink(h.hue, 400) .. (if dark then "aa" else "cc"))
-			end
-		end
-	end
-end
-
--- The room the office sits in: a ground of the floor's violet, deepest at the edges, and a glow of it behind the floor.
-function M.draw_backdrop(c: any, w: number, h: number, dark: boolean)
-	local L = if dark then DARK else LIGHT
-	c:rect(0, 0, w, h, ui.linear(0, 0, 0, h, { L.ground, L.ground_low }))
-	c:rect(0, 0, w, h, ui.radial(w * 0.48, h * 0.5, math.max(w, h) * 0.62, { L.back, string.sub(L.back, 1, 7) .. "00" }, { ry = h * 0.6 }))
+-- Where each pod's screens that scroll are, without drawing: the same walk as `scene`, on a canvas that draws nothing.
+local NULL = setmetatable({}, {
+	__index = function(): any
+		return function() end
+	end,
+})
+function M.screens(scene: Scene, dark: boolean): { Screen }
+	return M.scene(NULL, scene, dark)
 end
 
 return M

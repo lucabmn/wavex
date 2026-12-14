@@ -226,7 +226,7 @@ pub(crate) struct ResultFrame {
     #[serde(default)]
     pub errors: Vec<Value>,
     #[serde(default)]
-    pub usage: UsageBody,
+    pub usage: Option<UsageBody>,
     #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]

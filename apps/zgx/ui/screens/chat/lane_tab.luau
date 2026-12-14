@@ -659,6 +659,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_mention = if completions then completions.on_mention else nil,
 		mention_empty = if completions then completions.empty else nil,
 		mention_sections = if completions then completions.sections else nil,
+		on_mention_token = if completions then completions.on_token else nil,
+		mention_face = if completions then completions.face else nil,
 		notice = ui.computed(function(): any
 			local mine = notice:get()
 			if mine then
@@ -1041,7 +1043,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		focus:add(1)
 	end
 	local function reuse(m: any)
-		local words: string = m.copy or m.text
+		local words: string = ds.AgentMentions.plain(m.copy or m.text or "")
 		if split then
 			route.open_session(chat)
 			ui.after(0, function()

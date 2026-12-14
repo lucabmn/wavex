@@ -154,7 +154,7 @@ mod tests {
         }]}));
         app.host.shared("integrations.requests", Value::Nil).set(json_value(&requests));
         app.frames(30);
-        app.click("role:tab \"Needs you\"");
+        assert!(app.host.open_route("/office/needs"), "the page of what needs the person");
         app.frames(30);
         app.click("#agent-writes >> role:button \"Show all\"");
         app.frames(10);

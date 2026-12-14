@@ -923,8 +923,7 @@ fn changing_a_team_agent_keeps_its_home_and_what_it_may_reach() {
 fn an_admin_names_and_removes_the_teams_groups() {
     let asked = Asked::default();
     let mut app = opened(&asked, "admin");
-    app.click("#team-agents >> role:button \"Team groups\"");
-    app.frames(30);
+    open_team_groups(&mut app);
     assert_eq!(app.error(), None);
     let dialog = tree_under(&mut app, "#team-groups");
     assert!(dialog.contains("Name of Desk") && dialog.contains("1 agent"), "{dialog}");
@@ -949,9 +948,35 @@ fn an_admin_names_and_removes_the_teams_groups() {
     app.frames(20);
     assert_eq!(last(&asked), ("team.delete_group".to_owned(), json!({ "id": "desk" })));
 
-    // Nobody but an admin is offered it.
+    // Nobody but an admin is offered it: neither from the team's heading nor from the office's menu.
     run(&mut app, "team_page.manager");
-    assert!(app.find("role:button \"Manage groups\"").is_none() || app.find("#team-agents >> role:button \"Team groups\"").is_none());
+    assert!(app.find("#team-agents-more").is_none(), "{}", tree_under(&mut app, "#team-agents"));
+    app.host.run_command("team_page.open");
+    app.frames(30);
+    app.click("#office-more");
+    app.frames(20);
+    assert!(app.find("role:menu >> \"Manage groups\"").is_some(), "the person's own groups stay theirs: {}", app.tree());
+    assert!(app.find("role:menu >> \"Team groups\"").is_none(), "{}", app.tree());
+    assert_eq!(warned(&app), Vec::<String>::new());
+}
+
+/// The team's groups, as an admin reaches them: the "…" on the team's heading in the sidebar, then "Team groups".
+fn open_team_groups(app: &mut TestApp) {
+    app.click("#team-agents-head >> #team-agents-more");
+    app.frames(20);
+    menu_row(app, "Team groups");
+    app.frames(10);
+}
+
+#[test]
+fn an_admin_reaches_the_teams_groups_from_the_office_too() {
+    let asked = Asked::default();
+    let mut app = opened(&asked, "admin");
+    app.click("#office-more");
+    app.frames(20);
+    menu_row(&mut app, "Team groups");
+    app.frames(10);
+    assert!(tree_under(&mut app, "#team-groups").contains("Name of Desk"));
     assert_eq!(warned(&app), Vec::<String>::new());
 }
 
@@ -1015,8 +1040,7 @@ fn losing_team_admin_rights_hides_the_members_and_grant_controls() {
 fn losing_team_admin_rights_closes_group_management() {
     let asked = Asked::default();
     let mut app = opened(&asked, "admin");
-    app.click("#team-agents >> role:button \"Team groups\"");
-    app.frames(20);
+    open_team_groups(&mut app);
     assert!(app.find("#team-groups").is_some());
     run(&mut app, "team_page.manager");
     assert_eq!(state_of(&app, "team_groups_open"), false);

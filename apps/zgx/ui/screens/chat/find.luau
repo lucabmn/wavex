@@ -10,7 +10,7 @@ export type Match = { key: string, block: number, k: number, row: number }
 
 local function sources(m: any): { { key: string, text: string, breaks: boolean? } }
 	if m.role == "user" then
-		return { { key = `{m.id}:u`, text = m.text or "", breaks = true } }
+		return { { key = `{m.id}:u`, text = ds.AgentMentions.strip(m.text or ""), breaks = true } }
 	end
 	if m.role ~= "assistant" then
 		return {}

@@ -3,6 +3,7 @@ local Mark = require("@self/mark")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
 local Markdown = require("@self/markdown")
+local AgentMentions = require("@self/agent_mentions")
 local FadeText = require("@self/fade_text")
 local locale = require("@self/locale")
 
@@ -251,6 +252,8 @@ return ui.component(function(props: Props): Node
 			table.insert(attachments, chip(a, props.open))
 		end
 	end
+	-- What the person wrote: the lines that went with it for the agent about the agents it mentions are not theirs to read again.
+	local said = AgentMentions.strip(props.text)
 	return ui.column {
 		w_full = true,
 		items = "end",
@@ -260,7 +263,7 @@ return ui.component(function(props: Props): Node
 		if #attachments > 0
 			then ui.row { selectable = false, max_w = "80%", flex_wrap = true, justify = "end", gap = "$space.2", attachments }
 			else nil,
-		if props.text == "" then nil else ui.column {
+		if said == "" then nil else ui.column {
 			min_w = 0,
 			max_w = "80%",
 			px = "$space.4",
@@ -284,7 +287,7 @@ return ui.component(function(props: Props): Node
 					ref = body,
 					w_full = true,
 					shrink = 0,
-					Markdown { text = props.text, breaks = true, open = props.open, link_menu = props.link_menu, find = props.find, attached = attached_by_name(props.attachments) },
+					Markdown { text = said, breaks = true, open = props.open, link_menu = props.link_menu, find = props.find, attached = attached_by_name(props.attachments) },
 				},
 			},
 			ui.show(

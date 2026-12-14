@@ -88,6 +88,7 @@ pub mod tool_output;
 mod transcript_history;
 mod update_trial;
 pub mod uploads;
+mod usage;
 pub mod voice;
 pub mod workspace_files;
 pub mod workspace_host;
@@ -484,6 +485,10 @@ impl EngineCore {
         });
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
+        match usage::Ledger::open(profile.store_root(), agent_accounts.watch_snapshots()) {
+            Ok(ledger) => sessions.set_usage(ledger.with_pins(agent_accounts.pin_reader())),
+            Err(error) => tracing::warn!(%error, "usage ledger unavailable"),
+        }
         registry.set_account_environment(Arc::new(agent_accounts::PinRunEnvironment(
             agent_accounts.clone(),
         )));

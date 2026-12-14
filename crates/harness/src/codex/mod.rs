@@ -28,7 +28,7 @@ use crate::{Harness, HarnessError, RunControls};
 use catalog::{REASONING_LEVELS, sandbox_mode, sandbox_policy_value, static_models, to_effort};
 use normalize::{
     ChildRoute, Phase, ReasoningStream, delta_text, item_id, item_type, notification_thread_id,
-    route_child_notification, settle_turn_error, turn_error_message, turn_id, usage_event,
+    route_child_notification, settle_turn_error, turn_error_message, turn_id,
 };
 
 pub fn resolve_codex_executable() -> Option<PathBuf> {
@@ -1880,7 +1880,7 @@ async fn run_session(session: Session) {
 
     let mut streamed_text: HashSet<String> = HashSet::new();
     let mut reasoning_streams: HashMap<String, ReasoningStream> = HashMap::new();
-    let mut pending_usage: Option<AgentEvent> = None;
+    let mut pending_usage = normalize::TurnUsage::default();
     let mut held_error: Option<String> = None;
     let mut rate_limits: Option<Value> = None;
     let request_slots = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_SERVER_REQUESTS));
@@ -2096,9 +2096,7 @@ async fn run_session(session: Session) {
                     "thread/tokenUsage/updated" => {
                         if let Some(usage) = normalize::context_usage_event(&params)
                             && !send(&event_tx, usage).await { break 'main; }
-                        if let Some(usage) = usage_event(&params) {
-                            pending_usage = Some(usage);
-                        }
+                        pending_usage.observe(&params);
                     }
 
                     "turn/plan/updated" => {

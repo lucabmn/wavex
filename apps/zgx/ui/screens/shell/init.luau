@@ -84,6 +84,10 @@ return function(): Node
 	runs["shell.settings"] = function()
 		route.settings()
 	end
+	runs["shell.office"] = route.office
+	runs["shell.tasks"] = route.tasks
+	runs["shell.devices"] = route.devices
+	runs["shell.usage"] = route.usage
 	runs["shell.check_updates"] = function()
 		route.settings("about")
 		local about: any = boundary.load("@app/screens/settings/about")

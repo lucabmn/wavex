@@ -4,14 +4,18 @@ use zgx_script::testing::TestApp;
 type Calls = Rc<RefCell<Vec<(String, Json)>>>;
 
 fn click(app: &mut TestApp, button: &str) {
-    app.click(&format!("role:button \"{button}\""));
+    let button = format!("role:button \"{button}\"");
+    into_view(app, &button);
+    app.click(&button);
     app.frames(25);
     assert_eq!(app.error(), None);
 }
 
-pub(super) fn confirm_decline(app: &mut TestApp) {
-    // The full review may extend below the fold on a page with several cards.
-    let button = "role:button \"Confirm decline\"";
+/// The full review may reach below the fold (a long patch is shown uncut, a page holds several cards): the inbox is scrolled to the button first, as a person would.
+fn into_view(app: &mut TestApp, button: &str) {
+    if app.find("#agents-inbox").is_none() || app.find(button).is_none() {
+        return;
+    }
     let at = app.bounds(button);
     let list = app.bounds("#agents-inbox");
     if at.y + at.height > list.y + list.height {
@@ -22,6 +26,11 @@ pub(super) fn confirm_decline(app: &mut TestApp) {
             app.frames(12);
         }
     }
+}
+
+pub(super) fn confirm_decline(app: &mut TestApp) {
+    let button = "role:button \"Confirm decline\"";
+    into_view(app, button);
     app.click(button);
 }
 
@@ -165,7 +174,7 @@ fn page(kind: &'static str, settings: bool, mode: &'static str) -> (TestApp, Cal
         })));
     }
     app.frames(24);
-    app.click("role:tab \"Needs you\"");
+    go(&app, "/office/needs");
     app.frames(24);
     if settings { click(&mut app, "Open in Settings"); }
     (app, calls)
@@ -259,7 +268,7 @@ fn consent_cloud_delete_only_via_protected_route() {
         app.host.run_command(&format!("agents_page.{name}"));
         app.frames(12);
     }
-    app.click("role:tab \"Needs you\"");
+    go(&app, "/office/needs");
     app.frames(24);
     assert!(app.texts().iter().any(|t| t.contains("permanently deletes its files")));
     assert!(app.find("#agent-requests >> role:button \"Approve\"").is_none());

@@ -22,6 +22,7 @@ end)
 local sessions = require("@account/sessions")
 local team = require("@account/team")
 local team_bar = require("@app/screens/chat/team_bar")
+local agent_head = require("@app/screens/agents/head")
 local sent_pictures = ReplyImages.for_attachments(function(): any
 	local s = store.session:get()
 	if not s or s.state == "missing" then
@@ -203,6 +204,8 @@ local function Session(id: Id?): Node
 			return false
 		end,
 		team_bar.Bar { chat = which },
+		-- An agent's main chat is headed by the agent: who it is, how it is doing, and its other pages.
+		agent_head.ChatHead { chat = which },
 		ui.presence(kind, function(k: string): Node
 			if k == "waiting" then
 				return ui.div { w_full = true, h_full = true }
@@ -218,7 +221,7 @@ local function Session(id: Id?): Node
 					end,
 					action = {
 						label = ui.t("agents.detail.back") :: any,
-						on_click = route.agents,
+						on_click = route.office,
 					},
 					fill = true,
 				}
@@ -231,7 +234,7 @@ local function Session(id: Id?): Node
 					if agent and team.agent(agent) then
 						route.team_agent(agent)
 					else
-						route.agents()
+						route.office()
 					end
 				end
 				return ds.EmptyState {
@@ -346,7 +349,7 @@ local function Session(id: Id?): Node
 						end,
 						on_attach = shared.attach_quote,
 						on_reuse = function(m: store.Message)
-							shared.lay { text = m.copy or m.text, atoms = {}, cargo = {}, quotes = {} }
+							shared.lay { text = ds.AgentMentions.plain(m.copy or m.text or ""), atoms = {}, cargo = {}, quotes = {} }
 						end,
 						pictures = pictures,
 						sent_pictures = sent_pictures,

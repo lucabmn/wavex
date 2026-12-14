@@ -11,6 +11,7 @@ mod autostart;
 mod carried_settings;
 mod chat;
 mod cloud;
+mod usage;
 mod dev;
 mod dictation;
 mod dock;
@@ -102,6 +103,8 @@ mod chip_copy_tests;
 #[cfg(test)]
 mod composer_atoms_tests;
 #[cfg(test)]
+mod composer_mention_tests;
+#[cfg(test)]
 mod drop_tests;
 #[cfg(test)]
 mod picker_settle_tests;
@@ -129,9 +132,13 @@ mod editor_scroll_tests;
 mod i18n_tests;
 #[cfg(test)]
 mod stage_tests;
+#[cfg(test)]
+mod button_sizes_tests;
 mod updates;
 #[cfg(test)]
 mod visuals_tests;
+#[cfg(test)]
+mod usage_page_tests;
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
@@ -642,6 +649,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     acp_registry::install(cx, &host);
     github::install(cx, &host);
     cloud::install(cx, &host);
+    usage::install(&host);
     sessions::install(cx, &host);
     updates::install(&host);
     projects::install(&host);

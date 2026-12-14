@@ -1259,10 +1259,10 @@ impl Normalizer {
                 if let Some(id) = &f.session_id {
                     self.session_id = Some(id.clone());
                 }
-                let usage = AgentEvent::Usage {
-                    input_tokens: f.usage.input_tokens,
-                    output_tokens: f.usage.output_tokens,
-                };
+                let usage = f.usage.as_ref().map(|counts| AgentEvent::Usage {
+                    input_tokens: counts.input_tokens,
+                    output_tokens: counts.output_tokens,
+                });
                 let failure = (f.subtype == "success" && !interrupted && !aborted(&f))
                     .then(|| api_failure(&f))
                     .flatten();
@@ -1332,7 +1332,7 @@ impl Normalizer {
                         window: Some(window),
                     });
                 }
-                out.push(usage);
+                out.extend(usage);
                 if let AgentEvent::Done { status, .. } = &done {
                     out.extend(self.settle_typed_fork(*status));
                 }
@@ -1616,8 +1616,13 @@ mod tests {
 
     fn result_done(raw: &str) -> AgentEvent {
         let events = normalize_one(raw);
-        assert_eq!(events.len(), 2, "usage + done");
-        events.into_iter().nth(1).expect("done event")
+        events.into_iter().last().expect("done event")
+    }
+
+    #[test]
+    fn absent_usage_is_not_a_zero_token_measurement() {
+        let events = normalize_one(r#"{"type":"result","subtype":"success"}"#);
+        assert!(matches!(events.as_slice(), [AgentEvent::Done { .. }]));
     }
 
     #[test]

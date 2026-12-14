@@ -1,5 +1,5 @@
 //! What the dock's window needs on Windows and zgx can't say of a window yet
-//! (zgx-asks/dock-window): no taskbar button, no focus taken by a click or
+//! (zgx-asks/dock-window): no taskbar button, no focus taken by the strip or
 //! by being shown, a shape the pointer goes through outside of, and where it
 //! stands on the desktop. zgx hands out no window handle either, so the
 //! window is found by its title among this thread's.
@@ -20,12 +20,13 @@ use windows_sys::Win32::{
     System::Threading::GetCurrentThreadId,
     UI::{
         HiDpi::GetDpiForWindow,
+        Input::KeyboardAndMouse::{GetActiveWindow, SetActiveWindow, SetFocus},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             CallNextHookEx, EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
             HCBT_ACTIVATE, HHOOK, MA_NOACTIVATE, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
             SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            GetForegroundWindow, IsWindowVisible, SetForegroundWindow, WM_ACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         },
     },
 };
@@ -33,10 +34,10 @@ use windows_sys::Win32::{
 const SUBCLASS_ID: usize = 0x7776_646b; // "wvdk"
 
 /// The styles a floating window keeps, of the extended ones Windows is about
-/// to give it: never activated, and a tool window, which has no taskbar
-/// button and isn't in Alt+Tab.
-pub fn floating_styles(asked: u32) -> u32 {
-    (asked | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
+/// to give it. Even while typing, it stays out of the taskbar and Alt+Tab.
+fn floating_styles(asked: u32, typing: bool) -> u32 {
+    let tool = (asked | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+    if typing { tool & !WS_EX_NOACTIVATE } else { tool | WS_EX_NOACTIVATE }
 }
 
 /// The dock's window, as Windows knows it.
@@ -66,10 +67,21 @@ unsafe extern "system" fn held(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
     match message {
         WM_STYLECHANGING if wparam as i32 == GWL_EXSTYLE => {
             let styles = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
-            styles.styleNew = floating_styles(styles.styleNew);
+            styles.styleNew = floating_styles(styles.styleNew, TYPING.get());
         }
         // A click on it leaves the window the person works in active.
-        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_MOUSEACTIVATE if !TYPING.get() => return MA_NOACTIVATE as LRESULT,
+        // A pinned panel can take focus again after a click elsewhere.
+        WM_MOUSEACTIVATE => remember_foreground(hwnd),
+        // winit also requires non-client activation for its focus event.
+        // A frameless tool window can be active without that event.
+        WM_ACTIVATE => {
+            ACTIVE.with_borrow(|callback| {
+                if let Some(tell) = callback {
+                    tell(wparam & 0xffff != 0);
+                }
+            });
+        }
         WM_NCDESTROY => {
             unsafe { RemoveWindowSubclass(hwnd, Some(held), id) };
             unwatch(hwnd);
@@ -82,13 +94,26 @@ unsafe extern "system" fn held(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
 thread_local! {
     /// The floating window of this thread, and the hook that keeps it from being activated.
     static WATCHED: std::cell::Cell<(HWND, HHOOK)> = const { std::cell::Cell::new((std::ptr::null_mut(), std::ptr::null_mut())) };
+    static TYPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PREVIOUS: std::cell::Cell<HWND> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static ACTIVE: std::cell::RefCell<Option<Box<dyn Fn(bool)>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn remember_foreground(window: HWND) {
+    let mut previous = unsafe { GetForegroundWindow() };
+    if previous.is_null() {
+        previous = unsafe { GetActiveWindow() };
+    }
+    if previous != window && !previous.is_null() {
+        PREVIOUS.set(previous);
+    }
 }
 
 /// Windows asks here before it activates a window of this thread, however
-/// that came about: the floating one never is.
+/// that came about. Only the open chat may be activated.
 unsafe extern "system" fn refused(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let (window, hook) = WATCHED.with(std::cell::Cell::get);
-    if code == HCBT_ACTIVATE as i32 && !window.is_null() && wparam as HWND == window {
+    if code == HCBT_ACTIVATE as i32 && !window.is_null() && wparam as HWND == window && !TYPING.get() {
         return 1;
     }
     unsafe { CallNextHookEx(hook, code, wparam, lparam) }
@@ -107,6 +132,7 @@ fn watch(window: HWND) {
 fn unwatch(window: HWND) {
     let (watched, hook) = WATCHED.with(std::cell::Cell::get);
     if watched == window {
+        ACTIVE.take();
         if !hook.is_null() {
             unsafe { UnhookWindowsHookEx(hook) };
         }
@@ -124,13 +150,55 @@ impl Native {
 
     /// Makes it a floating window from now on. Called while it is hidden: a
     /// window shown with a taskbar button keeps it until it is shown again.
-    pub fn float(&self) {
+    pub fn float(&self, active: impl Fn(bool) + 'static) {
+        ACTIVE.set(Some(Box::new(active)));
+        TYPING.set(false);
+        PREVIOUS.set(std::ptr::null_mut());
         unsafe {
             SetWindowSubclass(self.0, Some(held), SUBCLASS_ID, 0);
             let now = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
-            SetWindowLongPtrW(self.0, GWL_EXSTYLE, floating_styles(now as u32) as isize);
+            SetWindowLongPtrW(self.0, GWL_EXSTYLE, floating_styles(now as u32, false) as isize);
         }
         watch(self.0);
+    }
+
+    fn allow_activation(&self, on: bool) {
+        TYPING.set(on);
+        unsafe {
+            let now = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
+            SetWindowLongPtrW(self.0, GWL_EXSTYLE, floating_styles(now as u32, on) as isize);
+        }
+    }
+
+    pub fn focus(&self, on: bool) {
+        if on {
+            remember_foreground(self.0);
+        }
+        self.allow_activation(on);
+        unsafe {
+            if on {
+                SetForegroundWindow(self.0);
+                // There may be no system foreground (e.g. a locked desktop).
+                // In that case select the keyboard target in our queue too.
+                if GetForegroundWindow().is_null() {
+                    SetActiveWindow(self.0);
+                }
+                if GetActiveWindow() == self.0 {
+                    SetFocus(self.0);
+                }
+            } else {
+                let previous = PREVIOUS.replace(std::ptr::null_mut());
+                // Closing on blur must never undo a click in another app.
+                let foreground = GetForegroundWindow();
+                if foreground.is_null() && GetActiveWindow() == self.0 {
+                    SetActiveWindow(previous);
+                } else if foreground == self.0
+                    && (previous.is_null() || IsWindowVisible(previous) == 0 || SetForegroundWindow(previous) == 0)
+                {
+                    SetActiveWindow(std::ptr::null_mut());
+                }
+            }
+        }
     }
 
     /// Its style and extended style, as they stand.
@@ -196,15 +264,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_floating_window_is_a_tool_window_that_is_never_activated() {
+    fn a_floating_window_stays_a_tool_window_while_typing() {
         // What winit gives an undecorated window: on the taskbar, topmost.
         const WS_EX_TOPMOST: u32 = 0x0000_0008;
-        let kept = floating_styles(WS_EX_APPWINDOW | WS_EX_TOPMOST);
+        let kept = floating_styles(WS_EX_APPWINDOW | WS_EX_TOPMOST, false);
         assert_eq!(kept & WS_EX_APPWINDOW, 0, "a taskbar button");
         assert_eq!(kept & WS_EX_TOOLWINDOW, WS_EX_TOOLWINDOW);
         assert_eq!(kept & WS_EX_NOACTIVATE, WS_EX_NOACTIVATE);
         assert_eq!(kept & WS_EX_TOPMOST, WS_EX_TOPMOST, "what else it was given stays");
-        assert_eq!(floating_styles(kept), kept);
+        assert_eq!(floating_styles(kept, false), kept);
+        assert_eq!(floating_styles(kept, true), WS_EX_TOOLWINDOW | WS_EX_TOPMOST);
     }
 
     #[test]
@@ -231,7 +300,7 @@ mod tests {
         };
         assert!(!window.is_null());
         let native = Native(window);
-        native.float();
+        native.float(|_| {});
         // What winit does on every show and hide: its own styles, written over ours.
         unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_APPWINDOW as isize) };
         let held = WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -241,6 +310,12 @@ mod tests {
         // Nor does asking Windows outright: the window stays out of this thread's active place.
         unsafe { SetActiveWindow(window) };
         assert_ne!(unsafe { GetActiveWindow() }, window);
+        native.allow_activation(true);
+        unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, (WS_EX_APPWINDOW | WS_EX_NOACTIVATE) as isize) };
+        assert_eq!(native.styles().1 & held, WS_EX_TOOLWINDOW);
+        assert_ne!(unsafe { SendMessageW(window, WM_MOUSEACTIVATE, 0, 0) }, MA_NOACTIVATE as isize);
+        native.allow_activation(false);
+        assert_eq!(native.styles().1 & held, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
         unsafe { DestroyWindow(window) };
         assert!(WATCHED.with(std::cell::Cell::get).1.is_null(), "its hook goes with it");
     }
