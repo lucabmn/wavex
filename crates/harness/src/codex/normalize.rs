@@ -256,6 +256,39 @@ pub(crate) fn settle_turn_error(
     }
 }
 
+// "last" is one model call, "total" spans the thread (even on resume).
+// The same total can be announced repeatedly across turn boundaries.
+#[derive(Default)]
+pub(super) struct TurnUsage {
+    last_total: Option<u64>,
+    counts: Option<(u64, u64)>,
+}
+
+impl TurnUsage {
+    pub(super) fn observe(&mut self, params: &Value) {
+        let Some(AgentEvent::Usage { input_tokens, output_tokens }) = usage_event(params) else {
+            return;
+        };
+        let total = field(params, &["tokenUsage", "token_usage"])
+            .and_then(|v| v.get("total"))
+            .and_then(|v| field(v, &["totalTokens", "total_tokens"]))
+            .and_then(Value::as_u64);
+        if total.is_some() && self.last_total == total {
+            return;
+        }
+        self.last_total = total;
+        let (i, o) = self.counts.get_or_insert((0, 0));
+        *i = i.saturating_add(input_tokens);
+        *o = o.saturating_add(output_tokens);
+    }
+
+    pub(super) fn take(&mut self) -> Option<AgentEvent> {
+        self.counts.take().map(|(input_tokens, output_tokens)| {
+            AgentEvent::Usage { input_tokens, output_tokens }
+        })
+    }
+}
+
 pub(crate) fn usage_event(params: &Value) -> Option<AgentEvent> {
     let last = field(params, &["tokenUsage", "token_usage"])?.get("last")?;
     let count = |keys: &[&str]| {
@@ -1167,6 +1200,18 @@ mod tests {
             ]
         );
         assert!(plan_update_events(&json!({ "threadId": "t" })).is_empty());
+    }
+
+    #[test]
+    fn usage_sums_last_calls_once_on_a_resumed_thread() {
+        let mut turn = TurnUsage::default();
+        for total in [1010, 1010, 1020] {
+            turn.observe(&json!({"tokenUsage":{
+                "last":{"inputTokens":7,"outputTokens":3},"total":{"totalTokens":total}
+            }}));
+        }
+        assert_eq!(turn.take(), Some(AgentEvent::Usage { input_tokens: 14, output_tokens: 6 }));
+        assert_eq!(turn.take(), None);
     }
 
     #[test]

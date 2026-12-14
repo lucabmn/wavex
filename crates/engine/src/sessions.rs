@@ -387,6 +387,7 @@ struct Inner {
     generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
     scratch_root: OnceLock<std::path::PathBuf>,
     turn_listener: OnceLock<TurnListener>,
+    usage: OnceLock<Arc<crate::usage::Ledger>>,
     plugins: OnceLock<crate::plugins::Plugins>,
     mcp_servers: OnceLock<Arc<crate::mcp_servers::McpServers>>,
     warm: Mutex<HashMap<String, warm_start::WarmStart>>,
@@ -580,6 +581,7 @@ impl SessionsEngine {
                 generated_images: OnceLock::new(),
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
+                usage: OnceLock::new(),
                 plugins: OnceLock::new(),
                 mcp_servers: OnceLock::new(),
                 warm: Mutex::new(HashMap::new()),
@@ -865,6 +867,14 @@ impl SessionsEngine {
                 known = now;
             }
         });
+    }
+
+    pub(crate) fn set_usage(&self, ledger: crate::usage::Ledger) {
+        let _ = self.inner.usage.set(Arc::new(ledger));
+    }
+
+    pub(crate) fn usage(&self) -> Option<Arc<crate::usage::Ledger>> {
+        self.inner.usage.get().cloned()
     }
 
     pub fn set_turn_listener(&self, listener: TurnListener) {
@@ -6670,6 +6680,15 @@ async fn drive_run(
 ) {
     let device_id = inner.device_id.clone();
     let harness_id = harness.id();
+    let initial_model = request.model.clone();
+    let begin_usage = || inner.usage.get().map(|ledger| {
+        let agent = inner.workspace().and_then(|ws| ws.chat(&chat_id).ok().flatten())
+            .and_then(|chat| chat.agent_id);
+        let model = lock(&inner.last_requests).get(&chat_id)
+            .map(|r| r.model.clone()).unwrap_or_else(|| initial_model.clone());
+        ledger.begin(&chat_id, agent, harness_id, model.unwrap_or_default())
+    });
+    let mut usage = if resume_state.idle { None } else { begin_usage() };
     let user_prompt = request.prompt.clone();
     let run_cwd = request.cwd.clone();
     let resumed_session = request.resume.clone();
@@ -7043,6 +7062,7 @@ async fn drive_run(
                     .prepare_run(harness_id, Some(&chat_id), &mut wire_request)
                     .await;
                 if prepared.is_ok() {
+                    if let Some(turn) = &mut usage { turn.prepared(); }
                     let now = inner.registry.run_credential(harness_id, Some(&chat_id)).await;
                     let binary = {
                         let mut runs = lock(&inner.runs);
@@ -7169,6 +7189,7 @@ async fn drive_run(
             let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
             inner.remove_run(&chat_id, &run_id);
             if stopped {
+                if let Some(turn) = usage.take() { turn.finish(DoneStatus::Interrupted); }
                 inner.publish(
                     &chat_id,
                     &AgentEvent::Done {
@@ -7222,6 +7243,7 @@ async fn drive_run(
             return;
         }
         Err(err) => {
+            if let Some(turn) = usage.take() { turn.finish(DoneStatus::Errored); }
             let message = err.to_string();
             tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "run failed to start");
             let mut parts = std::mem::take(&mut folded);
@@ -7407,6 +7429,7 @@ async fn drive_run(
                 () = turn.woke() => {
                     self_scheduled.woke(tokio::time::Instant::now());
                     if idle_since.is_some() {
+                        usage = begin_usage();
                         tracing::info!(chat = %chat_id, "parked session resumed by a wake turn");
                         idle_since = None;
                         wait = None;
@@ -8436,6 +8459,20 @@ async fn drive_run(
             }
             event => event,
         };
+
+        // A parked runtime can serve many turns. A mid-turn steer splits
+        // transcript segments only. Idle teardown can emit an extra Done.
+        if usage.is_none() && idle_since.is_none() && !matches!(event, AgentEvent::Done { .. }) {
+            usage = begin_usage();
+        }
+        if let Some(turn) = &mut usage {
+            turn.observe(&event);
+        }
+        if let AgentEvent::Done { status, .. } = &event
+            && let Some(turn) = usage.take()
+        {
+            turn.finish(*status);
+        }
 
         if let AgentEvent::Steered {
             next_assistant_message_id,
@@ -10654,6 +10691,27 @@ mod tests {
             .as_ref()
             .map(|w| w.on.iter().map(|o| o.id.clone()).collect())
             .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn usage_report_separates_wake_turns_and_skips_idle_teardown() {
+        let rig = wake_rig("usage-wake", true).await;
+        rig.feed.send(AgentEvent::Usage { input_tokens: 10, output_tokens: 3 }).unwrap();
+        rig.feed.send(done(DoneStatus::Completed)).unwrap();
+        assert_eq!(settled(&rig).await.status, SessionStatus::Idle);
+        rig.turn.note_wake();
+        assert_eq!(settled(&rig).await.status, SessionStatus::Working);
+        rig.feed.send(done(DoneStatus::Completed)).unwrap();
+        assert_eq!(settled(&rig).await.status, SessionStatus::Idle);
+        rig.feed.send(done(DoneStatus::Interrupted)).unwrap();
+        let _ = settled(&rig).await;
+        let client = wavex_rpc::memory_client(rig.core.rpc_service());
+        let report = client.call(wavex_rpc::methods::USAGE_REPORT,
+            serde_json::json!({"from":0,"to":now_ms()+1})).await.unwrap();
+        assert_eq!(report["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(report["rows"][0]["input"], 10);
+        assert!(report["rows"][1]["input"].is_null());
+        rig.core.sessions.shutdown().await;
     }
 
     #[tokio::test]

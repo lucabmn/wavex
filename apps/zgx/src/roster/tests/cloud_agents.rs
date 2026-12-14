@@ -6,6 +6,10 @@ type Calls = Rc<RefCell<Vec<(String, Json)>>>;
 fn command(app: &mut TestApp, name: &str) {
     app.host.run_command(&format!("agents_page.{name}"));
     app.frames(12);
+    // The fixture opens Nova as the sidebar would: a Cloud agent's machine and how it stands are its profile.
+    if name == "private" || name == "pending" {
+        go(app, "/agent/nova/profile");
+    }
 }
 
 fn pages_for(state: &'static str) -> (TestApp, Calls) {
@@ -274,13 +278,13 @@ fn cloud_agent_stale_response_cannot_authorize_another_home() {
 #[test]
 fn cloud_agent_seat_only_offers_a_call_once_the_machine_is_assigned() {
     let (mut app, _) = pages_for("ready");
+    // The agent's head calls it: only once its machine is assigned does it have a chat to call into.
     for (state, callable) in [("private", true), ("pending", false)] {
         command(&mut app, state);
-        click(&mut app, "All agents");
-        let button = "role:button \"Call Nova\"";
-        let visible = app.find(button).is_some_and(|node| zgx_script::driver::shows(&app.ui.scene.borrow(), node));
+        let head = tree_under(&mut app, "#agent-call");
         let roster = value_json(&app.host.shared("roster", Value::Nil).signal().get());
-        assert_eq!(visible, callable, "{state}: {roster} {}", tree_under(&mut app, "#agents-stage"));
+        let line = head.lines().next().unwrap_or("");
+        assert_eq!(!line.contains(" disabled"), callable, "{state}: {roster} {head}");
     }
     assert_eq!(warned(&app), Vec::<String>::new());
 }
@@ -289,9 +293,9 @@ fn cloud_agent_seat_only_offers_a_call_once_the_machine_is_assigned() {
 fn cloud_agent_requests_explain_storage_and_never_grant_integrations() {
     let (mut app, calls) = pages_for("ready");
     command(&mut app, "private");
-    click(&mut app, "All agents");
+    go(&app, "/office");
     command(&mut app, "cloud_request_delete");
-    app.click("role:tab \"Needs you\"");
+    go(&app, "/office/needs");
     app.frames(25);
     contains(&mut app, "permanently deletes its files");
     command(&mut app, "cloud_request_archive");
@@ -307,8 +311,8 @@ fn cloud_agent_devices_keep_machine_visible_if_home_disappears() {
     let (mut app, calls) = pages_for("ready");
     command(&mut app, "private");
     command(&mut app, "gone");
-    click(&mut app, "All agents");
-    app.click("role:tab \"Devices\"");
+    go(&app, "/office");
+    go(&app, "/devices");
     app.frames(24);
     contains(&mut app, "cloud-agent-12345678-1234-4abc-8def-123456789abc");
     contains(&mut app, "home computer is unavailable");
@@ -366,8 +370,8 @@ fn cloud_agent_actions_match_machine_and_expiration_needs_confirmation() {
     click(&mut app, "Wake");
     assert_eq!(all(&calls, "CloudAgentAction"), ["fresh", "sleep", "wake"].map(|action|
         json!({"agentId":"nova", "action":action, "targetDeviceId":"box", "expectedDeviceId":"cloud-agent-12345678-1234-4abc-8def-123456789abc"})));
-    click(&mut app, "All agents");
-    app.click("role:tab \"Devices\"");
+    go(&app, "/office");
+    go(&app, "/devices");
     app.frames(24);
     contains(&mut app, "cloud-agent-12345678-1234-4abc-8def-123456789abc");
     assert_eq!(warned(&app), Vec::<String>::new());
@@ -379,7 +383,6 @@ fn cloud_agent_pending_cannot_start_conversations_and_failed_actions_say_why() {
     command(&mut app, "pending");
     click(&mut app, "New task");
     assert!(app.find("role:dialog >> role:button \"Create task\"").is_none(), "{:?}", app.texts());
-    click(&mut app, "Open chat");
     contains(&mut app, "Waiting for");
     command(&mut app, "private");
     click(&mut app, "Retry");

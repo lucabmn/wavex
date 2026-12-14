@@ -273,13 +273,12 @@ return function(props: Props): Node
 			}
 		)
 	)
-	-- The agents pages stand where a plugin's page does: everyone in the office, or one agent's own page.
+	-- The agents' pages stand where a plugin's page does: the office, what needs the person, the tasks, the devices, and an agent's own pages (its chat is a chat's page, with the agent's head over it).
 	table.insert(
 		pane,
 		ui.show(
 			function(): boolean
-				local name = route.current:get().name
-				return name == "agents" or name == "agent" or name == "team_agent"
+				return route.is_agents_page(route.current:get().name)
 			end,
 			ui.column {
 				id = "agents-page-area",
@@ -292,19 +291,66 @@ return function(props: Props): Node
 					local c = route.current:get()
 					if c.name == "team_agent" then
 						return `team/{c.agent or ""}`
+					elseif c.name == "agent" then
+						return `agent/{c.agent or ""}`
 					end
-					return if c.name == "agent" then `agent/{c.agent or ""}` else "agents"
+					return c.name
 				end, function(key: string): Node
 					local id = string.match(key, "^agent/(.+)$")
 					local of_team = string.match(key, "^team/(.+)$")
-					return boundary.screen(boundary.named("shell.boundary.screen.agents"), "@app/screens/agents", function(agents): Node
-						if of_team then
-							return agents.TeamDetail { id = of_team }
-						end
-						return if id then agents.Detail { id = id } else agents.Page()
-					end)
+					-- The page takes focus as it comes, unseen: what had it (the composer, a button of the page before) leaves with the page it was on, and focus would fall back to the title bar's first button, ringed and showing its tooltip as keyboard focus does.
+					return ui.column {
+						class = "agents-page-focus",
+						w_full = true,
+						h_full = true,
+						focusable = true,
+						focus = { outline = 0 },
+						on_mount = function(el)
+							el:focus({ scroll = false })
+						end,
+						boundary.screen(boundary.named("shell.boundary.screen.agents"), "@app/screens/agents", function(agents): Node
+							if of_team then
+								return agents.TeamDetail { id = of_team }
+							elseif id then
+								return agents.Detail { id = id }
+							end
+							return agents.Page { page = key }
+						end),
+					}
 				end, { w_full = true, h_full = true }),
 			}
+		)
+	)
+	-- Activity and usage stands where the agents' pages do, and takes focus as it comes for the same reason.
+	table.insert(
+		pane,
+		ui.show(
+			function(): boolean
+				return route.current:get().name == "usage"
+			end,
+			function(): Node
+				return ui.column {
+					id = "usage-page-area",
+					absolute = true,
+					left = 0,
+					right = 0,
+					top = TITLE_H,
+					bottom = 0,
+					ui.column {
+						class = "usage-page-focus",
+						w_full = true,
+						h_full = true,
+						focusable = true,
+						focus = { outline = 0 },
+						on_mount = function(el)
+							el:focus({ scroll = false })
+						end,
+						boundary.screen(boundary.named("shell.boundary.screen.usage"), "@app/screens/usage", function(usage): Node
+							return usage.Page()
+						end),
+					},
+				}
+			end
 		)
 	)
 

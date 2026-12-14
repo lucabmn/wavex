@@ -1,6 +1,8 @@
 -- A conversation as Markdown, for the clipboard: its title, then each message under who said it, in the words Copy message gives (a reply's prose, not its tool calls).
 -- The open chat's alone (screens/chat/store's session and messages): the palette's "Copy conversation as Markdown".
 
+local AgentMentions = require("@ds/agent_mentions")
+
 local M = {}
 
 export type Words = { you: string, agent: string }
@@ -40,6 +42,9 @@ function M.markdown(title: string?, messages: { any }, words: Words): string
 		local said: any = m.copy
 		if said == nil and m.role == "user" then
 			said = m.text
+		end
+		if m.role == "user" and type(said) == "string" then
+			said = AgentMentions.strip(said)
 		end
 		if type(said) ~= "string" or trimmed(said) == "" then
 			continue

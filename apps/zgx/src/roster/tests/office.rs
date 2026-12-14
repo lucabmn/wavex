@@ -26,6 +26,16 @@ fn beside_the_office_only_a_chat_whose_agent_said_what_it_needs_is_put_away() {
     // Iris said what she needs: that is put away from here. Ruben's task went wrong and said nothing: it is opened, not put away.
     assert!(app.find("#agents-needs >> \"Refund it in full, or offer a credit first?\"").is_some(), "{}", app.tree());
     assert!(app.find("#agents-needs >> \"Sync the October invoices\"").is_some(), "{}", app.tree());
+    // A card shows what can be done about it once it is open; the first is open to begin with.
+    assert!(app.find("#agents-needs >> role:button \"Put away\"").is_none(), "{}", app.tree());
+    app.click("#agents-needs >> role:button \"Reply to the refund request\"");
+    app.frames(20);
+    app.click("#agents-needs >> role:button \"Sync the October invoices\"");
+    app.frames(20);
+    assert!(app.find("#agents-needs >> role:button \"Open chat\"").is_some(), "{}", app.tree());
+    assert!(app.find("#agents-needs >> role:button \"Put away\"").is_none(), "{}", app.tree());
+    app.click("#agents-needs >> role:button \"Reply to the refund request\"");
+    app.frames(20);
     assert!(app.find("#agents-needs >> role:button \"Put away\"[1]").is_some(), "{}", app.tree());
     assert!(app.find("#agents-needs >> role:button \"Put away\"[2]").is_none(), "{}", app.tree());
     app.click("#agents-needs >> role:button \"Put away\"");
@@ -39,7 +49,8 @@ fn beside_the_office_only_a_chat_whose_agent_said_what_it_needs_is_put_away() {
 
 #[test]
 fn beside_the_office_needs_you_counts_and_lists_what_the_tab_counts() {
-    let mut app = studio(Default::default(), "agents_page.studio");
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let mut app = studio(asked.clone(), "agents_page.studio");
     // Maya's request, Iris's question and Ruben's failed task; Noor's finished report waits in the tab, not here.
     assert_eq!(needs_count(&mut app), Some(3));
     assert_eq!(count_in(&mut app, "#agents-needs"), Some(3), "{}", app.tree());
@@ -47,12 +58,24 @@ fn beside_the_office_needs_you_counts_and_lists_what_the_tab_counts() {
         assert!(app.find(&format!("#agents-needs >> \"{words}\"")).is_some(), "missing {words}: {:?}", app.texts());
     }
     assert!(app.find("#agents-needs >> \"Weekly signups report\"").is_none(), "{}", app.tree());
-    // A request is only reviewed from here.
-    assert!(app.find("#agents-needs >> role:button \"Review\"").is_some(), "{}", app.tree());
-    for answer in ["Approve", "Decline", "Confirm approval"] {
-        assert!(app.find(&format!("#agents-needs >> role:button \"{answer}\"")).is_none(), "{answer}:\n{}", app.tree());
+    // A request is answered in its card, through the same review as on the Needs you page: the first press shows all it would change and only the second answers.
+    for answer in ["Approve", "Decline"] {
+        assert!(app.find(&format!("#agents-needs >> role:button \"{answer}\"")).is_some(), "{answer}:\n{}", app.tree());
     }
-    app.click("role:tab \"Needs you\"");
+    assert!(app.find("#agents-needs >> role:button \"Confirm approval\"").is_none(), "{}", app.tree());
+    app.click("#agents-needs >> role:button \"Approve\"");
+    app.frames(20);
+    assert_eq!(app.error(), None);
+    assert!(all(&asked, "roster.answer_request").is_empty(), "answered on the first press");
+    assert!(app.find("#agents-needs >> role:button \"Confirm approval\"").is_some(), "{}", app.tree());
+    assert!(app.find("#agents-needs >> \"Keeps the calendar\"").is_some(), "the review shows the change: {:?}", app.texts());
+    app.click("#agents-needs >> role:button \"Confirm approval\"");
+    app.frames(20);
+    assert_eq!(app.error(), None);
+    let answered = all(&asked, "roster.answer_request");
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert!(answered[0].to_string().contains("q-scheduler"), "{answered:?}");
+    go(&app, "/office/needs");
     app.frames(30);
     assert!(app.find("#agents-inbox >> \"Weekly signups report\"").is_some(), "{}", app.tree());
     assert_eq!(warned(&app), Vec::<String>::new());
@@ -69,9 +92,9 @@ fn needs_you_over_a_small_office_closes_when_the_office_goes_or_the_window_chang
     app.click("role:button \"Show Needs you\"");
     app.frames(30);
     assert!(app.find("#agents-needs-list").is_some(), "{}", app.tree());
-    app.click("role:tab \"Board\"");
+    go(&app, "/tasks");
     app.frames(20);
-    app.click("role:tab \"Office\"");
+    go(&app, "/office");
     app.frames(30);
     assert!(app.find("#agents-needs-list").is_none(), "it stayed over the office:\n{}", app.tree());
 
@@ -103,7 +126,9 @@ fn a_desk_says_its_agent_is_at_work_in_its_own_chat_and_not_on_nothing_or_on_old
     for seat in ["Maya, Working", "Noor, Working"] {
         assert!(app.find(&format!("#agents-stage >> role:button \"{seat}\"")).is_some(), "{}", app.tree());
     }
-    // Maya works in the chat she named, and has nothing else; Noor works in her main chat, past the reports she finished.
+    // Maya works in the chat she named, and has nothing else: her plate on the glass shows it while pointed at. Noor works in her main chat, past the reports she finished.
+    app.hover("#agents-stage >> role:button \"Maya, Working\"");
+    app.frames(10);
     assert!(app.find("#agents-stage >> \"Plan the offsite\"").is_some(), "{:?}", app.texts());
     assert!(app.find("#agents-stage >> \"Main chat\"").is_some(), "{:?}", app.texts());
     assert!(app.find("#agents-stage >> \"Nothing right now\"").is_none(), "{:?}", app.texts());
@@ -113,4 +138,108 @@ fn a_desk_says_its_agent_is_at_work_in_its_own_chat_and_not_on_nothing_or_on_old
         assert!(app.find(&format!("#agents-stage >> \"{words}\"")).is_some(), "missing {words}: {:?}", app.texts());
     }
     assert_eq!(warned(&app), Vec::<String>::new());
+}
+
+#[test]
+fn the_bar_under_the_office_sends_what_the_person_types_into_the_chiefs_own_chat() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = pages_at("ui/agents_page_fixture.luau", asked.clone(), json!({ "available": false, "apps": [] }), false, |host, asked| {
+        let asked = asked.clone();
+        host.async_action("chat.send", move |args| {
+            asked.borrow_mut().push(("chat.send".to_owned(), value_json(&args)));
+            async move { Ok(Value::Nil) }
+        });
+    });
+    assert!(app.host.run_command("agents_page.studio"));
+    app.host.run_command("agents_page.open");
+    app.frames(40);
+    assert_eq!(app.error(), None);
+    // Nothing to send yet.
+    app.click("#agents-office-bar >> role:button \"Send\"");
+    app.frames(10);
+    assert!(all(&asked, "chat.send").is_empty());
+    app.fill("#agents-office-bar >> role:textbox \"Message to Maya\"", "Plan the offsite for May");
+    app.frames(5);
+    app.click("#agents-office-bar >> role:button \"Send\"");
+    app.frames(20);
+    assert_eq!(app.error(), None);
+    let sent = all(&asked, "chat.send");
+    assert_eq!(sent.len(), 1, "{:?} {:?}", asked.borrow(), app.texts());
+    assert_eq!(sent[0]["session"], json!("maya-main"), "{sent:?}");
+    assert_eq!(sent[0]["text"], json!("Plan the offsite for May"), "{sent:?}");
+    // The box is empty again, and nothing new was asked of the roster.
+    assert!(app.find("#agents-office-bar >> \"Plan the offsite for May\"").is_none(), "{}", app.tree());
+    assert!(all(&asked, "roster.create_task").is_empty());
+    // Over the glass office, first the words that went, then Maya writing.
+    assert!(app.find("#office-bubble").is_some(), "no bubble:\n{}", app.tree());
+    assert!(app.find("role:button \"Maya: Plan the offsite for May\"").is_some(), "{}", app.tree());
+    app.skip_frames(150);
+    app.frames(5);
+    assert!(app.find("role:button \"Maya is writing\"").is_some(), "{}", app.tree());
+    // Enter sends the next, and that replaces what the bubble said.
+    app.fill("#agents-office-bar >> role:textbox \"Message to Maya\"", "And book the train");
+    app.frames(5);
+    app.keys("enter");
+    app.frames(20);
+    let sent = all(&asked, "chat.send");
+    assert_eq!(sent.len(), 2, "{:?}", asked.borrow());
+    assert_eq!(sent[1]["text"], json!("And book the train"), "{sent:?}");
+    assert!(app.find("role:button \"Maya: And book the train\"").is_some(), "{}", app.tree());
+    assert!(app.find("#agents-office-bar >> \"And book the train\"").is_none(), "{}", app.tree());
+    assert_eq!(warned(&app), Vec::<String>::new());
+}
+
+#[test]
+fn what_the_bar_could_not_send_stays_in_it_with_why_beside_it() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = pages_at("ui/agents_page_fixture.luau", asked.clone(), json!({ "available": false, "apps": [] }), false, |host, _| {
+        host.async_action("chat.send", |_| async { Err("The device is offline".to_owned()) });
+    });
+    assert!(app.host.run_command("agents_page.studio"));
+    app.host.run_command("agents_page.open");
+    app.frames(40);
+    app.fill("#agents-office-bar >> role:textbox \"Message to Maya\"", "Plan the offsite for May");
+    app.frames(5);
+    app.click("#agents-office-bar >> role:button \"Send\"");
+    app.frames(20);
+    assert_eq!(app.error(), None);
+    // The words stay, why stands at the field, and nothing floats over the glass office.
+    assert!(app.find("#agents-office-talk-failed").is_some(), "{}", app.tree());
+    assert!(app.texts().iter().any(|t| t.contains("The device is offline")), "{:?}", app.texts());
+    assert!(app.find("#office-bubble").is_none(), "{}", app.tree());
+    assert!(app.texts().iter().any(|t| t == "Plan the offsite for May"), "{:?}", app.texts());
+    // Changed, the words are new, and the error goes.
+    app.fill("#agents-office-bar >> role:textbox \"Message to Maya\"", "Plan the offsite");
+    app.frames(5);
+    assert!(app.find("#agents-office-talk-failed").is_none(), "{}", app.tree());
+}
+
+#[test]
+fn maya_answering_shows_over_her_office_and_opens_her() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = studio(asked, "agents_page.studio_answered");
+    let reply = "role:button \"Maya: Yes. I'll draft a plan and ask Noor for a venue shortlist by Friday.\"";
+    assert!(app.find(reply).is_some(), "{}", app.tree());
+    app.click(reply);
+    app.frames(30);
+    assert_eq!(app.error(), None);
+    assert!(app.find("#agents-stage").is_none(), "the office is still showing");
+}
+
+#[test]
+fn an_office_of_the_chief_alone_invites_a_first_hire_and_one_with_no_chief_a_chief() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = studio(asked.clone(), "agents_page.studio_solo");
+    assert!(app.find("#agents-office-invite >> role:button \"Hire\"").is_some(), "{}", app.tree());
+    assert!(app.texts().iter().any(|t| t.starts_with("Only Maya is here so far")), "{:?}", app.texts());
+    // The bar does not hire a second time.
+    assert!(app.find("#agents-office-hire").is_none(), "{}", app.tree());
+
+    let mut app = studio(asked.clone(), "agents_page.studio_no_chief");
+    assert!(app.find("#agents-office-invite >> role:button \"Create your chief\"").is_some(), "{}", app.tree());
+
+    // A team with a chief has nothing to be invited to.
+    let mut app = studio(asked, "agents_page.studio");
+    assert!(app.find("#agents-office-invite").is_none(), "{}", app.tree());
+    assert!(app.find("#agents-office-hire").is_some(), "{}", app.tree());
 }

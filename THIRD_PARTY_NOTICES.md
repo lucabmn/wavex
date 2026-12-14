@@ -522,6 +522,38 @@ third-party components (such as BoringSSL, libsrtp, Opus, libyuv and Abseil)
 under their respective licenses; see the WebRTC source tree's `third_party/`
 for each license.
 
+## Office scene (dontbemichael)
+
+The agents page's office stage in zgx (`apps/zgx/ui/ds/office.luau`,
+`office_draw.luau` and `office_plan.luau`) ports the isometric studio scene of
+dontbemichael to Luau: its projection, the places on the ring, the card
+positions, the shapes of the platform, pods, desks, plants, water cooler and
+glass office, and its light and dark colours. No code of it runs; the drawing
+was rewritten for zgx's canvas. dontbemichael is MIT licensed:
+
+MIT License
+
+Copyright (c) 2026 Vivek Kumar
+Copyright (c) 2026 Chaitanya Giri
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Zeron in zgx (`apps/zgx`)
 
 The zgx interface bundles the following. Zeron's own source code there is

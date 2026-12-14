@@ -306,8 +306,15 @@ local function look_at(id: string?)
 	pcall(store.catalog_on, id)
 end
 
--- Opens on the agent `id`, or on a new one. `on_saved` hears the id once it is saved.
-function M.open(id: string?, on_saved: ((id: string) -> ())?)
+-- What a new agent can start from: a name, a role and instructions, which the person then makes their own.
+local TEMPLATES = { "chief", "research", "developer", "office" }
+local start_from: (template: string) -> ()
+
+-- Opens on the agent `id`, or on a new one. `on_saved` hears the id once it is saved. A new one starts from `from.template` when it names one of the templates (`{ template = "chief" }`: the office's "Create your chief"); `from` may stand in for `on_saved`.
+function M.open(id: string?, on_saved: (((id: string) -> ()) | { template: string? })?, from: { template: string? }?)
+	if type(on_saved) == "table" then
+		from, on_saved = on_saved, nil
+	end
 	edit_turn += 1
 	local user = auth.user:peek()
 	owner = if user then user.id else ""
@@ -317,7 +324,7 @@ function M.open(id: string?, on_saved: ((id: string) -> ())?)
 			a = each
 		end
 	end
-	saved = on_saved
+	saved = on_saved :: any
 	ui.batch(function()
 		for_team:set(false)
 		reservation:set(nil)
@@ -374,6 +381,10 @@ function M.open(id: string?, on_saved: ((id: string) -> ())?)
 		unnamed:set(false)
 		open:set(true)
 	end)
+	local template = if from then from.template else nil
+	if a == nil and template and table.find(TEMPLATES, template) then
+		start_from(template)
+	end
 	integrations.load()
 end
 
@@ -461,10 +472,8 @@ function M.open_team(id: string?, on_saved: ((id: string) -> ())?)
 	integrations.load()
 end
 
--- What a new agent can start from: a name, a role and instructions, which the person then makes their own.
-local TEMPLATES = { "chief", "research", "developer", "office" }
-
-local function start_from(template: string)
+-- Fills a new agent from one of `TEMPLATES`.
+function start_from(template: string)
 	local taken = false
 	for _, a in model.live:peek() do
 		taken = taken or a.chief == true

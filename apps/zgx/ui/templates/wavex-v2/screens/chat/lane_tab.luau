@@ -509,6 +509,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		mention_enabled = completions.enabled,
 		mention_empty = completions.empty,
 		mention_sections = completions.sections,
+		on_mention_token = completions.on_token,
+		mention_face = completions.face,
 		notice = ui.computed(function(): any
 			local mine = notice:get()
 			if mine then

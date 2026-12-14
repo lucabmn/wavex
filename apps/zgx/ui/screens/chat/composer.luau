@@ -29,6 +29,8 @@ local Appshots = require("@app/screens/chat/appshots")
 local Carried = require("@app/screens/chat/carried")
 local ComposerAtoms = require("@ds/composer_atoms")
 local Completions = require("@app/screens/chat/completions")
+local AgentMentions = require("@ds/agent_mentions")
+local AgentRefs = require("@app/screens/chat/agent_refs")
 local History = require("@app/screens/chat/history")
 
 local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
@@ -940,6 +942,8 @@ local function Composer(): Node
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
+		-- Under the words, for the agent receiving them: who each agent mentioned is and how to give it work (ds/agent_mentions).
+		words = AgentMentions.refer(words, AgentRefs.known)
 		local text_out = Carried.text(words, pack)
 		local id = session_id:peek()
 		own_notice:set(nil)
@@ -1533,6 +1537,8 @@ local function Composer(): Node
 			focus = shared.focus,
 			mentions = completions.lists,
 			on_mention = completions.on_mention,
+			on_mention_token = completions.on_token,
+			mention_face = completions.face,
 			-- Nothing of this computer is named to a team's agent: no file, no chat, no command of Wavex's.
 			mention_enabled = function(trigger: string): boolean
 				return not team_chat() and completions.enabled(trigger)

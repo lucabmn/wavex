@@ -470,6 +470,36 @@ impl Layout {
     }
 }
 
+/// Harness names and the canonical ToolCall kinds used in transcripts.
+/// WatchSessions does not yet carry the current call for an unopened chat.
+#[cfg_attr(not(test), allow(dead_code))]
+fn tool_kind(name: &str) -> &'static str {
+    let name = name.trim().to_ascii_lowercase();
+    let tool = name.rsplit("__").next().unwrap_or_default();
+    if tool.starts_with("browser_") || tool.starts_with("browser.") || name.starts_with("mcp__browser__") {
+        return "web";
+    }
+    match tool.replace(['_', '-', ' '], "").as_str() {
+        "webfetch" | "websearch" | "browser" | "browse" | "fetch" => "web",
+        "bash" | "shell" | "terminal" | "exec" | "execcommand" | "commandexecution" | "runshellcommand" | "powershell" => "terminal",
+        "read" | "write" | "edit" | "multiedit" | "notebookedit" | "applypatch" | "readfile" | "writefile" | "editfile"
+        | "createfile" | "filechange" | "strreplace" => "file",
+        "grep" | "glob" | "suche" | "search" | "rg" | "find" | "listfiles" | "filesearch" | "searchfiles" => "search",
+        _ => "other",
+    }
+}
+
+fn preview(c: &Json) -> Value {
+    let Some(line) = c["lastMessagePreview"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Value::Nil;
+    };
+    if line.contains(['\n', '\r']) {
+        Value::from(line.lines().map(str::trim).collect::<Vec<_>>().join(" ").as_str())
+    } else {
+        Value::from(line)
+    }
+}
+
 fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, session: Option<&Session>, at: chrono::DateTime<chrono::Utc>) {
     let status = status_of(rows.get(id).map_or_else(|| seen_marks(c), |row| row.marks), session, at);
     let harness = c["config"]["harness"].as_str();
@@ -503,6 +533,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("id", Value::from(id)),
         ("parent", Value::from(parent)),
         ("title", Value::from(title)),
+        ("preview", preview(c)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("status", status.map_or(Value::Nil, Value::from)),
         ("updated", Value::from(updated as f64)),
@@ -557,6 +588,7 @@ fn top_row(
     let value = Value::record([
         ("id", Value::from(id)),
         ("title", Value::from(chat_title(c["title"].as_str()))),
+        ("preview", preview(c)),
         ("project", opt(project)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("branch", opt(c["branch"].as_str())),
@@ -1927,6 +1959,21 @@ pub(crate) fn unix_seconds(stamp: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn tool_names_from_harnesses_and_normalized_calls_share_one_kind() {
+        for (kind, names) in [
+            ("web", &["WebFetch", "WebSearch", "web_search", "browser", "mcp__playwright__browser_navigate", "browser.open"][..]),
+            ("terminal", &["Bash", "Shell", "Terminal", "exec", "exec_command", "commandExecution", "run_shell_command"]),
+            ("file", &["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch", "applyPatch", "readFile", "write_file", "editFile"]),
+            ("search", &["Grep", "Glob", "Suche", "search", "rg", "list_files", " File-Search "]),
+            ("other", &["", "Agent", "TodoWrite", "Readiness", "mcp__calendar__search_events", "shell_history"]),
+        ] {
+            for name in names {
+                assert_eq!(super::tool_kind(name), kind, "{name:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_delete_counts_what_goes_with_it() {
         let chats = serde_json::json!([
             { "id": "p", "deviceId": "mac" },
@@ -2159,6 +2206,23 @@ mod tests {
 
     fn chat<'a>(v: &'a zgx_script::Value, id: &str) -> &'a zgx_script::Value {
         v.field("chats").unwrap().list().iter().find(|c| c.field("id").map(crate::auth::text).as_deref() == Some(id)).unwrap()
+    }
+
+    #[test]
+    fn chat_rows_follow_the_last_message_preview_even_when_only_it_changes() {
+        let s = with_children("2099-01-01T00:00:00Z");
+        let first = s.value();
+        let kids = first.field("children").unwrap().field("p").unwrap().list();
+        assert_eq!(kids[1].field("preview").map(crate::auth::text).as_deref(), Some("Looking at the tests"));
+        let mut chats = s.chats.borrow().clone();
+        for (raw, expected) in [("First\r\nsecond", "First second"), ("Updated", "Updated"), ("  ", "")] {
+            chats[0]["lastMessagePreview"] = serde_json::json!(raw);
+            s.heard(super::Slot::Chats, chats.clone());
+            let value = s.value();
+            let row = chat(&value, "p");
+            assert_eq!(row.field("preview").map(crate::auth::text).unwrap_or_default(), expected);
+            assert_eq!(row.field("title").map(crate::auth::text).as_deref(), Some("Parent"));
+        }
     }
 
     #[test]

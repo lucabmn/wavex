@@ -95,6 +95,15 @@ impl AgentAccounts {
         }
     }
 
+    // Keep sessions independent of the accounts -> plugin host -> sessions cycle.
+    pub(crate) fn pin_reader(&self) -> impl Fn(HarnessId, &str) -> Option<String> + use<> {
+        let weak = Arc::downgrade(&self.inner);
+        move |harness, chat| {
+            let inner = weak.upgrade()?;
+            lock(&inner.pins).entry(harness, chat)?.account.clone()
+        }
+    }
+
     pub fn pins(&self) -> Vec<ChatPin> {
         let mut pins: Vec<ChatPin> = lock(&self.inner.pins)
             .chats

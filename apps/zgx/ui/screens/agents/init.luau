@@ -1,19 +1,18 @@
--- The agents pages: everyone at work in the office, the board of what was handed to them, what needs the person, and one agent's own page.
+-- The agents' pages, each a page of its own: the office with what needs the person beside it, everything that needs them in full, the board of every task, the devices, and one agent's own pages (its tasks, its routines, its profile) under its head. Its chat is a chat's page, with the same head over it (head.luau).
 
 local ds = require("@ds")
 local Menu = require("@ds/menu")
-local toast = require("@ds/toast")
 local roster = require("@account/roster")
 local sessions = require("@account/sessions")
+local team = require("@account/team")
 local route = require("@app/screens/shell/route")
 local model = require("@app/screens/agents/model")
 local parts = require("@app/screens/agents/parts")
+local head = require("@app/screens/agents/head")
 local stage = require("@app/screens/agents/stage")
-local voice = require("@app/screens/shell/voice")
 local board = require("@app/screens/agents/board")
 local inbox = require("@app/screens/agents/inbox")
 local needs = require("@app/screens/agents/needs")
-local editor = require("@app/screens/agents/editor")
 local groups = require("@app/screens/agents/groups")
 local routines = require("@app/screens/agents/routines")
 local machine = require("@app/screens/agents/machine")
@@ -23,263 +22,16 @@ local team_pages = require("@app/screens/agents/team")
 
 local M = {}
 
-local tab = ui.persist("agents_tab", "stage")
--- What an agent's own page shows under its instructions: its tasks, or its routines.
-local detail_tab = ui.state("agent_detail_tab", "tasks")
+local open_chat = head.open_chat
+local new_agent = head.new_agent
 
-local task_open = ui.state("agent_task_open", false)
-local task_agent = ui.state("agent_task_agent", "")
-local task_title = ui.state("agent_task_title", "")
-local task_busy = ui.state("agent_task_busy", false)
-local deleting_open = ui.state("agent_delete_open", false)
-local deleting = ui.state("agent_delete_id", "")
-local deleting_busy = ui.state("agent_delete_busy", false)
--- The sandbox agent that asks before it is archived: its machine stops with it.
-local archiving_open = ui.state("agent_archive_open", false)
-local archiving = ui.state("agent_archive_id", "")
--- Archiving an agent's main chat and going on in a new one: asked first, and refused in the engine's words, in the dialog.
-local continuing_open = ui.state("agent_continue_open", false)
-local continuing = ui.state("agent_continue_id", "")
-local continuing_busy = ui.state("agent_continue_busy", false)
-local continuing_refused = ui.state("agent_continue_refused", "")
-
-local function open_chat(id: string)
-	for _, chat in sessions.now:get().chats do
-		if chat.id == id and private.pending(roster.agent(chat.agent_id)) then
-			return
-		end
-	end
-	route.open_session(id)
-end
-
-local function new_agent()
-	editor.open(nil, function(id: string)
-		route.agent(id)
-	end)
-end
-
-local function hand_over(agent: string)
-	if private.pending(roster.agent(agent)) then
-		return
-	end
-	ui.batch(function()
-		task_agent:set(agent)
-		task_title:set("")
-		task_busy:set(false)
-		task_open:set(true)
-	end)
-end
-
-local function create_task()
-	if task_busy:peek() or private.pending(roster.agent(task_agent:peek())) then
-		return
-	end
-	task_busy:set(true)
-	local title = string.match(task_title:peek(), "^%s*(.-)%s*$") or ""
-	roster.create_task(task_agent:peek(), if title ~= "" then title else nil):after(function(chat: any)
-		ui.batch(function()
-			task_busy:set(false)
-			task_open:set(false)
-		end)
-		if type(chat) == "string" then
-			open_chat(chat)
-		end
-	end, function(err: any)
-		task_busy:set(false)
-		toast.show { title = ui.t("agents.task.failed"):get(), body = parts.why(err), tone = "danger" }
-	end)
-end
-
-local function delete_agent()
-	local id = deleting:peek()
-	if id == "" or deleting_busy:peek() or private.locked(id) then
-		return
-	end
-	deleting_busy:set(true)
-	roster.delete(id):after(function()
-		ui.batch(function()
-			deleting_busy:set(false)
-			deleting_open:set(false)
-		end)
-		route.agents()
-	end, function(err: any)
-		ui.batch(function()
-			deleting_busy:set(false)
-			deleting_open:set(false)
-		end)
-		toast.show { title = ui.t("agents.delete.failed"):get(), body = parts.why(err), tone = "danger" }
-	end)
-end
-
--- Archives the agent's main chat and opens the new one. A refusal stays in the dialog, in the engine's words.
-local function continue_main_chat()
-	local id = continuing:peek()
-	if id == "" or continuing_busy:peek() or private.pending(roster.agent(id)) then
-		return
-	end
-	ui.batch(function()
-		continuing_busy:set(true)
-		continuing_refused:set("")
-	end)
-	roster.archive_and_continue(id):after(function(done: any)
-		ui.batch(function()
-			continuing_busy:set(false)
-			continuing_open:set(false)
-		end)
-		local main = if type(done) == "table" then done.mainChatId else nil
-		if type(main) == "string" and main ~= "" then
-			open_chat(main)
-		end
-	end, function(err: any)
-		ui.batch(function()
-			continuing_busy:set(false)
-			continuing_refused:set(parts.why(err))
-		end)
-	end)
-end
-
-local function archive_failed(err: any)
-	toast.show { title = ui.t("agents.archive_failed"):get(), body = parts.why(err), tone = "danger" }
-end
-
--- An agent's home computer by name, for a sentence about what happens there.
-local function home_of(id: string): string
-	local a = roster.agent(id)
-	return (if a then model.device_name(a.homeDeviceId) else nil) or ui.t("agents.delete.its_computer"):get()
-end
-
-local function in_sandbox(id: string): boolean
-	local a = roster.agent(id)
-	return a ~= nil and a.place == "sandbox"
-end
-
-local function in_cloud(id: string): boolean
-	local a = roster.agent(id)
-	return a ~= nil and a.place == "cloud"
-end
-
--- The dialogs both pages open: the editor, the groups, a new task, and archiving or deleting an agent.
+-- The dialogs the pages open: an agent's (once, wherever), the groups, the routines and the team's.
 local function dialogs(): Node
 	return ui.column {
-		editor.Dialog(),
+		head.Dialogs(),
 		groups.Dialog(),
 		routines.Dialogs(),
 		team_pages.Dialogs(),
-		ds.Dialog {
-			open = task_open,
-			title = (function(): string
-				local a = roster.agent(task_agent:get())
-				return ui.t("agents.task.title", { name = if a then a.name else "" }):get()
-			end) :: any,
-			body = ui.t("agents.task.hint"),
-			size = "sm",
-			confirm = {
-				label = ui.t("agents.task.create"),
-				keep_open = true,
-				busy = function(): boolean
-					return task_busy:get()
-				end,
-				on_click = create_task,
-			},
-			ds.TextField {
-				value = task_title,
-				label = ui.t("agents.task.name"),
-				placeholder = function(): string
-					return ui.t("agents.task.placeholder"):get()
-				end,
-				autofocus = true,
-				on_commit = create_task,
-				w_full = true,
-			},
-		},
-		ds.Dialog {
-			open = deleting_open,
-			title = (function(): string
-				local a = roster.agent(deleting:get())
-				return ui.t("agents.delete.title", { name = if a then a.name else "" }):get()
-			end) :: any,
-			-- What the home computer's engine does on hearing of it: the sandbox goes with its disk, the folder was never in it.
-			body = (function(): string
-				local id = deleting:get()
-				if in_cloud(id) then
-					return ui.t("agents.cloud.delete"):get()
-				end
-				if in_sandbox(id) then
-					return ui.t("agents.delete.body_sandbox", { device = home_of(id) }):get()
-				end
-				return ui.t("agents.delete.body"):get()
-			end) :: any,
-			tone = "danger",
-			size = "sm",
-			confirm = {
-				label = ui.t("agents.delete.confirm"),
-				disabled = function(): boolean
-					return private.locked(deleting:get())
-				end,
-				keep_open = true,
-				busy = function(): boolean
-					return deleting_busy:get()
-				end,
-				on_click = delete_agent,
-			},
-		},
-		ds.Dialog {
-			open = archiving_open,
-			title = (function(): string
-				local a = roster.agent(archiving:get())
-				return ui.t("agents.archive.title", { name = if a then a.name else "" }):get()
-			end) :: any,
-			body = (function(): string
-				if in_cloud(archiving:get()) then
-					return ui.t("agents.cloud.archive"):get()
-				end
-				return ui.t("agents.archive.body_sandbox", { device = home_of(archiving:get()) }):get()
-			end) :: any,
-			size = "sm",
-			confirm = {
-				label = ui.t("common.archive"),
-				disabled = function(): boolean
-					return private.locked(archiving:get())
-				end,
-				on_click = function()
-					roster.set_archived(archiving:peek(), true):after(function() end, archive_failed)
-				end,
-			},
-		},
-		ds.Dialog {
-			open = continuing_open,
-			title = (function(): string
-				local a = roster.agent(continuing:get())
-				return ui.t("agents.continue.title", { name = if a then a.name else "" }):get()
-			end) :: any,
-			body = (function(): string
-				local a = roster.agent(continuing:get())
-				return ui.t("agents.continue.body", { name = if a then a.name else "" }):get()
-			end) :: any,
-			size = "sm",
-			confirm = {
-				label = ui.t("agents.continue.confirm"),
-				keep_open = true,
-				busy = function(): boolean
-					return continuing_busy:get()
-				end,
-				on_click = continue_main_chat,
-			},
-			-- The engine's refusal, word for word: a turn that runs there, or messages that wait.
-			ui.show(function(): boolean
-				return continuing_refused:get() ~= ""
-			end, ds.Text {
-				function(): string
-					return continuing_refused:get()
-				end,
-				class = "agent-continue-refused",
-				style = "caption",
-				tone = "danger",
-				wrap = true,
-				literal = true,
-				selectable = true,
-			}),
-		},
 	}
 end
 
@@ -308,119 +60,75 @@ local function waiting_view(kind: string): Node
 	}
 end
 
-function M.Page(): Node
-	local function shown_tab(): string
-		local t = tab:get()
-		return if t == "board" or t == "inbox" or t == "devices" then t else "stage"
+local function empty_view(): Node
+	return ds.EmptyState {
+		icon = "users-group-rounded",
+		title = ui.t("agents.empty.title"),
+		body = ui.t("agents.empty.body"),
+		action = { label = ui.t("agents.empty.action"), on_click = new_agent, icon = "plus" },
+		fill = true,
+	}
+end
+
+-- A page's head: its name, what it says in a line under it, and what stands at its end.
+local function page_head(title: any, line: any?, ...: Node?): Node
+	local row: { [any]: any } = {
+		w_full = true,
+		shrink = 0,
+		items = "center",
+		gap = "$space.3",
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			gap = "$wavex.space.hair",
+			ds.Text { title, style = "heading", weight = "$font.weight.semibold", truncate = true },
+			if line then ds.Text { line, style = "caption", tone = "tertiary", truncate = true } else nil,
+		},
+	}
+	for i = 1, select("#", ...) do
+		local node = select(i, ...)
+		if node then
+			table.insert(row, node)
+		end
 	end
-	-- One compact head: the page's name, its views, and what makes agents and groups, so the office below has the room.
+	return ui.row(row)
+end
+
+-- A page that isn't the office: its head over what it holds, in the page's margins.
+local function framed(id: string, top: Node, body: Node): Node
 	return ui.column {
-		id = "agents-page",
+		id = id,
 		w_full = true,
 		h_full = true,
 		min_h = 0,
-		px = "$space.5",
-		pt = "$space.3",
-		pb = "$space.3",
-		gap = "$space.3",
-		ui.row {
-			w_full = true,
-			items = "center",
-			gap = "$space.4",
-			ds.Text { ui.t("agents.title"), style = "heading", weight = "$font.weight.semibold", shrink = 0 },
-			ui.show(
-				function(): boolean
-					return page_kind() == "ready"
-				end,
-				ds.Tabs {
-					value = tab,
-					look = "pill",
-					size = "sm",
-					rule = false,
-					label = ui.t("agents.tabs.label"),
-					options = {
-						{ value = "stage", label = ui.t("agents.tabs.stage") },
-						{ value = "board", label = ui.t("agents.tabs.board") },
-						{
-							value = "inbox",
-							label = ui.t("agents.tabs.inbox"),
-							count = function(): number
-								return model.needing:get()
-							end,
-						},
-						{ value = "devices", label = ui.t("agents.tabs.devices") },
-					},
-				}
-			),
-			ui.div { grow = 1 },
-			ui.show(function(): boolean
-				return roster.now:get().state == "ready" and #model.live:get() > 0
-			end, ds.Button { ui.t("agents.groups.manage") :: any, tone = "secondary", size = "sm", on_click = groups.open }),
-			ui.show(function(): boolean
-				return roster.now:get().state == "ready"
-			end, ds.Button { ui.t("agents.new") :: any, tone = "primary", size = "sm", on_click = new_agent }),
-		},
-		ui.presence(page_kind, function(kind: string): Node
-			if kind == "empty" then
-				return ds.EmptyState {
-					icon = "users-group-rounded",
-					title = ui.t("agents.empty.title"),
-					body = ui.t("agents.empty.body"),
-					action = { label = ui.t("agents.empty.action"), on_click = new_agent, icon = "plus" },
-					fill = true,
-				}
-			elseif kind ~= "ready" then
-				return waiting_view(kind)
-			end
-			return ui.column {
-				w_full = true,
-				h_full = true,
-				min_h = 0,
-				gap = "$space.4",
-				ui.switch(shown_tab, {
-					stage = function(): Node
-						return needs.Beside {
-							office = stage.Stage { on_open = route.agent, on_task = hand_over },
-							on_review = function()
-								tab:set("inbox")
-							end,
-							on_open = open_chat,
-						}
-					end,
-					board = board.Board { on_open = open_chat },
-					inbox = inbox.Inbox { on_open = open_chat },
-					-- Built when it shows: it asks the devices how they are doing while it is open, and only then.
-					devices = function(): Node
-						return devices.Devices { on_open = route.agent }
-					end,
-				}),
-			}
-		end, { w_full = true, grow = 1, min_h = 0 }),
-		-- The team's agents, under the person's own: beside the office and the devices, where agents are looked at, and wherever the person has none of their own yet.
-		ui.show(function(): boolean
-			local t = shown_tab()
-			return page_kind() ~= "ready" or t == "stage" or t == "devices"
-		end, team_pages.Section()),
+		px = "$space.6",
+		pt = "$space.5",
+		pb = "$space.4",
+		gap = "$space.5",
+		top,
+		body,
 		dialogs(),
 	}
 end
 
-local function place_words(a: roster.Agent): string
-	local where = if private.pending(a) then nil else model.device_name(a.runDeviceId or a.homeDeviceId)
-	local place = ui.t(`agents.place.{if a.place == "sandbox" or a.place == "cloud" then a.place else "host"}`):get()
-	return if where then `{where} · {place}` else place
+-- Waits for the roster, shows the invitation while there are no agents, and `ready` once there are.
+local function when_ready(ready: () -> Node, empty: (() -> Node)?): Node
+	return ui.presence(page_kind, function(kind: string): Node
+		if kind == "empty" then
+			return (empty or empty_view)()
+		elseif kind ~= "ready" then
+			return waiting_view(kind)
+		end
+		return ready()
+	end, { w_full = true, grow = 1, min_h = 0 })
 end
 
-local function found(id: string): Node
-	local function agent(): roster.Agent?
-		return roster.agent(id)
-	end
+-- The office: the agents at work, with what needs the person beside them, edge to edge. What makes agents and groups is in its menu.
+local function office(): Node
 	local menu_open = ui.use_state(false)
 	local more = ds.IconButton {
+		id = "office-more",
 		icon = "more-horizontal",
-		disabled = function(): boolean
-			return private.locked(id)
-		end,
 		label = ui.t("common.more"),
 		size = "md",
 		tone = "quiet",
@@ -428,232 +136,278 @@ local function found(id: string): Node
 			menu_open:set(not menu_open:peek())
 		end,
 	}
-	local function archived(): boolean
-		local a = agent()
-		return a ~= nil and a.archived == true
-	end
-	local function set_archived(to: boolean)
-		menu_open:set(false)
-		if private.locked(id) then
-			return
-		end
-		if to and (in_sandbox(id) or in_cloud(id)) then
-			ui.batch(function()
-				archiving:set(id)
-				archiving_open:set(true)
-			end)
-			return
-		end
-		roster.set_archived(id, to):after(function() end, archive_failed)
-	end
 	local menu = ui.menu(Menu.panel {
 		open = menu_open,
 		anchor = more,
-		placement = { side = "bottom", align = "end", offset = 4 },
+		placement = { side = "bottom", align = "start", offset = 6 },
 		w = 220,
 		Menu.Group {
 			Menu.Row {
-				icon = "pen",
-				label = ui.t("common.edit"),
+				icon = "plus",
+				label = ui.t("agents.new"),
 				on_click = function()
 					menu_open:set(false)
-					editor.open(id)
+					new_agent()
 				end,
 			},
-			-- Its main chat put away, and a new one begun: only an agent of the person's own has one, and one that is put away takes no new chat.
-			ui.show(
-				function(): boolean
-					local a = agent()
-					return a ~= nil and a.archived ~= true and a.mainChatId ~= nil and not private.pending(a)
+			Menu.Row {
+				icon = "folder",
+				label = ui.t("agents.groups.manage"),
+				on_click = function()
+					menu_open:set(false)
+					groups.open()
 				end,
-				Menu.Row {
-					icon = "restart",
-					label = ui.t("agents.continue.menu"),
+			},
+			-- The team's groups too, to an admin of it: the team's heading in the sidebar has the same.
+			ui.show(function(): boolean
+				local now = team.now:get()
+				return now.access == "member" and now.admin
+			end, function(): Node
+				return Menu.Row {
+					icon = "users-group-rounded",
+					label = ui.t("agents.team.groups.title"),
 					on_click = function()
 						menu_open:set(false)
-						ui.batch(function()
-							continuing:set(id)
-							continuing_busy:set(false)
-							continuing_refused:set("")
-							continuing_open:set(true)
-						end)
+						team_pages.open_groups()
 					end,
 				}
-			),
-			ui.show(
-				archived,
-				Menu.Row {
-					icon = "archive-up-minimalistic",
-					label = ui.t("agents.detail.unarchive"),
-					on_click = function()
-						set_archived(false)
-					end,
-				},
-				Menu.Row {
-					icon = "archive-minimalistic",
-					label = ui.t("common.archive"),
-					on_click = function()
-						set_archived(true)
-					end,
-				}
-			),
-		},
-		Menu.Rule {},
-		Menu.Group {
-			Menu.Row {
-				icon = "trash-bin-minimalistic",
-				label = ui.t("common.delete"),
-				danger = true,
-				on_click = function()
-					menu_open:set(false)
-					ui.batch(function()
-						deleting:set(id)
-						deleting_busy:set(false)
-						deleting_open:set(true)
-					end)
-				end,
-			},
+			end),
 		},
 	})
+	return ui.column {
+		id = "office-page",
+		w_full = true,
+		h_full = true,
+		min_h = 0,
+		relative = true,
+		when_ready(function(): Node
+			return needs.Beside {
+				office = stage.Stage { on_open = route.agent, on_task = head.hand_over, on_hire = new_agent },
+				on_review = route.needs_you,
+				on_open = open_chat,
+			}
+		end, function(): Node
+			return ui.column {
+				w_full = true,
+				h_full = true,
+				px = "$space.6",
+				pt = "$space.5",
+				gap = "$space.5",
+				empty_view(),
+			}
+		end),
+		ui.show(function(): boolean
+			return page_kind() == "ready"
+		end, ui.div {
+			absolute = true,
+			left = "$space.4",
+			top = "$space.3",
+			menu,
+		}),
+		dialogs(),
+	}
+end
+
+local function needs_page(): Node
+	return framed(
+		"needs-page",
+		page_head(ui.t("agents.tabs.inbox"), ui.t("agents.nav.needs_line"), ds.Button {
+			ui.t("agents.nav.back_to_office") :: any,
+			tone = "ghost",
+			size = "md",
+			on_click = route.office,
+		}),
+		when_ready(function(): Node
+			return ui.column { w_full = true, grow = 1, min_h = 0, inbox.Inbox { on_open = open_chat } }
+		end)
+	)
+end
+
+local function tasks_page(): Node
+	return framed(
+		"tasks-page",
+		page_head(ui.t("agents.nav.tasks"), ui.t("agents.nav.tasks_line")),
+		when_ready(function(): Node
+			return board.Board { on_open = open_chat }
+		end)
+	)
+end
+
+local function devices_page(): Node
+	return framed(
+		"devices-page",
+		page_head(ui.t("agents.tabs.devices"), ui.t("agents.nav.devices_line")),
+		ui.column {
+			w_full = true,
+			grow = 1,
+			min_h = 0,
+			gap = "$space.6",
+			when_ready(function(): Node
+				-- Built when it shows: it asks the devices how they are doing while it is open, and only then.
+				return devices.Devices { on_open = route.agent }
+			end),
+		}
+	)
+end
+
+-- One of the agents' pages: `office`, `needs`, `tasks` or `devices`.
+function M.Page(props: { page: string? }?): Node
+	local page = if props then props.page else nil
+	if page == "needs" then
+		return needs_page()
+	elseif page == "tasks" then
+		return tasks_page()
+	elseif page == "devices" then
+		return devices_page()
+	end
+	return office()
+end
+
+local function setting(label: any, value: () -> string): Node
+	return ui.row {
+		w_full = true,
+		h = 36,
+		items = "center",
+		gap = "$space.4",
+		ds.Text { label, style = "body", tone = "secondary", w = 160, shrink = 0 },
+		ds.Text { value, style = "body", truncate = true, literal = true, grow = 1, min_w = 0 },
+	}
+end
+
+local function section(title: any, ...: Node): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.2",
+		ds.SectionTitle { title },
+		...,
+	}
+end
+
+-- What the agent is told, where it works, and how it is set up: what its editor changes, to read at a glance.
+local function profile(id: string): Node
+	local function agent(): roster.Agent?
+		return roster.agent(id)
+	end
+	local function config(key: string): string?
+		local a = agent()
+		local v = if a and a.config then a.config[key] else nil
+		return if type(v) == "string" and v ~= "" then v else nil
+	end
+	return ui.scroll {
+		w_full = true,
+		grow = 1,
+		min_h = 0,
+		ui.column {
+			id = "agent-profile",
+			w_full = true,
+			max_w = 760,
+			gap = "$space.6",
+			pb = "$space.6",
+			section(
+				ui.t("agents.detail.instructions"),
+				ds.Surface {
+					kind = "plain",
+					depth = "flat",
+					border = 1,
+					border_color = "$border",
+					rounded = "$radius.lg",
+					w_full = true,
+					p = "$space.3",
+					ds.Text {
+						function(): string
+							local a = agent()
+							local words = if a then a.instructions or "" else ""
+							return if words ~= "" then words else ui.t("agents.detail.no_instructions"):get()
+						end,
+						style = "body",
+						tone = "secondary",
+						wrap = true,
+						literal = true,
+						selectable = true,
+						w_full = true,
+					},
+				}
+			),
+			section(
+				ui.t("agents.nav.profile.place"),
+				ds.Text {
+					function(): string
+						local a = agent()
+						return if a then head.place_words(a) else ""
+					end,
+					style = "body",
+					literal = true,
+				},
+				machine.Row { agent = id },
+				private.Row { agent = id }
+			),
+			section(
+				ui.t("agents.nav.profile.settings"),
+				ui.column {
+					w_full = true,
+					setting(ui.t("agents.nav.profile.group"), function(): string
+						local a = agent()
+						local g = if a then model.group(a.groupId) else nil
+						return if g then g.name else ui.t("agents.nav.profile.no_group"):get()
+					end),
+					setting(ui.t("agents.nav.profile.harness"), function(): string
+						return config("harness") or ui.t("agents.nav.profile.default"):get()
+					end),
+					setting(ui.t("agents.nav.profile.model"), function(): string
+						return config("model") or ui.t("agents.nav.profile.default"):get()
+					end),
+					setting(ui.t("agents.nav.profile.voice"), function(): string
+						local a = agent()
+						return if a and a.voice and a.voice ~= "" then a.voice else ui.t("agents.nav.profile.default"):get()
+					end),
+				},
+				ui.row {
+					ds.Button {
+						id = "agent-profile-edit",
+						tone = "secondary",
+						size = "md",
+						disabled = function(): boolean
+							return private.locked(id)
+						end,
+						on_click = function()
+							require("@app/screens/agents/editor").open(id)
+						end,
+						ds.Icon { name = "pen", size = 14 },
+						ui.t("common.edit") :: any,
+					},
+				}
+			),
+		},
+	}
+end
+
+local function found(id: string): Node
+	local function tab(): string
+		local c = route.current:get()
+		local t = if c.name == "agent" then c.page else nil
+		return if t == "tasks" or t == "routines" or t == "profile" then t else "profile"
+	end
+	local function archived(): boolean
+		local a = roster.agent(id)
+		return a ~= nil and a.archived == true
+	end
 	return ui.column {
 		w_full = true,
 		h_full = true,
 		min_h = 0,
-		gap = "$space.5",
-		ui.row {
-			w_full = true,
-			items = "center",
-			gap = "$space.4",
-			ds.IconButton {
-				icon = "alt-arrow-left",
-				label = ui.t("agents.detail.back"),
-				size = "md",
-				tone = "quiet",
-				on_click = route.agents,
-			},
-			parts.Face { size = 52, agent = agent },
-			ui.column {
-				grow = 1,
-				min_w = 0,
-				gap = "$space.1",
-				ui.row {
-					items = "center",
-					gap = "$space.2",
-					ds.Text {
-						function(): string
-							local a = agent()
-							return if a then a.name else ""
-						end,
-						style = "title",
-						truncate = true,
-						literal = true,
-					},
-					ui.show(function(): boolean
-						local a = agent()
-						return a ~= nil and a.chief == true
-					end, ds.Badge { ui.t("agents.chief"), tone = "accent", size = "sm", icon = "star-bold" }),
-					ui.show(archived, ds.Badge { ui.t("agents.detail.archived"), size = "sm" }),
-				},
-				ds.Text {
-					function(): string
-						local a = agent()
-						if not a then
-							return ""
-						end
-						return if a.role and a.role ~= "" then `{a.role} · {place_words(a)}` else place_words(a)
-					end,
-					style = "caption",
-					tone = "tertiary",
-					truncate = true,
-					literal = true,
-				},
-			},
-			ds.Button {
-				ui.t("agents.detail.new_task") :: any,
-				tone = "secondary",
-				size = "sm",
-				disabled = function(): boolean
-					return archived() or private.pending(agent())
-				end,
-				on_click = function()
-					hand_over(id)
-				end,
-			},
-			ds.Button {
-				id = "agent-call",
-				tone = "secondary",
-				size = "sm",
-				disabled = function(): boolean
-					local a = agent()
-					return a == nil or a.archived == true or a.mainChatId == nil or private.pending(a)
-				end,
-				on_click = function()
-					if not private.pending(agent()) then
-						voice.call({ agent = id })
-					end
-				end,
-				ds.Icon { name = "waveform", size = 16 },
-				ui.t("agents.call.label") :: any,
-			},
-			ds.Button {
-				ui.t("agents.detail.open_chat") :: any,
-				tone = "primary",
-				size = "sm",
-				disabled = function(): boolean
-					local a = agent()
-					return a == nil or a.mainChatId == nil or private.pending(a)
-				end,
-				on_click = function()
-					local a = agent()
-					if a and a.mainChatId and not private.pending(a) then
-						open_chat(a.mainChatId)
-					end
-				end,
-			},
-			ui.div { menu },
-		},
-		machine.Row { agent = id },
-		private.Row { agent = id },
-		ui.column {
-			w_full = true,
-			gap = "$space.2",
-			ds.SectionTitle { ui.t("agents.detail.instructions") },
-			ds.Surface {
-				kind = "sunken",
-				w_full = true,
-				p = "$space.3",
-				max_h = 132,
-				overflow = "hidden",
-				ds.Text {
-					function(): string
-						local a = agent()
-						local words = if a then a.instructions or "" else ""
-						return if words ~= "" then words else ui.t("agents.detail.no_instructions"):get()
-					end,
-					style = "body",
-					tone = "secondary",
-					wrap = true,
-					literal = true,
-					w_full = true,
-				},
-			},
+		head.Head {
+			agent = function(): string?
+				return id
+			end,
+			tab = tab,
 		},
 		ui.column {
 			w_full = true,
 			grow = 1,
 			min_h = 0,
-			gap = "$space.3",
-			ds.Tabs {
-				value = detail_tab,
-				label = ui.t("agents.detail.tabs"),
-				options = {
-					{ value = "tasks", label = ui.t("agents.detail.tasks") },
-					{ value = "routines", label = ui.t("agents.detail.routines") },
-				},
-			},
-			ui.switch(function(): string
-				return if detail_tab:get() == "routines" then "routines" else "tasks"
-			end, {
+			px = "$space.6",
+			pt = "$space.5",
+			ui.switch(tab, {
 				tasks = function(): Node
 					return board.Board {
 						agent = function(): string?
@@ -663,16 +417,26 @@ local function found(id: string): Node
 					}
 				end,
 				routines = function(): Node
-					return routines.Section { agent = id, disabled = function(): boolean
-						return archived() or private.pending(agent())
-					end }
+					-- The section scrolls its own list and fills what is left under the head.
+					return ui.column {
+						w_full = true,
+						grow = 1,
+						min_h = 0,
+						max_w = 760,
+						routines.Section { agent = id, disabled = function(): boolean
+							return archived() or private.pending(roster.agent(id))
+						end },
+					}
+				end,
+				profile = function(): Node
+					return profile(id)
 				end,
 			}),
 		},
 	}
 end
 
--- One agent's own page.
+-- One agent's own pages under its head: its tasks, its routines, its profile.
 function M.Detail(props: { id: string }): Node
 	local id = props.id
 	return ui.column {
@@ -680,8 +444,6 @@ function M.Detail(props: { id: string }): Node
 		w_full = true,
 		h_full = true,
 		min_h = 0,
-		px = "$space.6",
-		pt = "$space.4",
 		ui.presence(function(): string
 			if roster.agent(id) then
 				return "found"
@@ -695,11 +457,11 @@ function M.Detail(props: { id: string }): Node
 					icon = "users-group-rounded",
 					title = ui.t("agents.detail.missing_title"),
 					body = ui.t("agents.detail.missing_body"),
-					action = { label = ui.t("agents.detail.back"), on_click = route.agents },
+					action = { label = ui.t("agents.nav.back_to_office"), on_click = route.office },
 					fill = true,
 				}
 			end
-			return waiting_view(kind)
+			return ui.column { w_full = true, px = "$space.6", pt = "$space.5", waiting_view(kind) }
 		end, { w_full = true, grow = 1, min_h = 0 }),
 		dialogs(),
 	}
@@ -718,5 +480,8 @@ function M.TeamDetail(props: { id: string }): Node
 		dialogs(),
 	}
 end
+
+M.hand_over = head.hand_over
+M.parts = parts
 
 return M

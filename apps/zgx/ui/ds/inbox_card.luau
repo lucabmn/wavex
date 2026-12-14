@@ -1,6 +1,7 @@
 -- One thing that waits for the person: whose it is, what it is called, what its agent said it needs, and how it stands. The card opens it; what was only read can be put away beside it.
 
 local Button = require("@self/button")
+local Seat = require("@self/agent_seat")
 local Status = require("@self/status")
 local Surface = require("@self/surface")
 local Text = require("@self/text")
@@ -16,6 +17,8 @@ export type Props = {
 	note: (() -> string)?,
 	-- "input", "failed" or "done"; anything else shows no status.
 	status: () -> string,
+	-- The word on its status pill, as the page around it says that status; the status's own word without one.
+	pill: ((kind: string) -> string)?,
 	-- The picture of the agent it belongs to.
 	face: Node?,
 	-- What a reader hears for it; its owner and title without one.
@@ -35,6 +38,20 @@ function M.InboxCard(props: Props): Node
 	local function noted(): boolean
 		return note() ~= ""
 	end
+	-- How it stands, as the office's column says it: the same pill, its glyph and its word.
+	local function pill(kind: Status.Kind): () -> Node
+		return function(): Node
+			return Seat.Pill {
+				kind = function(): Status.Kind
+					return kind
+				end,
+				text = function(): string
+					return if props.pill then props.pill(kind) else Status.KINDS[kind].label
+				end,
+			}
+		end
+	end
+	local action = props.action
 	local ask = Surface {
 		kind = "raised",
 		class = props.class or "inbox-card",
@@ -70,28 +87,21 @@ function M.InboxCard(props: Props): Node
 				ui.show(noted, Text { note, style = "body", tone = "secondary", wrap = true, truncate = true, lines = 3, literal = true }),
 			},
 			ui.switch(props.status, {
-				input = function(): Node
-					return Status.StatusTag { kind = "input" }
-				end,
-				failed = function(): Node
-					return Status.StatusTag { kind = "failed" }
-				end,
-				done = function(): Node
-					return Status.StatusTag { kind = "done" }
-				end,
+				input = pill("input"),
+				failed = pill("failed"),
+				done = pill("done"),
 			}),
+			-- Putting it away, in the card beside how it stands: every card of the list keeps the list's width.
+			if action
+				then ui.show(noted, Button { action.label :: any, tone = "ghost", size = "sm", busy = action.busy, on_click = action.on_click })
+				else nil,
 		},
 	}
-	local action = props.action
 	return ui.row {
 		w_full = true,
 		max_w = props.max_w,
 		items = "center",
-		gap = "$space.2",
 		ask,
-		if action
-			then ui.show(noted, Button { action.label :: any, tone = "ghost", size = "sm", busy = action.busy, on_click = action.on_click })
-			else nil,
 	}
 end
 

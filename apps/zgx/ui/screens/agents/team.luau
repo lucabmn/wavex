@@ -17,9 +17,6 @@ local parts = require("@app/screens/agents/parts")
 
 local M = {}
 
-local CARD = 288
-local LIST_MOST = 212
-
 local starting = ui.state("team_agent_starting", "")
 local deleting_open = ui.state("team_agent_delete_open", false)
 local deleting = ui.state("team_agent_delete_id", "")
@@ -58,6 +55,9 @@ local function status_of(a: team.Agent?): ds.StatusKind
 	return worst :: ds.StatusKind
 end
 
+-- The same status in the words an agent of the person's own is said to be in (parts.mood_words): a chat waiting on something else is still at work.
+local MOOD: { [string]: string } = { input = "needs", failed = "failed", working = "working", waiting = "working", done = "done", idle = "idle" }
+
 local function needing(a: team.Agent?): number
 	local n = 0
 	for _, c in (if a then a.chats else nil) or {} do
@@ -66,23 +66,6 @@ local function needing(a: team.Agent?): number
 		end
 	end
 	return n
-end
-
-local function line_of(a: team.Agent): string
-	local words: { string } = {}
-	if a.role and a.role ~= "" then
-		table.insert(words, a.role)
-	elseif a.groupName and a.groupName ~= "" then
-		table.insert(words, a.groupName)
-	end
-	if a.archived then
-		table.insert(words, ui.t("agents.detail.archived"):get())
-	elseif team.homeless(a) then
-		table.insert(words, ui.t("agents.team.no_device"):get())
-	elseif not a.canChat then
-		table.insert(words, ui.t("agents.team.view_only"):get())
-	end
-	return table.concat(words, " · ")
 end
 
 local function new_agent()
@@ -112,120 +95,57 @@ function M.shown(): boolean
 	return section_kind() ~= "none"
 end
 
-local function card(_a: team.Agent, _i: number, now: State<team.Agent>): Node
-	local id = now:peek().id
-	return ds.AgentCard.AgentCard {
-		class = "team-agent-card",
-		kind = "raised",
-		size = "md",
-		w = CARD,
-		name = function(): string
-			return now:get().name
-		end,
-		line = function(): string
-			return line_of(now:get())
-		end,
-		hue = function(): string?
-			return model.hue(now:get())
-		end,
-		emoji = function(): string?
-			local icon = now:get().icon
-			return if icon then icon.emoji else nil
-		end,
-		status = function(): ds.StatusKind
-			return status_of(now:get())
-		end,
-		needs = function(): number
-			return needing(now:get())
-		end,
-		on_click = function()
-			route.team_agent(id)
-		end,
-	}
-end
-
 -- What the section is headed: the team, by its organization's name where that is known.
 local function heading(): string
 	local name = team.name()
 	return if name then ui.t("agents.team.title_named", { name = name }):get() else ui.t("agents.team.title"):get()
 end
 
--- The team's agents under the person's own: a list, since they sit on the team's devices and not in the person's office.
-function M.Section(): Node
-	return ui.show(
-		M.shown,
-		ui.column {
-			id = "team-agents",
-			w_full = true,
-			shrink = 0,
-			gap = "$space.3",
-			pb = "$space.4",
-			role = "group",
-			label = heading,
-			ui.row {
-				w_full = true,
-				items = "center",
-				gap = "$space.3",
-				ds.SectionTitle { heading, literal = true },
-				ui.show(function(): boolean
-					local now = team.now:get()
-					return now.access == "member" and not now.synced and #now.agents > 0
-				end, ds.Badge { ui.t("agents.team.saved_state"), size = "sm", icon = "clock-circle" }),
-				ui.div { grow = 1 },
-				ui.show(
-					function(): boolean
-						local now = team.now:get()
-						return now.access == "member" and now.admin
-					end,
-					ui.row {
-						items = "center",
-						gap = "$space.2",
-						shrink = 0,
-						ds.Button { ui.t("agents.team.groups.title") :: any, tone = "ghost", size = "sm", on_click = groups.open },
-						ds.Button { ui.t("agents.team.new") :: any, tone = "secondary", size = "sm", on_click = new_agent },
-					}
-				),
-			},
-			ui.switch(section_kind, {
-				closed = function(): Node
-					return ds.Callout {
-						tone = "warning",
-						title = ui.t("agents.team.closed_title") :: any,
-						body = function(): string
-							return team.now:get().reason or ""
-						end,
-					}
-				end,
-				loading = function(): Node
-					return ui.column {
-						w_full = true,
-						label = ui.t("common.loading"),
-						live = "polite",
-						ds.SkeletonRow { title = 110, line = 180 },
-					}
-				end,
-				empty = function(): Node
-					return ds.Text { ui.t("agents.team.empty"), style = "body", tone = "tertiary", wrap = true, w_full = true }
-				end,
-				list = function(): Node
-					return ui.scroll {
-						id = "team-agents-list",
-						w_full = true,
-						max_h = ui.raw(LIST_MOST, "three rows of cards, then the list scrolls: the office keeps the page"),
-						ui.each(listed :: any, card, {
-							key = function(a: team.Agent): string
-								return a.id
-							end,
-							direction = "row",
-							flex_wrap = true,
-							w_full = true,
-							gap = "$space.2",
-						}),
-					}
-				end,
-			}),
-		}
-	)
+-- What the sidebar shows of the team (shell/sidebar.luau), from the same words and rules as this page: whether there is anything (`shown`), in which state ("closed", "loading", "empty", "list"), under which title, how each agent is doing, and what an admin may start there.
+M.kind = section_kind
+M.heading = heading
+M.listed = listed
+M.status_of = status_of
+M.needing = needing
+M.new_agent = new_agent
+M.open_groups = groups.open
+
+-- What stands under a team's agent's name: why nobody chats with it where that is so (put away, no device, not the person's to use), else its latest chat with the person, else that there is none.
+function M.standing(a: team.Agent): string
+	if a.archived then
+		return ui.t("agents.detail.archived"):get()
+	elseif team.homeless(a) then
+		return ui.t("agents.team.no_device"):get()
+	elseif not a.canChat then
+		return ui.t("agents.team.view_only"):get()
+	end
+	local latest: team.Chat? = nil
+	for _, c in a.chats or {} do
+		if not c.archived and (latest == nil or (c.updated or 0) > (latest.updated or 0)) then
+			latest = c
+		end
+	end
+	return if latest and latest.title ~= "" then latest.title else ui.t("agents.team.detail.no_chats"):get()
+end
+
+-- How the team stands, for the heading's line: kept from before while the team isn't heard from.
+function M.note(): string?
+	local now = team.now:get()
+	if now.access == "member" and not now.synced and #now.agents > 0 then
+		return ui.t("agents.team.saved_state"):get()
+	end
+	return nil
+end
+
+-- What shows in place of the team's agents while there are none: that the person is out of the team and why, or (to an admin) that there are none yet.
+function M.message(): { title: string?, body: string? }?
+	local k = section_kind()
+	if k == "closed" then
+		return { title = ui.t("agents.team.closed_title"):get(), body = team.now:get().reason or "" }
+	elseif k == "empty" then
+		return { body = ui.t("agents.team.empty"):get() }
+	end
+	return nil
 end
 
 local function open_chat(chat: string, agent: string)
@@ -603,7 +523,10 @@ local function found(id: string): Node
 	local more = ds.IconButton {
 		icon = "more-horizontal",
 		label = ui.t("common.more"),
-		size = "md",
+		size = "lg",
+		-- As tall as the head's button beside it: the md step, square.
+		w = "$control.height",
+		h = "$control.height",
 		tone = "quiet",
 		on_click = function()
 			menu_open:set(not menu_open:peek())
@@ -684,24 +607,36 @@ local function found(id: string): Node
 			}
 		),
 	})
+	-- How it stands, in the words an agent of the person's own has under its name (head.luau): what its chats with them are at, where it runs, the group it is in.
+	local function standing(): string
+		local a = agent()
+		if not a then
+			return ""
+		end
+		local words = { parts.mood_words(MOOD[status_of(a)] or "idle", false) }
+		local where = team.device_name(a.homeDeviceId)
+		if where and not team.homeless(a) then
+			table.insert(words, where)
+		end
+		if a.groupName and a.groupName ~= "" then
+			table.insert(words, a.groupName)
+		end
+		return table.concat(words, " · ")
+	end
 	return ui.column {
 		w_full = true,
 		h_full = true,
 		min_h = 0,
-		gap = "$space.4",
+		gap = "$space.5",
+		-- The head, as an agent of the person's own has it: face, name, role and how it stands; starting a chat is the one thing to do here, the rest is in More.
 		ui.row {
+			id = "team-agent-head",
 			w_full = true,
+			shrink = 0,
 			items = "center",
-			gap = "$space.4",
-			ds.IconButton {
-				icon = "alt-arrow-left",
-				label = ui.t("agents.detail.back"),
-				size = "md",
-				tone = "quiet",
-				on_click = route.agents,
-			},
+			gap = "$space.3",
 			ds.AgentCard.Face {
-				size = 52,
+				size = 40,
 				name = function(): string
 					local a = agent()
 					return if a then a.name else ""
@@ -721,7 +656,7 @@ local function found(id: string): Node
 			ui.column {
 				grow = 1,
 				min_w = 0,
-				gap = "$space.1",
+				gap = "$wavex.space.hair",
 				ui.row {
 					items = "center",
 					gap = "$space.2",
@@ -731,53 +666,67 @@ local function found(id: string): Node
 							local a = agent()
 							return if a then a.name else ""
 						end,
-						style = "title",
+						style = "heading",
+						weight = "$font.weight.semibold",
 						truncate = true,
 						literal = true,
+						shrink = 0,
 					},
-					ds.Badge { ui.t("agents.team.badge"), tone = "accent", size = "sm", icon = "users-group-rounded" },
-					ui.show(archived, ds.Badge { ui.t("agents.detail.archived"), size = "sm" }),
+					ui.show(function(): boolean
+						local a = agent()
+						return a ~= nil and a.role ~= nil and a.role ~= ""
+					end, function(): Node
+						return ds.Badge {
+							function(): string
+								local a = agent()
+								return if a and a.role then a.role else ""
+							end,
+							size = "md",
+							shape = "pill",
+						}
+					end),
+					ds.Badge { ui.t("agents.team.badge"), size = "md", shape = "pill", icon = "users-group-rounded" },
+					ui.show(archived, function(): Node
+						return ds.Badge { ui.t("agents.detail.archived"), size = "md", shape = "pill" }
+					end),
 					ui.show(function(): boolean
 						local a = agent()
 						-- One put away or without a device takes no chat from anyone: that is said in its own words, not as a right the person lacks.
 						return a ~= nil and not a.canChat and not a.archived and not team.homeless(a)
-					end, ds.Badge { ui.t("agents.team.view_only"), size = "sm", icon = "eye" }),
-					ui.show(homeless, ds.Badge { ui.t("agents.team.no_device"), tone = "warning", size = "sm", icon = "wifi-off" }),
+					end, function(): Node
+						return ds.Badge { ui.t("agents.team.view_only"), size = "md", shape = "pill", icon = "eye" }
+					end),
+					ui.show(homeless, function(): Node
+						return ds.Badge { ui.t("agents.team.no_device"), tone = "warning", size = "md", shape = "pill", icon = "wifi-off" }
+					end),
 				},
-				ds.Text {
-					function(): string
-						local a = agent()
-						if not a then
-							return ""
-						end
-						local words: { string } = {}
-						if a.role and a.role ~= "" then
-							table.insert(words, a.role)
-						end
-						if a.groupName and a.groupName ~= "" then
-							table.insert(words, a.groupName)
-						end
-						return table.concat(words, " · ")
-					end,
-					style = "caption",
-					tone = "tertiary",
-					truncate = true,
-					literal = true,
+				ui.row {
+					items = "center",
+					gap = "$space.2",
+					min_w = 0,
+					ds.StatusIcon {
+						kind = function(): ds.StatusKind
+							return status_of(agent())
+						end,
+						size = 14,
+					},
+					ds.Text { standing, style = "caption", tone = "secondary", truncate = true, literal = true },
 				},
 			},
 			ui.show(
 				may_chat,
 				ds.Button {
 					id = "team-agent-start",
-					ui.t("agents.team.detail.start_chat") :: any,
 					tone = "primary",
-					size = "sm",
+					size = "md",
 					busy = function(): boolean
 						return starting:get() == id
 					end,
 					on_click = function()
 						start_chat(id)
 					end,
+					ds.Icon { name = "chat-round-line", size = 16 },
+					ui.t("agents.team.detail.start_chat") :: any,
 				}
 			),
 			ui.show(function(): boolean

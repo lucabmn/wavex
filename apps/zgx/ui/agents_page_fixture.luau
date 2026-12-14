@@ -806,11 +806,377 @@ ui.command {
 		roster.requests:set({ requests = STUDIO_REQUESTS } :: any)
 	end,
 }
+-- The studio as the sidebar lists it: each main chat with its last line, and one agent of the team beside them.
+local PREVIEWS: { [string]: string } = {
+	["maya-main"] = "I asked for a scheduler, the request waits for you.",
+	["theo-main"] = "The upload test passes locally, running it in CI now.",
+	["felix-main"] = "Billing settings look right in both themes.",
+	["iris-main"] = "One refund needs your call.",
+	["ruben-main"] = "The invoice sync stopped at the October batch.",
+	["noor-main"] = "The weekly signups report is in the shared folder.",
+}
+ui.command {
+	id = "agents_page.nav",
+	title = "agents_page.nav",
+	run = function()
+		local chats: { any } = {}
+		for _, c in STUDIO_CHATS do
+			local copy = table.clone(c)
+			copy.preview = PREVIEWS[copy.id]
+			table.insert(chats, copy)
+		end
+		show(STUDIO_AGENTS, STUDIO_GROUPS, chats)
+		roster.requests:set({ requests = STUDIO_REQUESTS } :: any)
+		require("@account/team").now:set({
+			state = "ready",
+			access = "member",
+			org = "org-1",
+			orgName = "Studio",
+			member = "u-1",
+			synced = true,
+			admin = false,
+			groups = {},
+			devices = { { id = "tdev-1", name = "Team box", enrolled = true, listed = true, online = true } },
+			grants = {},
+			agents = {
+				{
+					id = "t-atlas",
+					name = "Atlas",
+					role = "Team research",
+					icon = { hue = "green" },
+					homeDeviceId = "tdev-1",
+					right = "use",
+					canChat = true,
+					canManage = false,
+					consented = true,
+					integrationsKnown = true,
+					allowedIntegrations = {},
+					chats = {},
+				},
+			},
+		} :: any)
+	end,
+}
+-- A full day for the sidebar's two views: ten agents in three groups and the team's three, and five projects with three to six chats each.
+local FULL_AGENTS: { any } = table.clone(STUDIO_AGENTS)
+for _, extra in {
+	{ id = "kai", name = "Kai", role = "Platform", groupId = "eng", hue = "indigo" },
+	{ id = "lena", name = "Lena", role = "Onboarding", groupId = "support", hue = "teal" },
+	{ id = "milo", name = "Milo", role = "Ads", groupId = "growth", hue = "orange" },
+	{ id = "pia", name = "Pia", role = "SEO", groupId = "growth", hue = "green" },
+} do
+	table.insert(FULL_AGENTS, { id = extra.id, name = extra.name, role = extra.role, groupId = extra.groupId, homeDeviceId = "mac", mainChatId = `{extra.id}-main`, icon = { hue = extra.hue }, createdAt = "2026-03-07T00:00:00Z" })
+end
+local FULL_PREVIEWS: { [string]: string } = {
+	["kai-main"] = "The staging cluster is back on the new image.",
+	["lena-main"] = "Three new teams finished the setup today.",
+	["milo-main"] = "The spring campaign is paused until you approve the copy.",
+	["pia-main"] = "Two pages lost their titles in the last deploy.",
+}
+local FULL_PROJECTS: { any } = {
+	{ id = "cobalt", name = "Cobalt", device = "mac", path = "/work/cobalt", git = true },
+	{ id = "delta", name = "Delta", device = "mac", path = "/work/delta", git = true },
+	{ id = "ember", name = "Ember", device = "box", path = "/srv/ember", git = true },
+}
+local FULL_PROJECT_CHATS: { any } = {
+	{ "c1", "Move the API to the new router", "cobalt", "mac", "working", 120 },
+	{ "c2", "Paginate the audit log", "cobalt", "mac", nil, 4000 },
+	{ "c3", "Drop the old session table", "cobalt", "mac", nil, 9000 },
+	{ "c4", "Fix the flaky login test", "cobalt", "mac", "input", 600 },
+	{ "d1", "Profile the slow dashboard", "delta", "mac", nil, 7000 },
+	{ "d2", "Add CSV export", "delta", "mac", "done", 1500 },
+	{ "d3", "Write the migration guide", "delta", "mac", nil, 30000 },
+	{ "d4", "Rename the billing tables", "delta", "mac", nil, 50000 },
+	{ "d5", "Review the cache layer", "delta", "mac", nil, 70000 },
+	{ "d6", "Bump the Node version", "delta", "mac", nil, 90000 },
+	{ "e1", "Set up the nightly build", "ember", "box", "working", 300 },
+	{ "e2", "Split the config file", "ember", "box", nil, 20000 },
+	{ "e3", "Clean up the logs", "ember", "box", nil, 40000 },
+	{ "a4", "Check the release notes", "atlas", "mac", nil, 10000 },
+	{ "b3", "Retry the failed deploy", "borealis", "box", "failed", 2000 },
+}
+local function team_agent(id: string, name: string, role: string, hue: string, group: string?, chats: { any }?): any
+	return { id = id, name = name, role = role, icon = { hue = hue }, groupId = group, homeDeviceId = "tdev-1", right = "use", canChat = true, canManage = false, consented = true, integrationsKnown = true, allowedIntegrations = {}, chats = chats or {} }
+end
+ui.command {
+	id = "agents_page.full",
+	title = "agents_page.full",
+	run = function()
+		local chats: { any } = {}
+		for _, c in STUDIO_CHATS do
+			local copy = table.clone(c)
+			copy.preview = PREVIEWS[copy.id]
+			table.insert(chats, copy)
+		end
+		for _, a in FULL_AGENTS do
+			if FULL_PREVIEWS[a.mainChatId or ""] then
+				table.insert(chats, studio_chat(a.mainChatId, a.name, a.id, "mac", { created = NOW - 80000, updated = NOW - 1800, preview = FULL_PREVIEWS[a.mainChatId] }))
+			end
+		end
+		show(FULL_AGENTS, STUDIO_GROUPS, chats)
+		local now = table.clone(sessions.now:peek())
+		local projects = table.clone(now.projects)
+		for _, p in FULL_PROJECTS do
+			table.insert(projects, p)
+		end
+		now.projects = projects
+		local all = table.clone(now.chats)
+		for _, c in FULL_PROJECT_CHATS do
+			table.insert(all, { id = c[1], title = c[2], project = c[3], device = c[4], status = c[5], updated = NOW - c[6], created = NOW - c[6] - 3600, agent = "claude" })
+		end
+		now.chats = all
+		sessions.now:set(now)
+		roster.requests:set({ requests = STUDIO_REQUESTS } :: any)
+		require("@account/team").now:set({
+			state = "ready",
+			access = "member",
+			org = "org-1",
+			orgName = "Studio",
+			member = "u-1",
+			synced = true,
+			admin = false,
+			groups = { { id = "tg-desk", name = "Research desk" } },
+			devices = { { id = "tdev-1", name = "Team box", enrolled = true, listed = true, online = true } },
+			grants = {},
+			agents = {
+				team_agent("t-atlas", "Atlas", "Team research", "green", "tg-desk", {
+					{ id = "tc-q3", agent = "t-atlas", title = "Q3 numbers", thread = "tc-q3", readOnly = false, archived = false, status = "working", created = NOW - 900, updated = NOW - 60 },
+				}),
+				team_agent("t-ledger", "Ledger", "Finance", "rose", nil, nil),
+				team_agent("t-scribe", "Scribe", "Meeting notes", "amber", "tg-desk", nil),
+			},
+		} :: any)
+	end,
+}
+-- Opening an agent, or a chat, as the palette or a link would.
+for _, a in FULL_AGENTS do
+	local id = a.id
+	ui.command { id = `agents_page.go.{id}`, title = `agents_page.go.{id}`, run = function()
+		route.agent(id)
+	end }
+end
+for _, c in FULL_PROJECT_CHATS do
+	local id = c[1]
+	ui.command { id = `agents_page.go_chat.{id}`, title = `agents_page.go_chat.{id}`, run = function()
+		route.open_session(id)
+	end }
+end
+-- Back and forward, as the title bar's arrows go.
+ui.command { id = "agents_page.back", title = "agents_page.back", run = function()
+	route.back()
+end }
+ui.command { id = "agents_page.forward", title = "agents_page.forward", run = function()
+	route.forward()
+end }
+-- Light and dark, for pictures of both.
+ui.command { id = "agents_page.light", title = "agents_page.light", run = function()
+	ui.theme.follow_system(false)
+	ui.theme.current:set("wavex-light")
+end }
+ui.command { id = "agents_page.dark", title = "agents_page.dark", run = function()
+	ui.theme.follow_system(false)
+	ui.theme.current:set("wavex-dark")
+end }
+-- The pages the navigation opens, for its pictures.
+for _, open in { { "theo", "chat" }, { "theo", "tasks" }, { "theo", "routines" }, { "theo", "profile" } } do
+	ui.command {
+		id = `agents_page.nav_{open[2]}`,
+		title = `agents_page.nav_{open[2]}`,
+		run = function()
+			route.agent(open[1], if open[2] == "chat" then nil else open[2])
+		end,
+	}
+end
+for name, go in { office = route.office, tasks = route.tasks, devices = route.devices, needs = route.needs_you } :: { [string]: () -> () } do
+	ui.command {
+		id = `agents_page.nav_page_{name}`,
+		title = `agents_page.nav_page_{name}`,
+		run = function()
+			go()
+		end,
+	}
+end
 ui.command {
 	id = "agents_page.open",
 	title = "agents_page.open",
 	run = function()
 		route.agents()
+	end,
+}
+
+-- The studio after the person wrote to Maya from the office's bar: the words just sent, Maya writing, and Maya's answer as her chat's last line.
+local STUDIO_SAID = "Can you plan the offsite for next month?"
+local function studio_talk(phase: string, status: string?, preview: string?)
+	local chats: { any } = {}
+	for _, c in STUDIO_CHATS do
+		local copy = table.clone(c)
+		if copy.id == "maya-main" then
+			copy.status = status
+			copy.preview = preview
+		end
+		table.insert(chats, copy)
+	end
+	show(STUDIO_AGENTS, STUDIO_GROUPS, chats)
+	roster.requests:set({ requests = STUDIO_REQUESTS } :: any)
+	local stage = require("@app/screens/agents/stage") :: any
+	stage.talk:set({ chat = "maya-main", said = STUDIO_SAID, before = nil, seq = 1, phase = phase })
+end
+ui.command {
+	id = "agents_page.studio_said",
+	title = "agents_page.studio_said",
+	run = function()
+		studio_talk("said", nil, nil)
+	end,
+}
+ui.command {
+	id = "agents_page.studio_writing",
+	title = "agents_page.studio_writing",
+	run = function()
+		studio_talk("wait", "working", STUDIO_SAID)
+	end,
+}
+ui.command {
+	id = "agents_page.studio_answered",
+	title = "agents_page.studio_answered",
+	run = function()
+		studio_talk("wait", "done", "Yes. I'll draft a plan and ask Noor for a venue shortlist by Friday.")
+	end,
+}
+-- The studio's office in its other shapes: a routine of Noor's due in an hour, for the stage's foot.
+ui.command {
+	id = "agents_page.studio_next",
+	title = "agents_page.studio_next",
+	run = function()
+		roster.routines:set({
+			agent = "noor",
+			state = "ready",
+			routines = {
+				{ id = "r-signups", agentId = "noor", title = "Daily signups summary", prompt = "Sum up yesterday's signups.", schedule = { kind = "daily", time = "16:30" }, target = "task", enabled = true, next = os.time() + 3600 },
+			},
+		} :: any)
+	end,
+}
+-- Only the chief, on a first day.
+ui.command {
+	id = "agents_page.studio_solo",
+	title = "agents_page.studio_solo",
+	run = function()
+		show({ STUDIO_AGENTS[1] }, {}, { STUDIO_CHATS[1] })
+		roster.requests:set({ requests = {} } :: any)
+	end,
+}
+-- The studio with no chief: Maya is one of the team, and the glass office in the middle stands empty.
+ui.command {
+	id = "agents_page.studio_no_chief",
+	title = "agents_page.studio_no_chief",
+	run = function()
+		local agents: { any } = {}
+		for _, a in STUDIO_AGENTS do
+			local copy = table.clone(a)
+			copy.chief = nil
+			table.insert(agents, copy)
+		end
+		show(agents, STUDIO_GROUPS, STUDIO_CHATS)
+		roster.requests:set({ requests = {} } :: any)
+	end,
+}
+-- Thirty agents in three groups: more than the floor seats, so the office lists them as cards.
+local CROWD_NAMES = {
+	"Ada", "Ben", "Cleo", "Dev", "Eli", "Fay", "Gus", "Hana", "Ivo", "Jade",
+	"Kai", "Lena", "Milo", "Nia", "Otto", "Pia", "Quin", "Rosa", "Sami", "Tess",
+	"Uma", "Vik", "Wren", "Xia", "Yara", "Zed", "Abel", "Bea", "Cyd", "Dina",
+}
+local CROWD_HUES = { "blue", "teal", "amber", "rose", "violet", "green", "indigo", "orange" }
+ui.command {
+	id = "agents_page.studio_crowd",
+	title = "agents_page.studio_crowd",
+	run = function()
+		local agents: { any } = {}
+		local chats: { any } = {}
+		local groups = { "eng", "support", "growth" }
+		for i, name in CROWD_NAMES do
+			local id = `c{i}`
+			table.insert(agents, {
+				id = id,
+				name = name,
+				role = if i == 1 then "Chief of staff" else "Teammate",
+				chief = if i == 1 then true else nil,
+				groupId = if i == 1 then nil else groups[(i % 3) + 1],
+				homeDeviceId = "mac",
+				mainChatId = `{id}-main`,
+				icon = { hue = CROWD_HUES[(i % #CROWD_HUES) + 1] },
+				createdAt = "2026-03-01T00:00:00Z",
+			})
+			table.insert(chats, studio_chat(`{id}-main`, name, id, "mac", { created = NOW - 80000 }))
+			if i % 4 == 2 then
+				table.insert(chats, studio_chat(`{id}-t`, `Task for {name}`, id, "mac", { status = "working", updated = NOW - 60 * i }))
+			end
+		end
+		show(agents, STUDIO_GROUPS, chats)
+		roster.requests:set({ requests = {} } :: any)
+	end,
+}
+
+-- The studio grown, for the office's head counts and its work together: Kai and Lena join Engineering and rest while Theo and Felix work, so its card counts four and folds the two at rest into one line; Design, three at rest, shows its sign; and Theo has handed Felix a task they work on now, as Maya handed Theo his.
+local TEAM_GROUPS: { any } = table.clone(STUDIO_GROUPS)
+table.insert(TEAM_GROUPS, { id = "design", name = "Design", hue = "violet", orderKey = "d", createdAt = "2026-03-01T00:00:00Z" })
+local TEAM_AGENTS: { any } = table.clone(STUDIO_AGENTS)
+local TEAM_CHATS: { any } = table.clone(STUDIO_CHATS)
+for _, extra in {
+	{ id = "kai", name = "Kai", role = "Platform engineer", groupId = "eng", hue = "cyan" },
+	{ id = "lena", name = "Lena", role = "QA engineer", groupId = "eng", hue = "green" },
+	{ id = "ana", name = "Ana", role = "Product designer", groupId = "design", hue = "violet" },
+	{ id = "bo", name = "Bo", role = "Brand designer", groupId = "design", hue = "pink" },
+	{ id = "cy", name = "Cy", role = "Illustrator", groupId = "design", hue = "orange" },
+} do
+	table.insert(TEAM_AGENTS, { id = extra.id, name = extra.name, role = extra.role, groupId = extra.groupId, homeDeviceId = "mac", mainChatId = `{extra.id}-main`, icon = { hue = extra.hue }, createdAt = "2026-03-07T00:00:00Z" })
+	table.insert(TEAM_CHATS, studio_chat(`{extra.id}-main`, extra.name, extra.id, "mac", { created = NOW - 80000, updated = NOW - 7200 }))
+end
+table.insert(TEAM_CHATS, studio_chat("s-progress", "Show the upload's progress", "felix", "box", { status = "working", assigned_by = "s-upload", updated = NOW - 20, created = NOW - 900 }))
+ui.command {
+	id = "agents_page.studio_team",
+	title = "agents_page.studio_team",
+	run = function()
+		show(TEAM_AGENTS, TEAM_GROUPS, TEAM_CHATS)
+		roster.requests:set({ requests = {} } :: any)
+	end,
+}
+-- What just happened, as the office plays it: Maya hands Theo a task (her light onto Engineering's floor, and the envelope), and Noor finishes one (the check over her desk).
+local function studio_signal(list: { any })
+	local stage = require("@app/screens/agents/stage") :: any
+	stage.signals:set({ seq = stage.signals:peek().seq + 1, list = list })
+end
+ui.command {
+	id = "agents_page.studio_handoff",
+	title = "agents_page.studio_handoff",
+	run = function()
+		studio_signal({ { kind = "handoff", to = "theo", from = "maya" } })
+	end,
+}
+ui.command {
+	id = "agents_page.studio_finished",
+	title = "agents_page.studio_finished",
+	run = function()
+		studio_signal({ { kind = "done", to = "noor" } })
+	end,
+}
+-- The same, a moment later: a picture taken once the page has settled catches them on their way.
+ui.command {
+	id = "agents_page.studio_handoff_soon",
+	title = "agents_page.studio_handoff_soon",
+	run = function()
+		ui.after(1150, function()
+			studio_signal({ { kind = "handoff", to = "theo", from = "maya" } })
+		end)
+	end,
+}
+ui.command {
+	id = "agents_page.studio_finished_soon",
+	title = "agents_page.studio_finished_soon",
+	run = function()
+		ui.after(1150, function()
+			studio_signal({ { kind = "done", to = "noor" } })
+		end)
 	end,
 }
 

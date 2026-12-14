@@ -2712,6 +2712,7 @@ fn forwardable(method: &str) -> bool {
             | methods::STOP_COMMAND
             | methods::LIST_BACKGROUND_COMMANDS
             | methods::WATCH_BACKGROUND_COMMANDS
+            | methods::USAGE_REPORT
             | methods::LIST_AGENT_ACCOUNTS
             | methods::ACTIVATE_AGENT_ACCOUNT
             | methods::FORGET_AGENT_ACCOUNT
@@ -5940,6 +5941,17 @@ impl RpcService for EngineRpc {
                     .status(&p.terminal_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&status)
+            }
+            methods::USAGE_REPORT => {
+                let query = parse_params(params)?;
+                let ledger = self.sessions.usage()
+                    .ok_or_else(|| RpcError::Failed("usage unavailable".into()))?;
+                let docs = self.doc_host.clone();
+                let workspace = self.workspace.clone();
+                let report = tokio::task::spawn_blocking(move || ledger.report(query, &workspace, &docs))
+                    .await.map_err(|e| RpcError::Failed(e.to_string()))?
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&report)
             }
             methods::LIST_AGENT_ACCOUNTS => {
                 let p: ListAgentAccountsParams = parse_params(params)?;

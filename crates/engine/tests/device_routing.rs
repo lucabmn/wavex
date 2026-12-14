@@ -2839,6 +2839,12 @@ async fn per_provider_accounts_are_managed_on_the_device_that_runs_the_agent() {
             }
         }
     };
+    let activity = client.call(methods::USAGE_REPORT, remote(serde_json::json!({
+        "from": 0, "to": 1000
+    }))).await.expect("usage report routed to B");
+    assert_eq!(activity["rows"], serde_json::json!([]));
+    assert!(activity["tracked_since"].is_null());
+
     let pi: Vec<serde_json::Value> = listed["accounts"]
         .as_array()
         .unwrap()

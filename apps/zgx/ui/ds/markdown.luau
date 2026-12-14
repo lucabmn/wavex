@@ -14,6 +14,7 @@ local Math = require("@self/math")
 local Mermaid = require("@self/mermaid")
 local MarkdownFind = require("@self/markdown_find")
 local AttachmentMentions = require("@self/attachment_mentions")
+local AgentMentions = require("@self/agent_mentions")
 local locale = require("@self/locale")
 local look = require("@self/look")
 
@@ -410,6 +411,32 @@ local function mention_chip(span: { [any]: any }, target: string, name: string)
 		else chip_icon { src = `assets/icons/files/{set}/{FileIcon.of(if string.find(file, ".", 1, true) or dir then file else name, dir)}.svg` }
 end
 
+-- One of the person's agents (ds/agent_mentions): a chip with its little picture that opens its chat.
+local function agent_chip(span: { [any]: any }, target: string, id: string, ctx: Ctx?)
+	local set = if string.find(ui.theme.kind(), "dark", 1, true) then "dark" else "light"
+	local who = AgentMentions.known(id)
+	span.color = nil
+	span.underline = false
+	span.underline_offset = nil
+	span.hover = {}
+	span.bg = "$wavex.chip.bg"
+	span.padding = chip_padding(span)
+	span.radius = CHIP_RADIUS
+	span.icon = (if who then AgentMentions.icon(who, set == "dark") else nil)
+		or chip_icon { src = "assets/icons/ui/user-rounded.svg", tint = "$wavex.chip.glyph" }
+	local open = if ctx then ctx.open else nil
+	span.href = target
+	span.on_click = function(): boolean
+		if AgentMentions.open(id) then
+			return true
+		end
+		if open then
+			open(target)
+		end
+		return true
+	end
+end
+
 local ATTACHED = "%(attachment: ([^%)\n]+)%)"
 local function attached_runs(list: { MarkdownRun }, ctx: Ctx?): { MarkdownRun }
 	local carried = if ctx then ctx.attached else nil
@@ -679,6 +706,8 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			attachment_chip(span, r.x, { kind = "file", icon = "cursor" })
 		elseif chip and chip.skill then
 			invocation_chip(span, "$" .. chip.skill)
+		elseif r.a and not pending and AgentMentions.id_of(r.a) then
+			agent_chip(span, r.a, AgentMentions.id_of(r.a) :: string, ctx)
 		elseif r.a then
 			span.color = accented_ink(span.color)
 			span.underline = true

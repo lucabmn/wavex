@@ -205,7 +205,8 @@
       }
     },
     "account_row": {
-      "settings": "设置"
+      "settings": "设置",
+      "usage": "活动与用量"
     },
     "card_actions": {
       "share_x": "分享到 X",
@@ -506,7 +507,8 @@
       "empty_projects": "{n, plural, other {# 个空项目}}",
       "activity": "动态",
       "working": "进行中",
-      "asleep": "已休眠"
+      "asleep": "已休眠",
+      "usage": "活动与用量"
     },
     "git": {
       "pull_request": "拉取请求",
@@ -1136,27 +1138,11 @@
       "first_weekday": "2"
     },
     "mention_launcher": {
-      "all": "全部",
-      "result": "{n} 个结果",
-      "results": "{n} 个结果",
       "results_label": "结果",
-      "navigate": "移动",
-      "insert": "插入",
-      "switch_tab": "切换标签",
       "loading": "正在查找…",
       "empty": {
-        "all": "暂无可提及的内容",
-        "files": "没有文件",
-        "chats": "没有其他对话",
-        "attachments": "这条消息没有附件"
-      },
-      "none": {
-        "all": "没有与“{q}”匹配的内容",
-        "files": "没有与“{q}”匹配的文件",
-        "chats": "没有与“{q}”匹配的对话",
-        "attachments": "没有与“{q}”匹配的附件"
-      },
-      "placeholder": "搜索文件、对话和附件"
+        "all": "暂无可提及的内容"
+      }
     },
     "seat": {
       "needs": "{n} waiting for you",
@@ -1166,6 +1152,13 @@
       "label": "Office",
       "chief": "Chief",
       "ungrouped": "No group",
+      "team": "Team",
+      "bubble": {
+        "typing": "{name} is writing"
+      },
+      "resting": "{n} idle",
+      "from": "from {name}",
+      "with": "with {name}",
       "count": "{n, plural, one {# agent} other {# agents}}",
       "zoom_in": "Zoom in",
       "zoom_out": "Zoom out",
@@ -2758,6 +2751,10 @@
     "sidebar": {
       "unknown_device": "未知设备",
       "chats": "对话",
+      "side": {
+        "label": "侧边栏视图",
+        "agents_needing": "Agents，{n, plural, other {# 项需要你}}"
+      },
       "local": "本地",
       "you": "你",
       "filter": {
@@ -2907,7 +2904,8 @@
         "search": "搜索",
         "new_project": "新建项目",
         "voice": "语音",
-        "agents": "Agents"
+        "agents": "Agents",
+        "usage": "活动与用量"
       }
     },
     "title_bar": {
@@ -2942,11 +2940,15 @@
         "shell_palette": "搜索",
         "shell_check_updates": "检查更新…",
         "shell_settings": "设置",
+        "shell_office": "Office",
+        "shell_tasks": "Tasks",
+        "shell_devices": "Devices",
         "shell_find": "查找",
         "shell_close": "关闭",
         "shell_reload": "重新启动 Wavex",
         "shell_reload_interface": "重新加载界面",
-        "shell_dictate": "按住听写"
+        "shell_dictate": "按住听写",
+        "shell_usage": "活动与用量"
       },
       "group": {
         "sessions": "会话",
@@ -2983,6 +2985,8 @@
       "actions": "操作",
       "new_project": "新建项目",
       "toggle_sidebar": "切换侧边栏",
+      "show_chats": "显示对话",
+      "show_agents": "显示 Agents",
       "archive_session": "归档会话",
       "settings": "设置",
       "settings_page": "设置：{title}",
@@ -3487,9 +3491,13 @@
       "commands_or_skills": "命令或技能",
       "drop_to_mention": "松开以提及",
       "mention_sections": {
+        "agents": "智能体",
         "files": "文件",
         "chats": "对话",
-        "attachments": "附件"
+        "attachments": "附件",
+        "commands": "命令",
+        "skills": "技能",
+        "wavex": "Wavex"
       },
       "attachment_kind": {
         "comment": "评论",
@@ -4451,15 +4459,39 @@
     }
   },
   "agents": {
+    "nav": {
+      "tasks": "Tasks",
+      "tasks_line": "Every task handed to an agent, by where it stands.",
+      "needs_line": "What agents asked you, what went wrong and what finished.",
+      "devices_line": "Where your agents live and run.",
+      "back_to_office": "Back to the office",
+      "empty": "No agents yet.",
+      "working_on": "Working on {title}",
+      "needs_n": "{n, plural, one {Needs you once} other {Needs you # times}}",
+      "with_open": "{words} · {n, plural, one {# open task} other {# open tasks}}",
+      "go": "Go to",
+      "tab": {
+        "chat": "Chat",
+        "profile": "Profile"
+      },
+      "profile": {
+        "place": "Where it works",
+        "settings": "Settings",
+        "group": "Group",
+        "no_group": "No group",
+        "harness": "Harness",
+        "model": "Model",
+        "voice": "Voice",
+        "default": "Default"
+      }
+    },
     "title": "Agents",
     "new": "New agent",
     "chief": "Chief",
     "offline_title": "Agents aren't available right now",
     "archive_failed": "Couldn't archive the agent",
     "tabs": {
-      "label": "Agents views",
       "stage": "Office",
-      "board": "Board",
       "inbox": "Needs you",
       "devices": "Devices"
     },
@@ -5038,6 +5070,18 @@
     },
     "office": {
       "nothing_now": "Nothing right now",
+      "for_you_n": "{n} for you",
+      "doing": "{n, plural, one {# task running} other {# tasks running}}",
+      "talk": "Talk to {name}…",
+      "talk_label": "Message to {name}",
+      "talk_failed": "Couldn't send the message",
+      "send": "Send",
+      "next": "Next:",
+      "hire": "Hire",
+      "open_chat": "Open chat",
+      "invite_hire": "Only {name} is here so far. Hire the first agent for the team.",
+      "invite_chief": "No chief yet. A chief hands out the work and keeps the board.",
+      "create_chief": "Create your chief",
       "for_you": "for you",
       "review": "Review",
       "needs_hide": "Hide Needs you",
@@ -5070,6 +5114,187 @@
       "start": "Start a call",
       "end": "End the call",
       "end_with": "End the call with {name}"
+    },
+    "panel": {
+      "label": "与 {name} 聊天",
+      "pin": "保持打开",
+      "unpin": "不再保持打开",
+      "call": "呼叫 {name}",
+      "call_busy": "正在与 {name} 通话",
+      "open_main": "在主窗口中打开",
+      "close": "关闭",
+      "working": "工作中…",
+      "typing": "{name} 正在工作",
+      "empty": "还没有消息。给 {name} 写点什么。",
+      "placeholder": "给 {name} 发消息",
+      "answer": "回答 {name}",
+      "send": "发送",
+      "send_answer": "发送回答",
+      "stop": "停止",
+      "approve": "批准",
+      "decline": "拒绝",
+      "not_sent": "未发送"
+    }
+  },
+  "usage": {
+    "title": "活动与用量",
+    "head": {
+      "reading": "正在读取运行记录…",
+      "line": "你的套餐额度，以及运行了什么",
+      "updated": "更新于{ago}",
+      "refresh": "重新检查"
+    },
+    "device": {
+      "here": "此设备",
+      "cloud": "Cloud",
+      "name": "设备"
+    },
+    "range": {
+      "name": "时间范围",
+      "day": "今天",
+      "week": "7 天",
+      "month": "30 天"
+    },
+    "change": {
+      "new": "新增",
+      "new_said": "本时段新增",
+      "flat_said": "与上一时段持平",
+      "up_said": "比上一时段增加 {amount}",
+      "down_said": "比上一时段减少 {amount}",
+      "vs_day": "对比昨天",
+      "vs_week": "对比前 7 天",
+      "vs_month": "对比前 30 天"
+    },
+    "unknown": "未知",
+    "limits": {
+      "title": "套餐额度",
+      "line": "每个套餐已用多少，以及各个时间窗口何时重置。",
+      "manage": "管理提供方",
+      "credit": "额度",
+      "session": "会话",
+      "week": "本周",
+      "resets_now": "正在重置",
+      "resets_in_minutes": "{n, plural, other {# 分钟后重置}}",
+      "resets_in_hours": "{n, plural, other {# 小时后重置，{at}}}",
+      "resets_on": "{when} 重置",
+      "at_limit": "已达上限",
+      "almost": "即将达到上限",
+      "near": "接近上限",
+      "window_said": "{label}：已用 {percent}",
+      "in_use": "使用中",
+      "checked": "检查于{ago}",
+      "banked": "{n, plural, other {已存 # 次重置}}",
+      "use_reset": "使用一次重置",
+      "pay_as_you_go": "按用量付费：没有套餐额度可显示。",
+      "none_reported": "提供方未报告额度。",
+      "accounts": "{n, plural, other {# 个账户}}",
+      "cloud": "Wavex Cloud",
+      "cloud_left": "剩余点数",
+      "cloud_used_day": "剩余点数 · 今天已用 {credits}",
+      "cloud_used_week": "剩余点数 · 过去 7 天已用 {credits}",
+      "cloud_used_month": "剩余点数 · 过去 30 天已用 {credits}",
+      "none": "此设备上还没有提供方账户。登录提供方后，可在这里查看套餐额度。",
+      "add": "添加提供方"
+    },
+    "numbers": {
+      "title": "概览",
+      "line": "所选时间范围一览。箭头表示与上一时段相比的变化。",
+      "turns": "轮次",
+      "in_chats": "{n, plural, other {共 # 个对话}}",
+      "tokens": "Token",
+      "since": "自 {date} 起计数",
+      "in_out": "输入 {input} · 输出 {output}",
+      "active": "活跃时长",
+      "active_sub": "智能体工作时长",
+      "busiest": "最忙时段",
+      "busiest_sub": "活跃 {time} · {n, plural, other {# 轮}}",
+      "longest": "最长轮次"
+    },
+    "map": {
+      "title": "活动",
+      "line": "每个智能体或提供方一行，每半小时一格。颜色越深，工作时间越多。",
+      "today": "今天",
+      "day_before": "前一天",
+      "day_after": "后一天",
+      "less": "少",
+      "more": "多",
+      "hint": "指向一个方格，或使用方向键，查看详情。",
+      "readout": "{name} · {span} · 活跃 {active}",
+      "readout_later": "{name} · {span} · 尚未到来",
+      "tip": "{span} · 活跃 {active}",
+      "tip_later": "{span} · 尚未到来",
+      "row_total": "{active} · {n, plural, other {# 轮}}",
+      "busiest": "今天最忙时段",
+      "busiest_words": "{span} · 活跃 {active}",
+      "longest_wait": "最长等待",
+      "no_wait": "没有需要你处理的等待。",
+      "wait_words": "“{title}”等待了 {time}，从 {at} 开始",
+      "empty": "这一天没有智能体运行",
+      "empty_line": "用上方的箭头选择其他日期。",
+      "busiest_that_day": "当天最忙时段",
+      "over_week": "过去 7 天内",
+      "over_month": "过去 30 天内"
+    },
+    "rhythm": {
+      "title": "节奏",
+      "line": "在所选时间范围内，按星期和小时显示工作分布。",
+      "tip": "{day} {hour}:00 · 活跃 {active}"
+    },
+    "tokens": {
+      "title": "Token 趋势",
+      "line": "每根柱子叠加各提供方的输入与输出 Token。",
+      "n": "{n} 个 Token",
+      "peak": "最高 {n}",
+      "none": "此时间范围内没有统计到 Token",
+      "none_line": "部分提供方不报告 Token；它们的轮次仍显示在上方。",
+      "since": "Token 自 {date} 起开始统计。在此之前的轮次只显示活动，不显示 Token。",
+      "untracked": "{n, plural, other {有 # 轮运行时没有 Token 统计。}}"
+    },
+    "by": {
+      "title": "用在了哪里",
+      "line": "各项的 Token、所占比例，以及变化情况。",
+      "providers": "提供方",
+      "models": "模型",
+      "accounts": "账户",
+      "no_tokens": "不报告 Token",
+      "untracked": "{n, plural, other {# 轮没有 Token 统计}}",
+      "share_said": "{name}：占 Token 的 {percent}",
+      "none": "此时间范围内没有可细分的内容。",
+      "col": {
+        "providers": "提供方",
+        "models": "模型",
+        "accounts": "账户",
+        "tokens": "Token",
+        "share": "占比",
+        "change": "变化",
+        "turns": "轮次",
+        "active": "活跃"
+      }
+    },
+    "chats": {
+      "title": "最忙的对话",
+      "line": "所选时间范围内工作时间最长的十个对话。点开即可阅读。",
+      "untitled": "未命名对话",
+      "col": {
+        "chat": "对话",
+        "last": "最后活跃"
+      }
+    },
+    "failed": {
+      "title": "无法读取活动",
+      "body": "引擎没有响应。请稍后再试。"
+    },
+    "unavailable": {
+      "title": "此处无法显示活动",
+      "offline": "该设备已离线。重新上线后会显示其活动。",
+      "unsupported": "该设备运行的 Wavex 版本较旧，尚不统计活动。",
+      "other": "此设备暂时无法报告其活动。"
+    },
+    "empty": {
+      "title": "还没有任何运行",
+      "body_day": "今天还没有智能体或对话工作。一旦开始，轮次、时长和 Token 会显示在这里。",
+      "body_week": "过去 7 天没有智能体或对话工作。一旦开始，轮次、时长和 Token 会显示在这里。",
+      "body_month": "过去 30 天没有智能体或对话工作。一旦开始，轮次、时长和 Token 会显示在这里。"
     }
   }
 }

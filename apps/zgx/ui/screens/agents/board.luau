@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local ContextMenu = require("@ds/context_menu")
 local TaskBoard = ds.TaskBoard
+local LANE_LEAST = 200
 local toast = require("@ds/toast")
 local roster = require("@account/roster")
 local sessions = require("@account/sessions")
@@ -268,6 +269,17 @@ end
 
 M.Board = ui.component(function(props: Props): Node
 	local picked = ui.use_state("")
+	-- The lanes share the board's width, side by side down to a narrowest lane; under it they wrap.
+	local across = ui.use_state(0)
+	local function lane_w(): number
+		local w = across:get()
+		if w <= 0 then
+			return TaskBoard.LANE_W
+		end
+		local n = #model.LANES
+		local gap = (ui.theme.get("space.3") :: number?) or 12
+		return math.max(LANE_LEAST, math.floor((w - gap * (n - 1)) / n) - 1)
+	end
 	local function only(): string?
 		if props.agent then
 			return props.agent()
@@ -309,6 +321,7 @@ M.Board = ui.component(function(props: Props): Node
 		end)
 		return TaskBoard.Lane {
 			id = `agents-lane-{name}`,
+			w = lane_w :: any,
 			class = "agent-lane",
 			title = ui.t(`agents.board.lane.{name}`),
 			count = function(): number
@@ -337,6 +350,11 @@ M.Board = ui.component(function(props: Props): Node
 	return ui.column {
 		id = "agents-board",
 		w_full = true,
+		on_resize = function(size)
+			if math.abs(across:peek() - size.w) > 0.5 then
+				across:set(size.w)
+			end
+		end,
 		grow = 1,
 		min_h = 0,
 		gap = "$space.3",

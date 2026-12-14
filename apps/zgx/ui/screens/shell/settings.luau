@@ -303,6 +303,8 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 						user_open = sidebar.account.user_open,
 						on_settings = sidebar.account.on_settings,
 						settings_open = sidebar.account.settings_open,
+						on_usage = sidebar.account.on_usage,
+						usage_open = sidebar.account.usage_open,
 					}
 				end)(),
 			},

@@ -1464,9 +1464,12 @@ mod tests {
         app.frames(10);
         assert_eq!(named(&asked), start("otto"));
         assert!(app.find("role:button \"Call Retired\"").is_none(), "an archived agent has no seat to call from");
+        // The seat opens the agent's main chat, its first tab, under the agent's head, whose call calls it.
         app.click("role:button \"Scout, Needs you\"");
         app.frames(30);
         assert_eq!(app.error(), None);
+        assert!(app.find("#agent-head >> role:tab \"Chat\"").is_some(), "{}", app.tree());
+        assert!(app.find("#titlebar-call").is_none(), "the head calls, not the title bar beside it");
         app.click("#agent-call");
         app.frames(10);
         assert_eq!(named(&asked), start("scout"));
@@ -1494,12 +1497,12 @@ mod tests {
         assert!(app.find("#voice-card").is_none(), "{}", app.tree());
         assert!(app.texts().iter().any(|t| t.contains("Update Wavex there")), "{:?}", app.texts());
 
-        // The head of an agent's main chat calls it.
-        app.click("role:button \"Open chat\"");
+        // Its page calls it too: the same head over its tasks.
+        app.click("#agent-head >> role:tab \"Tasks\"");
         app.frames(30);
         assert_eq!(app.error(), None);
-        assert!(app.find("#titlebar-call").is_some(), "{}", app.tree());
-        app.click("#titlebar-call");
+        assert!(app.find("#agent-page").is_some(), "{}", app.tree());
+        app.click("#agent-call");
         app.frames(10);
         assert_eq!(named(&asked), start("scout"));
         assert_eq!(asked.borrow().len(), 3);

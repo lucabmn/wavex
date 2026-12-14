@@ -1,722 +1,322 @@
--- The office's arithmetic: where everyone sits on the floor, where each card floats, how the camera moves over it, and what changed between two looks at who is doing what. Nothing here draws, reads state or knows an agent beyond its id.
---
--- A small team stands on an island of its own: the chief's glass office in the middle, a part of the floor per group on each of its four sides, the corners furnished, the cards floating beside the desks in a column per group, left or right, so every desk, screen and chair shows. The floor of a small team is drawn smaller than its cards (`FLOOR`), which read near life size. A team too large for the island sits on the open floor, a part per group in rows and columns, each card over its desk.
+-- Where everyone sits in the office, and where its pictures go. The office is one fixed stage, 1060 by 1000-less-184 points (1060 x 816), seen from above at a 2:1 slant: a floor of grid cells, the chief's glass office in the middle and a ring of nine places around it. Each group of agents is a pod on that ring; those in no group sit in the pod for the team. A pod holds four desks, a group with more takes a second pod, and an office too big for the ring (more than nine pods or 28 agents) is shown as a grid of cards instead. The stage's geometry is ported from dontbemichael's studio (MIT, see THIRD_PARTY_NOTICES.md).
 
 local M = {}
 
--- A floor tile seen from above and to the side: twice as wide as it is deep. A tile is one workplace; on the open floor, with room around it for its card, so the cards of two desks side by side never meet.
-M.TILE_W, M.TILE_H = 240, 144
--- How thick the floor's slab shows under its front edges.
-M.SLAB = 22
--- The card that floats over a desk: its size, and how far its foot stands above the middle of the desk's tile. It is at most half a tile high, so the cards of two desks next to each other stay apart.
-M.CARD_W, M.CARD_H = 176, 70
-M.CARD_LIFT = 52
--- A part's name, on a tag over the card of its first desk.
-M.TAG_H = 24
--- How far the drawing of a desk (its platform, its desk and screens) reaches above and below the middle of its tile.
-M.DESK_UP, M.DESK_DOWN = 62, 62
--- The row the chief's desk is in and the walk behind it: the groups start after them.
-M.HEAD = 1.5
--- The walk between two areas, in tiles, and the floor left free around them all.
-M.AISLE = 0.5
-M.MARGIN = 1
--- How far down each column of areas starts, for every tile of floor to its left: the columns step down the floor as well as across it, so a few parts fill a window rather than a strip of it. Columns never share a tile, so this moves no one into anyone.
-M.STAGGER = 0.5
--- The least an area is, so a room with one desk still reads as a room and its first desks move no one.
-M.LEAST = 2
-M.LOOSE = "::none"
-M.CHIEF = "::chief"
+-- One grid unit, half a cell's width, in stage points; the stage's size; where grid (0, 0), the chief's office, falls on it.
+M.S = 50
+M.W, M.H = 1060, 816
+M.CX, M.CY = 545, 425
 
--- The island. How large its floor is drawn against the cards: a card reads at the camera's zoom, the floor at this much of it.
-M.FLOOR = 0.55
--- The chief's square in the middle (tiles from `PLAZA0` to `PLAZA1`, its desk the tile at 0, 0), the walk around it, and the floor's rim.
-M.PLAZA0, M.PLAZA1 = -0.5, 1.5
-M.GAP = 0.3
-M.RIM = 0.45
--- How far the glass office reaches past its desk's tile on every side, and how high its walls stand.
-M.GLASS = 0.4
-M.WALL = 84
--- The most parts (the groups and the agents in none) the island has sides for, and the most desks a side holds: two to a row, three rows out.
-M.SIDES = 4
-M.ROOM_MOST = 6
--- Between two cards of a column, and between two columns.
-M.STACK = 6
-M.CLEAR = 10
+-- A grid point at height `z` on the stage.
+function M.P(gx: number, gy: number, z: number?): (number, number)
+	return M.CX + (gx - gy) * M.S, M.CY + (gx + gy) * M.S / 2 - (z or 0)
+end
 
+-- A point of the stage back on the floor's grid.
+function M.G(x: number, y: number): (number, number)
+	local u = (x - M.CX) / M.S
+	local v = (y - M.CY) / (M.S / 2)
+	return (u + v) / 2, (v - u) / 2
+end
+
+export type Rect = { x: number, y: number, w: number, h: number }
 export type Group = { id: string, name: string?, hue: string? }
 export type Person = { id: string, group: string?, chief: boolean? }
-export type Area = { key: string, kind: "head" | "group" | "loose", i: number, j: number, cols: number, rows: number, hue: string?, count: number, also: { i: number, j: number, cols: number, rows: number }? }
-export type Seat = { id: string, area: string, i: number, j: number, x: number, y: number }
-export type Rect = { x: number, y: number, w: number, h: number }
-export type Grid = { i0: number, j0: number, i1: number, j1: number }
--- A stretch of floor no one sits at, furnished: an empty side, a corner between two sides, or the middle of an island with no chief.
-export type Free = { kind: "side" | "corner" | "middle", at: string, i: number, j: number, cols: number, rows: number }
--- `bounds` holds everything, `content` is what the camera fits. `floor` is where the floor shows among them, `ground` the same in the floor's own drawing, which is `scale` the size of everything else. `cards` and `tags` are where each card and each part's name float.
+
+-- A place on the ring: the middle of its pod on the stage, whether its card floats above or below it, how far across, and how far from the pod.
+export type Slot = { x: number, y: number, mode: "above" | "below", dx: number, gap: number }
+
+M.SLOTS = {
+	{ x = 400, y = 335, mode = "above", dx = -34, gap = 100 }, -- left, near
+	{ x = 490, y = 245, mode = "above", dx = -30, gap = 88 }, -- back left
+	{ x = 660, y = 270, mode = "above", dx = 84, gap = 92 }, -- back
+	{ x = 765, y = 335, mode = "above", dx = 66, gap = 74 }, -- back right
+	{ x = 900, y = 460, mode = "below", dx = -10, gap = 42 }, -- right
+	{ x = 730, y = 540, mode = "below", dx = 24, gap = 42 }, -- front right
+	{ x = 270, y = 385, mode = "above", dx = -30, gap = 80 }, -- far left
+	{ x = 470, y = 590, mode = "below", dx = -70, gap = 42 }, -- front left
+	{ x = 615, y = 615, mode = "above", dx = -40, gap = 60 }, -- front, its card toward the chief: the team's
+} :: { Slot }
+
+-- The order groups take the ring in, the first group first; the last place is the team's.
+-- Spread so that a few groups already sit around the chief, not all along the back.
+local FILL = { 1, 4, 6, 8, 3, 5, 2, 7, 9 }
+M.TEAM_SLOT = 9
+M.MOST_PODS = #M.SLOTS
+M.MOST_PEOPLE = 28
+M.PER_POD = 4
+-- Those in no group, or in a group the office doesn't have.
+M.LOOSE = "::none"
+
+export type Pod = {
+	key: string,
+	-- The group it is part of; none for the team.
+	group: string?,
+	-- Which of its group's pods it is, from 1.
+	part: number,
+	members: { string },
+	slot: Slot,
+	slot_i: number,
+	gx: number,
+	gy: number,
+}
 export type Plan = {
-	areas: { Area },
-	seats: { Seat },
-	at: { [string]: Seat },
-	grid: Grid,
-	bounds: Rect,
-	content: Rect,
-	floor: Rect,
-	ground: Rect,
-	scale: number,
-	cards: { [string]: Rect },
-	tags: { [string]: Rect },
-	free: { Free },
-	glass: number?,
-	island: boolean,
+	pods: { Pod },
+	-- Too many for the ring: the office is a grid of cards.
+	compact: boolean,
+	-- Everyone but the chief, by group in the office's order, the team last.
+	groups: { { key: string, group: string?, members: { string } } },
+	chief: string?,
+	-- Where each agent sits: its pod's place in `pods` and its desk in the pod.
+	at: { [string]: { pod: number, desk: number } },
 }
 
--- The top corner of tile (`i`, `j`): `i` runs down to the right, `j` down to the left.
-function M.corner(i: number, j: number): (number, number)
-	return (i - j) * M.TILE_W / 2, (i + j) * M.TILE_H / 2
-end
-
-function M.centre(i: number, j: number): (number, number)
-	return (i - j) * M.TILE_W / 2, (i + j + 1) * M.TILE_H / 2
-end
-
--- Where the card of the desk whose tile's middle is (`x`, `y`) floats on the open floor.
-function M.card_at(x: number, y: number): Rect
-	return { x = x - M.CARD_W / 2, y = y - M.CARD_LIFT - M.CARD_H, w = M.CARD_W, h = M.CARD_H }
-end
-
--- Where a part's name stands on the open floor: over the card of its first desk, or on the floor of a part with no one in it yet.
-function M.tag_at(a: { i: number, j: number, count: number }): Rect
-	local x, y = M.centre(a.i, a.j)
-	if a.count > 0 then
-		local card = M.card_at(x, y)
-		return { x = card.x, y = card.y - M.TAG_H - 6, w = M.CARD_W, h = M.TAG_H }
-	end
-	return { x = x - M.CARD_W / 2, y = y - M.TAG_H / 2, w = M.CARD_W, h = M.TAG_H }
-end
-
--- What of a workplace must stay in sight, its tile's middle at (`x`, `y`) on a floor drawn `scale` large: the desk, its screens and the chair before it.
-function M.workplace(x: number, y: number, scale: number): Rect
-	local w, h = M.TILE_W * scale, M.TILE_H * scale
-	return { x = x - 0.31 * w, y = y - 0.74 * h, w = 0.62 * w, h = 0.86 * h }
-end
-
--- The desk the `k`th of a room takes (from 0), whoever else is there: the room grows a column, then a row, around the desks it has, so no one moves for a newcomer.
-function M.desk(k: number): (number, number)
-	local s = math.floor(math.sqrt(k))
-	local r = k - s * s
-	if r < s then
-		return s, r
-	end
-	return r - s, s
-end
-
--- How many columns and rows a room of `n` takes.
-function M.extent(n: number): (number, number)
-	if n < 1 then
-		return M.LEAST, M.LEAST
-	end
-	local i, j = M.desk(n - 1)
-	local s = math.max(i, j)
-	return math.max(M.LEAST, s + 1), math.max(M.LEAST, if j == s then s + 1 else s)
-end
-
-local function union(a: Rect?, b: Rect): Rect
-	if not a then
-		return table.clone(b)
-	end
-	local x0, y0 = math.min(a.x, b.x), math.min(a.y, b.y)
-	return { x = x0, y = y0, w = math.max(a.x + a.w, b.x + b.w) - x0, h = math.max(a.y + a.h, b.y + b.h) - y0 }
-end
-
-local function meet(a: Rect, b: Rect, gap: number): boolean
-	return math.min(a.x + a.w, b.x + b.w) - math.max(a.x, b.x) > -gap and math.min(a.y + a.h, b.y + b.h) - math.max(a.y, b.y) > -gap
-end
-
-local function overlap(a: Rect, b: Rect): number
-	return math.max(0, math.min(a.x + a.w, b.x + b.w) - math.max(a.x, b.x)) * math.max(0, math.min(a.y + a.h, b.y + b.h) - math.max(a.y, b.y))
-end
-
--- The floor's rectangle as drawn, from its grid: its four corners, and its slab under the front.
-local function ground_of(g: Grid): Rect
-	local left = M.corner(g.i0, g.j1)
-	local right = M.corner(g.i1, g.j0)
-	local _, top = M.corner(g.i0, g.j0)
-	local _, bottom = M.corner(g.i1, g.j1)
-	return { x = left, y = top, w = right - left, h = bottom - top + M.SLAB }
-end
-
--- Who sits in which part: the chief alone, each group's own, and those in no group or in one that is gone together.
-local function sort(groups: { Group }, people: { Person }): ({ [string]: { string } }, string?)
-	local members: { [string]: { string } } = {}
+function M.arrange(groups: { Group }, people: { Person }): Plan
 	local known: { [string]: boolean } = {}
 	for _, g in groups do
 		known[g.id] = true
-		members[g.id] = {}
 	end
-	members[M.LOOSE] = {}
 	local chief: string? = nil
+	local by: { [string]: { string } } = {}
 	for _, p in people do
-		if p.chief and not chief then
+		if p.chief and chief == nil then
 			chief = p.id
 		else
 			local key = if p.group and known[p.group] then p.group else M.LOOSE
-			table.insert(members[key], p.id)
+			by[key] = by[key] or {}
+			table.insert(by[key], p.id)
 		end
 	end
-	return members, chief
-end
-
--- The open floor: the chief's desk at its head, the groups after it in as many columns as rows, with the agents in no group last. A column's width and an area's place come from the areas before it alone, and a desk from how many of its room came before, so a newcomer or a leaver moves only who must make room.
-local function open_floor(groups: { Group }, members: { [string]: { string } }, chief: string?): Plan
-	-- The loose room keeps its slot whether anyone is in it, so the first agent without a group moves no group.
-	local slots = #groups + 1
-	local across = math.max(1, math.ceil(math.sqrt(slots)))
-	local widths: { number } = table.create(across, 0)
-	local sizes: { { cols: number, rows: number }? } = table.create(slots)
-	local function key_of(t: number): string
-		return if t <= #groups then groups[t].id else M.LOOSE
-	end
-	for t = 1, slots do
-		local key = key_of(t)
-		if key ~= M.LOOSE or #members[key] > 0 then
-			local cols, rows = M.extent(#members[key])
-			sizes[t] = { cols = cols, rows = rows }
-			local c = (t - 1) % across + 1
-			widths[c] = math.max(widths[c], cols)
+	local list: { { key: string, group: string?, members: { string } } } = {}
+	local team = 0
+	for _, g in groups do
+		if by[g.id] then
+			table.insert(list, { key = g.id, group = g.id, members = by[g.id] })
+			team += #by[g.id]
 		end
 	end
-	local lefts: { number } = table.create(across, 0)
-	local at_i = 0
-	for c = 1, across do
-		lefts[c] = at_i
-		if widths[c] > 0 then
-			at_i += widths[c] + M.AISLE
-		end
+	if by[M.LOOSE] then
+		table.insert(list, { key = M.LOOSE, members = by[M.LOOSE] })
+		team += #by[M.LOOSE]
 	end
-	local depths: { number } = table.create(across, M.HEAD)
-	for c = 1, across do
-		depths[c] = M.HEAD + lefts[c] * M.STAGGER
-	end
-
-	local areas: { Area } = {}
-	local seats: { Seat } = {}
-	local at: { [string]: Seat } = {}
-	local grid: Grid? = nil
-	local function cover(i0: number, j0: number, i1: number, j1: number)
-		if grid then
-			grid.i0, grid.j0 = math.min(grid.i0, i0), math.min(grid.j0, j0)
-			grid.i1, grid.j1 = math.max(grid.i1, i1), math.max(grid.j1, j1)
-		else
-			grid = { i0 = i0, j0 = j0, i1 = i1, j1 = j1 }
-		end
-	end
-	local function seat(id: string, area: string, i: number, j: number)
-		local x, y = M.centre(i, j)
-		local s: Seat = { id = id, area = area, i = i, j = j, x = x, y = y }
-		table.insert(seats, s)
-		at[id] = s
-	end
-
-	if chief then
-		table.insert(areas, { key = M.CHIEF, kind = "head", i = 0, j = 0, cols = 1, rows = 1, count = 1 })
-		seat(chief, M.CHIEF, 0, 0)
-		cover(0, 0, 1, 1)
-	end
-	for t = 1, slots do
-		local size = sizes[t]
-		if size then
-			local key = key_of(t)
-			local c = (t - 1) % across + 1
-			local i, j = lefts[c], depths[c]
-			depths[c] = j + size.rows + M.AISLE
-			local group = if t <= #groups then groups[t] else nil
-			table.insert(areas, {
-				key = key,
-				kind = if group then "group" else "loose",
-				i = i,
-				j = j,
-				cols = size.cols,
-				rows = size.rows,
-				hue = if group then group.hue else nil,
-				count = #members[key],
-			})
-			cover(i, j, i + size.cols, j + size.rows)
-			for k, id in members[key] do
-				local di, dj = M.desk(k - 1)
-				seat(id, key, i + di, j + dj)
+	-- Four to a pod.
+	local units: { { key: string, group: string?, part: number, members: { string } } } = {}
+	for _, g in list do
+		local part = 0
+		for i = 1, #g.members, M.PER_POD do
+			part += 1
+			local some: { string } = {}
+			for k = i, math.min(i + M.PER_POD - 1, #g.members) do
+				table.insert(some, g.members[k])
 			end
+			table.insert(units, { key = g.key, group = g.group, part = part, members = some })
 		end
 	end
-
-	local g: Grid = grid or { i0 = 0, j0 = 0, i1 = 1, j1 = 1 }
-	g = { i0 = g.i0 - M.MARGIN, j0 = g.j0 - M.MARGIN, i1 = g.i1 + M.MARGIN, j1 = g.j1 + M.MARGIN }
-	local bounds = ground_of(g)
-	local cards: { [string]: Rect } = {}
-	local tags: { [string]: Rect } = {}
-	-- What there is to see: every desk with its card, and every part's name. A room's empty corners, and the floor around the rooms, may run past the edge.
-	local content: Rect? = nil
-	for _, s in seats do
-		cards[s.id] = M.card_at(s.x, s.y)
-		content = union(content, cards[s.id])
-		content = union(content, { x = s.x - M.TILE_W * 0.42, y = s.y - M.DESK_UP, w = M.TILE_W * 0.84, h = M.DESK_UP + M.DESK_DOWN })
+	local plan: Plan = { pods = {}, compact = #units > M.MOST_PODS or team > M.MOST_PEOPLE, groups = list, chief = chief, at = {} }
+	if plan.compact then
+		return plan
 	end
-	for _, a in areas do
-		tags[a.key] = M.tag_at(a)
-		content = union(content, tags[a.key])
-	end
-	return {
-		areas = areas,
-		seats = seats,
-		at = at,
-		grid = g,
-		bounds = bounds,
-		content = content or bounds,
-		floor = bounds,
-		ground = bounds,
-		scale = 1,
-		cards = cards,
-		tags = tags,
-		free = {},
-		glass = nil,
-		island = false,
-	}
-end
-
--- The island's sides: west and north are its upper left and upper right, east and south its lower right and lower left, as the floor is seen.
-type Side = "w" | "n" | "e" | "s"
-local SIDES: { Side } = { "w", "n", "e", "s" }
--- Which sides each part takes, by how many parts there are: the parts face each other across the chief, and a lone part takes two sides.
-local TAKES: { { { Side } } } = {
-	{ { "w", "e" } },
-	{ { "w" }, { "e" } },
-	{ { "w" }, { "n" }, { "e" } },
-	{ { "w" }, { "n" }, { "e" }, { "s" } },
-}
--- Which way the cards of a side's desks float.
-local LEFT: { [Side]: boolean } = { w = true, s = true, n = false, e = false }
-
--- The tile the `k`th desk of a side takes (from 0): two to a row along the chief's square, each row further out. Upper sides fill from the end away from the top, so the floor above the glass office stays clear the longest.
-local function side_desk(side: Side, k: number): (number, number)
-	local r, c = k // 2, k % 2
-	local near0, out0 = M.PLAZA0 - M.GAP - 1 - r, M.PLAZA1 + M.GAP + r
-	if side == "w" then
-		return near0, M.PLAZA0 + 1 - c
-	elseif side == "n" then
-		return M.PLAZA0 + 1 - c, near0
-	elseif side == "e" then
-		return out0, M.PLAZA0 + c
-	end
-	return M.PLAZA0 + c, out0
-end
-
--- The floor a side's room takes, `depth` rows out.
-local function side_room(side: Side, depth: number): (number, number, number, number)
-	if side == "w" then
-		return M.PLAZA0 - M.GAP - depth, M.PLAZA0, depth, 2
-	elseif side == "n" then
-		return M.PLAZA0, M.PLAZA0 - M.GAP - depth, 2, depth
-	elseif side == "e" then
-		return M.PLAZA1 + M.GAP, M.PLAZA0, depth, 2
-	end
-	return M.PLAZA0, M.PLAZA1 + M.GAP, 2, depth
-end
-
--- Whether a team stands on an island: as many parts as it has sides, and no side fuller than it holds.
-local function fits_island(groups: { Group }, members: { [string]: { string } }): boolean
-	local slots = #groups + 1
-	if slots > M.SIDES then
-		return false
-	end
-	local most = M.ROOM_MOST * (if slots == 1 then 2 else 1)
-	for _, list in members do
-		if #list > most then
-			return false
+	-- The team keeps its own place in front while it is free; every group takes the next place in the ring's order.
+	local taken: { [number]: boolean } = {}
+	local placed: { [number]: number } = {}
+	for n, u in units do
+		if u.key == M.LOOSE and u.part == 1 then
+			placed[n] = M.TEAM_SLOT
+			taken[M.TEAM_SLOT] = true
 		end
 	end
-	return true
-end
-
--- The island, or none when its cards can't all float clear of every desk and of each other.
-local function island(groups: { Group }, members: { [string]: { string } }, chief: string?): Plan?
-	local S = M.FLOOR
-	local slots = #groups + 1
-	local takes = TAKES[slots]
-	local function key_of(t: number): string
-		return if t <= #groups then groups[t].id else M.LOOSE
-	end
-	-- Each side's desks, and how many rows out its room reaches: one at least, so the island keeps its shape.
-	local on: { [Side]: { { id: string, key: string } } } = { w = {}, n = {}, e = {}, s = {} }
-	local desks: { [string]: { side: Side, k: number } } = {}
-	for t = 1, slots do
-		local key = key_of(t)
-		local sides = takes[t]
-		for k, id in members[key] do
-			local side = sides[(k - 1) % #sides + 1]
-			local list = on[side]
-			desks[id] = { side = side, k = #list }
-			table.insert(list, { id = id, key = key })
-		end
-	end
-	local depth: { [Side]: number } = {}
-	for _, side in SIDES do
-		depth[side] = math.max(1, math.ceil(#on[side] / 2))
-	end
-
-	local areas: { Area } = {}
-	local seats: { Seat } = {}
-	local at: { [string]: Seat } = {}
-	local function seat(id: string, area: string, i: number, j: number)
-		local x, y = M.centre(i, j)
-		local s: Seat = { id = id, area = area, i = i, j = j, x = x * S, y = y * S }
-		table.insert(seats, s)
-		at[id] = s
-	end
-	if chief then
-		table.insert(areas, { key = M.CHIEF, kind = "head", i = M.PLAZA0, j = M.PLAZA0, cols = M.PLAZA1 - M.PLAZA0, rows = M.PLAZA1 - M.PLAZA0, count = 1 })
-		seat(chief, M.CHIEF, 0, 0)
-	end
-	for t = 1, slots do
-		local key = key_of(t)
-		local list = members[key]
-		if key ~= M.LOOSE or #list > 0 then
-			local sides = takes[t]
-			local i, j, cols, rows = side_room(sides[1], depth[sides[1]])
-			local also = nil
-			if sides[2] and #on[sides[2]] > 0 then
-				local ai, aj, ac, ar = side_room(sides[2], depth[sides[2]])
-				also = { i = ai, j = aj, cols = ac, rows = ar }
-			end
-			local group = if t <= #groups then groups[t] else nil
-			table.insert(areas, {
-				key = key,
-				kind = if group then "group" else "loose",
-				i = i,
-				j = j,
-				cols = cols,
-				rows = rows,
-				hue = if group then group.hue else nil,
-				count = #list,
-				also = also,
-			})
-			for _, id in list do
-				local d = desks[id]
-				local di, dj = side_desk(d.side, d.k)
-				seat(id, key, di, dj)
-			end
-		end
-	end
-
-	-- What no one sits at is furnished: an empty side, the four corners between the sides, and the middle when there is no chief.
-	local free: { Free } = {}
-	for _, side in SIDES do
-		if #on[side] == 0 then
-			local i, j, cols, rows = side_room(side, 1)
-			table.insert(free, { kind = "side", at = side, i = i, j = j, cols = cols, rows = rows })
-		end
-	end
-	local wi, ni = M.PLAZA0 - M.GAP - depth.w, M.PLAZA0 - M.GAP - depth.n
-	local ei, si = M.PLAZA1 + M.GAP, M.PLAZA1 + M.GAP
-	table.insert(free, { kind = "corner", at = "top", i = wi, j = ni, cols = depth.w, rows = depth.n })
-	table.insert(free, { kind = "corner", at = "right", i = ei, j = ni, cols = depth.e, rows = depth.n })
-	table.insert(free, { kind = "corner", at = "bottom", i = ei, j = si, cols = depth.e, rows = depth.s })
-	table.insert(free, { kind = "corner", at = "left", i = wi, j = si, cols = depth.w, rows = depth.s })
-	if not chief then
-		table.insert(free, { kind = "middle", at = "middle", i = M.PLAZA0, j = M.PLAZA0, cols = M.PLAZA1 - M.PLAZA0, rows = M.PLAZA1 - M.PLAZA0 })
-	end
-
-	local g: Grid = {
-		i0 = wi - M.RIM,
-		j0 = ni - M.RIM,
-		i1 = ei + depth.e + M.RIM,
-		j1 = si + depth.s + M.RIM,
-	}
-	local ground = ground_of(g)
-	local floor: Rect = { x = ground.x * S, y = ground.y * S, w = ground.w * S, h = ground.h * S }
-
-	-- What must stay in sight: every workplace, and the glass office.
-	local keep: { Rect } = {}
-	for _, s in seats do
-		table.insert(keep, M.workplace(s.x, s.y, S))
-	end
-	local cards: { [string]: Rect } = {}
-	local tags: { [string]: Rect } = {}
-	local placed: { Rect } = {}
-	local top = -math.huge
-	if chief then
-		local g0, g1 = -M.GLASS, 1 + M.GLASS
-		local lx = M.corner(g0, g1)
-		local rx = M.corner(g1, g0)
-		local _, ty = M.corner(g0, g0)
-		local _, by = M.corner(g1, g1)
-		local glass: Rect = { x = lx * S, y = (ty - M.WALL) * S, w = (rx - lx) * S, h = (by - ty + M.WALL) * S }
-		table.insert(keep, glass)
-		-- The chief's card floats over its office, as low as leaves every desk in sight; its name over it.
-		local s = at[chief]
-		local card: Rect = { x = s.x - M.CARD_W / 2, y = glass.y - M.CLEAR - M.CARD_H, w = M.CARD_W, h = M.CARD_H }
-		local function clear(): boolean
-			for _, k in keep do
-				if meet(card, k, 0) then
-					return false
-				end
-			end
-			return true
-		end
-		for _ = 1, 80 do
-			if clear() then
-				break
-			end
-			card.y -= 4
-		end
-		if not clear() then
-			return nil
-		end
-		cards[chief] = card
-		tags[M.CHIEF] = { x = card.x, y = card.y - M.TAG_H - M.STACK, w = M.CARD_W, h = M.TAG_H }
-		top = card.y
-		table.insert(placed, union(card, tags[M.CHIEF]))
-	end
-
-	-- Each part's cards float in a column beside its desks, on its side of the floor, its name over the first: as close as leaves every desk and every other column clear, and lower than the chief's.
-	for t = 1, slots do
-		local key = key_of(t)
-		local named = false
-		for _, side in takes[t] do
-			local ids: { string } = {}
-			for _, d in on[side] do
-				table.insert(ids, d.id)
-			end
-			-- Top to bottom as their desks stand, so no two threads cross.
-			table.sort(ids, function(x: string, y: string): boolean
-				local a, b = at[x], at[y]
-				if a.y ~= b.y then
-					return a.y < b.y
-				end
-				return a.x < b.x
-			end)
-			if #ids > 0 then
-				local head = if named then 0 else M.TAG_H + M.STACK
-				named = true
-				local w, h = M.CARD_W, head + #ids * M.CARD_H + (#ids - 1) * M.STACK
-				local near: Rect? = nil
-				for _, id in ids do
-					local s = at[id]
-					near = union(near, M.workplace(s.x, s.y, S))
-				end
-				local a = near :: Rect
-				local mid = a.y + a.h / 2
-				local best: Rect? = nil
-				local best_cost, best_hit = math.huge, math.huge
-				-- Its own side first; the other side only when its own has no room left.
-				for _, left in { LEFT[side], not LEFT[side] } do
-					local away = if left == LEFT[side] then 0 else 400
-					for dx = 0, 300, 12 do
-						if best_hit == 0 and away + dx > best_cost then
-							-- Nothing further out can be nearer than the clear place found.
-							break
-						end
-						for n = 0, 70 do
-							local dy = (if n % 2 == 0 then 1 else -1) * (n + 1) // 2 * 8
-							local block: Rect = {
-								x = if left then a.x - M.CLEAR - dx - w else a.x + a.w + M.CLEAR + dx,
-								y = mid - h / 2 + dy,
-								w = w,
-								h = h,
-							}
-							local hit = 0
-							if block.y <= top then
-								hit += 1e6
-							end
-							for _, k in keep do
-								hit += overlap(block, k)
-							end
-							for _, p in placed do
-								if meet(block, p, M.CLEAR) then
-									hit += 1e3 + overlap(block, p)
-								end
-							end
-							local cost = away + dx + math.abs(dy) * 0.7
-							if hit < best_hit or (hit == best_hit and cost < best_cost) then
-								best, best_cost, best_hit = block, cost, hit
-							end
-						end
-					end
-				end
-				if best_hit > 0 then
-					-- No column for this part floats clear of every desk and every other card: the island can't hold this team.
-					return nil
-				end
-				local block = best :: Rect
-				table.insert(placed, block)
-				if head > 0 then
-					tags[key] = { x = block.x, y = block.y, w = M.CARD_W, h = M.TAG_H }
-				end
-				for n, id in ids do
-					cards[id] = { x = block.x, y = block.y + head + (n - 1) * (M.CARD_H + M.STACK), w = M.CARD_W, h = M.CARD_H }
-				end
-			end
-		end
-	end
-	-- A part with no one in it yet shows its name on its floor, or as near it as no card is.
-	for _, a in areas do
-		if not tags[a.key] then
-			local x, y = M.centre(a.i + a.cols / 2 - 0.5, a.j + a.rows / 2 - 0.5)
-			local found: Rect? = nil
-			for n = 0, 60 do
-				local dy = (if n % 2 == 0 then 1 else -1) * (n + 1) // 2 * 8
-				local tag: Rect = { x = x * S - M.CARD_W / 2, y = y * S - M.TAG_H / 2 + dy, w = M.CARD_W, h = M.TAG_H }
-				local clear = tag.y > top
-				for _, p in placed do
-					clear = clear and not meet(tag, p, M.STACK)
-				end
-				if clear then
-					found = tag
+	for n, u in units do
+		if not placed[n] then
+			for _, i in FILL do
+				if not taken[i] and (i ~= M.TEAM_SLOT or not by[M.LOOSE] or u.key == M.LOOSE or #units >= M.MOST_PODS) then
+					placed[n] = i
+					taken[i] = true
 					break
 				end
 			end
-			if not found then
-				return nil
-			end
-			tags[a.key] = found :: Rect
-			table.insert(placed, found :: Rect)
 		end
 	end
-
-	local bounds: Rect = floor
-	for _, r in cards do
-		bounds = union(bounds, r)
-	end
-	for _, r in tags do
-		bounds = union(bounds, r)
-	end
-	return {
-		areas = areas,
-		seats = seats,
-		at = at,
-		grid = g,
-		bounds = bounds,
-		content = bounds,
-		floor = floor,
-		ground = ground,
-		scale = S,
-		cards = cards,
-		tags = tags,
-		free = free,
-		glass = if chief then M.GLASS else nil,
-		island = true,
-	}
-end
-
--- Everyone's place. A small team stands on an island around its chief; a larger one, or one whose cards the island can't float clear of each other and of every desk, on the open floor. Within either, a desk comes from how many of its part came before, so a newcomer or a leaver moves only who must make room, and the chief being named or an agent joining no group moves no one.
-function M.arrange(groups: { Group }, people: { Person }): Plan
-	local members, chief = sort(groups, people)
-	local made = if fits_island(groups, members) then island(groups, members, chief) else nil
-	return made or open_floor(groups, members, chief)
-end
-
--- The camera: a point of the floor shows at `x + scale * its x`, `y + scale * its y` in the view. `fitted` says it is following everything there is to see, as it does until the person moves it.
-export type View = { x: number, y: number, scale: number, fitted: boolean }
-
-M.ZOOM_MIN, M.ZOOM_MAX = 0.5, 2
--- Everything shown is never drawn larger than this, so two desks don't fill a window.
-M.FIT_MAX = 1.25
-M.PAD = 28
--- How much of the floor stays in view however far it is moved.
-M.KEEP = 120
--- The largest floor, in square points as shown, the stage magnifies: past it a zoom would paint more than it shows.
-M.BUDGET = 7_000_000
-M.STEPS = { 0.25, 0.33, 0.5, 0.67, 0.8, 1, 1.25, 1.5, 2 }
-
-function M.fit_zoom(b: Rect, vw: number, vh: number): number
-	if b.w <= 0 or b.h <= 0 or vw <= 0 or vh <= 0 then
-		return 1
-	end
-	local z = math.min((vw - 2 * M.PAD) / b.w, (vh - 2 * M.PAD) / b.h)
-	return math.clamp(z, 0.05, M.FIT_MAX)
-end
-
--- The least and the most the floor zooms: out as far as it takes to show all of it, in as far as its size lets it be drawn.
-function M.limits(b: Rect, vw: number, vh: number): (number, number)
-	local fit = M.fit_zoom(b, vw, vh)
-	local most = math.clamp(math.sqrt(M.BUDGET / math.max(1, b.w * b.h)), 1, M.ZOOM_MAX)
-	return math.min(M.ZOOM_MIN, fit), math.max(most, fit)
-end
-
-function M.fit(b: Rect, vw: number, vh: number): View
-	local z = M.fit_zoom(b, vw, vh)
-	return { x = (vw - b.w * z) / 2 - b.x * z, y = (vh - b.h * z) / 2 - b.y * z, scale = z, fitted = true }
-end
-
-local function hold(at: number, origin: number, extent: number, span: number): number
-	local keep = math.min(M.KEEP, extent, span)
-	local lo, hi = keep - extent - origin, span - keep - origin
-	return math.clamp(at, math.min(lo, hi), math.max(lo, hi))
-end
-
--- The view kept within its zoom and with some of the floor in sight.
-function M.clamp(v: View, b: Rect, vw: number, vh: number): View
-	local lo, hi = M.limits(b, vw, vh)
-	local z = math.clamp(v.scale, lo, hi)
-	return {
-		x = hold(v.x, b.x * z, b.w * z, vw),
-		y = hold(v.y, b.y * z, b.h * z, vh),
-		scale = z,
-		fitted = v.fitted,
-	}
-end
-
--- Zooms by `factor` about a point of the view, which keeps what is under it.
-function M.zoom_at(v: View, factor: number, px: number, py: number, b: Rect, vw: number, vh: number): View
-	local lo, hi = M.limits(b, vw, vh)
-	local z = math.clamp(v.scale * factor, lo, hi)
-	local k = z / v.scale
-	return M.clamp({ x = px - (px - v.x) * k, y = py - (py - v.y) * k, scale = z, fitted = false }, b, vw, vh)
-end
-
-function M.pan(v: View, dx: number, dy: number, b: Rect, vw: number, vh: number): View
-	return M.clamp({ x = v.x + dx, y = v.y + dy, scale = v.scale, fitted = false }, b, vw, vh)
-end
-
--- The zoom a step in (`dir` above 0) or out from `zoom`, within `lo` and `hi`.
-function M.step(zoom: number, dir: number, lo: number, hi: number): number
-	local to = zoom
-	if dir > 0 then
-		to = hi
-		for _, s in M.STEPS do
-			if s > zoom + 0.001 then
-				to = s
-				break
-			end
+	for n, u in units do
+		local i = placed[n] :: number
+		local slot = M.SLOTS[i]
+		local gx, gy = M.G(slot.x, slot.y)
+		table.insert(plan.pods, { key = u.key, group = u.group, part = u.part, members = u.members, slot = slot, slot_i = i, gx = gx, gy = gy })
+		for d, id in u.members do
+			plan.at[id] = { pod = #plan.pods, desk = d }
 		end
+	end
+	return plan
+end
+
+-- Where the desks of a pod of one to four stand, from its middle, and how big.
+export type Spot = { dx: number, dy: number, sc: number }
+function M.desk_spots(n: number): { Spot }
+	if n <= 1 then
+		return { { dx = 0, dy = 0, sc = 1 } }
+	elseif n == 2 then
+		return { { dx = -0.48, dy = 0, sc = 0.9 }, { dx = 0.48, dy = 0, sc = 0.9 } }
+	end
+	local out = { { dx = -0.48, dy = -0.5, sc = 0.9 }, { dx = 0.48, dy = -0.5, sc = 0.9 } }
+	if n == 3 then
+		table.insert(out, { dx = 0, dy = 0.62, sc = 0.9 })
 	else
-		to = lo
-		for n = #M.STEPS, 1, -1 do
-			if M.STEPS[n] < zoom - 0.001 then
-				to = M.STEPS[n]
-				break
-			end
-		end
+		table.insert(out, { dx = -0.48, dy = 0.62, sc = 0.9 })
+		table.insert(out, { dx = 0.48, dy = 0.62, sc = 0.9 })
 	end
-	return math.clamp(to, lo, hi)
+	return out
 end
 
--- The view moved the least that brings a part of the floor into it, as focus arriving on a desk out of sight does.
-function M.reveal(v: View, r: Rect, b: Rect, vw: number, vh: number): View
-	local function axis(at: number, from: number, extent: number, span: number): number
-		local pad = math.min(M.PAD / 2, math.max(0, (span - extent) / 2))
-		local lo, hi = at + from, at + from + extent
-		if lo < pad then
-			return at + pad - lo
-		elseif hi > span - pad then
-			return at - (hi - (span - pad))
-		end
-		return at
-	end
-	local x = axis(v.x, r.x * v.scale, r.w * v.scale, vw)
-	local y = axis(v.y, r.y * v.scale, r.h * v.scale, vh)
-	if x == v.x and y == v.y then
-		return v
-	end
-	return M.clamp({ x = x, y = y, scale = v.scale, fitted = false }, b, vw, vh)
+-- How far past its desk a chair's back reaches, and where the front row of a pod of three or four sits.
+M.CHAIR_END = 0.53
+M.FRONT_ROW = 0.62
+
+-- A group's plate on its pod: its name in capitals where its letters allow, and how wide that is.
+function M.plate_size(label: string): (string, number, boolean)
+	local latin = string.match(label, "^[%w%s%p]*$") ~= nil
+	local word = if latin then string.upper(label) else label
+	return word, math.floor(10 + utf8.len(word) :: number * 4.6 + 0.5), latin
 end
+
+-- A pod's pad: half its width and depth in grid units, how much it reaches forward for its plate, and where the plate lies.
+export type Pad = { hw: number, hd: number, front: number, plate: number, word: string?, plate_w: number }
+function M.pad(n: number, label: string?): Pad
+	local word, w = nil :: string?, 0
+	if label and label ~= "" then
+		local plate_word, plate_w = M.plate_size(label)
+		word, w = plate_word, plate_w
+	end
+	local hw = math.max(if n == 1 then 0.65 else 1.0, if word then w / (2 * M.S) + 0.06 else 0)
+	local hd = if n <= 2 then 0.65 else 1.2
+	local plate = (if n <= 2 then M.CHAIR_END else M.FRONT_ROW + M.CHAIR_END) + 0.1
+	local front = if word then math.max(0, plate + 0.12 - hd) else 0
+	return { hw = hw, hd = hd, front = front, plate = plate, word = word, plate_w = w }
+end
+
+-- The cards that float over the pods.
+M.CARD_W, M.CARD_W_WIDE = 186, 200
+-- A card with one row: 11 over it, the row of 56 (picture and name, its task, its bar), 8 under it; 66 from the card's top to the end of its first bar, as the reference has it. Each row more adds its dashed rule and the row: 78 from bar to bar.
+M.CARD_PT, M.CARD_PB = 11, 8
+M.CARD_H, M.CARD_ROW_H = 75, 78
+-- The one flat line those at rest share on a card where others work: its rule, then their faces and how many.
+M.REST_H = 44
+-- How far a card's group tab reaches over its top.
+M.TAB = 9
+M.CHIP_H = 28
+-- From a pod's place up to the foot of its chip: just over its screens.
+M.CHIP_LIFT = 80
+-- A card rolled out of its chip starts this far over the chip's foot, so its tab lands where the chip was.
+M.ROLL_TOP = 14
+-- The room kept over the highest card above a pod.
+M.CARD_ROOM = 18
+
+-- A card's size with `members` rows, `rest` of them folded into the one line those at rest share.
+function M.card_size(members: number, rest: number?): (number, number)
+	-- Every card is as wide as the reference's wider one, so a name has the room before its pill gives way.
+	local r = rest or 0
+	local full = math.max(1, members - r)
+	return M.CARD_W_WIDE, M.CARD_H + M.CARD_ROW_H * (full - 1) + (if r > 0 then M.REST_H else 0)
+end
+
+-- Where a pod's card goes on the stage, its top left, and the dashed stem from it down to the pod; `tall`, how tall the card is, in place of one with a full row each.
+export type CardRect = { left: number, top: number, w: number, h: number, stem: { x: number, y1: number, y2: number } }
+function M.card_rect(slot: Slot, members: number, tall: number?): CardRect
+	local w, full = M.card_size(members)
+	local h = tall or full
+	local left = slot.x + slot.dx - w / 2
+	local top = if slot.mode == "above" then slot.y - slot.gap - h else slot.y + slot.gap
+	local sx = math.min(math.max(slot.x, left + 16), left + w - 16)
+	local stem = if slot.mode == "above" then { x = sx, y1 = top + h, y2 = slot.y - 76 } else { x = sx, y1 = top, y2 = slot.y + 36 }
+	return { left = left, top = top, w = w, h = h, stem = stem }
+end
+
+-- How the stage fits a box `w` by `h`: its scale and its corner. It is as large as the width and the height less the bar allow, never past 125%, centred across; and no card above its pod rises past the top.
+export type Fit = { k: number, x: number, y: number }
+-- The cards lifted over their pods, as tall as `talls` says by the pod's place in the plan: none where it is 0, a full row each where it says nothing.
+local function lifted_cards(plan: Plan?, talls: { [number]: number }?): { CardRect }
+	local out: { CardRect } = {}
+	for i, pod in if plan then plan.pods else {} do
+		local tall = if talls then talls[i] else nil
+		if pod.slot.mode == "above" and tall ~= 0 then
+			table.insert(out, M.card_rect(pod.slot, #pod.members, tall))
+		end
+	end
+	return out
+end
+function M.fit(w: number, h: number, plan: Plan?, foot: number?, talls: { [number]: number }?): Fit
+	-- With the height of what floats along the stage's foot, the stage keeps clear of it: nothing of it, no card either, goes under the bar.
+	if foot then
+		return M.fit_over(w, h, plan, foot, talls)
+	end
+	local fw = math.max(200, w)
+	local k = math.min(fw / M.W, (h - 40) / M.H, 1.25)
+	local lifted = lifted_cards(plan, talls)
+	for _, r in lifted do
+		local room = M.H - r.top - r.h
+		if room > 0 then
+			k = math.min(k, (h - 40 - M.CARD_ROOM - r.h) / room)
+		end
+	end
+	k = math.max(k, 0.2)
+	local y = math.max(0, (h - 70 - M.H * k) / 2)
+	for _, r in lifted do
+		y = math.max(y, M.CARD_ROOM + r.h - (r.top + r.h) * k)
+	end
+	return { k = k, x = (fw - M.W * k) / 2, y = y }
+end
+
+-- The stage over the room above a foot `foot` tall: as large as fits there, the cards lifted over pods included, and centred in it.
+-- How wide the chief's speech bubble grows at most.
+M.BUBBLE_W = 240
+
+function M.fit_over(w: number, h: number, plan: Plan?, foot: number, talls: { [number]: number }?): Fit
+	local fw = math.max(200, w)
+	local room = math.max(1, h - foot)
+	local k = math.min(fw / M.W, room / M.H, 1.25)
+	local lifted = lifted_cards(plan, talls)
+	for _, r in lifted do
+		local under = M.H - r.top - r.h
+		if under > 0 then
+			k = math.min(k, (room - M.CARD_ROOM - r.h) / under)
+		end
+	end
+	k = math.max(k, 0.2)
+	local y = math.max(0, (room - M.H * k) / 2)
+	for _, r in lifted do
+		y = math.max(y, M.CARD_ROOM + r.h - (r.top + r.h) * k)
+	end
+	return { k = k, x = (fw - M.W * k) / 2, y = y }
+end
+
+-- The chief's name on the plate by the door of the glass office: cut to fit the glass.
+function M.plate_name(name: string): string
+	if utf8.len(name) :: number <= 12 then
+		return name
+	end
+	local cut = utf8.offset(name, 12) :: number
+	return string.sub(name, 1, cut - 1) .. "…"
+end
+function M.plate_width(name: string): number
+	return math.floor(16 + (utf8.len(M.plate_name(name)) :: number) * 4.7 + 0.5)
+end
+-- Where the plate sits (grid x, y and height): on the front glass, right of the door, ending before the corner.
+function M.plate_at(name: string): (number, number, number)
+	return math.min(0.6, 0.97 - M.plate_width(name) / 100), 1.06, 44
+end
+-- The plate's box on the stage: drawn in the glass's plane, so taller than the plate.
+function M.plate_box(name: string): Rect
+	local x, y = M.P(M.plate_at(name))
+	local w = M.plate_width(name)
+	return { x = x - w / 2, y = y - 6 - w / 4, w = w, h = 12 + w / 2 }
+end
+
+-- Plants and the water cooler, on floor clear of every place on the ring and of the chief's office.
+export type Decor = { kind: "plant" | "cooler", gx: number, gy: number }
+M.DECOR = {
+	{ kind = "cooler", gx = 4.45, gy = -4.45 },
+	{ kind = "plant", gx = 2.1, gy = -1.9 },
+	{ kind = "plant", gx = -1.95, gy = 2.15 },
+	{ kind = "plant", gx = -4.55, gy = -4.55 },
+} :: { Decor }
 
 -- A look at who is doing what: every chat of an agent in use, by its id. `by` is the agent that handed it over, none when the person did; `state` what the stage shows a change of.
 export type Chat = { agent: string, by: string?, task: boolean, state: "needs" | "done" | "other", created: number? }
@@ -767,12 +367,12 @@ end
 
 export type Point = { x: number, y: number }
 
--- Where a task the person handed over comes in from: the front of the floor, below the desk it goes to.
-function M.entry(b: Rect, to: Point): Point
-	return { x = to.x, y = math.max(b.y + b.h, to.y + 160) }
+-- Where a task the person handed over comes in from: the front of the stage, below the desk it goes to.
+function M.entry(to: Point): Point
+	return { x = to.x, y = math.max(M.H - 40, to.y + 160) }
 end
 
--- The path a mark flies, as SVG path data: an arc lifted over the desks between.
+-- The path an envelope flies, as SVG path data: an arc lifted over the desks between.
 function M.arc(from: Point, to: Point): string
 	local dx, dy = to.x - from.x, to.y - from.y
 	local lift = math.min(140, 24 + math.sqrt(dx * dx + dy * dy) * 0.22)
@@ -784,6 +384,82 @@ end
 function M.flight_ms(from: Point, to: Point): number
 	local dx, dy = to.x - from.x, to.y - from.y
 	return math.clamp(360 + math.sqrt(dx * dx + dy * dy) * 0.6, 450, 900)
+end
+
+-- Where the chief's work leaves from: above the desk in the glass office.
+function M.hub_top(): Point
+	local x, y = M.P(0, -0.2, 100)
+	return { x = x, y = y }
+end
+
+-- Where a desk's envelope lands: just over its screens.
+function M.desk_top(plan: Plan, id: string): Point?
+	if id == plan.chief then
+		return M.hub_top()
+	end
+	local at = plan.at[id]
+	if not at then
+		return nil
+	end
+	local pod = plan.pods[at.pod]
+	local sp = M.desk_spots(#pod.members)[at.desk]
+	local x, y = M.P(pod.gx + sp.dx, pod.gy + sp.dy, 66)
+	return { x = x, y = y }
+end
+
+-- A point `z` over a desk; the chief's in the middle of the glass office.
+function M.desk_at(plan: Plan, id: string, z: number): Point?
+	if id == plan.chief then
+		local x, y = M.P(0, -0.2, z)
+		return { x = x, y = y }
+	end
+	local at = plan.at[id]
+	if not at then
+		return nil
+	end
+	local pod = plan.pods[at.pod]
+	local sp = M.desk_spots(#pod.members)[at.desk]
+	local x, y = M.P(pod.gx + sp.dx, pod.gy + sp.dy, z)
+	return { x = x, y = y }
+end
+-- Where a desk stands on the floor, for the light under it.
+function M.desk_floor(plan: Plan, id: string): Point?
+	return M.desk_at(plan, id, 0)
+end
+-- Where the arc between two at work together meets a desk: over the desk, under its screens' tops, so the cards over the pods leave it in sight. Two of one pod are joined lower, over the floor between their desks.
+M.LINK_Z = 40
+M.FLOOR_Z = 4
+-- Whether two sit at the same pod.
+function M.same_pod(plan: Plan, a: string, b: string): boolean
+	local x, y = plan.at[a], plan.at[b]
+	return x ~= nil and y ~= nil and x.pod == y.pod
+end
+
+-- Where the chief's light leaves from, over its desk, and the floor of the pod it lands on, after dontbemichael's beam.
+function M.beam_from(): Point
+	local x, y = M.P(0, -0.2, 70)
+	return { x = x, y = y }
+end
+function M.pod_floor(plan: Plan, id: string): Point?
+	local at = plan.at[id]
+	if not at then
+		return nil
+	end
+	local pod = plan.pods[at.pod]
+	local x, y = M.P(pod.gx, pod.gy, 2)
+	return { x = x, y = y }
+end
+
+-- The arc between two desks at work together: lifted over the floor between them, as a quadratic from `a` to `b` through its control `c`; `mid` is its highest point, where the count sits.
+export type Hop = { a: Point, b: Point, c: Point, mid: Point }
+-- `flat`: a straight line instead, for two desks of one pod, across the floor between them.
+function M.hop(a: Point, b: Point, flat: boolean?): Hop
+	local dx, dy = b.x - a.x, b.y - a.y
+	local lift = if flat then 0 else math.min(70, 22 + math.sqrt(dx * dx + dy * dy) * 0.1)
+	local c = { x = (a.x + b.x) / 2, y = math.min(a.y, b.y) - lift }
+	-- A quadratic's point at its middle: a quarter of each end and half its control.
+	local mid = { x = (a.x + 2 * c.x + b.x) / 4, y = (a.y + 2 * c.y + b.y) / 4 }
+	return { a = a, b = b, c = c, mid = mid }
 end
 
 return M

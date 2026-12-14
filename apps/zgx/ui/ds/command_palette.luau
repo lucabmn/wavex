@@ -307,6 +307,10 @@ type Term = { text: string, scattered: string, starts: string? }
 local function terms_of(q: string): { Term }
 	local out: { Term } = {}
 	for word in string.gmatch(string.lower(q), "%S+") do
+		-- A word of marks alone, as the `&` in "Activity & usage", starts no word: it would match nothing.
+		if not string.find(word, "%w") then
+			continue
+		end
 		local parts = {}
 		for k = 1, #word do
 			local c = string.sub(word, k, k)

@@ -1,4 +1,4 @@
--- The shell with an office in it, for the stage's tests: a chief, two groups and an agent in none, then what happens to them. The stage's arithmetic (where everyone sits, how the camera moves, what is new between two moments) is run here too, and what it got wrong is kept for a test to read.
+-- The shell with an office in it, for the stage's tests: a chief, two groups and an agent in none, then what happens to them. The stage's arithmetic (which pod everyone sits at, how the stage fits and where its cards go, what is new between two moments) is run here too, and what it got wrong is kept for a test to read.
 
 local roster = require("@account/roster")
 local sessions = require("@account/sessions")
@@ -149,188 +149,151 @@ local function person(id: string, group: string?, chief: boolean?): Plan.Person
 end
 local TWO: { Plan.Group } = { { id = "lab" }, { id = "desk" } }
 local TEAM: { Plan.Person } = { person("boss", "lab", true), person("ivy", "lab"), person("kai", "lab"), person("remy", "desk"), person("sol") }
-local function tile(p: Plan.Plan, id: string): string
-	local s = p.at[id]
-	return if s then `{s.i},{s.j}` else "nowhere"
+-- Who sits where: each agent's pod key, the pod's place on the ring and its desk.
+local function seat(p: Plan.Plan, id: string): string
+	local at = p.at[id]
+	if not at then
+		return "nowhere"
+	end
+	local pod = p.pods[at.pod]
+	return `{pod.key}#{pod.part}@{pod.slot_i}.{at.desk}`
 end
 -- Who sits somewhere else in `b` than in `a`, of those in both.
 local function moved(a: Plan.Plan, b: Plan.Plan): string
 	local out: { string } = {}
-	for _, s in a.seats do
-		if b.at[s.id] and tile(b, s.id) ~= tile(a, s.id) then
-			table.insert(out, s.id)
+	for id in a.at do
+		if b.at[id] and seat(b, id) ~= seat(a, id) then
+			table.insert(out, id)
 		end
 	end
 	table.sort(out)
 	return table.concat(out, " ")
-end
-local function apart(p: Plan.Plan): boolean
-	local taken: { [string]: boolean } = {}
-	for _, s in p.seats do
-		local at = `{s.i},{s.j}`
-		if taken[at] then
-			return false
-		end
-		taken[at] = true
-	end
-	return true
-end
-local function without(list: { Plan.Person }, id: string): { Plan.Person }
-	local out: { Plan.Person } = {}
-	for _, p in list do
-		if p.id ~= id then
-			table.insert(out, p)
-		end
-	end
-	return out
 end
 local function plus(list: { Plan.Person }, p: Plan.Person): { Plan.Person }
 	local out = table.clone(list)
 	table.insert(out, p)
 	return out
 end
+local function slots_apart(p: Plan.Plan): boolean
+	local taken: { [number]: boolean } = {}
+	for _, pod in p.pods do
+		if taken[pod.slot_i] or #pod.members > Plan.PER_POD or #pod.members == 0 then
+			return false
+		end
+		taken[pod.slot_i] = true
+	end
+	return true
+end
 
 checks("arrange", function(expect)
 	local plan = Plan.arrange(TWO, TEAM)
-	expect(#plan.seats == 5 and apart(plan), "everyone has a desk of their own")
-	expect(tile(plan, "boss") == "0,0" and plan.at.boss.area == Plan.CHIEF, `the chief sits at the head, not at {tile(plan, "boss")} in {plan.at.boss.area}`)
-	expect(plan.seats[1].id == "boss", "the chief comes first")
-	local order: { string } = {}
-	for _, a in plan.areas do
-		table.insert(order, a.key)
-	end
-	expect(table.concat(order, " ") == `{Plan.CHIEF} lab desk {Plan.LOOSE}`, `the parts follow the groups' order: {table.concat(order, " ")}`)
-	expect(plan.at.ivy.area == "lab" and plan.at.remy.area == "desk" and plan.at.sol.area == Plan.LOOSE, "each sits in its group's part")
-	local walk: { string } = {}
-	for _, s in plan.seats do
-		table.insert(walk, s.id)
-	end
-	expect(table.concat(walk, " ") == "boss ivy kai remy sol", `the seats are walked part by part: {table.concat(walk, " ")}`)
+	expect(plan.chief == "boss" and plan.at.boss == nil, "the chief sits in the glass office, at no pod")
+	expect(not plan.compact and #plan.pods == 3 and slots_apart(plan), `three pods, each in a place of its own: {#plan.pods}`)
+	expect(seat(plan, "ivy") == "lab#1@1.1" and seat(plan, "kai") == "lab#1@1.2", `a group's agents share its pod in their order: {seat(plan, "ivy")} {seat(plan, "kai")}`)
+	expect(seat(plan, "remy") == "desk#1@4.1", `the next group takes the next place round the ring: {seat(plan, "remy")}`)
+	expect(seat(plan, "sol") == `{Plan.LOOSE}#1@{Plan.TEAM_SLOT}.1`, `an agent in no group sits at the team's pod in front: {seat(plan, "sol")}`)
+	expect(plan.pods[1].group == "lab" and plan.pods[3].group == nil, "the team's pod belongs to no group")
 	expect(moved(plan, Plan.arrange(TWO, TEAM)) == "", "the same office is set out the same way")
 
-	-- A newcomer takes the next desk of its part, and one who leaves last frees theirs: no one else moves.
-	local joined = Plan.arrange(TWO, plus(TEAM, person("nova", "lab")))
-	expect(moved(plan, joined) == "" and joined.at.nova.area == "lab", `a newcomer moves {moved(plan, joined)}`)
-	expect(moved(plan, Plan.arrange(TWO, without(TEAM, "kai"))) == "", "the last of a part leaving moves no one")
-	-- One who leaves from the middle is followed up by those after them in the same part, and by no one else.
-	local closed = Plan.arrange(TWO, without(TEAM, "ivy"))
-	expect(moved(plan, closed) == "kai", `leaving from the middle moves only who sat after: {moved(plan, closed)}`)
-	-- The first agent in no group, and a chief being named, move no group.
-	local grouped = without(TEAM, "sol")
-	expect(moved(Plan.arrange(TWO, grouped), plan) == "", "the first agent in no group moves no one")
-	local no_chief = { person("ivy", "lab"), person("kai", "lab"), person("remy", "desk") }
-	expect(moved(Plan.arrange(TWO, no_chief), Plan.arrange(TWO, plus(no_chief, person("boss", "lab", true)))) == "", "naming a chief moves no one")
-	-- A part keeps its place while it grows inside the room it has.
-	local grown = TEAM
-	for n = 1, 2 do
-		grown = plus(grown, person(`lab{n}`, "lab"))
+	-- Four to a pod: a fifth opens the group's second pod, in a place of its own.
+	local big = TEAM
+	for n = 1, 4 do
+		big = plus(big, person(`lab{n}`, "lab"))
 	end
-	expect(moved(plan, Plan.arrange(TWO, grown)) == "", "a part filling its room moves no other part")
-
-	local empty = Plan.arrange({ { id = "lab" }, { id = "desk" }, { id = "attic" } }, TEAM)
-	local attic = false
-	for _, a in empty.areas do
-		attic = attic or (a.key == "attic" and a.count == 0)
-	end
-	expect(attic, "a group with no one in it still has its part")
-	expect(Plan.arrange(TWO, { person("lost", "gone") }).at.lost.area == Plan.LOOSE, "an agent of a group that is gone sits with those in none")
-
-	local many: { Plan.Person } = { person("boss", nil, true) }
-	for n = 1, 79 do
-		table.insert(many, person(`a{n}`, ({ "lab", "desk" })[n % 3]))
-	end
-	local crowd = Plan.arrange(TWO, many)
-	expect(#crowd.seats == 80 and apart(crowd), "eighty agents each have a desk")
-	local inside = true
-	for _, s in crowd.seats do
-		local b = crowd.bounds
-		inside = inside and s.x > b.x and s.x < b.x + b.w and s.y > b.y and s.y < b.y + b.h
-	end
-	expect(inside, "the floor reaches under every desk")
-	-- What there is to see is every desk, and lies on the floor.
-	local seen = true
-	for _, p in { plan, crowd } do
-		local b, c = p.bounds, p.content
-		seen = seen and c.x >= b.x and c.y >= b.y and c.x + c.w <= b.x + b.w and c.y + c.h <= b.y + b.h
-		for _, s in p.seats do
-			seen = seen and s.x - 48 >= c.x and s.x + 48 <= c.x + c.w and s.y - 50 >= c.y and s.y + 50 <= c.y + c.h
+	local grown = Plan.arrange(TWO, big)
+	local parts = 0
+	for _, pod in grown.pods do
+		if pod.key == "lab" then
+			parts += 1
 		end
 	end
-	expect(seen, "everything to see is on the floor, and every desk is part of it")
-	local none = Plan.arrange({}, {})
-	expect(#none.seats == 0 and none.bounds.w > 0 and none.bounds.h > 0 and none.content.w > 0, "an office with no one in it is still a floor")
+	expect(parts == 2 and slots_apart(grown), `six in a group take two pods: {parts}`)
+	expect(seat(grown, "lab4") == "lab#2@4.2" and seat(grown, "remy") == "desk#1@6.1", `the second pod takes the next place and the groups after move on: {seat(grown, "lab4")} {seat(grown, "remy")}`)
+	expect(seat(grown, "sol") == seat(plan, "sol"), "the team keeps its place in front")
+
+	-- A group that is gone, and a second chief, sit with their own.
+	expect(seat(Plan.arrange(TWO, { person("lost", "gone") }), "lost") == `{Plan.LOOSE}#1@{Plan.TEAM_SLOT}.1`, "an agent of a group that is gone sits at the team's pod")
+	local two_chiefs = Plan.arrange(TWO, plus(TEAM, person("vice", "desk", true)))
+	expect(two_chiefs.chief == "boss" and seat(two_chiefs, "vice") == "desk#1@4.2", "only the first chief takes the glass office")
+	-- No chief: the glass office stands empty and the boss sits with their group.
+	local none = { person("boss", "lab"), person("ivy", "lab"), person("kai", "lab"), person("remy", "desk"), person("sol") }
+	local headless = Plan.arrange(TWO, none)
+	expect(headless.chief == nil and seat(headless, "boss") == "lab#1@1.1", `with no chief everyone sits at a pod: {seat(headless, "boss")}`)
+	expect(seat(headless, "remy") == seat(plan, "remy") and seat(headless, "sol") == seat(plan, "sol"), "naming a chief moves no other group")
+
+	-- More than the ring holds, by pods or by people: a list of cards instead.
+	local spread: { Plan.Group } = {}
+	local ten: { Plan.Person } = {}
+	for n = 1, 10 do
+		table.insert(spread, { id = `g{n}` })
+		table.insert(ten, person(`p{n}`, `g{n}`))
+	end
+	expect(Plan.arrange(spread, ten).compact, "ten groups are more pods than places")
+	local nine = table.clone(ten)
+	table.remove(nine)
+	local ring = Plan.arrange(spread, nine)
+	expect(not ring.compact and #ring.pods == 9 and slots_apart(ring), "nine pods fill the ring")
+	local crowd: { Plan.Person } = { person("boss", nil, true) }
+	for n = 1, Plan.MOST_PEOPLE do
+		table.insert(crowd, person(`a{n}`, ({ "lab", "desk" })[n % 2 + 1]))
+	end
+	expect(not Plan.arrange(TWO, crowd).compact, `{Plan.MOST_PEOPLE} agents besides the chief still sit on the floor`)
+	expect(Plan.arrange(TWO, plus(crowd, person("one-more", "lab"))).compact, "one more makes it a list")
+	local empty = Plan.arrange({}, {})
+	expect(#empty.pods == 0 and not empty.compact and empty.chief == nil, "an office with no one in it is still a floor")
 end)
 
 local function near(a: number, b: number): boolean
 	return math.abs(a - b) < 0.01
 end
 
-checks("camera", function(expect)
-	local b: Plan.Rect = { x = -600, y = -100, w = 1600, h = 800 }
-	local vw, vh = 1000, 600
-	local fit = Plan.fit(b, vw, vh)
-	expect(fit.fitted and near(fit.scale, math.min((vw - 2 * Plan.PAD) / b.w, (vh - 2 * Plan.PAD) / b.h)), `everything shown is as large as fits: {fit.scale}`)
-	expect(near(fit.x + fit.scale * (b.x + b.w / 2), vw / 2) and near(fit.y + fit.scale * (b.y + b.h / 2), vh / 2), "and sits in the middle")
-	local small: Plan.Rect = { x = 0, y = 0, w = 300, h = 150 }
-	expect(near(Plan.fit(small, vw, vh).scale, Plan.FIT_MAX), "a small floor is not blown up to fill the view")
-
-	local lo, hi = Plan.limits(b, vw, vh)
-	expect(lo <= fit.scale and lo <= Plan.ZOOM_MIN and hi >= 1 and hi <= Plan.ZOOM_MAX, `the zoom's ends hold everything and its real size: {lo} to {hi}`)
-	local huge: Plan.Rect = { x = 0, y = 0, w = 12000, h = 6000 }
-	local far, close = Plan.limits(huge, vw, vh)
-	expect(far < Plan.ZOOM_MIN and near(far, Plan.fit_zoom(huge, vw, vh)) and near(close, 1), `a very large floor zooms out to all of it and in to its real size: {far} to {close}`)
-
-	-- A point under the pointer stays under it.
-	local from: Plan.View = { x = 120, y = 40, scale = 0.8, fitted = false }
-	local px, py = 640, 310
-	local wx, wy = (px - from.x) / from.scale, (py - from.y) / from.scale
-	local to = Plan.zoom_at(from, 1.25, px, py, b, vw, vh)
-	expect(near(to.scale, 1) and not to.fitted, `a zoom multiplies: {to.scale}`)
-	expect(near(to.x + to.scale * wx, px) and near(to.y + to.scale * wy, py), "what is under the pointer stays there")
-	local back = Plan.zoom_at(to, 0.8, px, py, b, vw, vh)
-	expect(near(back.x, from.x) and near(back.y, from.y) and near(back.scale, from.scale), "zooming out again is where it began")
-
-	local v = from
-	for _ = 1, 40 do
-		v = Plan.zoom_at(v, 1.25, px, py, b, vw, vh)
+checks("layout", function(expect)
+	-- The stage keeps its size and is scaled to fit, centred across, never past 125%.
+	local fit = Plan.fit(1000, 700)
+	expect(near(fit.k, math.min(1000 / Plan.W, 660 / Plan.H, 1.25)), `the stage is as large as fits: {fit.k}`)
+	expect(near(fit.x, (1000 - Plan.W * fit.k) / 2), "and sits in the middle across")
+	expect(near(Plan.fit(4000, 3000).k, 1.25), "a large window shows it at 125% at most")
+	-- A card above a pod never rises past the top.
+	local plan = Plan.arrange(TWO, TEAM)
+	for _, size in { { 900, 560 }, { 1200, 820 }, { 760, 700 } } do
+		local f = Plan.fit(size[1], size[2], plan)
+		local inside = true
+		for _, pod in plan.pods do
+			if pod.slot.mode == "above" then
+				local r = Plan.card_rect(pod.slot, #pod.members)
+				inside = inside and f.y + (r.top + r.h) * f.k - r.h >= Plan.CARD_ROOM - 0.01
+			end
+		end
+		expect(inside, `every card stays in a {size[1]} by {size[2]} stage`)
 	end
-	expect(near(v.scale, hi), `zooming in stops at the most: {v.scale}`)
-	for _ = 1, 80 do
-		v = Plan.zoom_at(v, 0.8, px, py, b, vw, vh)
+
+	-- Cards: as wide for one as for more, a row more for each, 66 from the top to the first bar and 78 from bar to bar; those at rest share one line.
+	local w1, h1 = Plan.card_size(1)
+	local w3, h3 = Plan.card_size(3)
+	local _, h4 = Plan.card_size(4, 2)
+	expect(w1 == 200 and h1 == 75 and w3 == 200 and h3 == 75 + 2 * 78, `a card's size: {w1}x{h1}, {w3}x{h3}`)
+	expect(math.abs(Plan.CARD_PT + 56 - 66) <= 1, `the first bar ends {Plan.CARD_PT + 56} from the card's top`)
+	expect(h4 == 75 + 78 + Plan.REST_H, `four, two of them at rest, take two rows and the rest line: {h4}`)
+	local hop = Plan.hop({ x = 100, y = 400 }, { x = 500, y = 400 })
+	expect(near(hop.mid.x, 300) and hop.mid.y < 400, "the arc between two desks rises over the floor between them, its middle halfway")
+	for i, slot in Plan.SLOTS do
+		local r = Plan.card_rect(slot, 2)
+		local on = r.stem.x >= r.left and r.stem.x <= r.left + r.w
+		local joins = if slot.mode == "above" then near(r.stem.y1, r.top + r.h) else near(r.stem.y1, r.top) and r.stem.y2 < r.stem.y1
+		expect(on and joins, `place {i}'s stem leaves its card toward its pod`)
 	end
-	expect(near(v.scale, lo), `zooming out stops at the least: {v.scale}`)
+	expect(#Plan.desk_spots(1) == 1 and #Plan.desk_spots(3) == 3 and #Plan.desk_spots(4) == 4, "a pod has a desk per agent")
 
-	-- However far it is moved, some of the floor stays in view.
-	for _, d in { { 1e6, 0 }, { -1e6, 0 }, { 0, 1e6 }, { 0, -1e6 } } do
-		local p = Plan.pan(from, d[1], d[2], b, vw, vh)
-		local left, right = p.x + p.scale * b.x, p.x + p.scale * (b.x + b.w)
-		local top, bottom = p.y + p.scale * b.y, p.y + p.scale * (b.y + b.h)
-		expect(right >= Plan.KEEP - 0.01 and left <= vw - Plan.KEEP + 0.01 and bottom >= Plan.KEEP - 0.01 and top <= vh - Plan.KEEP + 0.01, `moved by {d[1]}, {d[2]} the floor is still in view`)
-	end
-	local held = Plan.clamp(from, b, vw, vh)
-	local again = Plan.clamp(held, b, vw, vh)
-	expect(near(held.x, again.x) and near(held.y, again.y) and near(held.scale, again.scale), "a view within its bounds is left alone")
-	local moved_by = Plan.pan(from, 30, -20, b, vw, vh)
-	expect(near(moved_by.x, from.x + 30) and near(moved_by.y, from.y - 20) and not moved_by.fitted, "a small move is that move")
-
-	expect(near(Plan.step(1, 1, 0.25, 2), 1.25) and near(Plan.step(1, -1, 0.25, 2), 0.8), "a step is the next zoom in or out")
-	expect(near(Plan.step(1.9, 1, 0.25, 2), 2) and near(Plan.step(2, 1, 0.25, 2), 2), "a step in stops at the most")
-	expect(near(Plan.step(0.43, -1, 0.4, 2), 0.4) and near(Plan.step(0.4, -1, 0.4, 2), 0.4), "a step out stops at the least")
-	expect(near(Plan.step(0.9, 1, 0.25, 2), 1), "a step from between two lands on the next")
-
-	-- Focus on a desk out of sight brings it in; one in sight moves nothing.
-	local seen: Plan.Rect = { x = 200, y = 200, w = 96, h = 88 }
-	expect(Plan.reveal(from, seen, b, vw, vh) == from, "a desk in view moves nothing")
-	local hidden: Plan.Rect = { x = 900, y = 600, w = 96, h = 88 }
-	local shown = Plan.reveal(from, hidden, b, vw, vh)
-	local sx, sy = shown.x + shown.scale * hidden.x, shown.y + shown.scale * hidden.y
-	expect(sx >= 0 and sx + hidden.w * shown.scale <= vw and sy >= 0 and sy + hidden.h * shown.scale <= vh and near(shown.scale, from.scale), "a desk out of view is brought in at the same zoom")
-
+	-- Flights.
 	local a, z = { x = 100, y = 400 }, { x = 700, y = 200 }
 	expect(string.match(Plan.arc(a, z), "^M100%.0 400%.0 Q400%.0 [%d%.%-]+ 700%.0 200%.0$") ~= nil, `a flight is one arc from desk to desk: {Plan.arc(a, z)}`)
 	expect(Plan.flight_ms(a, a) >= 450 and Plan.flight_ms(a, { x = 9000, y = 9000 }) <= 900, "a flight takes between half a second and a second")
-	local entry = Plan.entry({ x = 0, y = 0, w = 1000, h = 500 }, { x = 300, y = 200 })
-	expect(entry.x == 300 and entry.y >= 500, "what the person hands over comes in from the front")
+	local entry = Plan.entry({ x = 300, y = 200 })
+	expect(entry.x == 300 and entry.y >= Plan.H - 40, "what the person hands over comes in from the front")
+	local hub = Plan.desk_top(plan, "boss")
+	local ivy = Plan.desk_top(plan, "ivy")
+	expect(hub ~= nil and ivy ~= nil and hub.x == Plan.hub_top().x and ivy.x > 0 and ivy.x < Plan.W and ivy.y > 0 and ivy.y < Plan.H, "an envelope lands on the stage, over the desk it goes to")
+	expect(Plan.desk_top(plan, "nobody") == nil, "and nowhere for an agent that isn't there")
 end)
 
 checks("news", function(expect)

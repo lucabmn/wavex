@@ -1614,45 +1614,46 @@ local GROUPS: { Group } = {
 			{
 				id = "agent_seat",
 				title = "Seat",
-				about = "An agent at its place: its picture, its name, how it is doing, what waits for you, and the way to call it.",
+				about = "An agent as a row of its pod's card: its picture, its name and role, how it is doing as a quiet pill, what it is on now and how much of it is done. Every row is as tall in every state.",
 				demo = function()
 					local function seat(p: Office.Person): Node
-						return AgentSeat.Seat {
-							name = function()
-								return p.name
-							end,
-							hue = function()
-								return p.hue
-							end,
-							emoji = function()
-								return p.emoji
-							end,
-							chief = function()
-								return p.chief == true
-							end,
-							status = function()
-								return p.status
-							end,
-							line = function()
-								return p.line or ""
-							end,
-							task = function()
-								return p.task or ""
-							end,
-							progress = function()
-								return p.progress
-							end,
-							needs = function()
-								return p.needs or 0
-							end,
-							needs_words = function()
-								return "for you"
-							end,
-							call = function()
-								return p.call or "none"
-							end,
-							on_open = function() end,
-							on_call = function() end,
+						return ui.column {
+							w = ui.raw(186, "a card of the office is this wide"),
+							pt = ui.raw(10, "a card's inset in the office"),
+							px = ui.raw(10, "a card's inset in the office"),
+							pb = ui.raw(5, "a card's inset in the office"),
+							rounded = ui.raw(14, "a card's corner in the office"),
+							bg = "$popover.bg",
+							border = 1,
+							border_color = "$border",
+							shadow = "$shadow.md",
+							AgentSeat.Row {
+								name = function()
+									return p.name
+								end,
+								hue = function()
+									return p.hue
+								end,
+								emoji = function()
+									return p.emoji
+								end,
+								status = function()
+									return p.status
+								end,
+								line = function()
+									return p.line or ""
+								end,
+								task = function()
+									return p.task or ""
+								end,
+								progress = function()
+									return p.progress
+								end,
+								ink = function()
+									return `$palette.{p.hue or "violet"}.500`
+								end,
+								on_open = function() end,
+							},
 						}
 					end
 					local statuses: { Node } = {}
@@ -1680,7 +1681,7 @@ local GROUPS: { Group } = {
 			{
 				id = "office",
 				title = "Office",
-				about = "Everyone on one floor: a part per group, the chief at its head. Drag the floor to move it, scroll to zoom where you point; the arrow keys, plus, minus and zero do the same.",
+				about = "Everyone on one stage: a pod per group around the chief's glass office, a chip over each quiet pod and a card over each at work. Hover a chip to roll out its card. Past nine pods or 28 agents it is a grid of cards.",
 				demo = function()
 					local shown = ui.state("office_demo_state", "team")
 					local signals = ui.state("office_demo_signals", { seq = 0, list = {} } :: Office.Signals)
@@ -1788,18 +1789,26 @@ local GROUPS: { Group } = {
 						},
 						Office.Office {
 							id = "office-demo",
-							h = 560,
+							h = 640,
 							people = people,
 							groups = function()
 								return GROUPS_SHOWN
+							end,
+							board = function()
+								return { todo = 3, doing = 2, waiting = 1, blocked = 1, done = 4 }
+							end,
+							stats = function()
+								return { delegated = 2, to_you = 2, kept = 1 }
 							end,
 							signals = signals,
 							on_open = function(id: string)
 								opened:set(id)
 							end,
-							on_call = function() end,
-							needs_words = function()
-								return "for you"
+							needs_words = function(n: number)
+								return `{n} for you`
+							end,
+							dark = function()
+								return dark:get()
 							end,
 						},
 					}
@@ -1835,8 +1844,66 @@ local GROUPS: { Group } = {
 							return kind
 						end
 					end
+					local HUES = { "violet", "amber", "emerald", "sky", "rose", "indigo", "teal", "orange", "pink", "lime", "cyan", "blue" }
+					local function face(seed: string, hue: string, size: number, kind: ds.StatusKind?, more: { [string]: any }?): Node
+						local p: { [string]: any } = {
+							size = size,
+							name = function()
+								return seed
+							end,
+							seed = function()
+								return seed
+							end,
+							hue = function()
+								return hue
+							end,
+							status = if kind then status(kind) else nil,
+						}
+						for k, v in more or {} do
+							p[k] = v
+						end
+						return AgentCard.Face(p :: any)
+					end
+					local KINDS: { ds.StatusKind } = { "idle", "working", "input", "approval", "done", "failed", "asleep", "offline" }
+					local grid: { Node } = {}
+					for _, size in { 18, 24, 32, 40, 56 } do
+						local cells: { Node } = {}
+						for i, kind in KINDS do
+							table.insert(cells, ui.div { w = 72, items = "center", face(`agent-{i}`, HUES[i], size, kind) })
+						end
+						table.insert(grid, ui.row { gap = "$space.2", items = "center", ui.div { w = 40, ds.Text { `{size}`, style = "caption", tone = "tertiary" } }, table.unpack(cells) })
+					end
+					local heads: { Node } = { ui.div { w = 40 } }
+					for _, kind in KINDS do
+						table.insert(heads, ui.div { w = 72, items = "center", ds.Text { kind, style = "caption", tone = "tertiary" } })
+					end
+					table.insert(grid, 1, ui.row { gap = "$space.2", table.unpack(heads) })
+					local kinds: { Node } = {}
+					for i = 0, AgentCard.SHAPES - 1 do
+						table.insert(kinds, face(`seed-{i * 7}`, HUES[i % #HUES + 1], 40, nil, { shape = i }))
+					end
+					local others = {
+						face("emoji", "amber", 40, "working", {
+							emoji = function()
+								return "🦊"
+							end,
+						}),
+						face("emoji2", "sky", 32, "done", {
+							emoji = function()
+								return "🐙"
+							end,
+						}),
+						face("emoji3", "rose", 24, "offline", {
+							emoji = function()
+								return "🌵"
+							end,
+						}),
+					}
 					return ui.column {
 						gap = "$space.6",
+						block("AVATARS, BY SIZE AND STATE", ui.column { gap = "$space.3", table.unpack(grid) }),
+						block("THE FOURTEEN OUTLINES", ui.row { gap = "$space.3", flex_wrap = true, max_w = 760, table.unpack(kinds) }),
+						block("AN EMOJI IN PLACE OF THE FIGURE", ui.row { gap = "$space.4", items = "center", table.unpack(others) }),
 						block(
 							"IN A LIST",
 							ui.column {

@@ -78,6 +78,20 @@ export type Props = {
 	on_search: (() -> ())?,
 	pages: State<{ any }>?,
 	on_page: ((page: any) -> ())?,
+	-- Whether a page among the top rows is the one open.
+	page_open: ((page: any) -> boolean)?,
+	-- What heads the list, over the pinned chats and the projects, scrolling with them (the agents), and what the folded rail shows of it.
+	lead: (() -> Node)?,
+	-- How tall `lead` stands: the list lays its rows out before it builds them, so it is said, not measured.
+	lead_height: (() -> number)?,
+	rail_lead: (() -> Node)?,
+	-- What stands under New chat and Search, over the pages: a switch between the list and `alt` (shell/sidebar.luau's Chats and Agents). Not in the rail.
+	switch: (() -> Node)?,
+	-- What shows in the list's place while `alt_shown` says so; the list stays as it was under it, scrolled where it was.
+	alt: (() -> Node)?,
+	alt_shown: (() -> boolean)?,
+	-- The rail's own switch, under its actions; while `alt_shown`, the rail shows `rail_lead` and not the projects' tiles, else the other way round.
+	rail_switch: (() -> Node)?,
 	on_archive: ((id: string) -> ())?,
 	activity: State<boolean>?,
 	on_activity_settings: (() -> ())?,
@@ -85,6 +99,9 @@ export type Props = {
 	user_open: (() -> boolean)?,
 	on_settings: (() -> ())?,
 	settings_open: (() -> boolean)?,
+	-- Activity and usage, beside the settings at the foot: opens the page, and leaves it while it is open.
+	on_usage: (() -> ())?,
+	usage_open: (() -> boolean)?,
 	offset: State<number>?,
 	folded: State<{ [string]: boolean }>?,
 	expanded: State<{ [string]: boolean }>?,
@@ -1693,6 +1710,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end), hint(ui.shortcut_text("cmd+k"))),
 			on_click = props.on_search,
 		},
+		if props.switch and not is_island then props.switch() else nil,
 		if props.pages
 			then ui.each(props.pages, function(_: any, _i: number, now: State<any>): Node
 				local function title(): string
@@ -1700,6 +1718,11 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				end
 				return row {
 					name = title,
+					selected = if props.page_open
+						then function(): boolean
+							return (props.page_open :: any)(now:get())
+						end
+						else nil,
 					-- A page of the app's own names its owner `::…`; only a plugin's row is a plugin's.
 					class = if string.sub(now:peek().plugin or "", 1, 2) == "::" then "app-page-row" else "plugin-page-row",
 					lead = ui.presence(function(): string
@@ -2260,6 +2283,12 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			return { items = items, at = at, counts = counts }
 		end
 
+		if props.lead then
+			add({ kind = "lead", key = "lead", place = "regular", chain = {}, base = function(): number
+				local h = if props.lead_height then props.lead_height() else 0
+				return if h > 0 then h + gap_after * 4 else 0
+			end })
+		end
 		local pins = sessions_of(p.pinned)
 		local function zoned(chain: { Fold }, for_drag: boolean): { Fold }
 			if for_drag and drag_zone then
@@ -3488,6 +3517,12 @@ fn layer(input:LayerInput)->vec4<f32> {
 				)
 			elseif it.kind == "empties" then
 				node = empties_row(now)
+			elseif it.kind == "lead" and props.lead then
+				node = ui.column {
+					w_full = true,
+					shrink = 0,
+					props.lead(),
+				}
 			elseif it.kind == "more" then
 				node = row {
 					name = function(): string
@@ -3680,7 +3715,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 			name = name,
 			on_click = props.on_user,
 			selected = props.user_open,
-			less = if props.on_settings then SLOT + ((ui.theme.get("wavex.list.gap") :: number?) or 2) else nil,
+			less = (function(): number?
+				local buttons = (if props.on_settings then 1 else 0) + (if props.on_usage then 1 else 0)
+				return if buttons > 0 then buttons * (SLOT + ((ui.theme.get("wavex.list.gap") :: number?) or 2)) else nil
+			end)(),
 			lead = ui.presence(function(): string
 				local u = who()
 				return u.id or u.name
@@ -3696,10 +3734,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 			end),
 			words = line(label(name, nil, "$font.weight.medium")),
 		}
-		if props.on_settings then
-			local on = ui.use_state(props.settings_open ~= nil and props.settings_open())
-			if props.settings_open then
-				local open = props.settings_open
+		-- A button at the foot, beside the person: lit while what it opens is open, and pressed again it leaves it.
+		local function foot_button(id: string, words: string, icon: any, open: (() -> boolean)?, press: () -> ()): Node
+			local on = ui.use_state(open ~= nil and open())
+			if open then
 				ui.effect(function()
 					local v = open()
 					if on:peek() ~= v then
@@ -3707,25 +3745,34 @@ fn layer(input:LayerInput)->vec4<f32> {
 					end
 				end)
 			end
-			local on_settings = props.on_settings
+			return ToggleButton {
+				id = id,
+				on = on,
+				label = words,
+				icon = icon,
+				tone = "quiet",
+				w = SLOT,
+				h = SLOT,
+				rounded = "$radius.lg",
+				shrink = 0,
+				opacity = shown_wide,
+				on_change = function()
+					press()
+				end,
+			}
+		end
+		if props.on_settings or props.on_usage then
+			local on_settings, on_usage = props.on_settings, props.on_usage
 			foot = ui.row {
 				gap = "$wavex.list.gap",
 				items = "center",
 				you,
-				ToggleButton {
-					on = on,
-					label = locale.s("ds.sidebar.settings"),
-					icon = "settings",
-					tone = "quiet",
-					w = SLOT,
-					h = SLOT,
-					rounded = "$radius.lg",
-					shrink = 0,
-					opacity = shown_wide,
-					on_change = function()
-						on_settings()
-					end,
-				},
+				if on_usage
+					then foot_button("sidebar-usage", locale.s("ds.sidebar.usage"), "chart", props.usage_open, on_usage)
+					else nil,
+				if on_settings
+					then foot_button("sidebar-settings", locale.s("ds.sidebar.settings"), "settings", props.settings_open, on_settings)
+					else nil,
 			}
 		else
 			foot = you
@@ -3894,9 +3941,20 @@ fn layer(input:LayerInput)->vec4<f32> {
 				return if collapsed:get() then "auto" else "none"
 			end,
 			top,
+			if props.rail_switch then props.rail_switch() else nil,
+			if props.rail_lead
+				then (if props.alt_shown
+					then ui.show(props.alt_shown, props.rail_lead)
+					else props.rail_lead())
+				else nil,
 			ui.presence(function(): string
-				return by_now()
-			end, tiles, {
+				return if props.alt_shown and props.alt_shown() then "::alt" else by_now()
+			end, function(): Node
+				if props.alt_shown and props.alt_shown() then
+					return ui.div {}
+				end
+				return tiles()
+			end, {
 				enter = { opacity = { 0, 1 }, duration = COME, delay = GO },
 				exit = { opacity = 0, duration = GO },
 			}),
@@ -4274,8 +4332,28 @@ fn layer(input:LayerInput)->vec4<f32> {
 		gap = "$space.2",
 		top,
 	}
+	local function alt_on(): boolean
+		return props.alt_shown ~= nil and props.alt_shown()
+	end
 	if props.notice then
-		table.insert(body, props.notice)
+		table.insert(body, ui.column {
+			w_full = true,
+			shrink = 0,
+			hidden = alt_on,
+			props.notice,
+		})
+	end
+	if props.alt then
+		table.insert(body, ui.column {
+			id = if is_island then nil else "sidebar-alt",
+			w_full = true,
+			grow = 1,
+			min_h = 0,
+			hidden = function(): boolean
+				return not alt_on()
+			end,
+			props.alt(),
+		})
 	end
 	table.insert(body, ui.column {
 		id = if is_island then nil else "sidebar",
@@ -4283,6 +4361,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 		w_full = true,
 		grow = 1,
 		min_h = 0,
+		hidden = alt_on,
 		ui.show(function(): boolean
 			local ix = index:get()
 			local grouped = SessionRow.levels(organize:get())[1] == "project" and #ix.projects > 0

@@ -1,6 +1,7 @@
 -- Where the main window is: a new chat (`home`), a session (`session/:id`) or a page of settings (`settings/:page`), in one `ui.router` with the history behind an
 
 local sessions = require("@account/sessions")
+local roster = require("@account/roster")
 local team = require("@account/team")
 local look = require("@app/screens/shell/project_look")
 
@@ -16,10 +17,19 @@ local ROUTES = {
 	session = "/session/:id",
 	settings = "/settings/:page",
 	plugin = "/plugin/:plugin/:page",
+	-- Kept for links made before the office had a page of its own: it leads there.
 	agents = "/agents",
+	office = "/office",
+	needs = "/office/needs",
+	tasks = "/tasks",
+	devices = "/devices",
 	agent = "/agent/:id",
+	agent_tab = "/agent/:id/:tab",
 	team_agent = "/team-agent/:id",
+	usage = "/usage",
 }
+-- An agent's own pages beside its chat.
+M.AGENT_TABS = { tasks = true, routines = true, profile = true }
 type Route = { name: string, params: { [string]: string }, path: string }
 local router: any = nil
 local made = ui.state("shell_route_made", 0)
@@ -37,12 +47,20 @@ local function parse(path: string): Route
 	if plugin then
 		return { name = "plugin", params = { plugin = plugin, page = ppage }, path = path }
 	end
-	if path == "/agents" then
-		return { name = "agents", params = {}, path = path }
+	if path == "/agents" or path == "/office" then
+		return { name = "office", params = {}, path = "/office" }
+	end
+	if path == "/office/needs" or path == "/tasks" or path == "/devices" or path == "/usage" then
+		local name = if path == "/office/needs" then "needs" else string.sub(path, 2)
+		return { name = name, params = {}, path = path }
 	end
 	local agent = string.match(path, "^/agent/([^/]+)$")
 	if agent then
 		return { name = "agent", params = { id = agent }, path = path }
+	end
+	local tabbed, tab = string.match(path, "^/agent/([^/]+)/([^/]+)$")
+	if tabbed and M.AGENT_TABS[tab] then
+		return { name = "agent_tab", params = { id = tabbed, tab = tab }, path = path }
 	end
 	local team_agent = string.match(path, "^/team%-agent/([^/]+)$")
 	if team_agent then
@@ -229,8 +247,12 @@ local where = steady(function(): Current
 		return { name = "settings", page = r.params.page }
 	elseif r.name == "plugin" then
 		return { name = "plugin", plugin = r.params.plugin, page = r.params.page }
-	elseif r.name == "agents" then
-		return { name = "agents" }
+	elseif r.name == "agents" or r.name == "office" then
+		return { name = "office" }
+	elseif r.name == "needs" or r.name == "tasks" or r.name == "devices" or r.name == "usage" then
+		return { name = r.name }
+	elseif r.name == "agent_tab" then
+		return { name = "agent", agent = r.params.id, page = if M.AGENT_TABS[r.params.tab] then r.params.tab else "profile" }
 	elseif r.name == "agent" or r.name == "team_agent" then
 		return { name = r.name, agent = r.params.id }
 	end
@@ -242,9 +264,15 @@ local where = steady(function(): Current
 end)
 M.current = where
 
--- Whether a route is a page that isn't a chat (a plugin's, or the agents'): nothing of a chat shows on one, the composer least of all.
+-- The agents' pages: the office, what needs the person, the tasks, the devices, and an agent's own.
+local AGENT_PAGES = { agents = true, office = true, needs = true, tasks = true, devices = true, agent = true, team_agent = true }
+function M.is_agents_page(name: string): boolean
+	return AGENT_PAGES[name] == true
+end
+
+-- Whether a route is a page that isn't a chat (a plugin's, the agents', activity and usage): nothing of a chat shows on one, the composer least of all.
 function M.is_page(name: string): boolean
-	return name == "plugin" or name == "agents" or name == "agent" or name == "team_agent"
+	return name == "plugin" or name == "usage" or AGENT_PAGES[name] == true
 end
 
 -- The chats the person opened with a team's agents, by id, each with its agent. A team's chat is in none of the person's own lists, so this is how one is still known for what it was once the team shows it no more, and after a restart before the team has been heard from.
@@ -583,8 +611,6 @@ function M.settings(page: string?)
 end
 
 local link = ui.shared("app.link", { seq = 0 } :: { seq: number, chat: string?, settings: string?, agent: string?, needs_you: boolean? })
--- The agents page's tab (screens/agents), for a link that opens what needs the person.
-local agents_tab = ui.persist("agents_tab", "stage")
 local followed = ui.state("shell_link_followed", 0)
 ui.effect(function()
 	local l = link:get()
@@ -605,8 +631,7 @@ ui.effect(function()
 	elseif l.agent then
 		M.agent(l.agent)
 	elseif l.needs_you then
-		agents_tab:set("inbox")
-		M.agents()
+		M.needs_you()
 	end
 end)
 
@@ -621,20 +646,127 @@ function M.plugin_page(plugin: string, page: string)
 	go("plugin", { plugin = plugin, page = page })
 end
 
--- The agents: everyone in the office.
-function M.agents()
-	if at().name ~= "agents" then
-		go("agents")
+local function page(name: string)
+	if at().name ~= name then
+		go(name)
 	end
 end
 
--- One agent's own page.
-function M.agent(id: string)
-	local r = at()
-	if r.name ~= "agent" or r.params.id ~= id then
-		go("agent", { id = id })
+-- The office: everyone at work, with what needs the person beside them.
+function M.office()
+	page("office")
+end
+-- Where the agents were before the office had a page of its own: the office.
+M.agents = M.office
+-- Everything that needs the person, in full.
+function M.needs_you()
+	page("needs")
+end
+-- The board of every task handed to an agent.
+function M.tasks()
+	page("tasks")
+end
+-- The devices the agents run on.
+function M.devices()
+	page("devices")
+end
+-- Activity and usage: the providers' plan limits, and what ran, when and on what. It leaves the sidebar's view as it is.
+function M.usage()
+	page("usage")
+end
+function M.usage_open(): boolean
+	return where:get().name == "usage"
+end
+-- Back to where the person was before it, as leaving the settings does: the chat or page before, or a new chat.
+function M.leave_usage()
+	if at().name ~= "usage" then
+		return
+	end
+	if router and router.can_back:peek() then
+		router.back()
+		return
+	end
+	go("home")
+end
+function M.toggle_usage()
+	if at().name == "usage" then
+		M.leave_usage()
+	else
+		M.usage()
 	end
 end
+
+-- An agent's main chat, while it has one to open: a private cloud's that is still being made has none yet.
+function M.main_chat_of(id: string?): string?
+	local a = roster.agent(id)
+	if not a or a.archived or not a.mainChatId or a.mainChatId == "" or roster.pending_cloud(a) then
+		return nil
+	end
+	return a.mainChatId
+end
+
+-- One agent: its main chat, with its head over it, or (without one to open) its profile. `tab` opens one of its own pages instead: `tasks`, `routines` or `profile`.
+function M.agent(id: string, tab: string?)
+	if tab == nil or tab == "chat" then
+		local main = M.main_chat_of(id)
+		if main then
+			M.open_session(main)
+			return
+		end
+		tab = "profile"
+	end
+	local r = at()
+	if r.name ~= "agent_tab" or r.params.id ~= id or r.params.tab ~= tab then
+		go("agent_tab", { id = id, tab = tab :: string })
+	end
+end
+
+-- The agent whose page or main chat is open, if one is.
+M.agent_open = steady(function(): string?
+	local c = M.chat:get()
+	if c.name == "agent" then
+		return c.agent
+	elseif c.name == "session" and c.session then
+		for _, a in roster.agents:get() do
+			if a.mainChatId == c.session and not a.archived then
+				return a.id
+			end
+		end
+	end
+	return nil
+end)
+
+-- A link to `/agents` or to an agent without a page named lands where these lead now: the office, and the agent's chat (or its profile).
+ui.effect(function()
+	local r = here()
+	if not router then
+		return
+	end
+	if r.name == "agents" then
+		ui.after(0, function()
+			if at().name == "agents" then
+				go("office", nil, true)
+			end
+		end)
+	elseif r.name == "agent" then
+		local id = r.params.id
+		if roster.now:get().state ~= "ready" then
+			return
+		end
+		local main = M.main_chat_of(id)
+		ui.after(0, function()
+			local now = at()
+			if now.name ~= "agent" or now.params.id ~= id then
+				return
+			end
+			if main then
+				go("session", { id = main }, true)
+			else
+				go("agent_tab", { id = id, tab = "profile" }, true)
+			end
+		end)
+	end
+end)
 
 -- The page of one of the team's agents.
 function M.team_agent(id: string)
@@ -720,6 +852,42 @@ function M.forward()
 		router.forward()
 	end
 end
+
+-- Which of the sidebar's two views shows: "chats" (the projects and their chats) or "agents" (the agents' pages, the person's agents, the team's). Nothing until it was first set: the sidebar picks one then (shell/sidebar.luau).
+M.side = ui.persist("shell_sidebar_side", nil :: string?)
+function M.show_side(which: string)
+	if M.side:peek() ~= which then
+		M.side:set(which)
+	end
+end
+
+-- The view follows what opens, however it opened (the sidebar, the palette, the dock, a link, back and forward): an agent's chat or page, the agents' pages and a team's agent's page show the agents; a chat of a project's shows the chats. Each opening decides once, so choosing the other view by hand keeps the page open as it is. The settings over a chat change nothing.
+local side_for: string? = nil
+ui.effect(function()
+	local c = M.chat:get()
+	local key = if c.name == "session" then `session/{c.session or ""}` else `{c.name}/{c.agent or ""}`
+	if key == side_for then
+		return
+	end
+	local which: string? = nil
+	if AGENT_PAGES[c.name] then
+		which = "agents"
+	elseif c.name == "session" and c.session then
+		local chat = chat_of(c.session)
+		if chat then
+			which = if chat.agent_id then "agents" else "chats"
+		elseif M.team_chat(c.session) then
+			which = "agents"
+		else
+			-- Not known yet: decided once the chat is.
+			return
+		end
+	end
+	side_for = key
+	if which then
+		M.show_side(which)
+	end
+end)
 
 function M.aux_click(e: { button: any }): boolean
 	if e.button == 4 then

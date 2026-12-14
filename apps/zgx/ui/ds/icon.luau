@@ -118,6 +118,7 @@ export type Name =
 	| "tag"
 	| "inbox"
 	| "chat-add"
+	| "chart"
 	| "user-rounded"
 	| "users-group-rounded"
 	| "tuning"

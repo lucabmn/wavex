@@ -14,6 +14,7 @@ export type Chat = {
 	agent: string?,
 	model: string?,
 	harness_session: string?,
+	tool: { kind: "web" | "terminal" | "file" | "search" | "other", name: string, since: number }?,
 	running_subagents: number?,
 	side_chats: number?,
 	working_side_chats: number?,
@@ -30,6 +31,8 @@ export type Chat = {
 	assigned_by: string?,
 	-- What its agent said it needs the person for, until they write there or put it away.
 	task_needs: string?,
+	-- The last thing said in it, one line: what a list of agents shows under a name.
+	preview: string?,
 }
 export type WaitingOn = { id: string, kind: string, label: string, chat: string?, device: string?, harness_name: string?, since: number? }
 export type Child = {

@@ -171,7 +171,8 @@ end
 
 local TRIGGER = {
 	filled = {
-		h = 26,
+		-- The sm step: as tall, round and lettered as a small button beside it.
+		h = 28,
 		px = "$space.2",
 		gap = "$space.1",
 		rounded = "$radius.md",

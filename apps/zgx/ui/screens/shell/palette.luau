@@ -6,6 +6,7 @@ local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
 local team = require("@account/team")
+local roster = require("@account/roster")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
 local fit = require("@app/screens/shell/fit")
@@ -241,6 +242,10 @@ local LISTED: { [string]: boolean } = {
 	["shell.reload"] = true,
 	["shell.reload_interface"] = true,
 	["shell.palette"] = true,
+	["shell.office"] = true,
+	["shell.tasks"] = true,
+	["shell.devices"] = true,
+	["shell.usage"] = true,
 }
 local DEFAULT_INTERFACE = "wavex.use-wavex-template"
 local function command_items(): { Item }
@@ -440,7 +445,55 @@ local function root(): { Item }
 				fit.toggle_sidebar()
 			end,
 		},
+		-- The sidebar's two views, without a key of their own: the switch over the list does the same.
+		{
+			id = "a-show-chats",
+			label = locale.s("shell.palette.show_chats"),
+			section = locale.s("shell.palette.actions"),
+			icon = "chat-round-line",
+			keywords = "sidebar projects view",
+			run = function()
+				route.show_side("chats")
+			end,
+		},
+		{
+			id = "a-show-agents",
+			label = locale.s("shell.palette.show_agents"),
+			section = locale.s("shell.palette.actions"),
+			icon = "users-group-rounded",
+			keywords = "sidebar office team view",
+			run = function()
+				route.show_side("agents")
+			end,
+		},
 	}
+	-- The agents' pages, and each agent: its chat, or its profile while it has none.
+	local go = ui.t("agents.nav.go"):get()
+	for _, p in {
+		{ id = "g-office", key = "agents.tabs.stage", icon = "users-group-rounded", shortcut = "cmd+shift+o", words = "agents office team", run = route.office },
+		{ id = "g-needs", key = "agents.tabs.inbox", icon = "bell", words = "agents inbox review questions", run = route.needs_you },
+		{ id = "g-tasks", key = "agents.nav.tasks", icon = "checklist", words = "agents board kanban", run = route.tasks },
+		{ id = "g-devices", key = "agents.tabs.devices", icon = "laptop", words = "agents computers machines", run = route.devices },
+		{ id = "g-usage", key = "usage.title", icon = "chart", words = "usage activity tokens limits plan quota credits", run = route.usage },
+	} do
+		table.insert(out, { id = p.id, label = ui.t(p.key):get(), section = go, icon = p.icon, shortcut = p.shortcut, keywords = p.words, run = p.run })
+	end
+	for _, a in roster.agents:get() do
+		if not a.archived then
+			local id = a.id
+			table.insert(out, {
+				id = `g-agent-{id}`,
+				label = a.name,
+				section = go,
+				hue = if a.icon then a.icon.hue else nil,
+				emoji = if a.icon then a.icon.emoji else nil,
+				keywords = `agent {a.role or ""}`,
+				run = function()
+					route.agent(id)
+				end,
+			})
+		end
+	end
 	local open = route.current:get()
 	if open.name == "session" and open.session then
 		local id = open.session :: string

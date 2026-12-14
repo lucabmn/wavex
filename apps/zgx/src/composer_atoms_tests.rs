@@ -440,21 +440,15 @@ fn composer_inline_chip_icon_well_and_drag_preview_position() {
 #[test]
 fn mention_launcher_luau_suite_passes() {
     let ui = ui_dir();
-    let filters = [
-        "a file picked goes as its mention, a chat as Wavex's chat link",
-        "what's attached, picked, goes as its mention by name",
-        "round trip: an attachment picked in the draft goes as its mention",
-    ];
-    for filter in filters {
-        let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
-            if let Some(failure) = &outcome.failure {
-                eprintln!("{}: {failure}", outcome.name);
-            }
-        })
-        .expect("mention_launcher test runs");
-        assert!(!report.outcomes.is_empty(), "no test matched filter {filter:?}");
-        assert_eq!(report.failed(), 0, "{report:?}");
-    }
+    // Every test of `ui/tests/mention_launcher.test.luau` is named "mention list: …".
+    let report = zgx_script::test_runner::run(&ui, Some("mention list: "), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("mention_launcher test runs");
+    assert!(report.outcomes.len() >= 10, "the mention list's tests ran: {report:?}");
+    assert_eq!(report.failed(), 0, "{report:?}");
 }
 
 #[test]
@@ -674,7 +668,7 @@ fn typing_with_inline_chips_in_a_long_draft_costs_what_a_short_one_does() {
 }
 
 #[test]
-fn wavex_v2_composer_has_mention_tabs_and_inline_chips() {
+fn wavex_v2_composer_has_mention_groups_and_inline_chips() {
     let root = std::env::temp_dir().join(format!("zgx-composer-v2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let t = root.join("templates");
@@ -711,8 +705,8 @@ fn wavex_v2_composer_has_mention_tabs_and_inline_chips() {
         }
     }
     assert!(
-        texts.iter().any(|t| t == "All") && texts.iter().any(|t| t == "Files") && texts.iter().any(|t| t == "Attachments"),
-        "wavex-v2 @ launcher must show section tabs (All / Files / Attachments), saw texts={texts:?}"
+        !texts.iter().any(|t| t == "All") && texts.iter().any(|t| t == "Files") && texts.iter().any(|t| t == "Attachments"),
+        "wavex-v2 @ list must head its groups (Files / Attachments) and show no tabs, saw texts={texts:?}"
     );
 
     app.ui.dispatch(InputEvent::Text("Screenshot".into()));

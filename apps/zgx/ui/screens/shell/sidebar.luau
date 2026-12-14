@@ -20,17 +20,572 @@ local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
 local agents = require("@app/screens/agents/model")
+local agent_parts = require("@app/screens/agents/parts")
+local agent_head = require("@app/screens/agents/head")
+local roster = require("@account/roster")
+local team = require("@account/team")
+local team_pages = require("@app/screens/agents/team")
+local AgentRow = require("@ds/agent_row")
+local Menu = require("@ds/menu")
 
--- Wavex's own pages lead the plugins' among the sidebar's top rows.
+-- Wavex's own pages lead the plugins' among the sidebar's top rows: the office (with how much needs the person), the tasks, the devices.
 local OWN = "::wavex"
 local plugin_pages = ui.shared("plugins.pages", {} :: { any })
+local OWN_PAGES = {
+	{ id = "office", key = "agents.tabs.stage", icon = "users-group-rounded" },
+	{ id = "tasks", key = "agents.nav.tasks", icon = "checklist" },
+	{ id = "devices", key = "agents.tabs.devices", icon = "laptop" },
+}
+-- Which of the two views the sidebar shows (route.side): as last chosen or opened, and before either, the agents where something needs the person, else the chats.
+local function side(): string
+	local s = route.side:get()
+	if s == "chats" or s == "agents" then
+		return s
+	end
+	return if agents.needing:get() > 0 then "agents" else "chats"
+end
+local function on_agents(): boolean
+	return side() == "agents"
+end
+-- The first opening after the update keeps what it picked, once what it picks by is known.
+ui.effect(function()
+	if route.side:get() == nil and roster.now:get().state == "ready" and sessions.state:get() == "ready" then
+		route.show_side(side())
+	end
+end)
 local pages = ui.computed(function(): { any }
-	local out: { any } = { { plugin = OWN, id = "agents", title = locale.s("shell.sidebar.agents"), icon = "users-group-rounded", count = agents.needing:get() } }
+	local out: { any } = {}
+	-- Wavex's own pages are the agents' view's; a plugin's stand in both.
+	for _, p in if on_agents() then OWN_PAGES else {} do
+		table.insert(out, {
+			plugin = OWN,
+			id = p.id,
+			title = ui.t(p.key):get(),
+			icon = p.icon,
+			count = if p.id == "office" then agents.needing:get() else 0,
+		})
+	end
 	for _, p in plugin_pages:get() or {} do
 		table.insert(out, p)
 	end
 	return out
 end)
+local function page_open(page: any): boolean
+	if page.plugin ~= OWN then
+		local c = route.current:get()
+		return c.name == "plugin" and c.plugin == page.plugin and c.page == page.id
+	end
+	local name = route.current:get().name
+	return name == page.id or (page.id == "office" and name == "needs")
+end
+local function open_page(page: any)
+	if page.plugin ~= OWN then
+		route.plugin_page(page.plugin, page.id)
+	elseif page.id == "tasks" then
+		route.tasks()
+	elseif page.id == "devices" then
+		route.devices()
+	else
+		route.office()
+	end
+end
+
+-- The agents, as the sidebar lists them: the chief first, then those in no group, then each group, then the team's.
+local TASK_STATUS: { [string]: boolean } = { working = true, waiting = true, input = true, approval = true, failed = true, done = true }
+local function task_status(c: sessions.Chat): ds.StatusKind?
+	if agents.asks(c) then
+		return "input"
+	end
+	local s = c.status
+	return if s and TASK_STATUS[s] then s :: any else nil
+end
+local function one_line(s: string?): string?
+	if not s then
+		return nil
+	end
+	local flat = string.gsub(s, "%s+", " ")
+	flat = string.match(flat, "^%s*(.-)%s*$") or ""
+	return if flat ~= "" then flat else nil
+end
+local function agent_item(a: roster.Agent, chats: { sessions.Chat }): ds.AgentRowAgent
+	local st = agents.standing_of(a.id)
+	local latest: sessions.Chat? = nil
+	local main: sessions.Chat? = nil
+	local asking: sessions.Chat? = nil
+	local busy: sessions.Chat? = nil
+	for _, c in chats do
+		if latest == nil or c.updated > (latest :: sessions.Chat).updated then
+			latest = c
+		end
+		if c.id == a.mainChatId then
+			main = c
+		end
+		if agents.asks(c) and (asking == nil or c.updated > (asking :: sessions.Chat).updated) then
+			asking = c
+		end
+		if (c.status == "working" or c.status == "waiting") and (busy == nil or c.updated > (busy :: sessions.Chat).updated) then
+			busy = c
+		end
+	end
+	-- What it is on, or the last it said: what it needs the person for, the task it works at, then the last words of its latest chat.
+	local line: string? = nil
+	if asking then
+		line = one_line(agents.note(asking)) or one_line(asking.preview) or one_line(asking.title)
+	elseif busy and busy ~= main then
+		line = ui.t("agents.nav.working_on", { title = one_line(busy.title) or "" }):get()
+	end
+	line = line or one_line((latest and latest.preview) or nil) or one_line((main and main.preview) or nil)
+	line = line or agent_parts.mood_words(st.mood, st.offline)
+	-- Unfolded, its tasks say what it is on: the line is then the last it said in its own chat, or how it is.
+	local said = one_line((main and main.preview) or nil) or agent_parts.mood_words(st.mood, st.offline)
+	local tasks: { ds.AgentRowTask } = {}
+	for _, c in st.tasks do
+		if agents.lane(c) ~= "done" then
+			table.insert(tasks, { id = c.id, title = if c.title ~= "" then c.title else locale.s("shell.sidebar.session.new_session"), status = task_status(c), time = c.updated })
+		end
+	end
+	return {
+		id = a.id,
+		name = a.name,
+		role = a.role,
+		hue = agents.hue(a),
+		emoji = if a.icon then a.icon.emoji else nil,
+		image = if a.icon then a.icon.image else nil,
+		chief = a.chief,
+		status = agent_parts.status(a.id),
+		time = if latest then latest.updated else nil,
+		line = line,
+		said = said,
+		needs = st.needs,
+		tasks = tasks,
+	}
+end
+local agent_groups = ui.computed(function(): { ds.AgentRowGroup }
+	local by: { [string]: { sessions.Chat } } = {}
+	for _, c in sessions.now:get().chats do
+		local of = c.agent_id
+		if of then
+			by[of] = by[of] or {}
+			table.insert(by[of], c)
+		end
+	end
+	local first: ds.AgentRowGroup = { key = "own", agents = {} }
+	local named: { [string]: ds.AgentRowGroup } = {}
+	local out: { ds.AgentRowGroup } = { first }
+	for _, g in agents.groups:get() do
+		local group: ds.AgentRowGroup = { key = `group:{g.id}`, title = g.name, agents = {} }
+		named[g.id] = group
+		table.insert(out, group)
+	end
+	for _, a in agents.live:get() do
+		local item = agent_item(a, by[a.id] or {})
+		local group = if a.chief then first else (a.groupId and named[a.groupId]) or first
+		table.insert(group.agents, item)
+	end
+	local kept: { ds.AgentRowGroup } = {}
+	for _, g in out do
+		if #g.agents > 0 then
+			table.insert(kept, g)
+		end
+	end
+	return kept
+end)
+-- The team's agents, under their own heading below the person's: those with no group of the team's first, then each of the team's groups. Only while the team shows a list (`team_pages.kind`).
+local team_groups = ui.computed(function(): { ds.AgentRowGroup }
+	if team_pages.kind() ~= "list" then
+		return {}
+	end
+	local first: ds.AgentRowGroup = { key = "team:own", agents = {} }
+	local named: { [string]: ds.AgentRowGroup } = {}
+	local out: { ds.AgentRowGroup } = { first }
+	for _, g in team.groups:get() do
+		local group: ds.AgentRowGroup = { key = `team-group:{g.id}`, title = g.name, agents = {} }
+		named[g.id] = group
+		table.insert(out, group)
+	end
+	for _, a in team_pages.listed:get() do
+		local latest = 0
+		for _, c in a.chats or {} do
+			if not c.archived and (c.updated or 0) > latest then
+				latest = c.updated or 0
+			end
+		end
+		local group = (a.groupId and named[a.groupId]) or first
+		table.insert(group.agents, {
+			id = `team:{a.id}`,
+			name = a.name,
+			role = a.role,
+			hue = agents.hue(a),
+			emoji = if a.icon then a.icon.emoji else nil,
+			image = if a.icon then a.icon.image else nil,
+			status = team_pages.status_of(a),
+			time = if latest > 0 then latest else nil,
+			line = team_pages.standing(a),
+			needs = team_pages.needing(a),
+		})
+	end
+	local kept: { ds.AgentRowGroup } = {}
+	for _, g in out do
+		if #g.agents > 0 then
+			table.insert(kept, g)
+		end
+	end
+	return kept
+end)
+local agents_open = ui.persist("shell_sidebar_agents_open", {} :: { [string]: boolean })
+local shared_compact = ui.persist("shell_sidebar_compact", true)
+-- What of the agents is folded: the whole section, or one of its groups (`ds.AgentRow.ALL`, a group key).
+local agents_folded = ui.persist("shell_sidebar_agents_folded", {} :: { [string]: boolean })
+local function open_agent(id: string)
+	local of_team = string.match(id, "^team:(.+)$")
+	if of_team then
+		route.team_agent(of_team)
+	else
+		route.agent(id)
+	end
+end
+local function agent_selected(): string?
+	local c = route.current:get()
+	if c.name == "team_agent" and c.agent then
+		return `team:{c.agent}`
+	end
+	return route.agent_open:get()
+end
+local function agent_menu(id: string): { any }?
+	if string.match(id, "^team:") then
+		return nil
+	end
+	local function to(tab: string?)
+		return function()
+			route.agent(id, tab)
+		end
+	end
+	return {
+		{ label = ui.t("agents.nav.tab.chat"):get(), icon = "chat-round-line", on_select = to(nil) },
+		{ label = ui.t("agents.detail.new_task"):get(), icon = "plus", on_select = function()
+			agent_head.hand_over(id)
+		end },
+		{ separator = true },
+		{ label = ui.t("agents.detail.tasks"):get(), icon = "checklist", on_select = to("tasks") },
+		{ label = ui.t("agents.detail.routines"):get(), icon = "clock-circle", on_select = to("routines") },
+		{ label = ui.t("agents.nav.tab.profile"):get(), icon = "user-rounded", on_select = to("profile") },
+	}
+end
+local agent_words = {
+	title = function(): string
+		return ui.t("agents.title"):get()
+	end,
+	new = function(): string
+		return ui.t("agents.new"):get()
+	end,
+	empty = function(): string
+		return ui.t("agents.nav.empty"):get()
+	end,
+	create = function(): string
+		return ui.t("agents.empty.action"):get()
+	end,
+	says = function(a: ds.AgentRowAgent): string
+		if string.match(a.id, "^team:") then
+			return ""
+		end
+		return agent_head.says(a.id)
+	end,
+}
+local RING = "$wavex.sidebar.solid"
+local function agents_lead(compact: () -> boolean): Node
+	return AgentRow.List {
+		groups = function(): { ds.AgentRowGroup }
+			return agent_groups:get()
+		end,
+		words = agent_words,
+		selected = agent_selected,
+		chat = function(): string?
+			local c = route.current:get()
+			return if c.name == "session" then c.session else nil
+		end,
+		compact = compact,
+		expanded = agents_open,
+		folded = agents_folded,
+		fixed = true,
+		on_open = open_agent,
+		on_task = route.open_session,
+		on_new = agent_head.new_agent,
+		menu = agent_menu,
+		ring = RING,
+		loading = function(): boolean
+			return roster.now:get().state ~= "ready"
+		end,
+	}
+end
+-- The key the team's section folds under, beside the person's own (`AgentRow.ALL`).
+local TEAM_ALL = "team"
+local function team_admin(): boolean
+	local now = team.now:get()
+	return now.access == "member" and now.admin
+end
+-- What an admin of the team does from its heading: its groups, behind "…", and a new agent of the team's, behind "+".
+local function team_trail(): Node
+	local menu_open = ui.use_state(false)
+	team.watch_admin(function()
+		menu_open:set(false)
+	end)
+	local more = ds.IconButton {
+		id = "team-agents-more",
+		icon = "more-horizontal",
+		label = ui.t("common.more"),
+		-- The xs step, 24 square: as tall as the heading's line.
+		size = "md",
+		tone = "quiet",
+		on_click = function()
+			menu_open:set(not menu_open:peek())
+		end,
+	}
+	local menu = ui.menu(Menu.panel {
+		open = menu_open,
+		anchor = more,
+		placement = { side = "bottom", align = "end", offset = 6 },
+		w = 200,
+		Menu.Group {
+			Menu.Row {
+				icon = "users-group-rounded",
+				label = ui.t("agents.team.groups.title"),
+				on_click = function()
+					menu_open:set(false)
+					team_pages.open_groups()
+				end,
+			},
+		},
+	})
+	return ui.show(team_admin, function(): Node
+		return ui.row {
+			shrink = 0,
+			items = "center",
+			menu,
+			ds.IconButton {
+				id = "team-new-agent",
+				icon = "plus",
+				label = ui.t("agents.team.new"),
+				tooltip = ui.t("agents.team.new"):get(),
+				size = "md",
+				tone = "quiet",
+				on_click = team_pages.new_agent,
+			},
+		}
+	end)
+end
+local team_words = {
+	title = team_pages.heading,
+	new = function(): string
+		return ui.t("agents.team.new"):get()
+	end,
+	empty = function(): string
+		return ""
+	end,
+	create = function(): string
+		return ""
+	end,
+	says = agent_words.says,
+}
+-- The team's agents under their own heading: the team by its name, how it stands beside it, what an admin starts there; in place of the agents, why there are none. Away without a team.
+local function team_lead(compact: () -> boolean): Node
+	return ui.show(team_pages.shown, function(): Node
+		return ui.column { w_full = true, shrink = 0, pt = "$space.3", AgentRow.List {
+			ids = { root = "team-agents", head = "team-agents-head", list = "team-agents-list", empty = "team-agents-empty" },
+			all = TEAM_ALL,
+			groups = function(): { ds.AgentRowGroup }
+				return team_groups:get()
+			end,
+			words = team_words,
+			selected = agent_selected,
+			compact = compact,
+			expanded = agents_open,
+			folded = agents_folded,
+			on_open = open_agent,
+			on_task = route.open_session,
+			ring = RING,
+			loading = function(): boolean
+				return team_pages.kind() == "loading"
+			end,
+			note = team_pages.note,
+			trail = team_trail(),
+			message = team_pages.message,
+		} }
+	end)
+end
+-- Where the row of agent `id` stands in the agents' view, from its top, and how tall it is: the person's own first, the team's under them with a gap between. Nothing while it isn't shown.
+local function row_place(id: string, compact: boolean): (number?, number)
+	local own = agent_groups:peek()
+	local y, h = AgentRow.place_of(own, compact, agents_open:peek(), agents_folded:peek(), false, id)
+	if y or not team_pages.shown() then
+		return y, h
+	end
+	local top = AgentRow.height(own, compact, agents_open:peek(), roster.now:peek().state ~= "ready", agents_folded:peek(), false)
+	top += ((ui.theme.get("space.3") :: number?) or 12)
+	local ty, th = AgentRow.place_of(team_groups:peek(), compact, agents_open:peek(), agents_folded:peek(), TEAM_ALL, id)
+	return if ty then top + ty else nil, th
+end
+-- The agents' view: the person's agents and the team's, scrolled on its own (the chats keep where they were), with the agent open in sight whenever another opens or the view comes back.
+local agents_offset = ui.state("shell_sidebar_agents_offset", 0)
+local function agents_view(): Node
+	local function compact(): boolean
+		return shared_compact:get()
+	end
+	local box = ui.ref()
+	-- How tall the view stands, as laid out: nothing while it is hidden, so coming back is heard.
+	local view_h = ui.use_state(0)
+	local shown_for: string? = nil
+	ui.effect(function()
+		local id = agent_selected()
+		local key = if on_agents() and id then id else nil
+		local view = view_h:get()
+		if key == shown_for then
+			return
+		end
+		if not key then
+			shown_for = nil
+			return
+		end
+		if view <= 0 then
+			return
+		end
+		local y, h = row_place(key :: string, shared_compact:peek())
+		if not y then
+			-- Not listed yet (or folded away): tried again once it is.
+			agent_groups:get()
+			team_groups:get()
+			return
+		end
+		shown_for = key
+		local o = agents_offset:peek()
+		if (y :: number) < o then
+			agents_offset:set(y :: number)
+		elseif (y :: number) + h > o + view then
+			agents_offset:set((y :: number) + h - view)
+		end
+	end)
+	-- How tall both sections stand, for the fades at its edges: the team's under the person's own with a gap between.
+	local function tall(): number
+		local c = shared_compact:get()
+		local h = AgentRow.height(agent_groups:get(), c, agents_open:get(), roster.now:get().state ~= "ready", agents_folded:get(), false)
+		if team_pages.shown() then
+			h += ((ui.theme.get("space.3") :: number?) or 12)
+			h += AgentRow.height(team_groups:get(), c, agents_open:get(), team_pages.kind() == "loading", agents_folded:get(), TEAM_ALL)
+		end
+		return h
+	end
+	local FADE = 12
+	return ui.scroll {
+		id = "sidebar-agents-view",
+		ref = box,
+		on_resize = function(size: { w: number, h: number })
+			if math.abs(view_h:peek() - size.h) >= 1 then
+				view_h:set(size.h)
+			end
+		end,
+		w_full = true,
+		h_full = true,
+		offset = agents_offset,
+		-- As the chats' list fades where more is above or below.
+		fade = function(): { number }
+			local o = agents_offset:get()
+			local el = box:peek()
+			local over = math.max(0, tall() - (if el then el.height or 0 else 0))
+			return { math.min(o, FADE), math.min(math.max(0, over - o), FADE) }
+		end,
+		ui.column {
+			w_full = true,
+			shrink = 0,
+			pb = "$space.2",
+			agents_lead(compact),
+			team_lead(compact),
+		},
+	}
+end
+local function agents_rail(): Node
+	return AgentRow.Rail {
+		groups = function(): { ds.AgentRowGroup }
+			local all = table.clone(agent_groups:get())
+			for _, g in team_groups:get() do
+				table.insert(all, g)
+			end
+			return all
+		end,
+		selected = agent_selected,
+		on_open = open_agent,
+		ring = RING,
+		says = agent_words.says,
+	}
+end
+
+-- The switch under New chat and Search: the chats or the agents, each with the whole sidebar under it. Beside Agents, grey, how much needs the person (the office's number), said in words to a reader; the chats have no such number of their own.
+local side_value = {
+	get = function(_): string
+		return side()
+	end,
+	peek = function(_): string
+		local s = route.side:peek()
+		return if s == "chats" or s == "agents" then s else (if agents.needing:peek() > 0 then "agents" else "chats")
+	end,
+	set = function(_, to: string)
+		route.show_side(to)
+	end,
+}
+local function side_switch(): Node
+	return ui.div {
+		w_full = true,
+		shrink = 0,
+		py = "$space.1",
+		ds.Segmented {
+			id = "sidebar-switch",
+			label = ui.t("shell.sidebar.side.label"),
+			value = side_value :: any,
+			fill = true,
+			h = ds_session_row.SLOT,
+			options = {
+				{ value = "chats", id = "sidebar-switch-chats", label = ui.t("shell.sidebar.chats") },
+				{
+					value = "agents",
+					id = "sidebar-switch-agents",
+					label = ui.t("shell.sidebar.agents"),
+					count = function(): number
+						return agents.needing:get()
+					end,
+					said = function(): string
+						local n = agents.needing:get()
+						return if n > 0 then ui.t("shell.sidebar.side.agents_needing", { n = n }):get() else ui.t("shell.sidebar.agents"):get()
+					end,
+				},
+			},
+		},
+	}
+end
+-- The rail's: one button for each view, the one showing lit.
+local function rail_switch(): Node
+	local function one(which: string, icon: string, key: string): Node
+		return ds.IconButton {
+			id = `rail-switch-{which}`,
+			icon = icon :: any,
+			label = ui.t(key),
+			tooltip = ui.t(key):get(),
+			size = "md",
+			tone = "quiet",
+			lit = function(): boolean
+				return side() == which
+			end,
+			on_click = function()
+				route.show_side(which)
+			end,
+		}
+	end
+	return ui.column {
+		items = "center",
+		gap = "$wavex.island.gap",
+		role = "group",
+		label = ui.t("shell.sidebar.side.label"),
+		one("chats", "chat-round-line", "shell.sidebar.chats"),
+		one("agents", "users-group-rounded", "shell.sidebar.agents"),
+	}
+end
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -42,7 +597,7 @@ export type Props = {
 }
 
 local shared = {
-	compact = ui.persist("shell_sidebar_compact", true),
+	compact = shared_compact,
 	organize = ui.persist("shell_sidebar_organize", { "project", "device" } :: any),
 	organize_order = ui.persist("shell_sidebar_organize_order", { "project", "device" }),
 	sort = ui.persist("shell_sidebar_sort", "updated"),
@@ -419,6 +974,11 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	local loose = made[NO_PROJECT]
 	local just_group = if just then by[just] else nil
+	-- An agent's chats stand under its row in the agents' section, not again among the projects'.
+	local of_agent: { [string]: boolean } = {}
+	for _, a in agents.live:get() do
+		of_agent[a.id] = true
+	end
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
 		local group = if c.project then by[c.project] else nil
@@ -442,6 +1002,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 	end
 	for _, c in now.chats do
+		if c.agent_id and of_agent[c.agent_id] then
+			continue
+		end
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
@@ -723,7 +1286,7 @@ function star(): Node
 			ui.text { ui.t("shell.sidebar.star"), grow = 1, min_w = 0, text_size = "$font.size.xs", weight = "$font.weight.medium" },
 			ui.div {
 				theme = { wavex = { icon_button = { radius = control.nest("$radius.lg", "$space.1") } } },
-				ds.IconButton { icon = "close", label = ui.t("common.dismiss"), tooltip = locale.s("common.dismiss"), size = "sm", tone = "quiet", on_click = away },
+				ds.IconButton { icon = "close", label = ui.t("common.dismiss"), tooltip = locale.s("common.dismiss"), size = "md", tone = "quiet", on_click = away },
 			},
 		}
 	)
@@ -821,6 +1384,12 @@ M.account = {
 	settings_open = function(): boolean
 		local c = route.current:get()
 		return c.name == "settings" and c.page ~= "profile"
+	end,
+	on_usage = function()
+		route.toggle_usage()
+	end,
+	usage_open = function(): boolean
+		return route.usage_open()
 	end,
 }
 
@@ -1529,13 +2098,13 @@ M.Sidebar = ui.component(function(props: Props): Node
 			sessions.unarchive(id)
 		end,
 		pages = pages,
-		on_page = function(page: any)
-			if page.plugin == OWN then
-				route.agents()
-			else
-				route.plugin_page(page.plugin, page.id)
-			end
-		end,
+		on_page = open_page,
+		page_open = page_open,
+		switch = side_switch,
+		alt = agents_view,
+		alt_shown = on_agents,
+		rail_switch = if props.island then rail_switch else nil,
+		rail_lead = if props.island then agents_rail else nil,
 		on_search = function()
 			view.palette:set(true)
 		end,
@@ -1543,6 +2112,8 @@ M.Sidebar = ui.component(function(props: Props): Node
 		user_open = M.account.user_open,
 		on_settings = M.account.on_settings,
 		settings_open = M.account.settings_open,
+		on_usage = M.account.on_usage,
+		usage_open = M.account.usage_open,
 		menu = menu,
 		marked = if props.island then nil else shared.marked,
 		menu_many = menu_of,
@@ -1597,6 +2168,8 @@ M.Sidebar = ui.component(function(props: Props): Node
 	table.insert(holder, delete_dialog())
 	table.insert(holder, sleep_dialog())
 	table.insert(holder, project_dialogs())
+	-- An agent's dialogs (a new one, a task for one), at hand wherever the sidebar is.
+	table.insert(holder, agent_head.Dialogs())
 	return ui.div(holder)
 end)
 
