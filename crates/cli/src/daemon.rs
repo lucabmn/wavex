@@ -364,13 +364,46 @@ mod tests {
     }
 
     #[test]
-    fn curl_installer_always_starts_the_local_capable_service() {
+    fn curl_installer_starts_a_fresh_local_service_and_only_refreshes_an_active_one() {
         let installer = include_str!("../../../edge/src/install.sh").replace("\r\n", "\n");
+        let (_, after_marker) = installer.split_once("<<'UNIT'\n").unwrap();
+        let (unit, policy) = after_marker.split_once("\nUNIT\n").unwrap();
         assert!(!installer.contains("session.json"));
-        assert!(installer.contains("StartLimitIntervalSec=60\n"));
-        assert!(installer.contains("StartLimitBurst=5\n"));
-        assert!(installer.contains("systemctl --user enable wavex"));
-        assert!(installer.contains("systemctl --user restart wavex"));
+        assert!(!unit.contains("ConditionPathExists"));
+        for directive in [
+            "StartLimitIntervalSec=60",
+            "StartLimitBurst=5",
+            "ExecStart=%h/.wavex/app/current/wavex headless",
+            "Restart=on-failure",
+            "EnvironmentFile=-%h/.wavex/env",
+            "WantedBy=default.target",
+        ] {
+            assert!(unit.lines().any(|line| line == directive), "{directive}");
+        }
+
+        // Match commands, excluding the printed instructions for optional sync.
+        let actions: Vec<_> = policy
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("systemctl --user "))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                "systemctl --user daemon-reload",
+                "systemctl --user enable --now wavex.service",
+                "systemctl --user try-restart wavex.service",
+            ]
+        );
+        let (fresh, upgrade) = policy.split_once("elif ").unwrap();
+        assert!(fresh.contains(r#"[ "$upgrading" = 0 ]"#));
+        assert!(fresh.contains(r#"[ "$load_state" = not-found ]"#));
+        assert!(fresh.contains(r#"ln -T "$candidate" "$unit""#));
+        assert!(fresh.contains(actions[1]));
+        assert!(upgrade.contains(r#"cmp -s "$candidate" "$unit""#));
+        assert!(upgrade.contains(r#"[ "$enabled" = enabled ]"#));
+        assert!(upgrade.contains("systemctl --user is-active --quiet wavex.service"));
+        assert!(upgrade.contains(actions[2]));
     }
 
     #[test]

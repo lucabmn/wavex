@@ -20,6 +20,8 @@ local running = ui.computed(function(): boolean
 end)
 local access = ui.state("cx_access", "full" :: string?)
 local plan = ui.state("cx_plan", false)
+-- A chat that takes words alone: nothing attached, no model, access or branch to pick.
+local plain = ui.state("cx_plain", false)
 local model = ui.state("cx_model", "opus" :: string?)
 local effort = ui.state("cx_effort", "high" :: string?)
 local fast = ui.state("cx_fast", false)
@@ -184,6 +186,7 @@ local function reset()
 	expanded:set(false)
 	dropping:set(false)
 	plan:set(false)
+	plain:set(false)
 	access:set("full")
 	model:set("opus")
 	effort:set("high")
@@ -594,6 +597,14 @@ local GROUPS: { Group } = {
 				end,
 			},
 			{
+				id = "plain",
+				label = "Words only",
+				apply = function()
+					plain:set(true)
+					draft:set("And against last year?")
+				end,
+			},
+			{
 				id = "dictation",
 				label = "Dictating",
 				apply = function()
@@ -866,6 +877,9 @@ local page: Page = {
 							running = running,
 							access = access,
 							plan = plan,
+							plain = function()
+								return plain:get()
+							end,
 							model = model,
 							effort = effort,
 							fast = fast,

@@ -27,7 +27,9 @@ struct DeferredEngineRpc {
 #[async_trait]
 impl RpcService for DeferredEngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        if method == methods::ENGINE_INFO {
+        // Bootstrap info stays available during onboarding. Once ready,
+        // report the capabilities of the service that handles this connection.
+        if method == methods::ENGINE_INFO && !matches!(*self.state.borrow(), DeferredState::Ready) {
             return RpcReply::value(&self.engine_info);
         }
         if method == methods::ENGINE_READY {
@@ -233,6 +235,48 @@ mod tests {
             service: Arc::new(OnceCell::new()),
         };
         (dir, rpc)
+    }
+
+    #[tokio::test]
+    async fn policy_account_changes_stay_local_during_and_after_setup() {
+        use wavex_rpc::{Caller, with_caller};
+        let (tx, state) = watch::channel(DeferredState::Onboarding);
+        let (_dir, rpc) = engine(state);
+        let phone = Caller::Peer { device: Some("phone".into()), user: Some("me".into()), runner: false };
+        for phase in [DeferredState::Onboarding, DeferredState::Waiting, DeferredState::Ready] {
+            tx.send_replace(phase);
+            for method in [methods::SIGN_OUT, methods::COMPLETE_SIGN_IN, methods::SELECT_ORG, methods::CREATE_ORG] {
+                let params = serde_json::json!({"organizationId": "org", "code": "test", "name": "Test"});
+                for who in [phone.clone(), Caller::Agent { chat: None },
+                    Caller::Peer { device: Some("srv-box".into()), user: Some("me".into()), runner: true }] {
+                    let result = with_caller(who.clone(), rpc.handle(method, params.clone())).await;
+                    assert!(matches!(result, Err(RpcError::Failed(ref e)) if e.contains("local")), "{method} {who:?}");
+                }
+                rpc.handle(method, params).await.unwrap();
+            }
+            for method in [methods::AUTH_STATUS, methods::LIST_ORGS, methods::SIGN_IN, methods::SIGN_IN_HEADLESS] {
+                with_caller(phone.clone(), rpc.handle(method, serde_json::json!({}))).await.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn review_capability_comes_from_the_ready_service() {
+        let (tx, state) = watch::channel(DeferredState::Onboarding);
+        let (dir, rpc) = engine(state);
+        let core = crate::EngineCore::assemble(dir.path(), Arc::new(crate::default_registry()), crate::HarnessId::Mock, None).unwrap();
+        let info = || rpc.handle(methods::ENGINE_INFO, serde_json::json!({}));
+        for phase in [DeferredState::Onboarding, DeferredState::Waiting, DeferredState::Ready] {
+            if matches!(phase, DeferredState::Waiting) {
+                assert!(rpc.service.set(core.rpc_service()).is_ok());
+            }
+            tx.send_replace(phase.clone());
+            let RpcReply::Value(reply) = info().await.unwrap() else { panic!() };
+            let info: EngineInfo = serde_json::from_value(reply).unwrap();
+            let supported = info.supports(wavex_proto::capabilities::REQUEST_REVIEW_V1);
+            assert_eq!(supported, matches!(phase, DeferredState::Ready), "{phase:?}");
+        }
+        core.shutdown().await;
     }
 
     #[tokio::test]

@@ -14,6 +14,7 @@ local notifications = require("@app/screens/settings/notifications")
 local profile = require("@app/screens/settings/profile")
 local providers = require("@app/screens/settings/providers")
 local mcp_page = require("@app/screens/settings/mcp")
+local integrations_page = require("@app/screens/settings/integrations")
 local devices = require("@app/screens/settings/devices")
 local projects_page = require("@app/screens/settings/projects")
 local files = require("@app/screens/settings/files")
@@ -64,6 +65,7 @@ add(browser, "global", "Browser")
 add(browser_history, "clock-circle", "Browser")
 add(providers, "widget", "Devices")
 add(mcp_page, "remote-server", "Devices", true)
+add(integrations_page, "plug-circle", "Devices")
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")
 add(members, "users-group-rounded", "Organization")
@@ -95,10 +97,15 @@ ui.effect(function()
 end)
 local cloud_for = ui.state("settings_cloud_for", "")
 ui.effect(function()
-	local u = auth.user:get()
-	if auth.state:get() == "signed_in" and u then
-		if cloud_for:peek() ~= u.id or cloud.now:peek().phase == "unknown" then
-			cloud_for:set(u.id)
+	local account = auth.account:get()
+	local u = account.user
+	if account.state == "signed_in" and u then
+		local owner = `{account.env}/{u.id}/{account.organization_id or ""}`
+		if cloud_for:peek() ~= owner or cloud.now:peek().phase == "unknown" then
+			if cloud_for:peek() ~= "" and cloud_for:peek() ~= owner then
+				cloud.forget()
+			end
+			cloud_for:set(owner)
 			cloud.load()
 		end
 	elseif cloud_for:peek() ~= "" then

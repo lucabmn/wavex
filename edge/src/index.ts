@@ -27,9 +27,14 @@ import { handleAdminRoute, runCloudCron } from "./cloud/billing";
 import { sandboxProvider } from "./cloud/providers";
 import { FakeProvider } from "./cloud/providers/fake";
 import { handleAttachmentBlob, handleToolSidecarBlob } from "./attachment-blobs";
-import { runnerChatGate, runnerDeviceGate } from "./runner-access";
+import { runnerEnrollmentGate, runnerChatGate, runnerDeviceGate } from "./runner-access";
 import type { RunnerDrop } from "./runner-revocation";
 import { runnerRefusal } from "./runner-policy";
+import { isProjectDevice } from "./cloud/policy";
+import { handleSandboxRoute } from "./sandbox-routes";
+import { handleServerRoute } from "./server-routes";
+import { handleTeamRoute } from "./team-routes";
+import { handleIntegrationsPublicRoute, handleIntegrationsRoute } from "./integrations/routes";
 import { handleOnboardingRoute } from "./onboarding-routes";
 import { handlePluginKeyRoute } from "./plugin-keys";
 import { handleVaultRoute } from "./vault-routes";
@@ -99,17 +104,24 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
     if (usersRouted) return usersRouted;
     const cardRouted = await publicCardGate(request, env, url, () => handlePublicCardRoute(request, env, ctx, url));
     if (cardRouted) return cardRouted;
+    const integrationsPublic = handleIntegrationsPublicRoute(request, url);
+    if (integrationsPublic) return integrationsPublic;
 
     const auth = await authenticate(env, request);
     if (!auth) return json({ error: "unauthenticated" }, 401);
 
     const refused = runnerRefusal(auth, request.method, url);
     if (refused) return json({ error: "forbidden", message: refused }, 403);
+    const revoked = await runnerEnrollmentGate(env, auth);
+    if (revoked) return revoked;
 
     if (url.pathname === "/dev/cloud/fake-sandboxes" && request.method === "GET") {
       const fake = env.AUTH_MODE === "dev" ? sandboxProvider(env, "fake") : undefined;
       return fake instanceof FakeProvider ? json({ sandboxes: fake.snapshot() }) : json({ error: "not_found" }, 404);
     }
+
+    const teamRouted = await handleTeamRoute(request, env, auth, url);
+    if (teamRouted) return teamRouted;
 
     const usernameRouted = await handleUsernameRoute(request, env, auth, url);
     if (usernameRouted) return usernameRouted;
@@ -118,6 +130,12 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
     const pluginKeysRouted = await handlePluginKeyRoute(request, env, auth, url);
     if (pluginKeysRouted) return pluginKeysRouted;
 
+    const sandboxRouted = await handleSandboxRoute(request, env, auth, url);
+    if (sandboxRouted) return sandboxRouted;
+    const serverRouted = await handleServerRoute(request, env, auth, url);
+    if (serverRouted) return serverRouted;
+    const integrationsRouted = await handleIntegrationsRoute(request, env, auth, url);
+    if (integrationsRouted) return integrationsRouted;
     const cloudRouted = await handleCloudRoute(request, env, auth, url);
     if (cloudRouted) return cloudRouted;
     const vaultRouted = await handleVaultRoute(request, env, auth, url);
@@ -236,7 +254,7 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
     if (parts[0] === "device" && parts[1] && ID_RE.test(parts[1])) {
       const deviceId = parts[1];
       let runnerEpoch: number | undefined;
-      if (parts[2] === "ws" || parts[2] === "nudge") {
+      if (parts[2] === "ws" || parts[2] === "nudge" || (parts[2] === "status" && isProjectDevice(auth.deviceId ?? ""))) {
         const admission = await runnerDeviceGate(env, auth, deviceId);
         if (admission.refused) return admission.refused;
         runnerEpoch = admission.epoch;
@@ -251,11 +269,11 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
         return forward(env.DEVICE_ROOMS, `d2/${deviceId}`, request, auth, `/sidecar/${parts[3]}`, "");
       }
       if (parts[2] === "status") {
-        return forward(env.DEVICE_ROOMS, `d2/${deviceId}`, request, auth, "/status", "");
+        return forward(env.DEVICE_ROOMS, `d2/${deviceId}`, request, auth, "/status", "", undefined, undefined, runnerEpoch);
       }
       if (parts[2] === "nudge" && request.method === "POST") {
         autoWakeCloudDevice(env, ctx, auth, deviceId, env.CLOUD_EDGE_URL ?? url.origin);
-        return forward(env.DEVICE_ROOMS, `d2/${deviceId}`, request, auth, "/nudge", "");
+        return forward(env.DEVICE_ROOMS, `d2/${deviceId}`, request, auth, "/nudge", "", undefined, undefined, runnerEpoch);
       }
     }
 

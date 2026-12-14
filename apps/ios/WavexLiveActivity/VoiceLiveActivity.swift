@@ -14,7 +14,7 @@ struct VoiceLiveActivity: Widget {
             let state = context.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    OrbGlyph(orb: state.orb, large: true)
+                    OrbGlyph(orb: state.orb, callee: state.callee, large: true)
                         .frame(width: 46, height: 46)
                         .padding(.leading, 6)
                         .padding(.top, 2)
@@ -28,8 +28,8 @@ struct VoiceLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Status(orb: state.orb, size: 16)
-                        Text("Codex on \(context.attributes.host)")
+                        Status(orb: state.orb, callee: state.callee, size: 16)
+                        Text("\(state.callee ?? "Codex") on \(context.attributes.host)")
                             .font(Face.sans(12))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -46,7 +46,7 @@ struct VoiceLiveActivity: Widget {
                     .padding(.horizontal, 4)
                 }
             } compactLeading: {
-                OrbGlyph(orb: state.orb, large: false)
+                OrbGlyph(orb: state.orb, callee: state.callee, large: false)
                     .frame(width: 22, height: 22)
                     .padding(.leading, 2)
             } compactTrailing: {
@@ -61,7 +61,7 @@ struct VoiceLiveActivity: Widget {
                         .frame(width: 44, alignment: .trailing)
                 }
             } minimal: {
-                OrbGlyph(orb: state.orb, large: false)
+                OrbGlyph(orb: state.orb, callee: state.callee, large: false)
                     .frame(width: 20, height: 20)
             }
             .keylineTint(state.orb == .awaiting ? Tone.warning : Tone.accent)
@@ -80,14 +80,14 @@ private struct LockScreenCall: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            OrbGlyph(orb: state.orb, large: true)
+            OrbGlyph(orb: state.orb, callee: state.callee, large: true)
                 .frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Codex · \(host)")
+                Text("\(state.callee ?? "Codex") · \(host)")
                     .font(Face.mono(12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Status(orb: state.orb, size: 17)
+                Status(orb: state.orb, callee: state.callee, size: 17)
                 CallClock(since: state.since)
                     .font(Face.mono(13))
                     .foregroundStyle(.secondary)
@@ -105,6 +105,7 @@ private struct LockScreenCall: View {
 
 private struct OrbGlyph: View {
     let orb: VoiceActivityOrb
+    let callee: String?
     let large: Bool
 
     var body: some View {
@@ -116,16 +117,17 @@ private struct OrbGlyph: View {
             .opacity(orb == .muted ? 0.55 : 1)
             .id(orb)
             .transition(.opacity.combined(with: .scale(scale: 0.8)))
-            .accessibilityLabel(orb.status)
+            .accessibilityLabel(orb.status(callee: callee))
     }
 }
 
 private struct Status: View {
     let orb: VoiceActivityOrb
+    let callee: String?
     let size: CGFloat
 
     var body: some View {
-        Text(orb.status)
+        Text(orb.status(callee: callee))
             .font(Face.sans(size))
             .foregroundStyle(orb == .awaiting ? AnyShapeStyle(Tone.warning) : AnyShapeStyle(.primary))
             .lineLimit(1)
@@ -223,7 +225,7 @@ private extension UIColor {
     VoiceLiveActivity()
 } contentStates: {
     VoiceActivityAttributes.ContentState(orb: .speaking, muted: false, since: .now.addingTimeInterval(-83))
-    VoiceActivityAttributes.ContentState(orb: .awaiting, muted: true, since: .now.addingTimeInterval(-421))
+    VoiceActivityAttributes.ContentState(orb: .awaiting, muted: true, since: .now.addingTimeInterval(-421), callee: "Juno")
 }
 
 #Preview("Compact", as: .dynamicIsland(.compact), using: VoiceActivityAttributes(host: "Fedora")) {

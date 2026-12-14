@@ -26,6 +26,9 @@ which reports its SHA when it lands. Ranked by what users of Wavex would notice.
 | [atomic-selection](atomic-selection/ASK.md) | A selection that starts inside a formula copies half its TeX. |
 | [web-snapshot](web-snapshot/ASK.md) | The browser panel can't attach a picture of the page. |
 | [markdown-offsets](markdown-offsets/ASK.md) | Review comments on a Markdown preview can't anchor to the block that holds their line. |
+| [dock-window](dock-window/ASK.md) | The agent dock's window can't be kept off the taskbar, kept from taking focus, or cut to its content, and has no handle or usable display area to do it with. Wavex bridges it on Windows (src/dock_win32.rs); on macOS the dock is a plain strip that takes focus, with no hover card. |
+| [tray-icon](tray-icon/ASK.md) | No tray icon: an app that stays running behind the dock has nowhere to be opened or quit from. Wavex has its own on Windows (src/tray.rs), none on macOS. |
+| [canvas-subtree-theme](canvas-subtree-theme/ASK.md) | A canvas under a `theme` set on part of the tree draws its tokens in the root theme: the office floor was gone in the gallery's light mode, and any canvas misses what the window's own theme overrides. The office's two canvases carry an eased opacity that never changes, only to be built in their place (ds/office `held`). |
 
 ## Developers of Wavex (and of any zgx app)
 
@@ -40,6 +43,7 @@ which reports its SHA when it lands. Ranked by what users of Wavex would notice.
 | [editor-menu-items](editor-menu-items/ASK.md) | Wavex's own text menu (ds/editor_menu) has no spelling guesses: zgx's `editor_spell::menu_items` is crate-private. Ask: a public way to get the guesses for the word at a point and apply one. |
 | [plugin-time](plugin-time/ASK.md) | A slow plugin can't be timed or blamed. |
 | [tooltip-function](tooltip-function/ASK.md) | A tooltip can't follow a state in place. |
+| [anime-state-fields](anime-state-fields/ASK.md) | `anime.animate` on a state that holds a table writes it whole, as a number, against the docs and the `per-frame-state` lint's advice. The office's camera eases through a second state, one number from 0 to 1 (ds/office `glide`). |
 
 ## Done upstream
 

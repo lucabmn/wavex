@@ -13,6 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use wavex_sync::chat_frames::{self, frame_type};
 use wavex_sync::registry::mock_server::MockRegistryServer;
+use wavex_sync::registry::mock_team::{MemberGate, MockTeamRegistry};
 
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -71,6 +72,53 @@ struct Shared {
     store_statuses: Mutex<std::collections::VecDeque<u16>>,
     store_puts: Mutex<Vec<String>>,
     stored: Mutex<HashMap<String, Vec<u8>>>,
+    team_calls: Mutex<Vec<String>>,
+    writes: Mutex<Vec<ChatWrite>>,
+    consent_puts: Mutex<Vec<String>>,
+    /// What the person's own routes (`/servers/{org}…`, `/integrations/{org}…`
+    /// but a team's consents) answer, by `METHOD /path`, in turn; the last
+    /// stays.
+    personal: Mutex<HashMap<String, Personal>>,
+    /// `METHOD /path body` of each call to them, with the caller's token.
+    personal_calls: Mutex<Vec<String>>,
+}
+
+/// One batch a client sent a chat's room to write: over its socket as a
+/// `push` or an `enqueue`, or over HTTPS.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatWrite {
+    pub chat: String,
+    pub batch_id: String,
+    /// `push`, `enqueue` or `http`.
+    pub via: &'static str,
+    /// Whether it was marked as a message a person typed, as the edge reads
+    /// the mark (`edge/src/chat-authors.ts`): `"message": 1` in the frame's
+    /// header, `message=1` exactly once in the query.
+    pub message: bool,
+    /// The code the room refused it with, where it did.
+    pub refused: Option<&'static str>,
+}
+
+/// What a room answers a member who only reads the chat and writes to it
+/// (`edge/src/member-access.ts`).
+const READ_ONLY_CHAT: (&str, &str) =
+    ("read_only_chat", "This chat was started by the agent: you can read it, and nothing of yours is written to it.");
+const AGENT_ARCHIVED: (&str, &str) =
+    ("agent_archived", "This chat's agent was put away: the chat can be read, and nothing is written to it.");
+
+fn refusal_body((code, message): (&str, &str)) -> String {
+    json!({ "error": code, "message": message }).to_string()
+}
+
+/// `"message": 1` and nothing else (`headerMarksMessage`).
+fn header_marks_message(header: &serde_json::Value) -> bool {
+    header.get("message").is_some_and(|mark| mark.is_u64() && mark.as_u64() == Some(1))
+}
+
+/// `message=1`, exactly once (`queryMarksMessage`).
+fn query_marks_message(query: &str) -> bool {
+    let said: Vec<&str> = query.split('&').filter_map(|kv| kv.strip_prefix("message=")).collect();
+    said == ["1"]
 }
 
 enum Out {
@@ -86,6 +134,9 @@ struct RelayState {
 
 pub struct MockEdge {
     pub registry: MockRegistryServer,
+    /// The registry of the team a login's organization is, reached as its
+    /// members reach it: `/team/{org}/…` and `/integrations/{org}/consents`.
+    pub team: Arc<MockTeamRegistry>,
     port: u16,
     shared: Arc<Shared>,
     task: tokio::task::JoinHandle<()>,
@@ -95,6 +146,8 @@ impl MockEdge {
     pub async fn start() -> Self {
         let registry = MockRegistryServer::start().await;
         let registry_url = registry.url();
+        let team = Arc::new(MockTeamRegistry::start().await);
+        let accept_team = team.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, _) = broadcast::channel(4096);
@@ -121,22 +174,32 @@ impl MockEdge {
             store_statuses: Mutex::new(std::collections::VecDeque::new()),
             store_puts: Mutex::new(Vec::new()),
             stored: Mutex::new(HashMap::new()),
+            team_calls: Mutex::new(Vec::new()),
+            writes: Mutex::new(Vec::new()),
+            consent_puts: Mutex::new(Vec::new()),
+            personal: Mutex::new(HashMap::new()),
+            personal_calls: Mutex::new(Vec::new()),
         });
         let accept_shared = shared.clone();
         let task = tokio::spawn(async move {
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
+                let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
                 let shared = accept_shared.clone();
                 let registry_url = registry_url.clone();
+                let team = accept_team.clone();
                 tokio::spawn(async move {
+                    // A team's routes are dials like any other.
                     let mut peek = [0u8; 5];
                     if let Ok(n) = stream.peek(&mut peek).await
                         && &peek[..n] != b"HEAD "
                     {
                         shared.connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
+                    let Some(mut stream) = serve_team(stream, &team, &shared).await else {
+                        return;
+                    };
                     let mut first = [0u8; 4];
                     if *shared.http.lock().unwrap() && serve_plain_get(&mut stream, &shared).await {
                         return;
@@ -272,7 +335,7 @@ impl MockEdge {
                                     .unwrap()
                                     .insert(chat.to_string(), host.clone());
                             }
-                            serve_chat(ws, chat.to_string(), shared).await
+                            serve_chat(ws, chat.to_string(), shared, false).await
                         }
                         _ => {}
                     }
@@ -281,10 +344,42 @@ impl MockEdge {
         });
         Self {
             registry,
+            team,
             port,
             shared,
             task,
         }
+    }
+
+    /// What was asked of the team's routes so far, each as `METHOD path`
+    /// without its query (`WS` for a socket that was let in).
+    pub fn team_calls(&self) -> Vec<String> {
+        self.shared.team_calls.lock().unwrap().clone()
+    }
+
+    /// Every batch a client sent `chat`'s room to write, refused or not, in
+    /// the order they came.
+    pub fn writes(&self, chat: &str) -> Vec<ChatWrite> {
+        self.shared.writes.lock().unwrap().iter().filter(|write| write.chat == chat).cloned().collect()
+    }
+
+    /// What `METHOD /path` of the person's own routes answers next; one
+    /// queued after another answers in turn, and the last one given answers
+    /// every call after until another is queued.
+    pub fn personal_reply(&self, call: &str, status: u16, body: serde_json::Value) {
+        self.shared.personal.lock().unwrap().entry(call.to_owned()).or_default().queued.push_back((status, body.to_string()));
+    }
+
+    /// Each call to the person's own routes: `METHOD /path body`, where the
+    /// body is `-` when there is none, then `as <token>`.
+    pub fn personal_calls(&self) -> Vec<String> {
+        self.shared.personal_calls.lock().unwrap().clone()
+    }
+
+    /// The bodies a member's yes came with (`PUT …/consents/{agent}`), each
+    /// as `{agent} {body}`.
+    pub fn consent_puts(&self) -> Vec<String> {
+        self.shared.consent_puts.lock().unwrap().clone()
     }
 
     pub async fn start_relay() -> Self {
@@ -476,10 +571,10 @@ impl Drop for MockEdge {
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
-async fn proxy(client: Ws, upstream: &str) {
-    let Ok((server, _)) = tokio_tungstenite::connect_async(upstream).await else {
-        return;
-    };
+async fn pump(
+    client: Ws,
+    server: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+) {
     let (mut client_tx, mut client_rx) = client.split();
     let (mut server_tx, mut server_rx) = server.split();
     let up = async {
@@ -504,6 +599,254 @@ async fn proxy(client: Ws, upstream: &str) {
     }
 }
 
+/// Reads one request off `stream`: its head, and the body its
+/// `content-length` names.
+async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
+    let mut request = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut buf).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        request.extend_from_slice(&buf[..n]);
+        let Some(end) = request.windows(4).position(|b| b == b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&request[..end]).into_owned();
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        if request.len() >= end + 4 + length {
+            return Some((head, request[end + 4..end + 4 + length].to_vec()));
+        }
+    }
+}
+
+async fn answer(stream: &mut tokio::net::TcpStream, status: u16, body: &str) {
+    let response = format!(
+        "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+}
+
+const NOT_THIS_TEAM: &str = r#"{"error":"forbidden","message":"You aren't signed in to this team."}"#;
+const NOT_YOUR_CHAT: &str = r#"{"error":"forbidden","message":"This chat isn't yours in this team."}"#;
+
+/// A team's routes for its members, as the edge has them (`team-routes.ts`,
+/// `integrations/team.ts`): the registry, a chat's room, and what the
+/// member let an agent read. Hands `stream` back when the request is for
+/// none of them.
+///
+/// Who asks is the dev token's `user@org`; a token for another
+/// organization than the path's is turned away, as at the edge.
+async fn serve_team(
+    mut stream: tokio::net::TcpStream,
+    team: &MockTeamRegistry,
+    shared: &Arc<Shared>,
+) -> Option<tokio::net::TcpStream> {
+    let mut peeked = [0u8; 4096];
+    let Ok(n) = stream.peek(&mut peeked).await else {
+        return Some(stream);
+    };
+    let head = String::from_utf8_lossy(&peeked[..n]).into_owned();
+    let mut words = head.lines().next().unwrap_or_default().split_whitespace();
+    let method = words.next().unwrap_or_default().to_owned();
+    let target = words.next().unwrap_or_default().to_owned();
+    if target.starts_with("/cloud/") || target.starts_with("/servers/") || (target.starts_with("/integrations/") && !target.contains("/consents")) {
+        serve_personal(&mut stream, &method, &target, shared).await;
+        return None;
+    }
+    if !target.starts_with("/team/") && !target.starts_with("/integrations/") {
+        return Some(stream);
+    }
+    let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let org = parts.get(1).copied().unwrap_or_default();
+    let who = |token: &str| -> Option<String> {
+        let token = token.replace("%40", "@");
+        let (user, token_org) = token.split_once('@')?;
+        (token_org == org).then(|| user.to_owned())
+    };
+    let called = |method: &str| shared.team_calls.lock().unwrap().push(format!("{method} {path}"));
+
+    if parts.last() == Some(&"ws") {
+        let member = query.split('&').find_map(|kv| kv.strip_prefix("token=")).and_then(who);
+        let Some(member) = member else {
+            let _ = read_request(&mut stream).await;
+            answer(&mut stream, 403, NOT_THIS_TEAM).await;
+            return None;
+        };
+        match parts.as_slice() {
+            ["team", _, "registry", "ws"] => {
+                // The room itself says whether this member is let in.
+                let Ok((upstream, _)) = tokio_tungstenite::connect_async(team.ws_url(&member)).await else {
+                    let _ = read_request(&mut stream).await;
+                    let body = json!({ "error": "forbidden", "message": wavex_sync::registry::mock_team::LEFT_TEAM });
+                    answer(&mut stream, 403, &body.to_string()).await;
+                    return None;
+                };
+                let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
+                    return None;
+                };
+                called("WS");
+                pump(ws, upstream).await;
+            }
+            ["team", _, "chat2", chat, "ws"] => {
+                // A socket is for who writes the chat or listens to it; a
+                // chat whose agent was put away is read over HTTPS only.
+                let gate = if *shared.refuse_chat.lock().unwrap() { MemberGate::Refused } else { team.member_gate(&member, chat) };
+                let refusal = match gate {
+                    MemberGate::Writes | MemberGate::Listens => None,
+                    MemberGate::Reads => Some(refusal_body(AGENT_ARCHIVED)),
+                    MemberGate::Refused => Some(NOT_YOUR_CHAT.to_owned()),
+                };
+                if let Some(body) = refusal {
+                    let _ = read_request(&mut stream).await;
+                    called("WS-REFUSED");
+                    answer(&mut stream, 403, &body).await;
+                    return None;
+                }
+                let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
+                    return None;
+                };
+                called("WS");
+                serve_chat(ws, chat.to_string(), shared.clone(), gate == MemberGate::Listens).await;
+            }
+            _ => {
+                let _ = read_request(&mut stream).await;
+                answer(&mut stream, 404, "{}").await;
+            }
+        }
+        return None;
+    }
+
+    let (head, body) = read_request(&mut stream).await?;
+    called(&method);
+    let member = head
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case("authorization").then(|| value.trim().to_owned())
+        })
+        .and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
+        .and_then(|token| who(&token));
+    let Some(member) = member else {
+        answer(&mut stream, 403, NOT_THIS_TEAM).await;
+        return None;
+    };
+    // A chat's room over HTTPS: read by who writes it, listens to it or
+    // only reads it, and written by who writes it and no one else.
+    if let ["team", _, "chat2", chat, leaf] = parts.as_slice() {
+        let gate = team.member_gate(&member, chat);
+        let (status, bytes) = match (method.as_str(), *leaf, gate) {
+            (_, _, MemberGate::Refused) => (403, NOT_YOUR_CHAT.as_bytes().to_vec()),
+            ("GET", "rows", _) => (200, rows_body(shared, chat, query)),
+            ("GET", "checkpoint", _) => match checkpoint_body(shared, chat) {
+                Some(bytes) => (200, bytes),
+                None => (404, b"{}".to_vec()),
+            },
+            ("POST", "rows", MemberGate::Writes) => (200, take_http_push(shared, chat, query, &body, None).into_bytes()),
+            ("POST", "rows", MemberGate::Listens) => {
+                take_http_push(shared, chat, query, &body, Some(READ_ONLY_CHAT.0));
+                (403, refusal_body(READ_ONLY_CHAT).into_bytes())
+            }
+            ("POST", "rows", MemberGate::Reads) => {
+                take_http_push(shared, chat, query, &body, Some(AGENT_ARCHIVED.0));
+                (403, refusal_body(AGENT_ARCHIVED).into_bytes())
+            }
+            _ => (404, b"{}".to_vec()),
+        };
+        let head = format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+        let _ = stream.write_all(head.as_bytes()).await;
+        let _ = stream.write_all(&bytes).await;
+        return None;
+    }
+    let body = String::from_utf8_lossy(&body).into_owned();
+    let result = match (method.as_str(), parts.as_slice()) {
+        ("GET", ["team", _, "registry", "rows"]) => team.rows(&member),
+        ("POST", ["team", _, "registry", "push"]) => team.push(&member, &body),
+        ("GET", ["integrations", _, "consents"]) => team.consents(&member),
+        ("PUT", ["integrations", _, "consents", agent]) => {
+            shared.consent_puts.lock().unwrap().push(format!("{agent} {body}"));
+            // The apps the member's client named, where it named any
+            // (`namedApps` in `edge/src/registry-consents.ts`).
+            let named: Option<Option<Vec<String>>> = if body.trim().is_empty() {
+                Some(None)
+            } else {
+                serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|said| match said.get("apps") {
+                    None => Some(None),
+                    Some(apps) => serde_json::from_value::<Vec<String>>(apps.clone())
+                        .ok()
+                        .filter(|apps| apps.len() <= 64 && apps.iter().all(|app| !app.is_empty() && app.len() <= 128))
+                        .map(Some),
+                })
+            };
+            match named {
+                Some(named) => team.give_consent_for(&member, agent, named.as_deref()),
+                None => Err((400, r#"{"error":"bad_request"}"#.to_owned())),
+            }
+        }
+        ("DELETE", ["integrations", _, "consents", agent]) => team.take_consent(&member, agent),
+        _ => Err((404, "{}".to_owned())),
+    };
+    match result {
+        Ok(body) => answer(&mut stream, 200, &body).await,
+        Err((status, body)) => answer(&mut stream, status, &body).await,
+    }
+    None
+}
+
+/// What one of the person's own routes answers: those queued in turn, then
+/// the last one given.
+#[derive(Default)]
+struct Personal {
+    queued: std::collections::VecDeque<(u16, String)>,
+    last: Option<(u16, String)>,
+}
+
+/// The person's own routes, as the test has them answer.
+async fn serve_personal(stream: &mut tokio::net::TcpStream, method: &str, target: &str, shared: &Shared) {
+    let Some((head, body)) = read_request(stream).await else { return };
+    let token = head
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case("authorization").then(|| value.trim().to_owned())
+        })
+        .and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
+        .unwrap_or_default();
+    let body = String::from_utf8_lossy(&body).into_owned();
+    let shown = if body.is_empty() { "-".to_owned() } else { body };
+    shared.personal_calls.lock().unwrap().push(format!("{method} {target} {shown} as {token}"));
+    let key = format!("{method} {target}");
+    let reply = {
+        let mut personal = shared.personal.lock().unwrap();
+        personal.get_mut(&key).and_then(|replies| {
+            if let Some(next) = replies.queued.pop_front() {
+                replies.last = Some(next);
+            }
+            replies.last.clone()
+        })
+    };
+    let (status, body) = reply.unwrap_or((404, r#"{"error":"not_found","message":"Not found."}"#.to_owned()));
+    answer(stream, status, &body).await;
+}
+
+async fn proxy(client: Ws, upstream: &str) {
+    let Ok((server, _)) = tokio_tungstenite::connect_async(upstream).await else {
+        return;
+    };
+    pump(client, server).await
+}
+
 async fn serve_plain_get(stream: &mut tokio::net::TcpStream, shared: &Shared) -> bool {
     let mut peeked = [0u8; 2048];
     let Ok(n) = stream.peek(&mut peeked).await else {
@@ -520,53 +863,11 @@ async fn serve_plain_get(stream: &mut tokio::net::TcpStream, shared: &Shared) ->
     let mut buf = [0u8; 4096];
     let _ = stream.read(&mut buf).await;
     let (status, body) = match parts.as_slice() {
-        ["chat2", chat, "checkpoint"] => {
-            let found = shared
-                .rooms
-                .lock()
-                .unwrap()
-                .get(*chat)
-                .and_then(|r| r.checkpoint.clone());
-            match found {
-                Some(checkpoint) => {
-                    *shared.downloads.lock().unwrap().entry(chat.to_string()).or_default() += 1;
-                    (200, checkpoint.bytes)
-                }
-                None => (404, Vec::new()),
-            }
-        }
-        ["chat2", chat, "rows"] => {
-            shared
-                .pulls
-                .lock()
-                .unwrap()
-                .entry(chat.to_string())
-                .or_default()
-                .push(query.to_owned());
-            let after = query
-                .split('&')
-                .find_map(|kv| kv.strip_prefix("after="))
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(0);
-            let (state, rows, head_seq) = {
-                let rooms = shared.rooms.lock().unwrap();
-                let room = rooms.get(*chat);
-                let head_seq = room.map_or(0, |r| r.rows.len() as u64);
-                let rows: Vec<Row> = room
-                    .map(|r| r.rows.iter().filter(|row| row.seq > after).cloned().collect())
-                    .unwrap_or_default();
-                (state_frame(room, head_seq, false), rows, head_seq)
-            };
-            let mut frames = vec![state];
-            frames.extend(rows.iter().map(row_frame));
-            frames.push(chat_frames::encode(frame_type::ROWS_DONE, &json!({ "headSeq": head_seq }), &[]));
-            let mut body = Vec::new();
-            for frame in frames {
-                body.extend_from_slice(&(frame.len() as u32).to_le_bytes());
-                body.extend_from_slice(&frame);
-            }
-            (200, body)
-        }
+        ["chat2", chat, "checkpoint"] => match checkpoint_body(shared, chat) {
+            Some(bytes) => (200, bytes),
+            None => (404, Vec::new()),
+        },
+        ["chat2", chat, "rows"] => (200, rows_body(shared, chat, query)),
         _ => (404, Vec::new()),
     };
     let head = format!(
@@ -578,6 +879,41 @@ async fn serve_plain_get(stream: &mut tokio::net::TcpStream, shared: &Shared) ->
     true
 }
 
+/// A room's checkpoint as `GET …/checkpoint` answers it, where it has one.
+fn checkpoint_body(shared: &Shared, chat: &str) -> Option<Vec<u8>> {
+    let found = shared.rooms.lock().unwrap().get(chat).and_then(|r| r.checkpoint.clone())?;
+    *shared.downloads.lock().unwrap().entry(chat.to_string()).or_default() += 1;
+    Some(found.bytes)
+}
+
+/// A room's rows after `after` as `GET …/rows` answers them: its state, the
+/// rows, and that they are all.
+fn rows_body(shared: &Shared, chat: &str, query: &str) -> Vec<u8> {
+    shared.pulls.lock().unwrap().entry(chat.to_string()).or_default().push(query.to_owned());
+    let after = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("after="))
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let (state, rows, head_seq) = {
+        let rooms = shared.rooms.lock().unwrap();
+        let room = rooms.get(chat);
+        let head_seq = room.map_or(0, |r| r.rows.len() as u64);
+        let rows: Vec<Row> =
+            room.map(|r| r.rows.iter().filter(|row| row.seq > after).cloned().collect()).unwrap_or_default();
+        (state_frame(room, head_seq, false), rows, head_seq)
+    };
+    let mut frames = vec![state];
+    frames.extend(rows.iter().map(row_frame));
+    frames.push(chat_frames::encode(frame_type::ROWS_DONE, &json!({ "headSeq": head_seq }), &[]));
+    let mut body = Vec::new();
+    for frame in frames {
+        body.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        body.extend_from_slice(&frame);
+    }
+    body
+}
+
 fn http_push(headers: &str, body: &[u8], shared: &Shared) -> Option<Vec<u8>> {
     let line = headers.lines().next()?;
     let target = line.split_whitespace().nth(1)?;
@@ -586,6 +922,20 @@ fn http_push(headers: &str, body: &[u8], shared: &Shared) -> Option<Vec<u8>> {
     let ["chat2", chat, "rows"] = parts.as_slice() else {
         return None;
     };
+    let reply = take_http_push(shared, chat, query, body, None);
+    Some(
+        format!(
+            "HTTP/1.1 200 Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .into_bytes(),
+    )
+}
+
+/// One batch posted to a room (`POST …/rows?batchId=…`): noted with
+/// whether it was marked as a typed message, and kept unless the room
+/// refuses it (`refused`). Answers what the room says to one it takes.
+fn take_http_push(shared: &Shared, chat: &str, query: &str, body: &[u8], refused: Option<&'static str>) -> String {
     shared
         .http_pushes
         .lock()
@@ -602,6 +952,16 @@ fn http_push(headers: &str, body: &[u8], shared: &Shared) -> Option<Vec<u8>> {
     };
     let batch = field("batchId=");
     let device = field("device=");
+    shared.writes.lock().unwrap().push(ChatWrite {
+        chat: chat.to_owned(),
+        batch_id: batch.clone(),
+        via: "http",
+        message: query_marks_message(query),
+        refused,
+    });
+    if refused.is_some() {
+        return String::new();
+    }
     let seq = {
         let mut rooms = shared.rooms.lock().unwrap();
         let room = rooms.entry(chat.to_string()).or_default();
@@ -617,14 +977,7 @@ fn http_push(headers: &str, body: &[u8], shared: &Shared) -> Option<Vec<u8>> {
             }
         }
     };
-    let reply = json!({ "batchId": batch, "seq": seq, "dup": false }).to_string();
-    Some(
-        format!(
-            "HTTP/1.1 200 Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-            reply.len()
-        )
-        .into_bytes(),
-    )
+    json!({ "batchId": batch, "seq": seq, "dup": false }).to_string()
 }
 
 fn state_frame(room: Option<&Room>, head_seq: u64, relay: bool) -> Vec<u8> {
@@ -656,7 +1009,10 @@ fn row_frame(row: &Row) -> Vec<u8> {
     )
 }
 
-async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>) {
+/// A chat's room over its socket. `read_only` is a member who listens to
+/// the chat and doesn't write it: what they send to be written is refused
+/// with `read_only_chat` and kept nowhere.
+async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>, read_only: bool) {
     *shared
         .sockets
         .lock()
@@ -735,8 +1091,33 @@ async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>) {
                         }
                         joined = true;
                     }
+                    frame_type::PUSH | frame_type::ENQUEUE if read_only => {
+                        let batch_id = frame.header["batchId"].as_str().unwrap_or_default().to_owned();
+                        shared.writes.lock().unwrap().push(ChatWrite {
+                            chat: chat.clone(),
+                            batch_id: batch_id.clone(),
+                            via: if frame.kind == frame_type::PUSH { "push" } else { "enqueue" },
+                            message: header_marks_message(&frame.header),
+                            refused: Some(READ_ONLY_CHAT.0),
+                        });
+                        let error = chat_frames::encode(
+                            frame_type::ERROR,
+                            &json!({ "code": READ_ONLY_CHAT.0, "message": READ_ONLY_CHAT.1, "batchId": batch_id }),
+                            &[],
+                        );
+                        if tx.send(Message::Binary(error)).await.is_err() {
+                            break;
+                        }
+                    }
                     frame_type::PUSH => {
                         let batch_id = frame.header["batchId"].as_str().unwrap_or_default().to_owned();
+                        shared.writes.lock().unwrap().push(ChatWrite {
+                            chat: chat.clone(),
+                            batch_id: batch_id.clone(),
+                            via: "push",
+                            message: header_marks_message(&frame.header),
+                            refused: None,
+                        });
                         let (seq, dup, row) = {
                             let mut rooms = shared.rooms.lock().unwrap();
                             let room = rooms.entry(chat.clone()).or_default();
@@ -798,6 +1179,13 @@ async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>) {
                     }
                     frame_type::ENQUEUE if relay => {
                         let batch_id = frame.header["batchId"].as_str().unwrap_or_default().to_owned();
+                        shared.writes.lock().unwrap().push(ChatWrite {
+                            chat: chat.clone(),
+                            batch_id: batch_id.clone(),
+                            via: "enqueue",
+                            message: header_marks_message(&frame.header),
+                            refused: None,
+                        });
                         let dup = {
                             let mut rooms = shared.rooms.lock().unwrap();
                             let room = rooms.entry(chat.clone()).or_default();

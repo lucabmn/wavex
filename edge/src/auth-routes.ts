@@ -2,7 +2,11 @@ import { bearerFromRequest, verifyToken } from "./auth";
 import { forgetCard } from "./card-cache";
 import type { Env } from "./env";
 import { cleanImage } from "./image-check";
+import { closeOutOfTeam, dropTeamMember, memberKeeps } from "./member-access";
+import { forgetMemberName } from "./member-name";
 import { nameProblem, orgNameProblem } from "./names";
+import { isMemberId } from "./team";
+import { forgetTeamRole } from "./team-role";
 import { MAX_LIVE_STEP_UPS, STEP_UP_TTL_MS, newStepUpToken, stepUpHash, stepUpRequired } from "./step-up";
 import { userDirectoryStub, type MemberProfile } from "./user-directory";
 import { deleteUserBlobs } from "./user-images";
@@ -462,6 +466,8 @@ const deleteMe = async (request: Request, env: Env, apiKey: string, userId: stri
     } catch (e) {
       return upstream(e, "me");
     }
+    // Gone from every team they were in: what they held open there closes.
+    await Promise.all(orgs.map((org) => closeOutOfTeam(env, org.organizationId, userId, "auth/me")));
     await tombstone(env, user, photoKey);
     return json({ ok: true });
   } finally {
@@ -561,6 +567,7 @@ const patchMe = async (request: Request, env: Env, url: URL, apiKey: string, use
     return upstream(e, "me");
   }
   if (!name) return json(me(user, await ownProfile(env, userId), url));
+  forgetMemberName(userId);
   const directory = userDirectoryStub(env);
   if (directory) {
     try {
@@ -603,13 +610,37 @@ const orgSettingsRoute = (parts: readonly string[], method: string): OrgHandler 
   return undefined;
 };
 
-const gate = async (ctx: OrgContext, admin: boolean): Promise<Response | undefined> => {
+/** What the caller is in the organization, asked of WorkOS now; a refusal
+ * where they are not in it. */
+const callerRole = async (ctx: OrgContext): Promise<Response | string> => {
   try {
     const membership = (await listOrgs(ctx.apiKey, ctx.userId)).find((m) => m.organizationId === ctx.orgId);
-    if (!membership || (admin && membership.role !== "admin")) return forbidden();
-    return undefined;
+    return membership ? (membership.role ?? "member") : forbidden();
   } catch (e) {
     return authFailed(e);
+  }
+};
+
+const gate = async (ctx: OrgContext, admin: boolean): Promise<Response | undefined> => {
+  const role = await callerRole(ctx);
+  if (role instanceof Response) return role;
+  return admin && role !== "admin" ? forbidden() : undefined;
+};
+
+/** Whether the caller is told which account each member is: the id a grant
+ * of one of the team's agents names a member by (`memberId` in
+ * `agentGrants`, and on a chat). Only who gives the team's agents out needs
+ * it: an admin, and who keeps one of them, who reads those ids in the
+ * grants they keep anyway. Everyone else reads the list by membership, as
+ * it always was. Where the team's registry can't be asked, no ids are said. */
+const namesMembers = async (ctx: OrgContext, role: string): Promise<boolean> => {
+  if (role === "admin") return true;
+  if (!isMemberId(ctx.userId)) return false;
+  try {
+    return (await memberKeeps(ctx.env, ctx.orgId, ctx.userId)).manages;
+  } catch (e) {
+    console.warn("auth/members: couldn't ask what the caller keeps in the team", e instanceof Error ? e.name : "error");
+    return false;
   }
 };
 
@@ -628,8 +659,8 @@ const patchOrg: OrgHandler = async (ctx) => {
 };
 
 const listMembers: OrgHandler = async (ctx) => {
-  const refused = await gate(ctx, false);
-  if (refused) return refused;
+  const role = await callerRole(ctx);
+  if (role instanceof Response) return role;
   let members: OrgMember[];
   try {
     members = await listOrgMembers(ctx.apiKey, ctx.orgId);
@@ -663,11 +694,13 @@ const listMembers: OrgHandler = async (ctx) => {
     }
   });
   if (fetched.some((r) => r.status === "rejected")) console.warn("auth/members: some profiles unavailable");
+  const named = await namesMembers(ctx, role);
   return json({
     members: members.map((m) => {
       const profile = known[m.userId] ?? fromWorkOs.get(m.userId);
       return {
         id: m.membershipId,
+        ...(named && isMemberId(m.userId) ? { memberId: m.userId } : {}),
         name: (profile && fullName(profile.firstName, profile.lastName)) || null,
         email: profile?.email ?? null,
         role: m.role,
@@ -681,7 +714,20 @@ const listMembers: OrgHandler = async (ctx) => {
   });
 };
 
-const otherMembership = async (ctx: OrgContext): Promise<Response | undefined> => {
+/** What a person is in the team changed, or they left it. What they hold
+ * open in the team's rooms was opened as what they were, so it is closed and
+ * they come back in as what they are now. The change is made by then, so a
+ * room that can't be reached is said and no more: a token lives minutes. */
+const closeTeamRooms = async (ctx: OrgContext, userId: string, left: boolean): Promise<void> => {
+  forgetTeamRole(ctx.orgId, userId);
+  try {
+    await dropTeamMember(ctx.env, ctx.orgId, userId, left);
+  } catch (e) {
+    console.warn("auth/orgs: couldn't close a member out of the team's rooms", String(e));
+  }
+};
+
+const otherMembership = async (ctx: OrgContext): Promise<Response | MembershipRef> => {
   let membership: MembershipRef | undefined;
   try {
     membership = await getMembership(ctx.apiKey, ctx.itemId!);
@@ -690,15 +736,17 @@ const otherMembership = async (ctx: OrgContext): Promise<Response | undefined> =
   }
   if (!membership || membership.organizationId !== ctx.orgId) return notFound();
   if (membership.userId === ctx.userId) return json({ error: "self" }, 400);
-  return undefined;
+  return membership;
 };
 
-const adminChange = async (ctx: OrgContext, demotes: boolean, change: () => Promise<void>): Promise<Response> => {
+const adminChange = async (ctx: OrgContext, demotes: boolean, change: () => Promise<void>, leaves = false): Promise<Response> => {
   const locked = await lockOrgs(ctx.env, [ctx.orgId]);
   if (!locked) return busy();
   try {
-    const refused = (await gate(ctx, true)) ?? (await otherMembership(ctx));
+    const refused = await gate(ctx, true);
     if (refused) return refused;
+    const other = await otherMembership(ctx);
+    if (other instanceof Response) return other;
     if (demotes) {
       let members: OrgMember[];
       try {
@@ -715,13 +763,14 @@ const adminChange = async (ctx: OrgContext, demotes: boolean, change: () => Prom
       if (e instanceof WorkOsAuthFailed && e.code === "invalid_role") return json({ error: "invalid_role" }, 400);
       return upstream(e, "members");
     }
+    await closeTeamRooms(ctx, other.userId, leaves);
     return json({ ok: true });
   } finally {
     await locked.release();
   }
 };
 
-const removeMember: OrgHandler = (ctx) => adminChange(ctx, true, () => removeMembership(ctx.apiKey, ctx.itemId!));
+const removeMember: OrgHandler = (ctx) => adminChange(ctx, true, () => removeMembership(ctx.apiKey, ctx.itemId!), true);
 
 const ROLES = new Set(["admin", "member"]);
 

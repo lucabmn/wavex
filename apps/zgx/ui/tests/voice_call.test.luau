@@ -116,3 +116,119 @@ test("voice call: settings choose the voice device and the voice", function()
 	expect(page:find("Codex voice device", 1, true) ~= nil).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+-- A team to call: Ada is the chief, so a call that names nobody is one with her.
+local TEAM = {
+	state = "ready",
+	groups = {},
+	agents = {
+		{ id = "ada", name = "Ada", chief = true, homeDeviceId = "mac", mainChatId = "ada-main", createdAt = "2026-01-01T00:00:00Z" },
+		{ id = "scout", name = "Scout", homeDeviceId = "mac", mainChatId = "scout-main", createdAt = "2026-01-02T00:00:00Z" },
+	},
+}
+
+local function team(app: any)
+	app:set_state("roster", TEAM)
+	app:frames(10)
+end
+
+local function with(agent: string, serial: number, more: { [string]: any }?): any
+	local state = table.clone(ACTIVE)
+	state.agent, state.serial = agent, serial
+	for key, value in more or {} do
+		state[key] = value
+	end
+	return state
+end
+
+local function dialling(agent: string, serial: number): any
+	return { phase = "connecting", orb = "connecting", work = "idle", agent = agent, serial = serial }
+end
+
+test("voice call: a call with an agent is that agent's, from the sidebar's foot to the card", function()
+	local app = shell()
+	team(app)
+	expect(app:tree("#sidebar-voice"):find("Talk to Ada", 1, true) ~= nil).to_be(true)
+	expect(app:tree("#sidebar-voice"):find("Talk to Codex", 1, true) ~= nil).to_be(false)
+
+	call(app, dialling("ada", 1))
+	app:set_state("shell_voice_open", true)
+	app:frames(10)
+	expect(app:tree("#voice-callee"):find("Ada", 1, true) ~= nil).to_be(true)
+	expect(shows(app, "Your microphone opens once Ada answers.")).to_be(true)
+	expect(shows(app, "Your microphone opens once Codex answers.")).to_be(false)
+
+	call(app, with("ada", 2))
+	expect(shows(app, "Ask Ada how its work stands, or hand it something new.")).to_be(true)
+	expect(shows(app, "Ask about your sessions")).to_be(false)
+
+	-- What is said is hers, and so is the answer she waits for.
+	call(app, with("ada", 3, { orb = "speaking", speaking = true, caption = "Scout is still reading the report." }))
+	expect(shows(app, "Scout is still reading the report.")).to_be(true)
+	expect(shows(app, "Codex")).to_be(false)
+	call(app, with("ada", 4, { orb = "muted", work = "awaiting", muted = true }))
+	expect(shows(app, "Answer Ada")).to_be(true)
+	expect(shows(app, "Answer Codex")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("voice call: asking for somebody else hangs up and dials again: the card stays and becomes theirs, and no call is said to have ended", function()
+	local app = shell()
+	team(app)
+	call(app, with("ada", 2))
+	app:set_state("shell_voice_open", true)
+	app:frames(10)
+	expect(app:tree("#voice-callee"):find("Ada", 1, true) ~= nil).to_be(true)
+
+	-- What the call says as it goes from one agent to the next (src/voice_call.rs): dialling the new one, with nothing idle between.
+	call(app, dialling("scout", 3))
+	expect(app:has(CARD)).to_be(true)
+	expect(app:state("shell_voice_open")).to_be(true)
+	expect(app:tree("#voice-callee"):find("Scout", 1, true) ~= nil).to_be(true)
+	expect(app:tree("#voice-callee"):find("Ada", 1, true) ~= nil).to_be(false)
+	expect(shows(app, "Connecting…")).to_be(true)
+	expect(shows(app, "Your microphone opens once Scout answers.")).to_be(true)
+	expect(app:tree():find("Voice ended", 1, true) ~= nil).to_be(false)
+
+	call(app, with("scout", 4))
+	expect(shows(app, "Listening")).to_be(true)
+	expect(shows(app, "Ask Scout how its work stands, or hand it something new.")).to_be(true)
+	expect(app:tree("#sidebar-voice"):find("Listening", 1, true) ~= nil).to_be(true)
+
+	-- Back to a call that names nobody: the chief's, as the foot of the sidebar offers it.
+	call(app, dialling("ada", 5))
+	expect(app:has(CARD)).to_be(true)
+	expect(shows(app, "Your microphone opens once Ada answers.")).to_be(true)
+	expect(app:tree():find("Voice ended", 1, true) ~= nil).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("voice call: a call that can't reach its agent closes the card and says what to do", function()
+	local reasons = {
+		{ ended = "updateHost", words = "Calling an agent needs a newer Wavex on the voice device. Update Wavex there." },
+		{ ended = "calleeUnavailable", words = "That agent can't be called right now." },
+	}
+	for _, reason in reasons do
+		local app = shell()
+		team(app)
+		call(app, dialling("scout", 1))
+		app:set_state("shell_voice_open", true)
+		app:frames(10)
+		expect(app:has(CARD)).to_be(true)
+		call(app, { phase = "idle", ended = reason.ended, serial = 2 })
+		expect(app:has(CARD)).to_be(false)
+		expect(app:state("shell_voice_open")).to_be(false)
+		expect(app:tree():find("Voice ended", 1, true) ~= nil).to_be(true)
+		expect(app:has(`"{reason.words}"`)).to_be(true)
+		expect(app:error()).to_be(nil)
+	end
+end)
+
+test("voice call: a reason this Wavex doesn't know still ends the call with words", function()
+	local app = shell()
+	call(app, ACTIVE)
+	call(app, { phase = "idle", ended = "somethingNewer", serial = 6 })
+	expect(app:has(CARD)).to_be(false)
+	expect(app:tree():find("Voice ended", 1, true) ~= nil).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

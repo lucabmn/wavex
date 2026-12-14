@@ -40,7 +40,8 @@ fn actions() -> BTreeSet<String> {
     names
 }
 
-const ANSWERS: &[(&str, &str)] = &[("account.orgs", "[]"), ("account.onboarding", "[]")];
+const ANSWERS: &[(&str, &str)] =
+    &[("account.orgs", "[]"), ("account.onboarding", "[]"), ("integrations.list", r#"{"available":false,"apps":[]}"#)];
 
 fn mount(entry: &str, shared: &[(&'static str, &'static str)]) -> TestApp {
     let entry = entry.to_owned();
@@ -153,7 +154,21 @@ fn nothing_hard_codes_a_style() {
     main.frames(60);
     assert_eq!(main.error(), None, "the main window failed to build, so the lint saw only part of it");
     all.extend(findings(&main));
-    for step in ["signin", "appearance", "username", "card", "org", "invite", "github", "providers", "done"] {
+    for step in [
+        "signin",
+        "appearance",
+        "purpose",
+        "username",
+        "card",
+        "org",
+        "invite",
+        "github",
+        "providers",
+        "voice",
+        "integrations",
+        "agents",
+        "done",
+    ] {
         let setup = mount("app.luau", &[("window", "onboarding"), ("onboarding.start", step)]);
         resize(&setup, 800., 520.);
         setup.frames(60);

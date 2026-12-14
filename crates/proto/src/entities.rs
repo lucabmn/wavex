@@ -72,12 +72,117 @@ pub struct Device {
     pub cursor_sdk_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "DevicePlacement::is_normal")]
+    pub placement: DevicePlacement,
 }
 
 impl Device {
     pub fn supports(&self, capability: &str) -> bool {
         self.capabilities.iter().any(|value| value == capability)
     }
+
+    /// One of the person's computers: no phone, Cloud machine or sandbox.
+    pub fn is_computer(&self) -> bool {
+        !(crate::is_cloud_device(&self.id, &self.platform)
+            || crate::is_sandbox_device(&self.id)
+            || matches!(self.platform.as_str(), "ios" | "android"))
+    }
+}
+
+/// How readily a computer is given a new agent or new work when nobody
+/// names where it goes. The person says it of each computer; a device never
+/// says it of itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DevicePlacement {
+    /// Taken first.
+    Preferred,
+    #[default]
+    Normal,
+    /// Taken only when no other computer can.
+    Rare,
+    /// Never taken: the person places what runs here themselves.
+    Manual,
+}
+
+impl<'de> Deserialize<'de> for DevicePlacement {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Option::<String>::deserialize(deserializer)?.map_or(DevicePlacement::Normal, |value| DevicePlacement::parse(&value)))
+    }
+}
+
+impl DevicePlacement {
+    pub const ALL: [DevicePlacement; 4] =
+        [DevicePlacement::Preferred, DevicePlacement::Normal, DevicePlacement::Rare, DevicePlacement::Manual];
+
+    pub fn is_normal(&self) -> bool {
+        *self == DevicePlacement::Normal
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DevicePlacement::Preferred => "preferred",
+            DevicePlacement::Normal => "normal",
+            DevicePlacement::Rare => "rare",
+            DevicePlacement::Manual => "manual",
+        }
+    }
+
+    /// What a row holds, read leniently: a value a newer client wrote and
+    /// this one doesn't know is `Normal`.
+    pub fn parse(value: &str) -> DevicePlacement {
+        DevicePlacement::ALL.into_iter().find(|p| p.as_str() == value).unwrap_or_default()
+    }
+
+    /// Lower is taken sooner; `None` for a computer never taken.
+    fn rank(self) -> Option<u8> {
+        match self {
+            DevicePlacement::Preferred => Some(0),
+            DevicePlacement::Normal => Some(1),
+            DevicePlacement::Rare => Some(2),
+            DevicePlacement::Manual => None,
+        }
+    }
+}
+
+/// How long ago another computer may last have been heard from and still be
+/// given a new agent.
+pub const PLACEMENT_ONLINE_SECS: i64 = 120;
+
+/// Where a new agent goes when nobody names its home: the computer the
+/// person prefers among those that can take one now. `local` is the device
+/// deciding, which is always there; another counts while it runs agents
+/// and was heard from lately. Between equals `local` wins, then the one
+/// heard from last. `None` when every one of them is the person's to place
+/// on by hand.
+pub fn home_for_new_agent(devices: &[Device], local: &str, now: DateTime<Utc>) -> Option<String> {
+    let heard = |device: &Device| {
+        device.last_seen_at.is_some_and(|at| (now - at).num_seconds() <= PLACEMENT_ONLINE_SECS)
+    };
+    let mut best: Option<(u8, bool, std::cmp::Reverse<Option<DateTime<Utc>>>, &str)> = None;
+    let mut local_listed = false;
+    for device in devices {
+        let here = device.id == local;
+        local_listed |= here;
+        if !device.is_computer() {
+            continue;
+        }
+        if !here && !(device.supports(crate::capabilities::AGENTS_V1) && heard(device)) {
+            continue;
+        }
+        let Some(rank) = device.placement.rank() else {
+            continue;
+        };
+        let key = (rank, !here, std::cmp::Reverse(device.last_seen_at), device.id.as_str());
+        if best.is_none_or(|best| key < best) {
+            best = Some(key);
+        }
+    }
+    // A device not yet in the list is one nobody has said anything of.
+    if !local_listed && best.is_none_or(|(rank, ..)| rank > 1) {
+        return Some(local.to_owned());
+    }
+    best.map(|(.., id)| id.to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -230,6 +335,17 @@ pub struct Chat {
     pub child_kind: Option<ChildKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep: Option<ChatSleep>,
+    /// The persistent agent this chat belongs to: its main chat, or a task
+    /// handed to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::agents::ChatTask>,
+    /// Whose chat this is in a team's registry (`crate::team`). Only read
+    /// here: the edge writes it from the member's checked sign-in, and no
+    /// write of a chat carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1669,6 +1785,80 @@ pub struct ChatConnectivity {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    fn computer(id: &str, placement: DevicePlacement, seen_secs_ago: Option<i64>, now: DateTime<Utc>) -> Device {
+        Device {
+            id: id.into(),
+            name: id.into(),
+            platform: "linux".into(),
+            last_seen_at: seen_secs_ago.map(|secs| now - chrono::Duration::seconds(secs)),
+            created_at: None,
+            version: None,
+            cursor_sdk_version: None,
+            capabilities: vec![crate::capabilities::AGENTS_V1.to_owned()],
+            placement,
+        }
+    }
+
+    #[test]
+    fn a_device_row_keeps_its_placement_and_reads_an_unknown_one_as_normal() {
+        let now = Utc.timestamp_opt(1_000, 0).unwrap();
+        let plain = serde_json::to_value(computer("desk", DevicePlacement::Normal, None, now)).unwrap();
+        assert!(plain.get("placement").is_none(), "an older peer sees the row it always saw");
+        let rare = serde_json::to_value(computer("desk", DevicePlacement::Rare, None, now)).unwrap();
+        assert_eq!(rare["placement"], "rare");
+        assert_eq!(serde_json::from_value::<Device>(rare).unwrap().placement, DevicePlacement::Rare);
+        for odd in [serde_json::json!("sometimes"), serde_json::Value::Null] {
+            let mut row = plain.clone();
+            row["placement"] = odd;
+            assert_eq!(serde_json::from_value::<Device>(row).unwrap().placement, DevicePlacement::Normal);
+        }
+        for placement in DevicePlacement::ALL {
+            assert_eq!(DevicePlacement::parse(placement.as_str()), placement);
+        }
+    }
+
+    #[test]
+    fn a_new_agent_goes_to_the_computer_the_person_prefers() {
+        use DevicePlacement::{Manual, Normal, Preferred, Rare};
+        let now = Utc.timestamp_opt(100_000, 0).unwrap();
+        let home = |devices: &[Device]| home_for_new_agent(devices, "desk", now);
+        let at = |id: &str, placement, seen| computer(id, placement, seen, now);
+
+        // Nothing said of any: the device deciding, listed or not yet.
+        assert_eq!(home(&[at("desk", Normal, None), at("box", Normal, Some(5))]).as_deref(), Some("desk"));
+        assert_eq!(home(&[]).as_deref(), Some("desk"));
+
+        // A preferred computer is taken first, while it is there to take it.
+        assert_eq!(home(&[at("desk", Normal, None), at("box", Preferred, Some(5))]).as_deref(), Some("box"));
+        assert_eq!(home(&[at("desk", Normal, None), at("box", Preferred, Some(600))]).as_deref(), Some("desk"));
+        assert_eq!(home(&[at("desk", Normal, None), at("box", Preferred, None)]).as_deref(), Some("desk"));
+        // Between two preferred, this one; between two others, the one heard from last.
+        assert_eq!(home(&[at("desk", Preferred, None), at("box", Preferred, Some(5))]).as_deref(), Some("desk"));
+        assert_eq!(
+            home(&[at("desk", Rare, None), at("box", Normal, Some(60)), at("den", Normal, Some(5))]).as_deref(),
+            Some("den")
+        );
+
+        // A rarely used one is taken only when no other can.
+        assert_eq!(home(&[at("desk", Rare, None), at("box", Normal, Some(5))]).as_deref(), Some("box"));
+        assert_eq!(home(&[at("desk", Rare, None), at("box", Normal, Some(600))]).as_deref(), Some("desk"));
+
+        // One the person places on by hand is never taken, this device too.
+        assert_eq!(home(&[at("desk", Manual, None), at("box", Rare, Some(5))]).as_deref(), Some("box"));
+        assert_eq!(home(&[at("desk", Manual, None), at("box", Manual, Some(5))]), None);
+        assert_eq!(home(&[at("desk", Manual, None)]), None);
+
+        // Only a computer that runs agents: no phone, Cloud machine or sandbox, and none too old.
+        let mut old = at("box", Preferred, Some(5));
+        old.capabilities.clear();
+        let mut cloud = at("cloud-1", Preferred, Some(5));
+        cloud.platform = "cloud".into();
+        let sandbox = at("sbx-1", Preferred, Some(5));
+        let mut phone = at("phone", Preferred, Some(5));
+        phone.platform = "ios".into();
+        assert_eq!(home(&[at("desk", Normal, None), old, cloud, sandbox, phone]).as_deref(), Some("desk"));
+    }
 
     #[test]
     fn outside_workspace_reads_round_trip_without_breaking_older_reasons() {

@@ -10,6 +10,8 @@ use tokio_util::sync::CancellationToken;
 type AudioAbort = Arc<Mutex<Option<(u64, CancellationToken)>>>;
 use wavex_proto::voice::*;
 
+/// What a voice session is told when the engine names no instructions of its
+/// own: the host's orchestrator across chats.
 pub const ORCHESTRATOR_INSTRUCTIONS: &str = "This is a Wavex voice session and you are the user's orchestrator. Use the Wavex MCP tools to do the work: list and read chats, create new chats with the right agent and project, send them messages, check on their progress, and report back. Delegate coding and file changes to those chats instead of doing them yourself in this session. Keep spoken replies short and conversational.";
 
 #[derive(Clone)]
@@ -25,12 +27,16 @@ pub enum VoiceCommand {
     },
     Start {
         voice: Option<String>,
+        /// Who the session is, in place of [`ORCHESTRATOR_INSTRUCTIONS`]: a
+        /// call with one agent speaks as that agent.
+        instructions: Option<String>,
         session_id: String,
         generation: u64,
         reply: oneshot::Sender<Result<(), VoiceRejection>>,
     },
     External {
         voice: Option<String>,
+        instructions: Option<String>,
         session_id: String,
         generation: u64,
         offer: remote::Sdp,
@@ -205,7 +211,7 @@ pub(super) fn attach(
             tokio::select! { biased;
                 command=commands.recv()=>match command {
                     Some(VoiceCommand::Probe{external,reply})=>{let result=if invalidated.load(Ordering::Acquire){Err(VoiceRejection::InvalidLease)}else{probe_mode(&client,&executable,&context,external).await};let _=reply.send(if invalidated.load(Ordering::Acquire){Err(VoiceRejection::InvalidLease)}else{result});},
-                    Some(VoiceCommand::Start{voice,session_id,generation:next,reply})=>{
+                    Some(VoiceCommand::Start{voice,instructions,session_id,generation:next,reply})=>{
                         if invalidated.load(Ordering::Acquire){let _=reply.send(Err(VoiceRejection::InvalidLease));continue;}
                         if external_active || native.is_some() || starting.is_some() {let _=reply.send(Err(VoiceRejection::Busy));continue;}
                         generation=next;sequence=0;
@@ -217,11 +223,11 @@ pub(super) fn attach(
                         let (answer,answer_rx)=oneshot::channel();let (accepted,accepted_rx)=oneshot::channel();
                         answer_tx=Some(answer);accepted_tx=Some(accepted);expected_session=session_id.clone();
                         starting=Some(Box::pin({let client=client.clone();let thread=thread.clone();let executable=executable.clone();let context=context.clone();let server_live=server_live.clone();async move {
-                            start(client,thread,executable,context,voice,session_id,accepted_rx,answer_rx,abort,server_live).await.map(Started::Local)
+                            start(client,thread,executable,context,voice,instructions,session_id,accepted_rx,answer_rx,abort,server_live).await.map(Started::Local)
                         }}));
                         start_reply=Some(reply);
                     },
-                    Some(VoiceCommand::External{voice,session_id,generation:next,offer,reply})=>{
+                    Some(VoiceCommand::External{voice,instructions,session_id,generation:next,offer,reply})=>{
                         if invalidated.load(Ordering::Acquire){let _=reply.send(Err(VoiceRejection::InvalidLease));continue;}
                         if external_active || native.is_some() || starting.is_some(){let _=reply.send(Err(VoiceRejection::Busy));continue;}
                         generation=next;sequence=0;
@@ -233,7 +239,7 @@ pub(super) fn attach(
                         starting=Some(Box::pin(async move {
                             tokio::select!{biased;
                                 _=abort.cancelled()=>Err(VoiceRejection::InvalidLease),
-                                answer=start_external(client,thread,context,voice,session_id,offer,accepted_rx,answer_rx,server_live)=>answer.map(Started::External),
+                                answer=start_external(client,thread,context,voice,instructions,session_id,offer,accepted_rx,answer_rx,server_live)=>answer.map(Started::External),
                             }
                         }));
                         external_reply=Some(reply);
@@ -408,12 +414,34 @@ async fn probe_details(
         voices,
     })
 }
+/// The `thread/realtime/start` request. Blank instructions are none: a
+/// session is never started with nobody to be.
+fn start_params(
+    thread: &str,
+    sdp: &str,
+    session_id: &str,
+    voice: Option<String>,
+    instructions: Option<&str>,
+) -> Value {
+    let instructions = instructions
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or(ORCHESTRATOR_INSTRUCTIONS);
+    let mut params = json!({"threadId":thread,"transport":{"type":"webrtc","sdp":sdp},"version":"v3","outputModality":"audio","realtimeSessionId":session_id,"clientManagedHandoffs":false,"includeStartupContext":true,
+        "realtimeStartInstructions":instructions,
+        "initialItems":[{"role":"developer","text":instructions}]});
+    if let Some(voice) = voice {
+        params["voice"] = json!(voice);
+    }
+    params
+}
+#[allow(clippy::too_many_arguments)]
 async fn start(
     client: RpcClient,
     thread: String,
     executable: PathBuf,
     context: ThreadContext,
     voice: Option<String>,
+    instructions: Option<String>,
     session_id: String,
     accepted: oneshot::Receiver<()>,
     answer: oneshot::Receiver<String>,
@@ -433,12 +461,7 @@ async fn start(
     if offer["type"] != "offer" {
         return Err(VoiceRejection::Protocol);
     }
-    let mut params = json!({"threadId":thread,"transport":{"type":"webrtc","sdp":sdp},"version":"v3","outputModality":"audio","realtimeSessionId":session_id,"clientManagedHandoffs":false,"includeStartupContext":true,
-        "realtimeStartInstructions":ORCHESTRATOR_INSTRUCTIONS,
-        "initialItems":[{"role":"developer","text":ORCHESTRATOR_INSTRUCTIONS}]});
-    if let Some(voice) = voice {
-        params["voice"] = json!(voice);
-    }
+    let params = start_params(&thread, sdp, &session_id, voice, instructions.as_deref());
     server_live.store(true, Ordering::Release);
     tokio::time::timeout(
         Duration::from_secs(30),
@@ -466,11 +489,13 @@ async fn start(
         .map_err(|_| VoiceRejection::DeviceUnavailable)?;
     Ok(host)
 }
+#[allow(clippy::too_many_arguments)]
 async fn start_external(
     client: RpcClient,
     thread: String,
     context: ThreadContext,
     voice: Option<String>,
+    instructions: Option<String>,
     session_id: String,
     offer: remote::Sdp,
     accepted: oneshot::Receiver<()>,
@@ -483,11 +508,7 @@ async fn start_external(
     if voice.as_ref().is_some_and(|v| !eligible.voices.contains(v)) {
         return Err(VoiceRejection::Unsupported);
     }
-    let mut params = json!({"threadId":thread,"transport":{"type":"webrtc","sdp":offer.expose()},"version":"v3","outputModality":"audio","realtimeSessionId":session_id,"clientManagedHandoffs":false,"includeStartupContext":true,
-        "realtimeStartInstructions":ORCHESTRATOR_INSTRUCTIONS,"initialItems":[{"role":"developer","text":ORCHESTRATOR_INSTRUCTIONS}]});
-    if let Some(voice) = voice {
-        params["voice"] = json!(voice);
-    }
+    let params = start_params(&thread, offer.expose(), &session_id, voice, instructions.as_deref());
     server_live.store(true, Ordering::Release);
     tokio::time::timeout(Duration::from_secs(90), async {
         client
@@ -612,5 +633,24 @@ mod tests {
         ));
         assert!(normalize("other", 1, &mut seq, "thread/realtime/item/completed", &p).is_none());
         assert!(normalize("parent", 1, &mut seq, "thread/realtime/transcript/done", &p).is_none());
+    }
+    #[test]
+    fn a_session_is_told_who_it_is_and_the_orchestrator_when_nobody_says() {
+        let named = start_params("t", "offer", "s", Some("ember".into()), Some("You are Ada."));
+        assert_eq!(named["realtimeStartInstructions"], "You are Ada.");
+        assert_eq!(named["initialItems"], json!([{"role":"developer","text":"You are Ada."}]));
+        assert_eq!((&named["threadId"], &named["transport"]["sdp"]), (&json!("t"), &json!("offer")));
+        assert_eq!((&named["realtimeSessionId"], &named["voice"]), (&json!("s"), &json!("ember")));
+        for nobody in [None, Some(""), Some(" \n")] {
+            let plain = start_params("t", "offer", "s", None, nobody);
+            assert_eq!(plain["realtimeStartInstructions"], ORCHESTRATOR_INSTRUCTIONS);
+            assert_eq!(plain["initialItems"][0]["text"], ORCHESTRATOR_INSTRUCTIONS);
+            assert!(plain.get("voice").is_none());
+        }
+        // All that differs between the two is who the session is.
+        let mut plain = start_params("t", "offer", "s", Some("ember".into()), None);
+        plain["realtimeStartInstructions"] = json!("You are Ada.");
+        plain["initialItems"][0]["text"] = json!("You are Ada.");
+        assert_eq!(plain, named);
     }
 }

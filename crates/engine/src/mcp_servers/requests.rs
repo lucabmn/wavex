@@ -15,6 +15,14 @@ const MAX_NAME: usize = 80;
 const MAX_ARG: usize = 1_000;
 const MAX_ARGS: usize = 64;
 
+pub(crate) struct Answering<'a>(&'a McpServers, &'a str);
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.answering).remove(self.1);
+    }
+}
+
 impl McpServers {
     pub async fn request_change(
         &self,
@@ -38,7 +46,7 @@ impl McpServers {
             forget_answered(&mut requests);
             if let Some(same) = requests
                 .iter()
-                .find(|r| r.status == McpRequestStatus::Pending && r.change == params.change)
+                .find(|r| r.status == McpRequestStatus::Pending && r.change == params.change && r.chat_id == params.chat_id)
             {
                 return Ok(same.clone());
             }
@@ -81,30 +89,26 @@ impl McpServers {
             .ok_or_else(|| format!("no MCP request '{id}' (answered over half an hour ago, or never made)"))
     }
 
-    pub async fn resolve_request(&self, id: &str, approve: bool) -> Result<McpRequestView, String> {
-        let change = {
-            let requests = lock(&self.requests);
-            let request = requests
-                .iter()
-                .find(|r| r.id == id)
-                .ok_or_else(|| format!("no MCP request '{id}'"))?;
-            if request.status != McpRequestStatus::Pending || !lock(&self.answering).insert(id.to_owned()) {
-                return Err("that request was already answered".into());
-            }
-            request.change.clone()
-        };
-        struct Answering<'a>(&'a McpServers, &'a str);
-        impl Drop for Answering<'_> {
-            fn drop(&mut self) {
-                lock(&self.0.answering).remove(self.1);
-            }
+    pub(crate) fn claim<'a>(&'a self, id: &'a str) -> Result<(Answering<'a>, McpRequestView), String> {
+        let requests = lock(&self.requests);
+        let request = requests.iter().find(|r| r.id == id).ok_or_else(|| format!("no MCP request '{id}'"))?;
+        if request.status != McpRequestStatus::Pending || !lock(&self.answering).insert(id.to_owned()) {
+            return Err("that request was already answered".into());
         }
-        let _answering = Answering(self, id);
+        Ok((Answering(self, id), request.clone()))
+    }
+
+    pub async fn resolve_request(&self, id: &str, approve: bool) -> Result<McpRequestView, String> {
+        let (_answering, request) = self.claim(id)?;
         let outcome = if approve {
-            Some(self.apply(&change).await)
+            Some(self.apply(&request.change).await)
         } else {
             None
         };
+        self.finish(id, outcome)
+    }
+
+    pub(crate) fn finish(&self, id: &str, outcome: Option<Result<String, String>>) -> Result<McpRequestView, String> {
         let view = {
             let mut requests = lock(&self.requests);
             let request = requests
@@ -241,7 +245,7 @@ impl McpServers {
         }
     }
 
-    fn upsert_for(&self, change: &McpChange) -> Result<UpsertMcpServerRequest, String> {
+    pub(super) fn upsert_for(&self, change: &McpChange) -> Result<UpsertMcpServerRequest, String> {
         let McpChange::Add {
             preset,
             name,
@@ -392,21 +396,23 @@ mod tests {
         })
         .await
         .unwrap();
-        let peer = wavex_rpc::Caller::Peer { device: None };
+        let peer = wavex_rpc::Caller::peer(None);
         let mut theirs = mgr.watch_stream(peer.clone());
         theirs.next().await.unwrap();
         assert!(mgr.request_change(ask(add_preset("linear", None))).await.is_err(), "a peer isn't a window");
         let ours = window(&mgr);
         mgr.request_change(ask(add_preset("linear", None))).await.unwrap();
-        for caller in [peer, wavex_rpc::Caller::Agent { chat: None }] {
+        let machine = wavex_rpc::Caller::Peer { device: Some("cloud-1".into()), user: None, runner: true };
+        for caller in [peer, machine, wavex_rpc::Caller::Agent { chat: None }] {
             let seen = crate::mcp_servers::shown_to(&caller, mgr.snapshot());
             let text = serde_json::to_string(&seen).unwrap();
             assert!(!text.contains("-key"), "{caller:?}: {text}");
             assert!(text.contains("https://tools.example"), "{text}");
-            assert_eq!(seen.requests.is_empty(), matches!(caller, wavex_rpc::Caller::Peer { .. }));
+            // The person answers from any of their devices; a machine is shown none.
+            assert_eq!(seen.requests.is_empty(), matches!(caller, wavex_rpc::Caller::Peer { runner: true, .. }));
         }
         let streamed = theirs.next().await.unwrap().to_string();
-        assert!(!streamed.contains("-key") && !streamed.contains("\"requests\""), "{streamed}");
+        assert!(!streamed.contains("-key") && streamed.contains("\"requests\""), "{streamed}");
         drop(ours);
         assert!(mgr.request_change(ask(add_preset("notion", None))).await.is_err(), "its window closed");
     }

@@ -12,7 +12,7 @@ mod shim {
     }
 
     pub async fn as_peer<F: std::future::Future>(f: F) -> F::Output {
-        wavex_rpc::with_caller(wavex_rpc::Caller::Peer { device: None }, f).await
+        wavex_rpc::with_caller(wavex_rpc::Caller::peer(None), f).await
     }
 
     pub async fn retire(plugins: &Plugins) {
@@ -311,7 +311,7 @@ async fn r14_deliveries_fail_closed() {
     assert_ne!(message["from"]["id"], "dev-1", "a peer can't say it's this device: {message}");
     assert_eq!(message["from"]["id"], "unknown", "a dial the edge didn't verify is nobody in particular");
     let stamped = wavex_rpc::with_caller(
-        wavex_rpc::Caller::Peer { device: Some("dev-7".into()) },
+        wavex_rpc::Caller::peer(Some("dev-7".into())),
         call(&f.plugins, methods::PLUGIN_DELIVER, deliver("sync", None, serde_json::json!(2))),
     )
     .await

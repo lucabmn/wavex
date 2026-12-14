@@ -2,6 +2,7 @@ import UIKit
 
 final class SessionViewController: UIViewController, UIGestureRecognizerDelegate {
     private let app: AppModel
+    private weak var sessionClient: CoreClient?
     let chatId: String
     private let source: SessionSource
     private lazy var relay = FrameRelay { [weak self] in self?.applyFrame() }
@@ -23,13 +24,75 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var shown = SessionChrome()
     private let openedAt = CACurrentMediaTime()
     private var reportedOpen = false
+    /// The team this chat is one of, if it is a team's and not the person's
+    /// own. A team's chat has no model or access to pick, no files, terminal
+    /// or side chats to reach, and takes no attachments.
+    private var teamOrg: String?
+    /// Whether the chat is one of the person's own. A chat opened before
+    /// either is known (a cold start from a notification or a link) is
+    /// neither until it is, and is given nothing that is only right for the
+    /// person's own: no read mark, attachment, model, files or call.
+    private var isOwn = false
+    private var teamToken: AnyObject?
+    private let readOnlyNote = UILabel()
+
+    private var isTeam: Bool { teamOrg != nil }
+    private var sameClient: Bool { TeamLabels.sameClient(sessionClient, active: app.client) }
+
+    // A menu may already be open when the member loses access.
+    private var mayReadTranscript: Bool {
+        let team = isTeam ? app.teamChat(chatId) : nil
+        let readable = TeamLabels.transcriptVisible(org: teamOrg, current: team?.orgId, reason: team?.chat.readOnlyReason)
+        return sameClient && readable
+    }
+
+    /// Settles whose the chat is once that is known, as the core does: the
+    /// person's own where their chats have it, else the team's whose view
+    /// shows it. Once settled it stays, also for a chat the team stops
+    /// showing.
+    private func settleOwner() {
+        guard !isOwn, teamOrg == nil else { return }
+        if app.row(chatId) != nil {
+            isOwn = true
+        } else if let org = app.teamChat(chatId)?.orgId {
+            teamOrg = org
+        } else {
+            return
+        }
+        guard isViewLoaded else { return }
+        applyOwner()
+        markSeen()
+    }
+
+    private func applyOwner() {
+        composer.attachHidden = !isOwn
+        if isOwn {
+            composer.mentionSearch = { [weak self] q in await self?.source.searchFiles(q) ?? [] }
+        } else {
+            composer.mentionSearch = nil
+        }
+        syncBarItems()
+        syncCompanions(animated: true)
+        render(animated: true)
+    }
+
+    /// Whether the person may write here. A chat a team's agent started is
+    /// read, nothing more; so is one whose agent was archived or has no
+    /// device, and one the team no longer shows.
+    private var canWrite: Bool {
+        guard isTeam else { return true }
+        guard let team = app.teamChat(chatId) else { return false }
+        return !team.chat.readOnly
+    }
 
     init?(app: AppModel, chatId: String) {
         guard let source = app.sessionSource(chatId) else { return nil }
         self.app = app
+        self.sessionClient = app.client
         self.chatId = chatId
         self.source = source
         super.init(nibName: nil, bundle: nil)
+        settleOwner()
         hidesBottomBarWhenPushed = true
     }
 
@@ -134,7 +197,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         composer.onStop = { [weak self] in self?.source.stop() }
         composer.text = Drafts.load(chatId)
-        composer.mentionSearch = { [weak self] q in await self?.source.searchFiles(q) ?? [] }
+        composer.attachHidden = !isOwn
+        if isOwn {
+            composer.mentionSearch = { [weak self] q in await self?.source.searchFiles(q) ?? [] }
+        }
         composer.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         questions.onSubmit = { [weak self] answers in
             guard let self, let id = self.shown.questions?.requestId else { return }
@@ -171,7 +237,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             CloudRoutes.openBilling(app: self.app, from: self)
         }
         creditsNotice.isHidden = true
-        for v in [creditsNotice, pillRow, queue, questions, composer] { bottom.addArrangedSubview(v) }
+        readOnlyNote.font = Fonts.ui(.sans, 14)
+        readOnlyNote.textColor = Palette.secondary
+        readOnlyNote.numberOfLines = 0
+        readOnlyNote.textAlignment = .center
+        readOnlyNote.accessibilityIdentifier = "team-read-only"
+        readOnlyNote.isHidden = true
+        for v in [creditsNotice, pillRow, queue, questions, composer, readOnlyNote] { bottom.addArrangedSubview(v) }
         questions.isHidden = true
         queue.isHidden = true
         questions.setGlassVisible(false, animated: false)
@@ -211,12 +283,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         source.onChange = { [weak self] in self?.render(animated: true) }
         source.attach(engine)
         render(animated: false)
-        app.markSeen(chatId)
+        markSeen()
+        teamToken = app.observeTeams { [weak self] in
+            guard let self else { return }
+            self.settleOwner()
+            if self.isTeam { self.render(animated: true) }
+        }
         Self.liveSessions[chatId] = WeakSession(self)
         companionTokens = [
             app.observeSession(chatId) { [weak self] in self?.scheduleCompanionSync() },
             app.observe { [weak self] in self?.scheduleCompanionSync() },
-            app.observeWorkspace { [weak self] in self?.engine.workspaceChanged() },
+            app.observeWorkspace { [weak self] in
+                self?.engine.workspaceChanged()
+                self?.settleOwner()
+            },
             app.terminals.observe { [weak self] chat in
                 guard let self, chat == self.chatId else { return }
                 self.scheduleCompanionSync()
@@ -242,6 +322,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         saveDraft()
     }
 
+    /// A team's chat is marked read with the team, never as one of the
+    /// person's own; one not known to be either isn't marked yet.
+    private func markSeen() {
+        guard mayReadTranscript else { return }
+        if let teamOrg {
+            app.markTeamChatSeen(orgId: teamOrg, chatId: chatId)
+        } else if isOwn {
+            app.markSeen(chatId)
+        }
+    }
+
     private var parentId: String? { app.row(chatId)?.parentChatId }
 
     private var companionSyncScheduled = false
@@ -257,6 +348,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func syncCompanions(animated: Bool = true) {
+        guard isOwn else { return }
         let agents = app.sessionSubagents(chatId)
         let tabs = app.terminals.tabs(for: chatId)
         let sides = parentId == nil ? app.sideChats(of: chatId).count : 0
@@ -342,7 +434,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        [
+        if !isOwn { return [] }
+        return [
             UIKeyCommand(title: "Terminal", action: #selector(terminalCommand), input: "j", modifierFlags: .command),
             UIKeyCommand(title: "Agents, Side Chats & Terminals", action: #selector(companionsCommand), input: "0", modifierFlags: [.command, .alternate]),
         ]
@@ -486,7 +579,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         #endif
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
-        if !Self.debugCompanionShown, !isCompanion, parentId == nil {
+        if !Self.debugCompanionShown, !isCompanion, isOwn, parentId == nil {
             Self.debugCompanionShown = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.debugOpenCompanion(args) }
         }
@@ -513,7 +606,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        app.openChatIds.remove(chatId)
+        if sameClient { app.openChatIds.remove(chatId) }
         if relocating || navigationController?.viewControllers.contains(self) == true { return }
         if isMovingFromParent || navigationController == nil { teardown() }
     }
@@ -529,14 +622,14 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         guard !tornDown else { return }
         tornDown = true
         if Self.liveSessions[chatId]?.session === self { Self.liveSessions[chatId] = nil }
-        if app.freshSideChats.contains(chatId), source.isUnused, Drafts.load(chatId).isEmpty, app.row(chatId)?.preview == nil {
+        if sameClient, app.freshSideChats.contains(chatId), source.isUnused, Drafts.load(chatId).isEmpty, app.row(chatId)?.preview == nil {
             app.forgetFreshSideChat(chatId)
             app.delete(chatId)
         }
         if mainShell != nil, !isCompanion { (splitViewController as? SplitRootController)?.sessionDidClose(chatId) }
         source.detach()
         engine.close()
-        app.markSeen(chatId)
+        markSeen()
     }
 
     func prepareArrival() {
@@ -712,12 +805,21 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let c = source.chrome
         let old = shown
         shown = c
-        if c.title != old.title || c.subtitle != old.subtitle || navigationItem.title == nil {
+        let team = isTeam ? app.teamChat(chatId) : nil
+        let readable = mayReadTranscript
+        list.isHidden = !readable
+        jump.isHidden = !readable
+        loader.isHidden = !readable
+        menuItem.isEnabled = readable
+        if !readable {
+            navigationItem.title = nil
+            menuItem.menu = nil
+        } else if c.title != old.title || c.subtitle != old.subtitle || navigationItem.title == nil {
             navigationItem.title = c.title
             menuItem.menu = sessionMenu(title: c.title, subtitle: c.subtitle)
         }
         list.uploadProgress = c.uploadProgress
-        renderEmptyNotice(c.emptyNotice)
+        renderEmptyNotice(readable ? c.emptyNotice : nil)
         composer.running = c.running
         composer.canSteer = c.canSteer
         composer.placeholder = c.placeholder
@@ -725,13 +827,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.chipMenus = Dictionary(uniqueKeysWithValues: c.chips.map { chip in
             (chip.id, { [weak self] in self?.source.chipMenu(chip.id) })
         })
-        let banner: SessionChrome.Banner = editingQueueId != nil ? .editing : cloudBanner(c.banner)
+        let banner: SessionChrome.Banner = !readable ? .none : editingQueueId != nil ? .editing : cloudBanner(c.banner)
+        let writable = readable && canWrite
+        let wasWritable = readOnlyNote.isHidden
+        if !writable {
+            readOnlyNote.text = readable ? team.map { TeamLabels.readOnly($0.chat.readOnlyReason, agent: $0.agent.name) } : TeamLabels.goneChat
+            if composer.textView.isFirstResponder { composer.resignFirstResponder() }
+        }
         let changes = {
             let asking = c.questions != nil
-            self.questions.isHidden = !asking
-            self.composer.isHidden = asking
+            self.questions.isHidden = !asking || !writable
+            self.composer.isHidden = asking || !writable
+            self.readOnlyNote.isHidden = writable
             if let q = c.questions { self.questions.configure(q.items) }
-            self.queue.isHidden = c.queue.isEmpty || asking
+            self.queue.isHidden = c.queue.isEmpty || asking || !writable
             self.queue.configure(c.queue)
             self.pill.isHidden = banner == .none
             self.pill.superview?.isHidden = banner == .none && self.strip.state.isEmpty
@@ -742,7 +851,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         let stripShown = !(pill.superview?.isHidden ?? true)
         let stripWanted = banner != .none || !strip.state.isEmpty
-        let structural = (old.questions == nil) != (c.questions == nil) || old.queue.count != c.queue.count || (old.banner == .none) != (c.banner == .none) || stripShown != stripWanted
+        let structural = (old.questions == nil) != (c.questions == nil) || old.queue.count != c.queue.count || (old.banner == .none) != (c.banner == .none) || stripShown != stripWanted || wasWritable != writable
         if (old.questions == nil) != (c.questions == nil) || !animated {
             questions.setGlassVisible(c.questions != nil, animated: animated)
         }
@@ -764,6 +873,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func syncBarItems() {
+        // A team's chat has the menu and nothing else: no side chats or
+        // terminals to open, and its agent takes no calls. So has one not
+        // yet known to be the person's own.
+        if !isOwn {
+            guard let menuItem else { return }
+            let current = navigationItem.rightBarButtonItems ?? []
+            if current.count != 1 || current.first !== menuItem {
+                navigationItem.setRightBarButtonItems([menuItem], animated: false)
+            }
+            return
+        }
         guard let voiceBar else { return }
         let vertical = onVerticalBar
         var items: [UIBarButtonItem] = vertical ? [companionsItem] : [menuItem, companionsItem]
@@ -789,7 +909,71 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         subtitle.isEmpty ? title : "\(title)\n\(subtitle)"
     }
 
+    /// What can be done with a team's chat: the member's own can be renamed
+    /// and put away, through the team; one the agent started is only read.
+    private func teamMenuItems(org: String, header: String?) -> [UIMenuElement] {
+        var items: [UIMenuElement] = []
+        let chat = app.teamChat(chatId)?.chat
+        if let chat, !chat.readOnly {
+            items.append(UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameTeamChat(org: org) })
+        }
+        items.append(UIAction(title: "Copy Transcript", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+            guard let self, self.mayReadTranscript else { return }
+            UIPasteboard.general.string = self.engine.frame().plainText()
+        })
+        if let chat, !chat.readOnly {
+            let archived = chat.archived
+            items.append(UIAction(title: archived ? "Unarchive" : "Archive", image: UIImage(systemName: archived ? "tray.and.arrow.up" : "archivebox")) { [weak self] _ in
+                self?.archiveTeamChat(org: org, archived: !archived)
+            })
+        }
+        guard let header else { return items }
+        return [UIMenu(title: header, options: .displayInline, children: items)]
+    }
+
+    private func renameTeamChat(org: String) {
+        let chat = app.teamChat(chatId)?.chat
+        let alert = UIAlertController(title: "Rename Chat", message: nil, preferredStyle: .alert)
+        alert.addTextField { $0.text = chat?.hasTitle == true ? chat?.title : nil }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Rename", style: .default) { [weak self] _ in
+            let title = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard let self, !title.isEmpty else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.mayReadTranscript, self.canWrite else { return }
+                do {
+                    try await self.app.renameTeamChat(orgId: org, chatId: self.chatId, title: title)
+                } catch {
+                    self.showTeamProblem(error)
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func archiveTeamChat(org: String, archived: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self, self.mayReadTranscript, self.canWrite else { return }
+            do {
+                try await self.app.archiveTeamChat(orgId: org, chatId: self.chatId, archived: archived)
+                if archived { self.leave() }
+            } catch {
+                self.showTeamProblem(error)
+            }
+        }
+    }
+
     private func sessionMenuItems(header: String?) -> [UIMenuElement] {
+        if let teamOrg { return teamMenuItems(org: teamOrg, header: header) }
+        // Not yet known to be the person's own: only what is right for any chat.
+        guard isOwn else {
+            let copy = UIAction(title: "Copy Transcript", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                guard let self, self.mayReadTranscript else { return }
+                UIPasteboard.general.string = self.engine.frame().plainText()
+            }
+            guard let header else { return [copy] }
+            return [UIMenu(title: header, options: .displayInline, children: [copy])]
+        }
         let pinned = app.session(chatId)?.pinned ?? false
         let isSide = parentId != nil
         let companions: [UIMenuElement] = [
@@ -806,7 +990,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 self.app.setPinned(self.chatId, !pinned)
             },
             UIAction(title: "Copy Transcript", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
-                guard let self else { return }
+                guard let self, self.mayReadTranscript else { return }
                 UIPasteboard.general.string = self.engine.frame().plainText()
             },
             UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in

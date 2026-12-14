@@ -1148,6 +1148,178 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func workspaceRevision()  -> UInt64
     
+    /**
+     * Adds a server and returns the code it is let in with.
+     */
+    func addServer(name: String?) async throws  -> AddedServer
+    
+    /**
+     * The computers a new agent can live on, and which one a new agent
+     * nobody places goes to.
+     */
+    func agentHomes()  -> [AgentHome]
+    
+    /**
+     * The person's yes or no to a change an agent asked for to one of the
+     * device's MCP servers (`NeedsYouKind::McpRequest`).
+     */
+    func answerMcpRequest(deviceId: String, requestId: String, approve: Bool) async throws  -> RequestOutcome
+    
+    /**
+     * Archives the person's own agent's main chat, still there to read,
+     * and starts a new one that begins with a handover note; the memory in
+     * the agent's folder stays. Its home device does it, and refuses while
+     * the main chat is busy (`Refused`, in its words). The app opens
+     * `main_chat_id` next.
+     */
+    func archiveAndContinueMainChat(agentId: String) async throws  -> MainChatContinued
+    
+    /**
+     * Starts connecting `app`; the answer is the page the app opens in the
+     * browser. The list is asked after until it is connected, and when the
+     * app comes back to the front (`on_foreground`).
+     */
+    func connectIntegration(app: String) async throws  -> String
+    
+    /**
+     * Hands the agent a task: a new chat of its own, which the app opens
+     * for the person to write the task in. Returns the chat's id.
+     */
+    func createAgentTask(agentId: String, title: String?) throws  -> String
+    
+    /**
+     * Deletes the agent; its chats stay as ordinary chats. Its computer
+     * deletes a sandbox it ran in, disk and all (`AgentView.sandbox`).
+     */
+    func deleteAgent(agentId: String) throws 
+    
+    /**
+     * Deletes the group; its agents stay, in no group.
+     */
+    func deleteAgentGroup(groupId: String) throws 
+    
+    func disconnectIntegration(connectionId: String) async throws 
+    
+    /**
+     * The person's accounts in other services as last heard.
+     */
+    func integrations()  -> IntegrationsView
+    
+    /**
+     * The MCP servers `device_id` has, for an agent's allow-list.
+     */
+    func listMcpServers(deviceId: String) async throws  -> [McpServerInfo]
+    
+    /**
+     * The sandboxes `computer_id` keeps.
+     */
+    func listSandboxes(computerId: String) async throws  -> SandboxesView
+    
+    /**
+     * The person's own servers: enrolled and still expected.
+     */
+    func listServers() async throws  -> [ServerInfo]
+    
+    /**
+     * Asks the edge what can be connected and what is.
+     */
+    func refreshIntegrations() async throws  -> IntegrationsView
+    
+    /**
+     * Sends a server away. Its agents (`ServerInfo.agent_ids`) keep it as
+     * their home until given another.
+     */
+    func removeServer(deviceId: String) async throws 
+    
+    /**
+     * Starts, stops or makes anew a sandbox its computer keeps.
+     */
+    func sandboxAction(computerId: String, sandboxId: String, action: SandboxAction) async throws  -> SandboxView
+    
+    /**
+     * Makes an agent (`agent_id` null) or changes one; returns its id.
+     */
+    func saveAgent(agentId: String?, draft: AgentDraft) throws  -> String
+    
+    /**
+     * Makes a group (`group_id` null) or changes one; returns its id.
+     */
+    func saveAgentGroup(groupId: String?, draft: AgentGroupDraft) throws  -> String
+    
+    /**
+     * Puts the agent away with its main chat, or brings both back. Its
+     * computer stops a sandbox it runs in and keeps its disk
+     * (`AgentView.sandbox`).
+     */
+    func setAgentArchived(agentId: String, archived: Bool) throws 
+    
+    /**
+     * Puts a task in a lane of its agent's board at `rank`; a null lane
+     * hands it back to where its chat is.
+     */
+    func setTaskLane(chatId: String, lane: TaskLane?, rank: String?) throws 
+    
+    func cloudAgentAction(home: String, agentId: String, device: String, command: CloudCommand) async throws  -> CloudAgentMachine
+    
+    func cloudAgentHome(home: String)  -> Bool
+    
+    func cloudAgentMachines(home: String) async throws  -> [CloudAgentMachine]
+    
+    func cloudAgentOffer(home: String) async throws  -> CloudAgentOffer
+    
+    func deleteCloudAgent(home: String, agentId: String) async throws 
+    
+    func saveCloudAgent(agentId: String, draft: AgentDraft, creating: Bool, confirmedCost: String?) async throws  -> String
+    
+    func setCloudAgentArchived(home: String, agentId: String, archived: Bool) async throws 
+    
+    func agent(agentId: String)  -> AgentView?
+    
+    /**
+     * The persistent agents and their groups. Changes with the workspace:
+     * read again on `WorkspaceChanged`.
+     */
+    func agents()  -> AgentsView
+    
+    func answerAgentRequest(deviceId: String, requestId: String, approve: Bool) async throws  -> RequestOutcome
+    
+    func answerIntegrationRequest(deviceId: String, requestId: String, approve: Bool) async throws  -> RequestOutcome
+    
+    func confirmRequest(review: RequestReview, approve: Bool) async throws  -> RequestOutcome
+    
+    /**
+     * The devices as a tree: computers with their sandboxes, then Cloud.
+     */
+    func deviceTree()  -> DeviceTree
+    
+    func dismissNeeds(chatId: String) throws 
+    
+    func messageAgent(agentId: String, request: SendRequest) throws  -> SendOutcome
+    
+    /**
+     * What waits on the person across all agents, most pressing first.
+     */
+    func needsYou()  -> NeedsYou
+    
+    /**
+     * Asks the person's devices that are on what they hold for the person
+     * to answer; `needs_you` lists it once heard. The one read behind
+     * `set_requests_live`.
+     */
+    func refreshRequests() async throws 
+    
+    func reviewRequest(kind: String, deviceId: String, requestId: String) async throws  -> RequestReview
+    
+    func setDevicePlacement(deviceId: String, placement: DevicePlacement) throws 
+    
+    /**
+     * Follows what the person's computers hold for them to answer as it
+     * changes, into `needs_you` and `WorkspaceChanged`. On while a screen
+     * shows it, off when that closes; in the background nothing is
+     * followed either way.
+     */
+    func setRequestsLive(live: Bool) 
+    
     func billingCheckout(kind: String, plan: String?, packs: UInt32?) async throws  -> String
     
     func billingPortal() async throws  -> String
@@ -1212,7 +1384,79 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func setHarnessEnabled(deviceId: String, harness: String, enabled: Bool) async throws  -> [HarnessInfo]
     
+    func archiveTeamChat(orgId: String, chatId: String, archived: Bool) async throws 
+    
+    /**
+     * The member's yes to the agent reading `apps` of their connected
+     * accounts: the apps the screen showed when they said it. It is for
+     * those of them the agent may read and for no other, so an app the
+     * agent is given later stays in `unconsented_apps` until they say yes
+     * again; a yes said again only adds.
+     */
+    func consentToTeamApps(orgId: String, agentId: String, apps: [String]) async throws 
+    
+    /**
+     * Deletes a chat of the member's own for good, also one whose agent
+     * they may no longer use.
+     */
+    func deleteTeamChat(orgId: String, chatId: String) async throws 
+    
+    /**
+     * Marks a chat as read: the member's own, and the ones started from
+     * it. Opening its session does the same.
+     */
+    func markTeamChatSeen(orgId: String, chatId: String) throws 
+    
+    /**
+     * Asks the teams again now: what was granted, and what the member
+     * let the agents read. For a screen that just opened.
+     */
+    func refreshTeams() 
+    
+    func renameTeamChat(orgId: String, chatId: String, title: String) async throws 
+    
+    /**
+     * Lets the agent read the member's connected accounts, or takes that
+     * back. A yes is for the apps `integrations` lists now and no other;
+     * `consent_to_team_apps` says which apps the member was shown. Only
+     * for an agent given to use.
+     */
+    func setTeamConsent(orgId: String, agentId: String, consent: Bool) async throws 
+    
+    /**
+     * Follows the teams as they change: `listener` hears each change,
+     * `None` ends it. One listener at a time.
+     */
+    func setTeamListener(listener: TeamListener?) 
+    
+    /**
+     * Starts a chat of the member's own with one of the team's agents and
+     * returns its id, once the team took it. Only with `can_chat`.
+     */
+    func startTeamChat(orgId: String, agentId: String, title: String?) async throws  -> String
+    
+    func team(orgId: String)  -> TeamView?
+    
+    /**
+     * The teams of the person signed in, each beside their own account
+     * and never part of it. Today at most the one their login is for.
+     */
+    func teams()  -> [TeamView]
+    
+    /**
+     * A call that names nobody, asked the way every host understands.
+     * `start_voice_call` is the same call and also says who answers.
+     */
     func startVoice(hostDeviceId: String, voice: String?, media: VoiceMediaListener, listener: VoiceSessionListener)  -> VoiceCall
+    
+    /**
+     * A call for `target`, or for whoever the host chooses when there is
+     * none: its chief when it has one, else its voice session. A host that
+     * takes no targets (`voice_target_capability`) is asked the old way
+     * when the call names nobody, and isn't asked at all when it names
+     * somebody: that call ends with `VoiceCallEnd::UpdateHost`.
+     */
+    func startVoiceCall(hostDeviceId: String, target: VoiceCallTarget?, voice: String?, media: VoiceMediaListener, listener: VoiceCallListener)  -> VoiceCall
     
     func attachTerminal(terminal: TerminalRef, cols: UInt16, rows: UInt16, listener: TerminalListener)  -> TerminalSession
     
@@ -2003,6 +2247,626 @@ open func workspaceRevision() -> UInt64  {
 })
 }
     
+    /**
+     * Adds a server and returns the code it is let in with.
+     */
+open func addServer(name: String?)async throws  -> AddedServer  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_add_server(
+                        self.uniffiCloneHandle(),FfiConverterOptionString.lower(name)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeAddedServer_lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * The computers a new agent can live on, and which one a new agent
+     * nobody places goes to.
+     */
+open func agentHomes() -> [AgentHome]  {
+    return try!  FfiConverterSequenceTypeAgentHome.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_agent_homes(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The person's yes or no to a change an agent asked for to one of the
+     * device's MCP servers (`NeedsYouKind::McpRequest`).
+     */
+open func answerMcpRequest(deviceId: String, requestId: String, approve: Bool)async throws  -> RequestOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_answer_mcp_request(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(requestId),FfiConverterBool.lower(approve)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeRequestOutcome_lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * Archives the person's own agent's main chat, still there to read,
+     * and starts a new one that begins with a handover note; the memory in
+     * the agent's folder stays. Its home device does it, and refuses while
+     * the main chat is busy (`Refused`, in its words). The app opens
+     * `main_chat_id` next.
+     */
+open func archiveAndContinueMainChat(agentId: String)async throws  -> MainChatContinued  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_archive_and_continue_main_chat(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(agentId)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeMainChatContinued_lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * Starts connecting `app`; the answer is the page the app opens in the
+     * browser. The list is asked after until it is connected, and when the
+     * app comes back to the front (`on_foreground`).
+     */
+open func connectIntegration(app: String)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_connect_integration(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(app)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * Hands the agent a task: a new chat of its own, which the app opens
+     * for the person to write the task in. Returns the chat's id.
+     */
+open func createAgentTask(agentId: String, title: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAgentsError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_create_agent_task(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(agentId),
+        FfiConverterOptionString.lower(title),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Deletes the agent; its chats stay as ordinary chats. Its computer
+     * deletes a sandbox it ran in, disk and all (`AgentView.sandbox`).
+     */
+open func deleteAgent(agentId: String)throws   {try rustCallWithError(FfiConverterTypeAgentsError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_delete_agent(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(agentId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Deletes the group; its agents stay, in no group.
+     */
+open func deleteAgentGroup(groupId: String)throws   {try rustCallWithError(FfiConverterTypeAgentsError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_delete_agent_group(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(groupId),uniffiCallStatus
+    )
+}
+}
+    
+open func disconnectIntegration(connectionId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_disconnect_integration(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(connectionId)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_void,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_void,
+            freeFunc: ffi_wavex_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * The person's accounts in other services as last heard.
+     */
+open func integrations() -> IntegrationsView  {
+    return try!  FfiConverterTypeIntegrationsView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_integrations(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The MCP servers `device_id` has, for an agent's allow-list.
+     */
+open func listMcpServers(deviceId: String)async throws  -> [McpServerInfo]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_list_mcp_servers(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeMcpServerInfo.lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * The sandboxes `computer_id` keeps.
+     */
+open func listSandboxes(computerId: String)async throws  -> SandboxesView  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_list_sandboxes(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(computerId)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSandboxesView_lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * The person's own servers: enrolled and still expected.
+     */
+open func listServers()async throws  -> [ServerInfo]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_list_servers(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeServerInfo.lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * Asks the edge what can be connected and what is.
+     */
+open func refreshIntegrations()async throws  -> IntegrationsView  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_refresh_integrations(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeIntegrationsView_lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * Sends a server away. Its agents (`ServerInfo.agent_ids`) keep it as
+     * their home until given another.
+     */
+open func removeServer(deviceId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_remove_server(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_void,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_void,
+            freeFunc: ffi_wavex_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * Starts, stops or makes anew a sandbox its computer keeps.
+     */
+open func sandboxAction(computerId: String, sandboxId: String, action: SandboxAction)async throws  -> SandboxView  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_sandbox_action(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(computerId),FfiConverterString.lower(sandboxId),FfiConverterTypeSandboxAction_lower(action)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSandboxView_lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+    /**
+     * Makes an agent (`agent_id` null) or changes one; returns its id.
+     */
+open func saveAgent(agentId: String?, draft: AgentDraft)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAgentsError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_save_agent(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(agentId),
+        FfiConverterTypeAgentDraft_lower(draft),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Makes a group (`group_id` null) or changes one; returns its id.
+     */
+open func saveAgentGroup(groupId: String?, draft: AgentGroupDraft)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAgentsError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_save_agent_group(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(groupId),
+        FfiConverterTypeAgentGroupDraft_lower(draft),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Puts the agent away with its main chat, or brings both back. Its
+     * computer stops a sandbox it runs in and keeps its disk
+     * (`AgentView.sandbox`).
+     */
+open func setAgentArchived(agentId: String, archived: Bool)throws   {try rustCallWithError(FfiConverterTypeAgentsError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_set_agent_archived(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(agentId),
+        FfiConverterBool.lower(archived),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Puts a task in a lane of its agent's board at `rank`; a null lane
+     * hands it back to where its chat is.
+     */
+open func setTaskLane(chatId: String, lane: TaskLane?, rank: String?)throws   {try rustCallWithError(FfiConverterTypeAgentsError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_set_task_lane(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(chatId),
+        FfiConverterOptionTypeTaskLane.lower(lane),
+        FfiConverterOptionString.lower(rank),uniffiCallStatus
+    )
+}
+}
+    
+open func cloudAgentAction(home: String, agentId: String, device: String, command: CloudCommand)async throws  -> CloudAgentMachine  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_cloud_agent_action(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(home),FfiConverterString.lower(agentId),FfiConverterString.lower(device),FfiConverterTypeCloudCommand_lower(command)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeCloudAgentMachine_lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+open func cloudAgentHome(home: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_cloud_agent_home(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(home),uniffiCallStatus
+    )
+})
+}
+    
+open func cloudAgentMachines(home: String)async throws  -> [CloudAgentMachine]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_cloud_agent_machines(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(home)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeCloudAgentMachine.lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+open func cloudAgentOffer(home: String)async throws  -> CloudAgentOffer  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_cloud_agent_offer(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(home)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeCloudAgentOffer_lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+open func deleteCloudAgent(home: String, agentId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_delete_cloud_agent(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(home),FfiConverterString.lower(agentId)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_void,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_void,
+            freeFunc: ffi_wavex_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+open func saveCloudAgent(agentId: String, draft: AgentDraft, creating: Bool, confirmedCost: String?)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_save_cloud_agent(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(agentId),FfiConverterTypeAgentDraft_lower(draft),FfiConverterBool.lower(creating),FfiConverterOptionString.lower(confirmedCost)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+open func setCloudAgentArchived(home: String, agentId: String, archived: Bool)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_set_cloud_agent_archived(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(home),FfiConverterString.lower(agentId),FfiConverterBool.lower(archived)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_void,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_void,
+            freeFunc: ffi_wavex_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeAgentsError_lift
+        )
+}
+    
+open func agent(agentId: String) -> AgentView?  {
+    return try!  FfiConverterOptionTypeAgentView.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_agent(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(agentId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The persistent agents and their groups. Changes with the workspace:
+     * read again on `WorkspaceChanged`.
+     */
+open func agents() -> AgentsView  {
+    return try!  FfiConverterTypeAgentsView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_agents(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func answerAgentRequest(deviceId: String, requestId: String, approve: Bool)async throws  -> RequestOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_answer_agent_request(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(requestId),FfiConverterBool.lower(approve)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeRequestOutcome_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func answerIntegrationRequest(deviceId: String, requestId: String, approve: Bool)async throws  -> RequestOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_answer_integration_request(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(requestId),FfiConverterBool.lower(approve)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeRequestOutcome_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func confirmRequest(review: RequestReview, approve: Bool)async throws  -> RequestOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_confirm_request(
+                        self.uniffiCloneHandle(),FfiConverterTypeRequestReview_lower(review),FfiConverterBool.lower(approve)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeRequestOutcome_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The devices as a tree: computers with their sandboxes, then Cloud.
+     */
+open func deviceTree() -> DeviceTree  {
+    return try!  FfiConverterTypeDeviceTree_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_device_tree(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func dismissNeeds(chatId: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_dismiss_needs(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(chatId),uniffiCallStatus
+    )
+}
+}
+    
+open func messageAgent(agentId: String, request: SendRequest)throws  -> SendOutcome  {
+    return try  FfiConverterTypeSendOutcome_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_message_agent(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(agentId),
+        FfiConverterTypeSendRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What waits on the person across all agents, most pressing first.
+     */
+open func needsYou() -> NeedsYou  {
+    return try!  FfiConverterTypeNeedsYou_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_needs_you(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Asks the person's devices that are on what they hold for the person
+     * to answer; `needs_you` lists it once heard. The one read behind
+     * `set_requests_live`.
+     */
+open func refreshRequests()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_refresh_requests(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_void,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_void,
+            freeFunc: ffi_wavex_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func reviewRequest(kind: String, deviceId: String, requestId: String)async throws  -> RequestReview  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_review_request(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(kind),FfiConverterString.lower(deviceId),FfiConverterString.lower(requestId)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_u64,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_u64,
+            freeFunc: ffi_wavex_mobile_rust_future_free_u64,
+            liftFunc: FfiConverterTypeRequestReview_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func setDevicePlacement(deviceId: String, placement: DevicePlacement)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_set_device_placement(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(deviceId),
+        FfiConverterTypeDevicePlacement_lower(placement),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Follows what the person's computers hold for them to answer as it
+     * changes, into `needs_you` and `WorkspaceChanged`. On while a screen
+     * shows it, off when that closes; in the background nothing is
+     * followed either way.
+     */
+open func setRequestsLive(live: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_set_requests_live(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(live),uniffiCallStatus
+    )
+}
+}
+    
 open func billingCheckout(kind: String, plan: String?, packs: UInt32?)async throws  -> String  {
     return
         try  await uniffiRustCallAsync(
@@ -2496,6 +3360,189 @@ open func setHarnessEnabled(deviceId: String, harness: String, enabled: Bool)asy
         )
 }
     
+open func archiveTeamChat(orgId: String, chatId: String, archived: Bool)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_archive_team_chat(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(orgId),FfiConverterString.lower(chatId),FfiConverterBool.lower(archived)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_void,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_void,
+            freeFunc: ffi_wavex_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeTeamError_lift
+        )
+}
+    
+    /**
+     * The member's yes to the agent reading `apps` of their connected
+     * accounts: the apps the screen showed when they said it. It is for
+     * those of them the agent may read and for no other, so an app the
+     * agent is given later stays in `unconsented_apps` until they say yes
+     * again; a yes said again only adds.
+     */
+open func consentToTeamApps(orgId: String, agentId: String, apps: [String])async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_consent_to_team_apps(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(orgId),FfiConverterString.lower(agentId),FfiConverterSequenceString.lower(apps)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_void,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_void,
+            freeFunc: ffi_wavex_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeTeamError_lift
+        )
+}
+    
+    /**
+     * Deletes a chat of the member's own for good, also one whose agent
+     * they may no longer use.
+     */
+open func deleteTeamChat(orgId: String, chatId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_delete_team_chat(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(orgId),FfiConverterString.lower(chatId)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_void,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_void,
+            freeFunc: ffi_wavex_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeTeamError_lift
+        )
+}
+    
+    /**
+     * Marks a chat as read: the member's own, and the ones started from
+     * it. Opening its session does the same.
+     */
+open func markTeamChatSeen(orgId: String, chatId: String)throws   {try rustCallWithError(FfiConverterTypeTeamError_lift) {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_mark_team_chat_seen(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(orgId),
+        FfiConverterString.lower(chatId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Asks the teams again now: what was granted, and what the member
+     * let the agents read. For a screen that just opened.
+     */
+open func refreshTeams()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_refresh_teams(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+open func renameTeamChat(orgId: String, chatId: String, title: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_rename_team_chat(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(orgId),FfiConverterString.lower(chatId),FfiConverterString.lower(title)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_void,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_void,
+            freeFunc: ffi_wavex_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeTeamError_lift
+        )
+}
+    
+    /**
+     * Lets the agent read the member's connected accounts, or takes that
+     * back. A yes is for the apps `integrations` lists now and no other;
+     * `consent_to_team_apps` says which apps the member was shown. Only
+     * for an agent given to use.
+     */
+open func setTeamConsent(orgId: String, agentId: String, consent: Bool)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_set_team_consent(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(orgId),FfiConverterString.lower(agentId),FfiConverterBool.lower(consent)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_void,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_void,
+            freeFunc: ffi_wavex_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeTeamError_lift
+        )
+}
+    
+    /**
+     * Follows the teams as they change: `listener` hears each change,
+     * `None` ends it. One listener at a time.
+     */
+open func setTeamListener(listener: TeamListener?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_set_team_listener(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeTeamListener.lower(listener),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Starts a chat of the member's own with one of the team's agents and
+     * returns its id, once the team took it. Only with `can_chat`.
+     */
+open func startTeamChat(orgId: String, agentId: String, title: String?)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_wavex_mobile_fn_method_coreclient_start_team_chat(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(orgId),FfiConverterString.lower(agentId),FfiConverterOptionString.lower(title)
+                )
+            },
+            pollFunc: ffi_wavex_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_wavex_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_wavex_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeTeamError_lift
+        )
+}
+    
+open func team(orgId: String) -> TeamView?  {
+    return try!  FfiConverterOptionTypeTeamView.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_team(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(orgId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The teams of the person signed in, each beside their own account
+     * and never part of it. Today at most the one their login is for.
+     */
+open func teams() -> [TeamView]  {
+    return try!  FfiConverterSequenceTypeTeamView.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_teams(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * A call that names nobody, asked the way every host understands.
+     * `start_voice_call` is the same call and also says who answers.
+     */
 open func startVoice(hostDeviceId: String, voice: String?, media: VoiceMediaListener, listener: VoiceSessionListener) -> VoiceCall  {
     return try!  FfiConverterTypeVoiceCall_lift(try! rustCall() {
         uniffiCallStatus in
@@ -2505,6 +3552,27 @@ open func startVoice(hostDeviceId: String, voice: String?, media: VoiceMediaList
         FfiConverterOptionString.lower(voice),
         FfiConverterTypeVoiceMediaListener_lower(media),
         FfiConverterTypeVoiceSessionListener_lower(listener),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * A call for `target`, or for whoever the host chooses when there is
+     * none: its chief when it has one, else its voice session. A host that
+     * takes no targets (`voice_target_capability`) is asked the old way
+     * when the call names nobody, and isn't asked at all when it names
+     * somebody: that call ends with `VoiceCallEnd::UpdateHost`.
+     */
+open func startVoiceCall(hostDeviceId: String, target: VoiceCallTarget?, voice: String?, media: VoiceMediaListener, listener: VoiceCallListener) -> VoiceCall  {
+    return try!  FfiConverterTypeVoiceCall_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_coreclient_start_voice_call(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(hostDeviceId),
+        FfiConverterOptionTypeVoiceCallTarget.lower(target),
+        FfiConverterOptionString.lower(voice),
+        FfiConverterTypeVoiceMediaListener_lower(media),
+        FfiConverterTypeVoiceCallListener_lower(listener),uniffiCallStatus
     )
 })
 }
@@ -3469,6 +4537,142 @@ public func FfiConverterTypePlatformMeasurer_lower(_ value: PlatformMeasurer) ->
 
 
 
+/**
+ * A native screen may inspect the card, but cannot supply the bytes that
+ * authorize an answer. Retain the same object until explicit confirmation.
+ */
+public protocol RequestReviewProtocol: AnyObject, Sendable {
+    
+    func canApprove()  -> Bool
+    
+    func item()  -> NeedsYouItem
+    
+}
+/**
+ * A native screen may inspect the card, but cannot supply the bytes that
+ * authorize an answer. Retain the same object until explicit confirmation.
+ */
+open class RequestReview: RequestReviewProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_wavex_mobile_fn_clone_requestreview(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_wavex_mobile_fn_free_requestreview(handle, $0) }
+    }
+
+    
+
+    
+open func canApprove() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_requestreview_can_approve(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func item() -> NeedsYouItem  {
+    return try!  FfiConverterTypeNeedsYouItem_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_requestreview_item(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRequestReview: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = RequestReview
+
+    public static func lift(_ handle: UInt64) throws -> RequestReview {
+        return RequestReview(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: RequestReview) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RequestReview {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: RequestReview, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestReview_lift(_ handle: UInt64) throws -> RequestReview {
+    return try FfiConverterTypeRequestReview.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestReview_lower(_ value: RequestReview) -> UInt64 {
+    return FfiConverterTypeRequestReview.lower(value)
+}
+
+
+
+
+
+
 public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func subagents()  -> [SubagentRow]
@@ -3872,6 +5076,213 @@ public func FfiConverterTypeSessionHandle_lift(_ handle: UInt64) throws -> Sessi
 #endif
 public func FfiConverterTypeSessionHandle_lower(_ value: SessionHandle) -> UInt64 {
     return FfiConverterTypeSessionHandle.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Hears that a team reads differently: `team(org_id)` again.
+ */
+public protocol TeamListener: AnyObject, Sendable {
+    
+    func onTeamChanged(orgId: String, revision: UInt64) 
+    
+}
+/**
+ * Hears that a team reads differently: `team(org_id)` again.
+ */
+open class TeamListenerImpl: TeamListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_wavex_mobile_fn_clone_teamlistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_wavex_mobile_fn_free_teamlistener(handle, $0) }
+    }
+
+    
+
+    
+open func onTeamChanged(orgId: String, revision: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_teamlistener_on_team_changed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(orgId),
+        FfiConverterUInt64.lower(revision),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceTeamListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceTeamListener = UniffiVTableCallbackInterfaceTeamListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeTeamListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface TeamListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeTeamListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface TeamListener: handle missing in uniffiClone")
+            }
+        },
+        onTeamChanged: { (
+            uniffiHandle: UInt64,
+            orgId: RustBuffer,
+            revision: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeTeamListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onTeamChanged(
+                     orgId: try FfiConverterString.lift(orgId),
+                     revision: try FfiConverterUInt64.lift(revision)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceTeamListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceTeamListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitTeamListener() {
+    uniffi_wavex_mobile_fn_init_callback_vtable_teamlistener(UniffiCallbackInterfaceTeamListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<TeamListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = TeamListener
+
+    public static func lift(_ handle: UInt64) throws -> TeamListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return TeamListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: TeamListener) -> UInt64 {
+         if let rustImpl = value as? TeamListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TeamListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamListener_lift(_ handle: UInt64) throws -> TeamListener {
+    return try FfiConverterTypeTeamListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamListener_lower(_ value: TeamListener) -> UInt64 {
+    return FfiConverterTypeTeamListener.lower(value)
 }
 
 
@@ -5601,6 +7012,282 @@ public func FfiConverterTypeVoiceCall_lower(_ value: VoiceCall) -> UInt64 {
 
 
 
+public protocol VoiceCallListener: AnyObject, Sendable {
+    
+    func onVoiceState(state: VoiceCallState) 
+    
+    /**
+     * Who answers, once the host has taken the call and before anything is
+     * said. Not heard when the call ends first.
+     */
+    func onVoiceAnswered(answer: VoiceAnswer) 
+    
+    func onVoiceClosed(reason: VoiceCallEnd?) 
+    
+}
+open class VoiceCallListenerImpl: VoiceCallListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_wavex_mobile_fn_clone_voicecalllistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_wavex_mobile_fn_free_voicecalllistener(handle, $0) }
+    }
+
+    
+
+    
+open func onVoiceState(state: VoiceCallState)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_voicecalllistener_on_voice_state(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeVoiceCallState_lower(state),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Who answers, once the host has taken the call and before anything is
+     * said. Not heard when the call ends first.
+     */
+open func onVoiceAnswered(answer: VoiceAnswer)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_voicecalllistener_on_voice_answered(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeVoiceAnswer_lower(answer),uniffiCallStatus
+    )
+}
+}
+    
+open func onVoiceClosed(reason: VoiceCallEnd?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_method_voicecalllistener_on_voice_closed(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeVoiceCallEnd.lower(reason),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceVoiceCallListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceVoiceCallListener = UniffiVTableCallbackInterfaceVoiceCallListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeVoiceCallListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface VoiceCallListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeVoiceCallListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface VoiceCallListener: handle missing in uniffiClone")
+            }
+        },
+        onVoiceState: { (
+            uniffiHandle: UInt64,
+            state: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeVoiceCallListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onVoiceState(
+                     state: try FfiConverterTypeVoiceCallState_lift(state)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        onVoiceAnswered: { (
+            uniffiHandle: UInt64,
+            answer: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeVoiceCallListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onVoiceAnswered(
+                     answer: try FfiConverterTypeVoiceAnswer_lift(answer)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        onVoiceClosed: { (
+            uniffiHandle: UInt64,
+            reason: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeVoiceCallListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onVoiceClosed(
+                     reason: try FfiConverterOptionTypeVoiceCallEnd.lift(reason)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceVoiceCallListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceVoiceCallListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitVoiceCallListener() {
+    uniffi_wavex_mobile_fn_init_callback_vtable_voicecalllistener(UniffiCallbackInterfaceVoiceCallListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVoiceCallListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<VoiceCallListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = VoiceCallListener
+
+    public static func lift(_ handle: UInt64) throws -> VoiceCallListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return VoiceCallListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: VoiceCallListener) -> UInt64 {
+         if let rustImpl = value as? VoiceCallListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceCallListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: VoiceCallListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVoiceCallListener_lift(_ handle: UInt64) throws -> VoiceCallListener {
+    return try FfiConverterTypeVoiceCallListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVoiceCallListener_lower(_ value: VoiceCallListener) -> UInt64 {
+    return FfiConverterTypeVoiceCallListener.lower(value)
+}
+
+
+
+
+
+
 public protocol VoiceMediaListener: AnyObject, Sendable {
     
     func onRequest(request: VoiceMediaRequest) 
@@ -6030,6 +7717,423 @@ public func FfiConverterTypeVoiceSessionListener_lower(_ value: VoiceSessionList
 
 
 
+public struct AddedServer: Equatable, Hashable {
+    public var server: ServerInfo
+    public var code: String
+    public var expiresAtMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(server: ServerInfo, code: String, expiresAtMs: Int64) {
+        self.server = server
+        self.code = code
+        self.expiresAtMs = expiresAtMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AddedServer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAddedServer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AddedServer {
+        return
+            try AddedServer(
+                server: FfiConverterTypeServerInfo.read(from: &buf), 
+                code: FfiConverterString.read(from: &buf), 
+                expiresAtMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AddedServer, into buf: inout [UInt8]) {
+        FfiConverterTypeServerInfo.write(value.server, into: &buf)
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterInt64.write(value.expiresAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAddedServer_lift(_ buf: RustBuffer) throws -> AddedServer {
+    return try FfiConverterTypeAddedServer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAddedServer_lower(_ value: AddedServer) -> RustBuffer {
+    return FfiConverterTypeAddedServer.lower(value)
+}
+
+
+/**
+ * An agent as its editor saves it: every field the editor shows, as the
+ * person left it. A new agent's `home_device_id` and `place` are fixed once
+ * it is made; for one that exists they are ignored (a different home is
+ * refused).
+ */
+public struct AgentDraft: Equatable, Hashable {
+    public var name: String
+    public var role: String?
+    public var instructions: String
+    /**
+     * What a new chat of the agent starts with; `None` is its device's own.
+     */
+    public var config: ChatConfig?
+    /**
+     * Where a new agent lives (`agent_homes`); `None` lets the person's
+     * computers pick.
+     */
+    public var homeDeviceId: String?
+    public var place: AgentPlace
+    public var groupId: String?
+    public var voice: String?
+    public var emoji: String?
+    /**
+     * Its own colour; `None` is the one its id lands on.
+     */
+    public var hue: String?
+    /**
+     * Making it the chief unmakes the one before.
+     */
+    public var chief: Bool
+    /**
+     * The connected apps its chats may use; `None` is none.
+     */
+    public var allowedIntegrations: [String]?
+    /**
+     * The MCP servers of its home its chats may use; `None` is every
+     * enabled one.
+     */
+    public var allowedServers: [String]?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, role: String? = nil, instructions: String = "", 
+        /**
+         * What a new chat of the agent starts with; `None` is its device's own.
+         */config: ChatConfig? = nil, 
+        /**
+         * Where a new agent lives (`agent_homes`); `None` lets the person's
+         * computers pick.
+         */homeDeviceId: String? = nil, place: AgentPlace, groupId: String? = nil, voice: String? = nil, emoji: String? = nil, 
+        /**
+         * Its own colour; `None` is the one its id lands on.
+         */hue: String? = nil, 
+        /**
+         * Making it the chief unmakes the one before.
+         */chief: Bool = false, 
+        /**
+         * The connected apps its chats may use; `None` is none.
+         */allowedIntegrations: [String]? = nil, 
+        /**
+         * The MCP servers of its home its chats may use; `None` is every
+         * enabled one.
+         */allowedServers: [String]? = nil) {
+        self.name = name
+        self.role = role
+        self.instructions = instructions
+        self.config = config
+        self.homeDeviceId = homeDeviceId
+        self.place = place
+        self.groupId = groupId
+        self.voice = voice
+        self.emoji = emoji
+        self.hue = hue
+        self.chief = chief
+        self.allowedIntegrations = allowedIntegrations
+        self.allowedServers = allowedServers
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AgentDraft: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentDraft: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentDraft {
+        return
+            try AgentDraft(
+                name: FfiConverterString.read(from: &buf), 
+                role: FfiConverterOptionString.read(from: &buf), 
+                instructions: FfiConverterString.read(from: &buf), 
+                config: FfiConverterOptionTypeChatConfig.read(from: &buf), 
+                homeDeviceId: FfiConverterOptionString.read(from: &buf), 
+                place: FfiConverterTypeAgentPlace.read(from: &buf), 
+                groupId: FfiConverterOptionString.read(from: &buf), 
+                voice: FfiConverterOptionString.read(from: &buf), 
+                emoji: FfiConverterOptionString.read(from: &buf), 
+                hue: FfiConverterOptionString.read(from: &buf), 
+                chief: FfiConverterBool.read(from: &buf), 
+                allowedIntegrations: FfiConverterOptionSequenceString.read(from: &buf), 
+                allowedServers: FfiConverterOptionSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AgentDraft, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.role, into: &buf)
+        FfiConverterString.write(value.instructions, into: &buf)
+        FfiConverterOptionTypeChatConfig.write(value.config, into: &buf)
+        FfiConverterOptionString.write(value.homeDeviceId, into: &buf)
+        FfiConverterTypeAgentPlace.write(value.place, into: &buf)
+        FfiConverterOptionString.write(value.groupId, into: &buf)
+        FfiConverterOptionString.write(value.voice, into: &buf)
+        FfiConverterOptionString.write(value.emoji, into: &buf)
+        FfiConverterOptionString.write(value.hue, into: &buf)
+        FfiConverterBool.write(value.chief, into: &buf)
+        FfiConverterOptionSequenceString.write(value.allowedIntegrations, into: &buf)
+        FfiConverterOptionSequenceString.write(value.allowedServers, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentDraft_lift(_ buf: RustBuffer) throws -> AgentDraft {
+    return try FfiConverterTypeAgentDraft.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentDraft_lower(_ value: AgentDraft) -> RustBuffer {
+    return FfiConverterTypeAgentDraft.lower(value)
+}
+
+
+public struct AgentGroupDraft: Equatable, Hashable {
+    public var name: String
+    public var hue: String?
+    public var leadAgentId: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, hue: String? = nil, leadAgentId: String? = nil) {
+        self.name = name
+        self.hue = hue
+        self.leadAgentId = leadAgentId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AgentGroupDraft: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentGroupDraft: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentGroupDraft {
+        return
+            try AgentGroupDraft(
+                name: FfiConverterString.read(from: &buf), 
+                hue: FfiConverterOptionString.read(from: &buf), 
+                leadAgentId: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AgentGroupDraft, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.hue, into: &buf)
+        FfiConverterOptionString.write(value.leadAgentId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentGroupDraft_lift(_ buf: RustBuffer) throws -> AgentGroupDraft {
+    return try FfiConverterTypeAgentGroupDraft.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentGroupDraft_lower(_ value: AgentGroupDraft) -> RustBuffer {
+    return FfiConverterTypeAgentGroupDraft.lower(value)
+}
+
+
+public struct AgentGroupView: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var hue: String?
+    public var leadAgentId: String?
+    public var agentIds: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, hue: String?, leadAgentId: String?, agentIds: [String]) {
+        self.id = id
+        self.name = name
+        self.hue = hue
+        self.leadAgentId = leadAgentId
+        self.agentIds = agentIds
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AgentGroupView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentGroupView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentGroupView {
+        return
+            try AgentGroupView(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                hue: FfiConverterOptionString.read(from: &buf), 
+                leadAgentId: FfiConverterOptionString.read(from: &buf), 
+                agentIds: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AgentGroupView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.hue, into: &buf)
+        FfiConverterOptionString.write(value.leadAgentId, into: &buf)
+        FfiConverterSequenceString.write(value.agentIds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentGroupView_lift(_ buf: RustBuffer) throws -> AgentGroupView {
+    return try FfiConverterTypeAgentGroupView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentGroupView_lower(_ value: AgentGroupView) -> RustBuffer {
+    return FfiConverterTypeAgentGroupView.lower(value)
+}
+
+
+/**
+ * A computer an agent can be made to live on.
+ */
+public struct AgentHome: Equatable, Hashable {
+    public var deviceId: String
+    public var name: String
+    public var online: Bool
+    /**
+     * Its Wavex runs agents; one that doesn't can't be picked.
+     */
+    public var runsAgents: Bool
+    /**
+     * It runs sandbox machines (`AgentPlace::Sandbox`).
+     */
+    public var runsSandboxes: Bool
+    /**
+     * Where a new agent nobody places goes now.
+     */
+    public var isDefault: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(deviceId: String, name: String, online: Bool, 
+        /**
+         * Its Wavex runs agents; one that doesn't can't be picked.
+         */runsAgents: Bool, 
+        /**
+         * It runs sandbox machines (`AgentPlace::Sandbox`).
+         */runsSandboxes: Bool, 
+        /**
+         * Where a new agent nobody places goes now.
+         */isDefault: Bool) {
+        self.deviceId = deviceId
+        self.name = name
+        self.online = online
+        self.runsAgents = runsAgents
+        self.runsSandboxes = runsSandboxes
+        self.isDefault = isDefault
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AgentHome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentHome: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentHome {
+        return
+            try AgentHome(
+                deviceId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                online: FfiConverterBool.read(from: &buf), 
+                runsAgents: FfiConverterBool.read(from: &buf), 
+                runsSandboxes: FfiConverterBool.read(from: &buf), 
+                isDefault: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AgentHome, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.online, into: &buf)
+        FfiConverterBool.write(value.runsAgents, into: &buf)
+        FfiConverterBool.write(value.runsSandboxes, into: &buf)
+        FfiConverterBool.write(value.isDefault, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentHome_lift(_ buf: RustBuffer) throws -> AgentHome {
+    return try FfiConverterTypeAgentHome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentHome_lower(_ value: AgentHome) -> RustBuffer {
+    return FfiConverterTypeAgentHome.lower(value)
+}
+
+
 public struct AgentLoginRules: Equatable, Hashable {
     public var name: String
     public var signsIn: Bool
@@ -6101,6 +8205,444 @@ public func FfiConverterTypeAgentLoginRules_lift(_ buf: RustBuffer) throws -> Ag
 #endif
 public func FfiConverterTypeAgentLoginRules_lower(_ value: AgentLoginRules) -> RustBuffer {
     return FfiConverterTypeAgentLoginRules.lower(value)
+}
+
+
+/**
+ * An agent's sandbox machine and the computer that keeps it. Archiving the
+ * agent stops the machine there and keeps its disk; deleting the agent
+ * deletes the machine there, disk and all. The agent's folder on the
+ * computer is never in it.
+ */
+public struct AgentSandbox: Equatable, Hashable {
+    public var keeperDeviceId: String
+    public var keeperDeviceName: String?
+    /**
+     * The machine, once its computer has made it.
+     */
+    public var deviceId: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(keeperDeviceId: String, keeperDeviceName: String? = nil, 
+        /**
+         * The machine, once its computer has made it.
+         */deviceId: String? = nil) {
+        self.keeperDeviceId = keeperDeviceId
+        self.keeperDeviceName = keeperDeviceName
+        self.deviceId = deviceId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AgentSandbox: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentSandbox: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentSandbox {
+        return
+            try AgentSandbox(
+                keeperDeviceId: FfiConverterString.read(from: &buf), 
+                keeperDeviceName: FfiConverterOptionString.read(from: &buf), 
+                deviceId: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AgentSandbox, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.keeperDeviceId, into: &buf)
+        FfiConverterOptionString.write(value.keeperDeviceName, into: &buf)
+        FfiConverterOptionString.write(value.deviceId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentSandbox_lift(_ buf: RustBuffer) throws -> AgentSandbox {
+    return try FfiConverterTypeAgentSandbox.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentSandbox_lower(_ value: AgentSandbox) -> RustBuffer {
+    return FfiConverterTypeAgentSandbox.lower(value)
+}
+
+
+public struct AgentTask: Equatable, Hashable {
+    public var chatId: String
+    public var title: String
+    public var lane: TaskLane
+    public var pickedLane: TaskLane?
+    public var rank: String?
+    public var assignedByChatId: String?
+    public var assignedByAgentId: String?
+    public var assignedByAgentName: String?
+    public var needs: String?
+    public var asks: Bool
+    public var indicator: ChatIndicator
+    public var createdAtMs: Int64
+    public var lastActivityMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(chatId: String, title: String, lane: TaskLane, pickedLane: TaskLane?, rank: String?, assignedByChatId: String?, assignedByAgentId: String?, assignedByAgentName: String?, needs: String?, asks: Bool, indicator: ChatIndicator, createdAtMs: Int64, lastActivityMs: Int64) {
+        self.chatId = chatId
+        self.title = title
+        self.lane = lane
+        self.pickedLane = pickedLane
+        self.rank = rank
+        self.assignedByChatId = assignedByChatId
+        self.assignedByAgentId = assignedByAgentId
+        self.assignedByAgentName = assignedByAgentName
+        self.needs = needs
+        self.asks = asks
+        self.indicator = indicator
+        self.createdAtMs = createdAtMs
+        self.lastActivityMs = lastActivityMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AgentTask: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentTask: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentTask {
+        return
+            try AgentTask(
+                chatId: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                lane: FfiConverterTypeTaskLane.read(from: &buf), 
+                pickedLane: FfiConverterOptionTypeTaskLane.read(from: &buf), 
+                rank: FfiConverterOptionString.read(from: &buf), 
+                assignedByChatId: FfiConverterOptionString.read(from: &buf), 
+                assignedByAgentId: FfiConverterOptionString.read(from: &buf), 
+                assignedByAgentName: FfiConverterOptionString.read(from: &buf), 
+                needs: FfiConverterOptionString.read(from: &buf), 
+                asks: FfiConverterBool.read(from: &buf), 
+                indicator: FfiConverterTypeChatIndicator.read(from: &buf), 
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                lastActivityMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AgentTask, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.chatId, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterTypeTaskLane.write(value.lane, into: &buf)
+        FfiConverterOptionTypeTaskLane.write(value.pickedLane, into: &buf)
+        FfiConverterOptionString.write(value.rank, into: &buf)
+        FfiConverterOptionString.write(value.assignedByChatId, into: &buf)
+        FfiConverterOptionString.write(value.assignedByAgentId, into: &buf)
+        FfiConverterOptionString.write(value.assignedByAgentName, into: &buf)
+        FfiConverterOptionString.write(value.needs, into: &buf)
+        FfiConverterBool.write(value.asks, into: &buf)
+        FfiConverterTypeChatIndicator.write(value.indicator, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterInt64.write(value.lastActivityMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentTask_lift(_ buf: RustBuffer) throws -> AgentTask {
+    return try FfiConverterTypeAgentTask.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentTask_lower(_ value: AgentTask) -> RustBuffer {
+    return FfiConverterTypeAgentTask.lower(value)
+}
+
+
+public struct AgentView: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var emoji: String?
+    public var image: String?
+    public var hue: String
+    public var role: String?
+    public var groupId: String?
+    public var groupName: String?
+    public var chief: Bool
+    public var homeDeviceId: String
+    public var homeDeviceName: String?
+    public var runDeviceId: String
+    public var place: AgentPlace
+    public var mainChatId: String?
+    public var archived: Bool
+    public var createdAtMs: Int64
+    public var mood: AgentMood
+    public var status: AgentStatus
+    public var offline: Bool
+    public var asleepUntilMs: Int64?
+    public var needsCount: UInt32
+    public var workingCount: UInt32
+    public var openTasks: UInt32
+    public var tasks: [AgentTask]
+    /**
+     * What its editor shows beside the above.
+     */
+    public var instructions: String
+    /**
+     * What a new chat of it starts with; `None` is its device's own.
+     */
+    public var config: ChatConfig?
+    public var voice: String?
+    /**
+     * Whether it is marked the chief; `chief` is the one the workspace
+     * honours.
+     */
+    public var chiefMarked: Bool
+    /**
+     * The connected apps its chats may use; `None` is none.
+     */
+    public var allowedIntegrations: [String]?
+    /**
+     * The MCP servers its chats may use; `None` is every enabled one.
+     */
+    public var allowedServers: [String]?
+    /**
+     * The machine it runs in, for an agent in a sandbox.
+     */
+    public var sandbox: AgentSandbox?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, emoji: String?, image: String?, hue: String, role: String?, groupId: String?, groupName: String?, chief: Bool, homeDeviceId: String, homeDeviceName: String?, runDeviceId: String, place: AgentPlace, mainChatId: String?, archived: Bool, createdAtMs: Int64, mood: AgentMood, status: AgentStatus, offline: Bool, asleepUntilMs: Int64?, needsCount: UInt32, workingCount: UInt32, openTasks: UInt32, tasks: [AgentTask], 
+        /**
+         * What its editor shows beside the above.
+         */instructions: String = "", 
+        /**
+         * What a new chat of it starts with; `None` is its device's own.
+         */config: ChatConfig? = nil, voice: String? = nil, 
+        /**
+         * Whether it is marked the chief; `chief` is the one the workspace
+         * honours.
+         */chiefMarked: Bool = false, 
+        /**
+         * The connected apps its chats may use; `None` is none.
+         */allowedIntegrations: [String]? = nil, 
+        /**
+         * The MCP servers its chats may use; `None` is every enabled one.
+         */allowedServers: [String]? = nil, 
+        /**
+         * The machine it runs in, for an agent in a sandbox.
+         */sandbox: AgentSandbox? = nil) {
+        self.id = id
+        self.name = name
+        self.emoji = emoji
+        self.image = image
+        self.hue = hue
+        self.role = role
+        self.groupId = groupId
+        self.groupName = groupName
+        self.chief = chief
+        self.homeDeviceId = homeDeviceId
+        self.homeDeviceName = homeDeviceName
+        self.runDeviceId = runDeviceId
+        self.place = place
+        self.mainChatId = mainChatId
+        self.archived = archived
+        self.createdAtMs = createdAtMs
+        self.mood = mood
+        self.status = status
+        self.offline = offline
+        self.asleepUntilMs = asleepUntilMs
+        self.needsCount = needsCount
+        self.workingCount = workingCount
+        self.openTasks = openTasks
+        self.tasks = tasks
+        self.instructions = instructions
+        self.config = config
+        self.voice = voice
+        self.chiefMarked = chiefMarked
+        self.allowedIntegrations = allowedIntegrations
+        self.allowedServers = allowedServers
+        self.sandbox = sandbox
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AgentView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentView {
+        return
+            try AgentView(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                emoji: FfiConverterOptionString.read(from: &buf), 
+                image: FfiConverterOptionString.read(from: &buf), 
+                hue: FfiConverterString.read(from: &buf), 
+                role: FfiConverterOptionString.read(from: &buf), 
+                groupId: FfiConverterOptionString.read(from: &buf), 
+                groupName: FfiConverterOptionString.read(from: &buf), 
+                chief: FfiConverterBool.read(from: &buf), 
+                homeDeviceId: FfiConverterString.read(from: &buf), 
+                homeDeviceName: FfiConverterOptionString.read(from: &buf), 
+                runDeviceId: FfiConverterString.read(from: &buf), 
+                place: FfiConverterTypeAgentPlace.read(from: &buf), 
+                mainChatId: FfiConverterOptionString.read(from: &buf), 
+                archived: FfiConverterBool.read(from: &buf), 
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                mood: FfiConverterTypeAgentMood.read(from: &buf), 
+                status: FfiConverterTypeAgentStatus.read(from: &buf), 
+                offline: FfiConverterBool.read(from: &buf), 
+                asleepUntilMs: FfiConverterOptionInt64.read(from: &buf), 
+                needsCount: FfiConverterUInt32.read(from: &buf), 
+                workingCount: FfiConverterUInt32.read(from: &buf), 
+                openTasks: FfiConverterUInt32.read(from: &buf), 
+                tasks: FfiConverterSequenceTypeAgentTask.read(from: &buf), 
+                instructions: FfiConverterString.read(from: &buf), 
+                config: FfiConverterOptionTypeChatConfig.read(from: &buf), 
+                voice: FfiConverterOptionString.read(from: &buf), 
+                chiefMarked: FfiConverterBool.read(from: &buf), 
+                allowedIntegrations: FfiConverterOptionSequenceString.read(from: &buf), 
+                allowedServers: FfiConverterOptionSequenceString.read(from: &buf), 
+                sandbox: FfiConverterOptionTypeAgentSandbox.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AgentView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.emoji, into: &buf)
+        FfiConverterOptionString.write(value.image, into: &buf)
+        FfiConverterString.write(value.hue, into: &buf)
+        FfiConverterOptionString.write(value.role, into: &buf)
+        FfiConverterOptionString.write(value.groupId, into: &buf)
+        FfiConverterOptionString.write(value.groupName, into: &buf)
+        FfiConverterBool.write(value.chief, into: &buf)
+        FfiConverterString.write(value.homeDeviceId, into: &buf)
+        FfiConverterOptionString.write(value.homeDeviceName, into: &buf)
+        FfiConverterString.write(value.runDeviceId, into: &buf)
+        FfiConverterTypeAgentPlace.write(value.place, into: &buf)
+        FfiConverterOptionString.write(value.mainChatId, into: &buf)
+        FfiConverterBool.write(value.archived, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterTypeAgentMood.write(value.mood, into: &buf)
+        FfiConverterTypeAgentStatus.write(value.status, into: &buf)
+        FfiConverterBool.write(value.offline, into: &buf)
+        FfiConverterOptionInt64.write(value.asleepUntilMs, into: &buf)
+        FfiConverterUInt32.write(value.needsCount, into: &buf)
+        FfiConverterUInt32.write(value.workingCount, into: &buf)
+        FfiConverterUInt32.write(value.openTasks, into: &buf)
+        FfiConverterSequenceTypeAgentTask.write(value.tasks, into: &buf)
+        FfiConverterString.write(value.instructions, into: &buf)
+        FfiConverterOptionTypeChatConfig.write(value.config, into: &buf)
+        FfiConverterOptionString.write(value.voice, into: &buf)
+        FfiConverterBool.write(value.chiefMarked, into: &buf)
+        FfiConverterOptionSequenceString.write(value.allowedIntegrations, into: &buf)
+        FfiConverterOptionSequenceString.write(value.allowedServers, into: &buf)
+        FfiConverterOptionTypeAgentSandbox.write(value.sandbox, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentView_lift(_ buf: RustBuffer) throws -> AgentView {
+    return try FfiConverterTypeAgentView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentView_lower(_ value: AgentView) -> RustBuffer {
+    return FfiConverterTypeAgentView.lower(value)
+}
+
+
+public struct AgentsView: Equatable, Hashable {
+    public var agents: [AgentView]
+    public var archived: [AgentView]
+    public var groups: [AgentGroupView]
+    public var chiefId: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(agents: [AgentView], archived: [AgentView], groups: [AgentGroupView], chiefId: String?) {
+        self.agents = agents
+        self.archived = archived
+        self.groups = groups
+        self.chiefId = chiefId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AgentsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentsView {
+        return
+            try AgentsView(
+                agents: FfiConverterSequenceTypeAgentView.read(from: &buf), 
+                archived: FfiConverterSequenceTypeAgentView.read(from: &buf), 
+                groups: FfiConverterSequenceTypeAgentGroupView.read(from: &buf), 
+                chiefId: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AgentsView, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeAgentView.write(value.agents, into: &buf)
+        FfiConverterSequenceTypeAgentView.write(value.archived, into: &buf)
+        FfiConverterSequenceTypeAgentGroupView.write(value.groups, into: &buf)
+        FfiConverterOptionString.write(value.chiefId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentsView_lift(_ buf: RustBuffer) throws -> AgentsView {
+    return try FfiConverterTypeAgentsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentsView_lower(_ value: AgentsView) -> RustBuffer {
+    return FfiConverterTypeAgentsView.lower(value)
 }
 
 
@@ -6762,15 +9304,25 @@ public struct ChatConfig: Equatable, Hashable {
     public var reasoning: String?
     public var modelOptions: [String: String]
     public var sandbox: SandboxLevel
+    /**
+     * How much a run may do unasked, in its wire form (`supervised`,
+     * `auto-accept-edits`, `auto`, `full-access`); `None` is the default.
+     */
+    public var access: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(harness: String, model: String?, reasoning: String?, modelOptions: [String: String], sandbox: SandboxLevel) {
+    public init(harness: String, model: String?, reasoning: String?, modelOptions: [String: String], sandbox: SandboxLevel, 
+        /**
+         * How much a run may do unasked, in its wire form (`supervised`,
+         * `auto-accept-edits`, `auto`, `full-access`); `None` is the default.
+         */access: String? = nil) {
         self.harness = harness
         self.model = model
         self.reasoning = reasoning
         self.modelOptions = modelOptions
         self.sandbox = sandbox
+        self.access = access
     }
 
     
@@ -6793,7 +9345,8 @@ public struct FfiConverterTypeChatConfig: FfiConverterRustBuffer {
                 model: FfiConverterOptionString.read(from: &buf), 
                 reasoning: FfiConverterOptionString.read(from: &buf), 
                 modelOptions: FfiConverterDictionaryStringString.read(from: &buf), 
-                sandbox: FfiConverterTypeSandboxLevel.read(from: &buf)
+                sandbox: FfiConverterTypeSandboxLevel.read(from: &buf), 
+                access: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6803,6 +9356,7 @@ public struct FfiConverterTypeChatConfig: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.reasoning, into: &buf)
         FfiConverterDictionaryStringString.write(value.modelOptions, into: &buf)
         FfiConverterTypeSandboxLevel.write(value.sandbox, into: &buf)
+        FfiConverterOptionString.write(value.access, into: &buf)
     }
 }
 
@@ -6897,6 +9451,192 @@ public func FfiConverterTypeCloudAccountInfo_lift(_ buf: RustBuffer) throws -> C
 #endif
 public func FfiConverterTypeCloudAccountInfo_lower(_ value: CloudAccountInfo) -> RustBuffer {
     return FfiConverterTypeCloudAccountInfo.lower(value)
+}
+
+
+public struct CloudAgentMachine: Equatable, Hashable {
+    public var agentId: String
+    public var deviceId: String
+    public var status: String
+    public var command: CloudCommand?
+    public var expiresAt: Double?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(agentId: String, deviceId: String, status: String, command: CloudCommand?, expiresAt: Double?) {
+        self.agentId = agentId
+        self.deviceId = deviceId
+        self.status = status
+        self.command = command
+        self.expiresAt = expiresAt
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CloudAgentMachine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCloudAgentMachine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CloudAgentMachine {
+        return
+            try CloudAgentMachine(
+                agentId: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                status: FfiConverterString.read(from: &buf), 
+                command: FfiConverterOptionTypeCloudCommand.read(from: &buf), 
+                expiresAt: FfiConverterOptionDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CloudAgentMachine, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.agentId, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterOptionTypeCloudCommand.write(value.command, into: &buf)
+        FfiConverterOptionDouble.write(value.expiresAt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudAgentMachine_lift(_ buf: RustBuffer) throws -> CloudAgentMachine {
+    return try FfiConverterTypeCloudAgentMachine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudAgentMachine_lower(_ value: CloudAgentMachine) -> RustBuffer {
+    return FfiConverterTypeCloudAgentMachine.lower(value)
+}
+
+
+public struct CloudAgentModel: Equatable, Hashable {
+    public var harness: String
+    public var id: String
+    public var label: String
+    public var reasoningLevels: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(harness: String, id: String, label: String, reasoningLevels: [String]) {
+        self.harness = harness
+        self.id = id
+        self.label = label
+        self.reasoningLevels = reasoningLevels
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CloudAgentModel: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCloudAgentModel: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CloudAgentModel {
+        return
+            try CloudAgentModel(
+                harness: FfiConverterString.read(from: &buf), 
+                id: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                reasoningLevels: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CloudAgentModel, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.harness, into: &buf)
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterSequenceString.write(value.reasoningLevels, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudAgentModel_lift(_ buf: RustBuffer) throws -> CloudAgentModel {
+    return try FfiConverterTypeCloudAgentModel.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudAgentModel_lower(_ value: CloudAgentModel) -> RustBuffer {
+    return FfiConverterTypeCloudAgentModel.lower(value)
+}
+
+
+public struct CloudAgentOffer: Equatable, Hashable {
+    public var home: String
+    public var cost: String
+    public var models: [CloudAgentModel]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(home: String, cost: String, models: [CloudAgentModel]) {
+        self.home = home
+        self.cost = cost
+        self.models = models
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CloudAgentOffer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCloudAgentOffer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CloudAgentOffer {
+        return
+            try CloudAgentOffer(
+                home: FfiConverterString.read(from: &buf), 
+                cost: FfiConverterString.read(from: &buf), 
+                models: FfiConverterSequenceTypeCloudAgentModel.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CloudAgentOffer, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.home, into: &buf)
+        FfiConverterString.write(value.cost, into: &buf)
+        FfiConverterSequenceTypeCloudAgentModel.write(value.models, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudAgentOffer_lift(_ buf: RustBuffer) throws -> CloudAgentOffer {
+    return try FfiConverterTypeCloudAgentOffer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudAgentOffer_lower(_ value: CloudAgentOffer) -> RustBuffer {
+    return FfiConverterTypeCloudAgentOffer.lower(value)
 }
 
 
@@ -7201,6 +9941,60 @@ public func FfiConverterTypeComposerState_lift(_ buf: RustBuffer) throws -> Comp
 #endif
 public func FfiConverterTypeComposerState_lower(_ value: ComposerState) -> RustBuffer {
     return FfiConverterTypeComposerState.lower(value)
+}
+
+
+public struct ComputerNode: Equatable, Hashable {
+    public var device: DeviceNode
+    public var sandboxes: [DeviceNode]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(device: DeviceNode, sandboxes: [DeviceNode]) {
+        self.device = device
+        self.sandboxes = sandboxes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ComputerNode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeComputerNode: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ComputerNode {
+        return
+            try ComputerNode(
+                device: FfiConverterTypeDeviceNode.read(from: &buf), 
+                sandboxes: FfiConverterSequenceTypeDeviceNode.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ComputerNode, into buf: inout [UInt8]) {
+        FfiConverterTypeDeviceNode.write(value.device, into: &buf)
+        FfiConverterSequenceTypeDeviceNode.write(value.sandboxes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeComputerNode_lift(_ buf: RustBuffer) throws -> ComputerNode {
+    return try FfiConverterTypeComputerNode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeComputerNode_lower(_ value: ComputerNode) -> RustBuffer {
+    return FfiConverterTypeComputerNode.lower(value)
 }
 
 
@@ -7725,6 +10519,166 @@ public func FfiConverterTypeDeviceLoginPollInfo_lift(_ buf: RustBuffer) throws -
 #endif
 public func FfiConverterTypeDeviceLoginPollInfo_lower(_ value: DeviceLoginPollInfo) -> RustBuffer {
     return FfiConverterTypeDeviceLoginPollInfo.lower(value)
+}
+
+
+public struct DeviceNode: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var platform: String
+    public var kind: DeviceKind
+    public var online: Bool
+    public var lastSeenMs: Int64?
+    public var isSelf: Bool
+    public var version: String?
+    public var placement: DevicePlacement
+    public var canPlace: Bool
+    public var parentDeviceId: String?
+    public var agentIds: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, platform: String, kind: DeviceKind, online: Bool, lastSeenMs: Int64?, isSelf: Bool, version: String?, placement: DevicePlacement, canPlace: Bool, parentDeviceId: String?, agentIds: [String]) {
+        self.id = id
+        self.name = name
+        self.platform = platform
+        self.kind = kind
+        self.online = online
+        self.lastSeenMs = lastSeenMs
+        self.isSelf = isSelf
+        self.version = version
+        self.placement = placement
+        self.canPlace = canPlace
+        self.parentDeviceId = parentDeviceId
+        self.agentIds = agentIds
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DeviceNode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeviceNode: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeviceNode {
+        return
+            try DeviceNode(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                platform: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeDeviceKind.read(from: &buf), 
+                online: FfiConverterBool.read(from: &buf), 
+                lastSeenMs: FfiConverterOptionInt64.read(from: &buf), 
+                isSelf: FfiConverterBool.read(from: &buf), 
+                version: FfiConverterOptionString.read(from: &buf), 
+                placement: FfiConverterTypeDevicePlacement.read(from: &buf), 
+                canPlace: FfiConverterBool.read(from: &buf), 
+                parentDeviceId: FfiConverterOptionString.read(from: &buf), 
+                agentIds: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DeviceNode, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.platform, into: &buf)
+        FfiConverterTypeDeviceKind.write(value.kind, into: &buf)
+        FfiConverterBool.write(value.online, into: &buf)
+        FfiConverterOptionInt64.write(value.lastSeenMs, into: &buf)
+        FfiConverterBool.write(value.isSelf, into: &buf)
+        FfiConverterOptionString.write(value.version, into: &buf)
+        FfiConverterTypeDevicePlacement.write(value.placement, into: &buf)
+        FfiConverterBool.write(value.canPlace, into: &buf)
+        FfiConverterOptionString.write(value.parentDeviceId, into: &buf)
+        FfiConverterSequenceString.write(value.agentIds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceNode_lift(_ buf: RustBuffer) throws -> DeviceNode {
+    return try FfiConverterTypeDeviceNode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceNode_lower(_ value: DeviceNode) -> RustBuffer {
+    return FfiConverterTypeDeviceNode.lower(value)
+}
+
+
+public struct DeviceTree: Equatable, Hashable {
+    public var computers: [ComputerNode]
+    public var cloud: [DeviceNode]
+    public var phones: [DeviceNode]
+    public var straySandboxes: [DeviceNode]
+    public var allManual: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(computers: [ComputerNode], cloud: [DeviceNode], phones: [DeviceNode], straySandboxes: [DeviceNode], allManual: Bool) {
+        self.computers = computers
+        self.cloud = cloud
+        self.phones = phones
+        self.straySandboxes = straySandboxes
+        self.allManual = allManual
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DeviceTree: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeviceTree: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeviceTree {
+        return
+            try DeviceTree(
+                computers: FfiConverterSequenceTypeComputerNode.read(from: &buf), 
+                cloud: FfiConverterSequenceTypeDeviceNode.read(from: &buf), 
+                phones: FfiConverterSequenceTypeDeviceNode.read(from: &buf), 
+                straySandboxes: FfiConverterSequenceTypeDeviceNode.read(from: &buf), 
+                allManual: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DeviceTree, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeComputerNode.write(value.computers, into: &buf)
+        FfiConverterSequenceTypeDeviceNode.write(value.cloud, into: &buf)
+        FfiConverterSequenceTypeDeviceNode.write(value.phones, into: &buf)
+        FfiConverterSequenceTypeDeviceNode.write(value.straySandboxes, into: &buf)
+        FfiConverterBool.write(value.allManual, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceTree_lift(_ buf: RustBuffer) throws -> DeviceTree {
+    return try FfiConverterTypeDeviceTree.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceTree_lower(_ value: DeviceTree) -> RustBuffer {
+    return FfiConverterTypeDeviceTree.lower(value)
 }
 
 
@@ -8502,10 +11456,21 @@ public struct HarnessInfo: Equatable, Hashable {
     public var enabled: Bool?
     public var offered: Bool
     public var midTurnSteering: Bool?
+    /**
+     * The access levels it honours (`supervised`, `auto-accept-edits`,
+     * `auto`, `full-access`); empty from an engine that doesn't say,
+     * when every level is offered.
+     */
+    public var accessModes: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, label: String, supportsSteering: Bool?, steeringMode: String?, reasoningLevels: [String], installed: Bool, enabled: Bool?, offered: Bool, midTurnSteering: Bool?) {
+    public init(id: String, label: String, supportsSteering: Bool?, steeringMode: String?, reasoningLevels: [String], installed: Bool, enabled: Bool?, offered: Bool, midTurnSteering: Bool?, 
+        /**
+         * The access levels it honours (`supervised`, `auto-accept-edits`,
+         * `auto`, `full-access`); empty from an engine that doesn't say,
+         * when every level is offered.
+         */accessModes: [String] = []) {
         self.id = id
         self.label = label
         self.supportsSteering = supportsSteering
@@ -8515,6 +11480,7 @@ public struct HarnessInfo: Equatable, Hashable {
         self.enabled = enabled
         self.offered = offered
         self.midTurnSteering = midTurnSteering
+        self.accessModes = accessModes
     }
 
     
@@ -8541,7 +11507,8 @@ public struct FfiConverterTypeHarnessInfo: FfiConverterRustBuffer {
                 installed: FfiConverterBool.read(from: &buf), 
                 enabled: FfiConverterOptionBool.read(from: &buf), 
                 offered: FfiConverterBool.read(from: &buf), 
-                midTurnSteering: FfiConverterOptionBool.read(from: &buf)
+                midTurnSteering: FfiConverterOptionBool.read(from: &buf), 
+                accessModes: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -8555,6 +11522,7 @@ public struct FfiConverterTypeHarnessInfo: FfiConverterRustBuffer {
         FfiConverterOptionBool.write(value.enabled, into: &buf)
         FfiConverterBool.write(value.offered, into: &buf)
         FfiConverterOptionBool.write(value.midTurnSteering, into: &buf)
+        FfiConverterSequenceString.write(value.accessModes, into: &buf)
     }
 }
 
@@ -8773,6 +11741,168 @@ public func FfiConverterTypeInputRequest_lift(_ buf: RustBuffer) throws -> Input
 #endif
 public func FfiConverterTypeInputRequest_lower(_ value: InputRequest) -> RustBuffer {
     return FfiConverterTypeInputRequest.lower(value)
+}
+
+
+public struct IntegrationApp: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var state: IntegrationState
+    /**
+     * What `disconnect_integration` takes.
+     */
+    public var connectionId: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, state: IntegrationState, 
+        /**
+         * What `disconnect_integration` takes.
+         */connectionId: String?) {
+        self.id = id
+        self.name = name
+        self.state = state
+        self.connectionId = connectionId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension IntegrationApp: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeIntegrationApp: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> IntegrationApp {
+        return
+            try IntegrationApp(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                state: FfiConverterTypeIntegrationState.read(from: &buf), 
+                connectionId: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: IntegrationApp, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeIntegrationState.write(value.state, into: &buf)
+        FfiConverterOptionString.write(value.connectionId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIntegrationApp_lift(_ buf: RustBuffer) throws -> IntegrationApp {
+    return try FfiConverterTypeIntegrationApp.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIntegrationApp_lower(_ value: IntegrationApp) -> RustBuffer {
+    return FfiConverterTypeIntegrationApp.lower(value)
+}
+
+
+/**
+ * The person's accounts in other services. Read again on
+ * `WorkspaceChanged`.
+ */
+public struct IntegrationsView: Equatable, Hashable {
+    /**
+     * Whether the edge was heard from yet.
+     */
+    public var known: Bool
+    /**
+     * False where there are no integrations at all.
+     */
+    public var available: Bool
+    public var apps: [IntegrationApp]
+    /**
+     * Why the last ask failed; what was heard before stays.
+     */
+    public var error: String?
+    /**
+     * The app a sign-in is under way for in the browser.
+     */
+    public var connecting: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Whether the edge was heard from yet.
+         */known: Bool, 
+        /**
+         * False where there are no integrations at all.
+         */available: Bool, apps: [IntegrationApp], 
+        /**
+         * Why the last ask failed; what was heard before stays.
+         */error: String?, 
+        /**
+         * The app a sign-in is under way for in the browser.
+         */connecting: String?) {
+        self.known = known
+        self.available = available
+        self.apps = apps
+        self.error = error
+        self.connecting = connecting
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension IntegrationsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeIntegrationsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> IntegrationsView {
+        return
+            try IntegrationsView(
+                known: FfiConverterBool.read(from: &buf), 
+                available: FfiConverterBool.read(from: &buf), 
+                apps: FfiConverterSequenceTypeIntegrationApp.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                connecting: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: IntegrationsView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.known, into: &buf)
+        FfiConverterBool.write(value.available, into: &buf)
+        FfiConverterSequenceTypeIntegrationApp.write(value.apps, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterOptionString.write(value.connecting, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIntegrationsView_lift(_ buf: RustBuffer) throws -> IntegrationsView {
+    return try FfiConverterTypeIntegrationsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIntegrationsView_lower(_ value: IntegrationsView) -> RustBuffer {
+    return FfiConverterTypeIntegrationsView.lower(value)
 }
 
 
@@ -9032,6 +12162,290 @@ public func FfiConverterTypeLoginOptionInfo_lower(_ value: LoginOptionInfo) -> R
 }
 
 
+/**
+ * A server just added. The code is shown once: on the server,
+ * `wavex login --code <code>` before `expires_at_ms`.
+ * An agent's main chat archived and a new one started, which the app
+ * opens next.
+ */
+public struct MainChatContinued: Equatable, Hashable {
+    public var agentId: String
+    /**
+     * The new main chat, which the agent carries on in.
+     */
+    public var mainChatId: String
+    /**
+     * The one before it, archived and still there to read.
+     */
+    public var previousChatId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(agentId: String, 
+        /**
+         * The new main chat, which the agent carries on in.
+         */mainChatId: String, 
+        /**
+         * The one before it, archived and still there to read.
+         */previousChatId: String) {
+        self.agentId = agentId
+        self.mainChatId = mainChatId
+        self.previousChatId = previousChatId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MainChatContinued: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMainChatContinued: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MainChatContinued {
+        return
+            try MainChatContinued(
+                agentId: FfiConverterString.read(from: &buf), 
+                mainChatId: FfiConverterString.read(from: &buf), 
+                previousChatId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MainChatContinued, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.agentId, into: &buf)
+        FfiConverterString.write(value.mainChatId, into: &buf)
+        FfiConverterString.write(value.previousChatId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMainChatContinued_lift(_ buf: RustBuffer) throws -> MainChatContinued {
+    return try FfiConverterTypeMainChatContinued.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMainChatContinued_lower(_ value: MainChatContinued) -> RustBuffer {
+    return FfiConverterTypeMainChatContinued.lower(value)
+}
+
+
+/**
+ * Everything a request about a device's MCP servers says. Keys and
+ * headers are never in it: an agent can't ask for a server that takes
+ * them.
+ */
+public struct McpRequestDetail: Equatable, Hashable {
+    /**
+     * For an addition, the kind of server; none for a removal or a switch.
+     */
+    public var kind: McpServerKind?
+    public var name: String?
+    public var preset: String?
+    public var url: String?
+    public var authKind: String?
+    /**
+     * The program a local server is, and every argument, as asked.
+     */
+    public var command: String?
+    public var args: [String]
+    /**
+     * `command` and `args` on one line, an argument quoted where it holds
+     * a space or a quote: what the person reads before saying yes.
+     */
+    public var commandLine: String?
+    public var accountLabel: String?
+    /**
+     * For a removal or a switch: the server it names.
+     */
+    public var server: String?
+    public var enabled: Bool?
+    public var reason: String?
+    /**
+     * The chat the agent asked in.
+     */
+    public var chatId: String?
+    public var chatTitle: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * For an addition, the kind of server; none for a removal or a switch.
+         */kind: McpServerKind?, name: String?, preset: String?, url: String?, authKind: String?, 
+        /**
+         * The program a local server is, and every argument, as asked.
+         */command: String?, args: [String], 
+        /**
+         * `command` and `args` on one line, an argument quoted where it holds
+         * a space or a quote: what the person reads before saying yes.
+         */commandLine: String?, accountLabel: String?, 
+        /**
+         * For a removal or a switch: the server it names.
+         */server: String?, enabled: Bool?, reason: String?, 
+        /**
+         * The chat the agent asked in.
+         */chatId: String?, chatTitle: String?) {
+        self.kind = kind
+        self.name = name
+        self.preset = preset
+        self.url = url
+        self.authKind = authKind
+        self.command = command
+        self.args = args
+        self.commandLine = commandLine
+        self.accountLabel = accountLabel
+        self.server = server
+        self.enabled = enabled
+        self.reason = reason
+        self.chatId = chatId
+        self.chatTitle = chatTitle
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpRequestDetail: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpRequestDetail: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpRequestDetail {
+        return
+            try McpRequestDetail(
+                kind: FfiConverterOptionTypeMcpServerKind.read(from: &buf), 
+                name: FfiConverterOptionString.read(from: &buf), 
+                preset: FfiConverterOptionString.read(from: &buf), 
+                url: FfiConverterOptionString.read(from: &buf), 
+                authKind: FfiConverterOptionString.read(from: &buf), 
+                command: FfiConverterOptionString.read(from: &buf), 
+                args: FfiConverterSequenceString.read(from: &buf), 
+                commandLine: FfiConverterOptionString.read(from: &buf), 
+                accountLabel: FfiConverterOptionString.read(from: &buf), 
+                server: FfiConverterOptionString.read(from: &buf), 
+                enabled: FfiConverterOptionBool.read(from: &buf), 
+                reason: FfiConverterOptionString.read(from: &buf), 
+                chatId: FfiConverterOptionString.read(from: &buf), 
+                chatTitle: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpRequestDetail, into buf: inout [UInt8]) {
+        FfiConverterOptionTypeMcpServerKind.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.preset, into: &buf)
+        FfiConverterOptionString.write(value.url, into: &buf)
+        FfiConverterOptionString.write(value.authKind, into: &buf)
+        FfiConverterOptionString.write(value.command, into: &buf)
+        FfiConverterSequenceString.write(value.args, into: &buf)
+        FfiConverterOptionString.write(value.commandLine, into: &buf)
+        FfiConverterOptionString.write(value.accountLabel, into: &buf)
+        FfiConverterOptionString.write(value.server, into: &buf)
+        FfiConverterOptionBool.write(value.enabled, into: &buf)
+        FfiConverterOptionString.write(value.reason, into: &buf)
+        FfiConverterOptionString.write(value.chatId, into: &buf)
+        FfiConverterOptionString.write(value.chatTitle, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpRequestDetail_lift(_ buf: RustBuffer) throws -> McpRequestDetail {
+    return try FfiConverterTypeMcpRequestDetail.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpRequestDetail_lower(_ value: McpRequestDetail) -> RustBuffer {
+    return FfiConverterTypeMcpRequestDetail.lower(value)
+}
+
+
+/**
+ * One of a device's MCP servers, for an agent's allow-list.
+ */
+public struct McpServerInfo: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var enabled: Bool
+    public var state: McpServerState
+    public var accountLabel: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, enabled: Bool, state: McpServerState, accountLabel: String?) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.state = state
+        self.accountLabel = accountLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpServerInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpServerInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpServerInfo {
+        return
+            try McpServerInfo(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf), 
+                state: FfiConverterTypeMcpServerState.read(from: &buf), 
+                accountLabel: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpServerInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterTypeMcpServerState.write(value.state, into: &buf)
+        FfiConverterOptionString.write(value.accountLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpServerInfo_lift(_ buf: RustBuffer) throws -> McpServerInfo {
+    return try FfiConverterTypeMcpServerInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpServerInfo_lower(_ value: McpServerInfo) -> RustBuffer {
+    return FfiConverterTypeMcpServerInfo.lower(value)
+}
+
+
 public struct ModelInfo: Equatable, Hashable {
     public var id: String
     public var label: String
@@ -9215,6 +12629,154 @@ public func FfiConverterTypeModelOptionChoice_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeModelOptionChoice_lower(_ value: ModelOptionChoice) -> RustBuffer {
     return FfiConverterTypeModelOptionChoice.lower(value)
+}
+
+
+public struct NeedsYou: Equatable, Hashable {
+    public var items: [NeedsYouItem]
+    public var urgentCount: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(items: [NeedsYouItem], urgentCount: UInt32) {
+        self.items = items
+        self.urgentCount = urgentCount
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NeedsYou: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNeedsYou: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NeedsYou {
+        return
+            try NeedsYou(
+                items: FfiConverterSequenceTypeNeedsYouItem.read(from: &buf), 
+                urgentCount: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NeedsYou, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeNeedsYouItem.write(value.items, into: &buf)
+        FfiConverterUInt32.write(value.urgentCount, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNeedsYou_lift(_ buf: RustBuffer) throws -> NeedsYou {
+    return try FfiConverterTypeNeedsYou.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNeedsYou_lower(_ value: NeedsYou) -> RustBuffer {
+    return FfiConverterTypeNeedsYou.lower(value)
+}
+
+
+public struct NeedsYouItem: Equatable, Hashable {
+    public var id: String
+    public var kind: NeedsYouKind
+    public var title: String
+    public var note: String?
+    public var chatId: String?
+    public var agentId: String?
+    public var agentName: String?
+    public var main: Bool
+    public var indicator: ChatIndicator?
+    public var atMs: Int64
+    public var urgent: Bool
+    public var request: RequestView?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, kind: NeedsYouKind, title: String, note: String?, chatId: String?, agentId: String?, agentName: String?, main: Bool, indicator: ChatIndicator?, atMs: Int64, urgent: Bool, request: RequestView?) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.note = note
+        self.chatId = chatId
+        self.agentId = agentId
+        self.agentName = agentName
+        self.main = main
+        self.indicator = indicator
+        self.atMs = atMs
+        self.urgent = urgent
+        self.request = request
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NeedsYouItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNeedsYouItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NeedsYouItem {
+        return
+            try NeedsYouItem(
+                id: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeNeedsYouKind.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                note: FfiConverterOptionString.read(from: &buf), 
+                chatId: FfiConverterOptionString.read(from: &buf), 
+                agentId: FfiConverterOptionString.read(from: &buf), 
+                agentName: FfiConverterOptionString.read(from: &buf), 
+                main: FfiConverterBool.read(from: &buf), 
+                indicator: FfiConverterOptionTypeChatIndicator.read(from: &buf), 
+                atMs: FfiConverterInt64.read(from: &buf), 
+                urgent: FfiConverterBool.read(from: &buf), 
+                request: FfiConverterOptionTypeRequestView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NeedsYouItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterTypeNeedsYouKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.note, into: &buf)
+        FfiConverterOptionString.write(value.chatId, into: &buf)
+        FfiConverterOptionString.write(value.agentId, into: &buf)
+        FfiConverterOptionString.write(value.agentName, into: &buf)
+        FfiConverterBool.write(value.main, into: &buf)
+        FfiConverterOptionTypeChatIndicator.write(value.indicator, into: &buf)
+        FfiConverterInt64.write(value.atMs, into: &buf)
+        FfiConverterBool.write(value.urgent, into: &buf)
+        FfiConverterOptionTypeRequestView.write(value.request, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNeedsYouItem_lift(_ buf: RustBuffer) throws -> NeedsYouItem {
+    return try FfiConverterTypeNeedsYouItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNeedsYouItem_lower(_ value: NeedsYouItem) -> RustBuffer {
+    return FfiConverterTypeNeedsYouItem.lower(value)
 }
 
 
@@ -9890,13 +13452,23 @@ public struct PushPrefs: Equatable, Hashable {
     public var done: Bool
     public var input: Bool
     public var failed: Bool
+    /**
+     * A request waits for the person on one of their devices. Off unless
+     * the app says so: an app from before it registers as it did.
+     */
+    public var requests: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(done: Bool, input: Bool, failed: Bool) {
+    public init(done: Bool, input: Bool, failed: Bool, 
+        /**
+         * A request waits for the person on one of their devices. Off unless
+         * the app says so: an app from before it registers as it did.
+         */requests: Bool = false) {
         self.done = done
         self.input = input
         self.failed = failed
+        self.requests = requests
     }
 
     
@@ -9917,7 +13489,8 @@ public struct FfiConverterTypePushPrefs: FfiConverterRustBuffer {
             try PushPrefs(
                 done: FfiConverterBool.read(from: &buf), 
                 input: FfiConverterBool.read(from: &buf), 
-                failed: FfiConverterBool.read(from: &buf)
+                failed: FfiConverterBool.read(from: &buf), 
+                requests: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -9925,6 +13498,7 @@ public struct FfiConverterTypePushPrefs: FfiConverterRustBuffer {
         FfiConverterBool.write(value.done, into: &buf)
         FfiConverterBool.write(value.input, into: &buf)
         FfiConverterBool.write(value.failed, into: &buf)
+        FfiConverterBool.write(value.requests, into: &buf)
     }
 }
 
@@ -10155,6 +13729,228 @@ public func FfiConverterTypeRepoRef_lift(_ buf: RustBuffer) throws -> RepoRef {
 #endif
 public func FfiConverterTypeRepoRef_lower(_ value: RepoRef) -> RustBuffer {
     return FfiConverterTypeRepoRef.lower(value)
+}
+
+
+public struct RequestLine: Equatable, Hashable {
+    public var field: String
+    public var value: String
+    public var before: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(field: String, value: String, before: String?) {
+        self.field = field
+        self.value = value
+        self.before = before
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RequestLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRequestLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RequestLine {
+        return
+            try RequestLine(
+                field: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf), 
+                before: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RequestLine, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.field, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+        FfiConverterOptionString.write(value.before, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestLine_lift(_ buf: RustBuffer) throws -> RequestLine {
+    return try FfiConverterTypeRequestLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestLine_lower(_ value: RequestLine) -> RustBuffer {
+    return FfiConverterTypeRequestLine.lower(value)
+}
+
+
+public struct RequestOutcome: Equatable, Hashable {
+    public var status: RequestStatus
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: RequestStatus, error: String?) {
+        self.status = status
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RequestOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRequestOutcome: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RequestOutcome {
+        return
+            try RequestOutcome(
+                status: FfiConverterTypeRequestStatus.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RequestOutcome, into buf: inout [UInt8]) {
+        FfiConverterTypeRequestStatus.write(value.status, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestOutcome_lift(_ buf: RustBuffer) throws -> RequestOutcome {
+    return try FfiConverterTypeRequestOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestOutcome_lower(_ value: RequestOutcome) -> RustBuffer {
+    return FfiConverterTypeRequestOutcome.lower(value)
+}
+
+
+public struct RequestView: Equatable, Hashable {
+    public var id: String
+    public var deviceId: String
+    public var deviceName: String?
+    public var change: AgentChangeKind?
+    public var targetAgentId: String?
+    public var app: String?
+    public var appName: String?
+    public var tool: String?
+    public var lines: [RequestLine]
+    /**
+     * For a request to change a device's MCP servers: what kind of change,
+     * and the server it names when there is one already.
+     */
+    public var mcpChange: McpChangeKind?
+    public var serverId: String?
+    /**
+     * For a request to change a device's MCP servers: all it says, for
+     * the person to read before they answer.
+     */
+    public var mcpDetail: McpRequestDetail?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, deviceId: String, deviceName: String?, change: AgentChangeKind?, targetAgentId: String?, app: String?, appName: String?, tool: String?, lines: [RequestLine], 
+        /**
+         * For a request to change a device's MCP servers: what kind of change,
+         * and the server it names when there is one already.
+         */mcpChange: McpChangeKind? = nil, serverId: String? = nil, 
+        /**
+         * For a request to change a device's MCP servers: all it says, for
+         * the person to read before they answer.
+         */mcpDetail: McpRequestDetail? = nil) {
+        self.id = id
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.change = change
+        self.targetAgentId = targetAgentId
+        self.app = app
+        self.appName = appName
+        self.tool = tool
+        self.lines = lines
+        self.mcpChange = mcpChange
+        self.serverId = serverId
+        self.mcpDetail = mcpDetail
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RequestView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRequestView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RequestView {
+        return
+            try RequestView(
+                id: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                deviceName: FfiConverterOptionString.read(from: &buf), 
+                change: FfiConverterOptionTypeAgentChangeKind.read(from: &buf), 
+                targetAgentId: FfiConverterOptionString.read(from: &buf), 
+                app: FfiConverterOptionString.read(from: &buf), 
+                appName: FfiConverterOptionString.read(from: &buf), 
+                tool: FfiConverterOptionString.read(from: &buf), 
+                lines: FfiConverterSequenceTypeRequestLine.read(from: &buf), 
+                mcpChange: FfiConverterOptionTypeMcpChangeKind.read(from: &buf), 
+                serverId: FfiConverterOptionString.read(from: &buf), 
+                mcpDetail: FfiConverterOptionTypeMcpRequestDetail.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RequestView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterOptionString.write(value.deviceName, into: &buf)
+        FfiConverterOptionTypeAgentChangeKind.write(value.change, into: &buf)
+        FfiConverterOptionString.write(value.targetAgentId, into: &buf)
+        FfiConverterOptionString.write(value.app, into: &buf)
+        FfiConverterOptionString.write(value.appName, into: &buf)
+        FfiConverterOptionString.write(value.tool, into: &buf)
+        FfiConverterSequenceTypeRequestLine.write(value.lines, into: &buf)
+        FfiConverterOptionTypeMcpChangeKind.write(value.mcpChange, into: &buf)
+        FfiConverterOptionString.write(value.serverId, into: &buf)
+        FfiConverterOptionTypeMcpRequestDetail.write(value.mcpDetail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestView_lift(_ buf: RustBuffer) throws -> RequestView {
+    return try FfiConverterTypeRequestView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestView_lower(_ value: RequestView) -> RustBuffer {
+    return FfiConverterTypeRequestView.lower(value)
 }
 
 
@@ -10446,6 +14242,142 @@ public func FfiConverterTypeRowPlacement_lower(_ value: RowPlacement) -> RustBuf
 }
 
 
+public struct SandboxView: Equatable, Hashable {
+    public var deviceId: String
+    /**
+     * The computer that keeps it: where its actions go.
+     */
+    public var keeperDeviceId: String
+    public var agentId: String
+    public var state: SandboxRunState
+    public var error: String?
+    public var createdAtMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(deviceId: String, 
+        /**
+         * The computer that keeps it: where its actions go.
+         */keeperDeviceId: String, agentId: String, state: SandboxRunState, error: String?, createdAtMs: Int64) {
+        self.deviceId = deviceId
+        self.keeperDeviceId = keeperDeviceId
+        self.agentId = agentId
+        self.state = state
+        self.error = error
+        self.createdAtMs = createdAtMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SandboxView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSandboxView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SandboxView {
+        return
+            try SandboxView(
+                deviceId: FfiConverterString.read(from: &buf), 
+                keeperDeviceId: FfiConverterString.read(from: &buf), 
+                agentId: FfiConverterString.read(from: &buf), 
+                state: FfiConverterTypeSandboxRunState.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                createdAtMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SandboxView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterString.write(value.keeperDeviceId, into: &buf)
+        FfiConverterString.write(value.agentId, into: &buf)
+        FfiConverterTypeSandboxRunState.write(value.state, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSandboxView_lift(_ buf: RustBuffer) throws -> SandboxView {
+    return try FfiConverterTypeSandboxView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSandboxView_lower(_ value: SandboxView) -> RustBuffer {
+    return FfiConverterTypeSandboxView.lower(value)
+}
+
+
+public struct SandboxesView: Equatable, Hashable {
+    /**
+     * Why the computer can't run one now; `None` when it can.
+     */
+    public var unavailable: String?
+    public var sandboxes: [SandboxView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Why the computer can't run one now; `None` when it can.
+         */unavailable: String?, sandboxes: [SandboxView]) {
+        self.unavailable = unavailable
+        self.sandboxes = sandboxes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SandboxesView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSandboxesView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SandboxesView {
+        return
+            try SandboxesView(
+                unavailable: FfiConverterOptionString.read(from: &buf), 
+                sandboxes: FfiConverterSequenceTypeSandboxView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SandboxesView, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.unavailable, into: &buf)
+        FfiConverterSequenceTypeSandboxView.write(value.sandboxes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSandboxesView_lift(_ buf: RustBuffer) throws -> SandboxesView {
+    return try FfiConverterTypeSandboxesView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSandboxesView_lower(_ value: SandboxesView) -> RustBuffer {
+    return FfiConverterTypeSandboxesView.lower(value)
+}
+
+
 public struct Scroller: Equatable, Hashable {
     public var x: Float
     public var y: Float
@@ -10691,6 +14623,92 @@ public func FfiConverterTypeSendRequest_lift(_ buf: RustBuffer) throws -> SendRe
 #endif
 public func FfiConverterTypeSendRequest_lower(_ value: SendRequest) -> RustBuffer {
     return FfiConverterTypeSendRequest.lower(value)
+}
+
+
+public struct ServerInfo: Equatable, Hashable {
+    public var deviceId: String
+    public var name: String?
+    /**
+     * Whether it traded its code; until then it is only expected.
+     */
+    public var enrolled: Bool
+    public var online: Bool
+    public var createdAtMs: Int64
+    public var enrolledAtMs: Int64?
+    /**
+     * The agents that live there: what removing it is said to touch.
+     */
+    public var agentIds: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(deviceId: String, name: String?, 
+        /**
+         * Whether it traded its code; until then it is only expected.
+         */enrolled: Bool, online: Bool, createdAtMs: Int64, enrolledAtMs: Int64?, 
+        /**
+         * The agents that live there: what removing it is said to touch.
+         */agentIds: [String]) {
+        self.deviceId = deviceId
+        self.name = name
+        self.enrolled = enrolled
+        self.online = online
+        self.createdAtMs = createdAtMs
+        self.enrolledAtMs = enrolledAtMs
+        self.agentIds = agentIds
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ServerInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeServerInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ServerInfo {
+        return
+            try ServerInfo(
+                deviceId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterOptionString.read(from: &buf), 
+                enrolled: FfiConverterBool.read(from: &buf), 
+                online: FfiConverterBool.read(from: &buf), 
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                enrolledAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                agentIds: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ServerInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.enrolled, into: &buf)
+        FfiConverterBool.write(value.online, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterOptionInt64.write(value.enrolledAtMs, into: &buf)
+        FfiConverterSequenceString.write(value.agentIds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServerInfo_lift(_ buf: RustBuffer) throws -> ServerInfo {
+    return try FfiConverterTypeServerInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServerInfo_lower(_ value: ServerInfo) -> RustBuffer {
+    return FfiConverterTypeServerInfo.lower(value)
 }
 
 
@@ -11107,6 +15125,466 @@ public func FfiConverterTypeSurfaceFrame_lift(_ buf: RustBuffer) throws -> Surfa
 #endif
 public func FfiConverterTypeSurfaceFrame_lower(_ value: SurfaceFrame) -> RustBuffer {
     return FfiConverterTypeSurfaceFrame.lower(value)
+}
+
+
+/**
+ * One of a team's agents, as this member may know it.
+ */
+public struct TeamAgentView: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var emoji: String?
+    public var image: String?
+    public var hue: String
+    public var role: String?
+    public var groupName: String?
+    /**
+     * How it is doing, by the member's own chats with it. `Offline` only
+     * where its machine is known to be away (`reach` is `Unreachable`): a
+     * machine merely not heard from yet never reads as offline.
+     */
+    public var status: AgentStatus
+    public var right: TeamRight
+    /**
+     * Whether the member may start a chat with it and write to it: given
+     * to use, not put away (`archived`) and with a home (`home_missing`).
+     */
+    public var canChat: Bool
+    /**
+     * Whether the member let it read their connected accounts.
+     */
+    public var consented: Bool
+    public var consentedAtMs: Int64?
+    /**
+     * The apps it may read of a member's connected accounts. The team
+     * tells everyone it shows the agent to.
+     */
+    public var integrations: [String]
+    /**
+     * Whether `integrations` is the team's word: it is for everyone the
+     * team shows the agent to.
+     */
+    public var integrationsKnown: Bool
+    /**
+     * Voice calls with a team's agent: never, so far.
+     */
+    public var canCall: Bool
+    /**
+     * The member's chats with it and what was started from them: each
+     * thread together, its own chat first, the newest thread first.
+     */
+    public var chats: [TeamChatView]
+    /**
+     * Whether the machine it runs on is reachable; none while this device
+     * can't say (not listening to the team just now).
+     */
+    public var reach: TeamReach?
+    /**
+     * Put away. Only who keeps it (`Manage`) still sees it; nobody starts
+     * a chat with it, and its chats are read and not written into.
+     */
+    public var archived: Bool
+    /**
+     * Its home is no device of the team's: no chat is started with it
+     * until who keeps it moves it.
+     */
+    public var homeMissing: Bool
+    /**
+     * The apps the member's yes is for, of the ones it may read now.
+     */
+    public var consentedApps: [String]
+    /**
+     * The apps it may read that the member's yes isn't for: all of them
+     * until they said yes, and then what it was given since. Empty for an
+     * agent they may not use.
+     */
+    public var unconsentedApps: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, emoji: String?, image: String?, hue: String, role: String?, groupName: String?, 
+        /**
+         * How it is doing, by the member's own chats with it. `Offline` only
+         * where its machine is known to be away (`reach` is `Unreachable`): a
+         * machine merely not heard from yet never reads as offline.
+         */status: AgentStatus, right: TeamRight, 
+        /**
+         * Whether the member may start a chat with it and write to it: given
+         * to use, not put away (`archived`) and with a home (`home_missing`).
+         */canChat: Bool, 
+        /**
+         * Whether the member let it read their connected accounts.
+         */consented: Bool, consentedAtMs: Int64?, 
+        /**
+         * The apps it may read of a member's connected accounts. The team
+         * tells everyone it shows the agent to.
+         */integrations: [String], 
+        /**
+         * Whether `integrations` is the team's word: it is for everyone the
+         * team shows the agent to.
+         */integrationsKnown: Bool, 
+        /**
+         * Voice calls with a team's agent: never, so far.
+         */canCall: Bool, 
+        /**
+         * The member's chats with it and what was started from them: each
+         * thread together, its own chat first, the newest thread first.
+         */chats: [TeamChatView], 
+        /**
+         * Whether the machine it runs on is reachable; none while this device
+         * can't say (not listening to the team just now).
+         */reach: TeamReach? = nil, 
+        /**
+         * Put away. Only who keeps it (`Manage`) still sees it; nobody starts
+         * a chat with it, and its chats are read and not written into.
+         */archived: Bool = false, 
+        /**
+         * Its home is no device of the team's: no chat is started with it
+         * until who keeps it moves it.
+         */homeMissing: Bool = false, 
+        /**
+         * The apps the member's yes is for, of the ones it may read now.
+         */consentedApps: [String] = [], 
+        /**
+         * The apps it may read that the member's yes isn't for: all of them
+         * until they said yes, and then what it was given since. Empty for an
+         * agent they may not use.
+         */unconsentedApps: [String] = []) {
+        self.id = id
+        self.name = name
+        self.emoji = emoji
+        self.image = image
+        self.hue = hue
+        self.role = role
+        self.groupName = groupName
+        self.status = status
+        self.right = right
+        self.canChat = canChat
+        self.consented = consented
+        self.consentedAtMs = consentedAtMs
+        self.integrations = integrations
+        self.integrationsKnown = integrationsKnown
+        self.canCall = canCall
+        self.chats = chats
+        self.reach = reach
+        self.archived = archived
+        self.homeMissing = homeMissing
+        self.consentedApps = consentedApps
+        self.unconsentedApps = unconsentedApps
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TeamAgentView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamAgentView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamAgentView {
+        return
+            try TeamAgentView(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                emoji: FfiConverterOptionString.read(from: &buf), 
+                image: FfiConverterOptionString.read(from: &buf), 
+                hue: FfiConverterString.read(from: &buf), 
+                role: FfiConverterOptionString.read(from: &buf), 
+                groupName: FfiConverterOptionString.read(from: &buf), 
+                status: FfiConverterTypeAgentStatus.read(from: &buf), 
+                right: FfiConverterTypeTeamRight.read(from: &buf), 
+                canChat: FfiConverterBool.read(from: &buf), 
+                consented: FfiConverterBool.read(from: &buf), 
+                consentedAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                integrations: FfiConverterSequenceString.read(from: &buf), 
+                integrationsKnown: FfiConverterBool.read(from: &buf), 
+                canCall: FfiConverterBool.read(from: &buf), 
+                chats: FfiConverterSequenceTypeTeamChatView.read(from: &buf), 
+                reach: FfiConverterOptionTypeTeamReach.read(from: &buf), 
+                archived: FfiConverterBool.read(from: &buf), 
+                homeMissing: FfiConverterBool.read(from: &buf), 
+                consentedApps: FfiConverterSequenceString.read(from: &buf), 
+                unconsentedApps: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TeamAgentView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.emoji, into: &buf)
+        FfiConverterOptionString.write(value.image, into: &buf)
+        FfiConverterString.write(value.hue, into: &buf)
+        FfiConverterOptionString.write(value.role, into: &buf)
+        FfiConverterOptionString.write(value.groupName, into: &buf)
+        FfiConverterTypeAgentStatus.write(value.status, into: &buf)
+        FfiConverterTypeTeamRight.write(value.right, into: &buf)
+        FfiConverterBool.write(value.canChat, into: &buf)
+        FfiConverterBool.write(value.consented, into: &buf)
+        FfiConverterOptionInt64.write(value.consentedAtMs, into: &buf)
+        FfiConverterSequenceString.write(value.integrations, into: &buf)
+        FfiConverterBool.write(value.integrationsKnown, into: &buf)
+        FfiConverterBool.write(value.canCall, into: &buf)
+        FfiConverterSequenceTypeTeamChatView.write(value.chats, into: &buf)
+        FfiConverterOptionTypeTeamReach.write(value.reach, into: &buf)
+        FfiConverterBool.write(value.archived, into: &buf)
+        FfiConverterBool.write(value.homeMissing, into: &buf)
+        FfiConverterSequenceString.write(value.consentedApps, into: &buf)
+        FfiConverterSequenceString.write(value.unconsentedApps, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamAgentView_lift(_ buf: RustBuffer) throws -> TeamAgentView {
+    return try FfiConverterTypeTeamAgentView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamAgentView_lower(_ value: TeamAgentView) -> RustBuffer {
+    return FfiConverterTypeTeamAgentView.lower(value)
+}
+
+
+/**
+ * One chat of the member's with a team's agent, or one the agent started
+ * from it. Opened like any chat, by its id.
+ */
+public struct TeamChatView: Equatable, Hashable {
+    public var id: String
+    /**
+     * The member's own chat this one belongs to: its own id for that chat,
+     * the chat it was started from for the others.
+     */
+    public var threadId: String
+    public var parentChatId: String?
+    /**
+     * Read and marked as read, with no composer: started by the agent
+     * from the member's chat (then with no rename or archive either), or
+     * one whose agent takes no message any more. `read_only_reason` says
+     * which.
+     */
+    public var readOnly: Bool
+    public var title: String
+    public var hasTitle: Bool
+    public var preview: String?
+    public var archived: Bool
+    public var unseen: Bool
+    public var indicator: ChatIndicator
+    public var lastActivityMs: Int64
+    public var createdAtMs: Int64
+    public var timeLabel: String
+    /**
+     * What the team calls the member on this chat, once it said so.
+     */
+    public var memberName: String?
+    /**
+     * Why nothing is written into it, where `read_only` says so.
+     */
+    public var readOnlyReason: TeamChatReadOnly?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, 
+        /**
+         * The member's own chat this one belongs to: its own id for that chat,
+         * the chat it was started from for the others.
+         */threadId: String, parentChatId: String?, 
+        /**
+         * Read and marked as read, with no composer: started by the agent
+         * from the member's chat (then with no rename or archive either), or
+         * one whose agent takes no message any more. `read_only_reason` says
+         * which.
+         */readOnly: Bool, title: String, hasTitle: Bool, preview: String?, archived: Bool, unseen: Bool, indicator: ChatIndicator, lastActivityMs: Int64, createdAtMs: Int64, timeLabel: String, 
+        /**
+         * What the team calls the member on this chat, once it said so.
+         */memberName: String?, 
+        /**
+         * Why nothing is written into it, where `read_only` says so.
+         */readOnlyReason: TeamChatReadOnly? = nil) {
+        self.id = id
+        self.threadId = threadId
+        self.parentChatId = parentChatId
+        self.readOnly = readOnly
+        self.title = title
+        self.hasTitle = hasTitle
+        self.preview = preview
+        self.archived = archived
+        self.unseen = unseen
+        self.indicator = indicator
+        self.lastActivityMs = lastActivityMs
+        self.createdAtMs = createdAtMs
+        self.timeLabel = timeLabel
+        self.memberName = memberName
+        self.readOnlyReason = readOnlyReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TeamChatView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamChatView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamChatView {
+        return
+            try TeamChatView(
+                id: FfiConverterString.read(from: &buf), 
+                threadId: FfiConverterString.read(from: &buf), 
+                parentChatId: FfiConverterOptionString.read(from: &buf), 
+                readOnly: FfiConverterBool.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                hasTitle: FfiConverterBool.read(from: &buf), 
+                preview: FfiConverterOptionString.read(from: &buf), 
+                archived: FfiConverterBool.read(from: &buf), 
+                unseen: FfiConverterBool.read(from: &buf), 
+                indicator: FfiConverterTypeChatIndicator.read(from: &buf), 
+                lastActivityMs: FfiConverterInt64.read(from: &buf), 
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                timeLabel: FfiConverterString.read(from: &buf), 
+                memberName: FfiConverterOptionString.read(from: &buf), 
+                readOnlyReason: FfiConverterOptionTypeTeamChatReadOnly.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TeamChatView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.threadId, into: &buf)
+        FfiConverterOptionString.write(value.parentChatId, into: &buf)
+        FfiConverterBool.write(value.readOnly, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.hasTitle, into: &buf)
+        FfiConverterOptionString.write(value.preview, into: &buf)
+        FfiConverterBool.write(value.archived, into: &buf)
+        FfiConverterBool.write(value.unseen, into: &buf)
+        FfiConverterTypeChatIndicator.write(value.indicator, into: &buf)
+        FfiConverterInt64.write(value.lastActivityMs, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterString.write(value.timeLabel, into: &buf)
+        FfiConverterOptionString.write(value.memberName, into: &buf)
+        FfiConverterOptionTypeTeamChatReadOnly.write(value.readOnlyReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamChatView_lift(_ buf: RustBuffer) throws -> TeamChatView {
+    return try FfiConverterTypeTeamChatView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamChatView_lower(_ value: TeamChatView) -> RustBuffer {
+    return FfiConverterTypeTeamChatView.lower(value)
+}
+
+
+/**
+ * One team as its member sees it.
+ */
+public struct TeamView: Equatable, Hashable {
+    public var orgId: String
+    /**
+     * The organization's name, once it is known.
+     */
+    public var name: String?
+    public var revision: UInt64
+    public var memberId: String
+    public var access: TeamAccess
+    /**
+     * Whether the team was heard from since this start. Until then the
+     * view is what this device last kept of it.
+     */
+    public var synced: Bool
+    public var agents: [TeamAgentView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(orgId: String, 
+        /**
+         * The organization's name, once it is known.
+         */name: String?, revision: UInt64, memberId: String, access: TeamAccess, 
+        /**
+         * Whether the team was heard from since this start. Until then the
+         * view is what this device last kept of it.
+         */synced: Bool, agents: [TeamAgentView]) {
+        self.orgId = orgId
+        self.name = name
+        self.revision = revision
+        self.memberId = memberId
+        self.access = access
+        self.synced = synced
+        self.agents = agents
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TeamView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamView {
+        return
+            try TeamView(
+                orgId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterOptionString.read(from: &buf), 
+                revision: FfiConverterUInt64.read(from: &buf), 
+                memberId: FfiConverterString.read(from: &buf), 
+                access: FfiConverterTypeTeamAccess.read(from: &buf), 
+                synced: FfiConverterBool.read(from: &buf), 
+                agents: FfiConverterSequenceTypeTeamAgentView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TeamView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.orgId, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
+        FfiConverterUInt64.write(value.revision, into: &buf)
+        FfiConverterString.write(value.memberId, into: &buf)
+        FfiConverterTypeTeamAccess.write(value.access, into: &buf)
+        FfiConverterBool.write(value.synced, into: &buf)
+        FfiConverterSequenceTypeTeamAgentView.write(value.agents, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamView_lift(_ buf: RustBuffer) throws -> TeamView {
+    return try FfiConverterTypeTeamView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamView_lower(_ value: TeamView) -> RustBuffer {
+    return FfiConverterTypeTeamView.lower(value)
 }
 
 
@@ -12436,6 +16914,89 @@ public func FfiConverterTypeVisualSurface_lower(_ value: VisualSurface) -> RustB
 }
 
 
+/**
+ * Who answers a call, as the host says once it has taken it.
+ */
+public struct VoiceAnswer: Equatable, Hashable {
+    /**
+     * The chat the call is kept in: its transcript.
+     */
+    public var chatId: String
+    /**
+     * The agent that answers; `None` is the host's voice session, or a
+     * chat of no agent.
+     */
+    public var agentId: String?
+    /**
+     * The call speaks in `chat_id` itself, and not through a chat of its
+     * own that hands on to the agent's.
+     */
+    public var direct: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The chat the call is kept in: its transcript.
+         */chatId: String, 
+        /**
+         * The agent that answers; `None` is the host's voice session, or a
+         * chat of no agent.
+         */agentId: String?, 
+        /**
+         * The call speaks in `chat_id` itself, and not through a chat of its
+         * own that hands on to the agent's.
+         */direct: Bool) {
+        self.chatId = chatId
+        self.agentId = agentId
+        self.direct = direct
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension VoiceAnswer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVoiceAnswer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceAnswer {
+        return
+            try VoiceAnswer(
+                chatId: FfiConverterString.read(from: &buf), 
+                agentId: FfiConverterOptionString.read(from: &buf), 
+                direct: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VoiceAnswer, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.chatId, into: &buf)
+        FfiConverterOptionString.write(value.agentId, into: &buf)
+        FfiConverterBool.write(value.direct, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVoiceAnswer_lift(_ buf: RustBuffer) throws -> VoiceAnswer {
+    return try FfiConverterTypeVoiceAnswer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVoiceAnswer_lower(_ value: VoiceAnswer) -> RustBuffer {
+    return FfiConverterTypeVoiceAnswer.lower(value)
+}
+
+
 public struct VoiceCallState: Equatable, Hashable {
     public var phase: VoiceCallPhase
     public var orb: VoiceOrb
@@ -12811,6 +17372,537 @@ public func FfiConverterTypeWorktreeSpec_lift(_ buf: RustBuffer) throws -> Workt
 #endif
 public func FfiConverterTypeWorktreeSpec_lower(_ value: WorktreeSpec) -> RustBuffer {
     return FfiConverterTypeWorktreeSpec.lower(value)
+}
+
+
+
+public enum AgentChangeKind: Equatable, Hashable {
+    
+    case create
+    case update
+    case archive
+    case allowIntegration
+    case allowMcpServer
+    case delete
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AgentChangeKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentChangeKind: FfiConverterRustBuffer {
+    typealias SwiftType = AgentChangeKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentChangeKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .create
+        
+        case 2: return .update
+        
+        case 3: return .archive
+        
+        case 4: return .allowIntegration
+        
+        case 5: return .allowMcpServer
+        
+        case 6: return .delete
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AgentChangeKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .create:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .update:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .archive:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .allowIntegration:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .allowMcpServer:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .delete:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentChangeKind_lift(_ buf: RustBuffer) throws -> AgentChangeKind {
+    return try FfiConverterTypeAgentChangeKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentChangeKind_lower(_ value: AgentChangeKind) -> RustBuffer {
+    return FfiConverterTypeAgentChangeKind.lower(value)
+}
+
+
+
+
+public enum AgentMood: Equatable, Hashable {
+    
+    case needsYou
+    case failed
+    case working
+    case done
+    case idle
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AgentMood: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentMood: FfiConverterRustBuffer {
+    typealias SwiftType = AgentMood
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentMood {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .needsYou
+        
+        case 2: return .failed
+        
+        case 3: return .working
+        
+        case 4: return .done
+        
+        case 5: return .idle
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AgentMood, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .needsYou:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .working:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .done:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .idle:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentMood_lift(_ buf: RustBuffer) throws -> AgentMood {
+    return try FfiConverterTypeAgentMood.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentMood_lower(_ value: AgentMood) -> RustBuffer {
+    return FfiConverterTypeAgentMood.lower(value)
+}
+
+
+
+
+public enum AgentPlace: Equatable, Hashable {
+    
+    case host
+    case sandbox
+    case cloud
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AgentPlace: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentPlace: FfiConverterRustBuffer {
+    typealias SwiftType = AgentPlace
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentPlace {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .host
+        
+        case 2: return .sandbox
+        
+        case 3: return .cloud
+        
+        case 4: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AgentPlace, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .host:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .sandbox:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .cloud:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentPlace_lift(_ buf: RustBuffer) throws -> AgentPlace {
+    return try FfiConverterTypeAgentPlace.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentPlace_lower(_ value: AgentPlace) -> RustBuffer {
+    return FfiConverterTypeAgentPlace.lower(value)
+}
+
+
+
+
+public enum AgentStatus: Equatable, Hashable {
+    
+    case needsYou
+    case failed
+    case working
+    case done
+    case idle
+    case asleep
+    case offline
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AgentStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentStatus: FfiConverterRustBuffer {
+    typealias SwiftType = AgentStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .needsYou
+        
+        case 2: return .failed
+        
+        case 3: return .working
+        
+        case 4: return .done
+        
+        case 5: return .idle
+        
+        case 6: return .asleep
+        
+        case 7: return .offline
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AgentStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .needsYou:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .working:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .done:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .idle:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .asleep:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .offline:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentStatus_lift(_ buf: RustBuffer) throws -> AgentStatus {
+    return try FfiConverterTypeAgentStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentStatus_lower(_ value: AgentStatus) -> RustBuffer {
+    return FfiConverterTypeAgentStatus.lower(value)
+}
+
+
+
+/**
+ * A lost reply need not mean that a remote change failed.
+ */
+public 
+enum AgentsError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    /**
+     * No such agent, group, chat or device here.
+     */
+    case NotFound(message: String
+    )
+    case InvalidArgument(message: String
+    )
+    /**
+     * The device that would do it can't: its Wavex is too old for it, or
+     * it is not that kind of device. `capability` is what it doesn't say
+     * it has, when that is the reason.
+     */
+    case Unsupported(deviceId: String, capability: String?, message: String
+    )
+    /**
+     * The device that would do it isn't reachable now.
+     */
+    case Offline(deviceId: String, message: String
+    )
+    /**
+     * Refused as asked: by the rules every device keeps, by the device
+     * that was asked, or by the edge, in their words.
+     */
+    case Refused(message: String
+    )
+    case Network(message: String
+    )
+    case Auth(message: String
+    )
+    case Internal(message: String
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension AgentsError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentsError: FfiConverterRustBuffer {
+    typealias SwiftType = AgentsError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentsError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .NotFound(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .InvalidArgument(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 3: return .Unsupported(
+            deviceId: try FfiConverterString.read(from: &buf), 
+            capability: try FfiConverterOptionString.read(from: &buf), 
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 4: return .Offline(
+            deviceId: try FfiConverterString.read(from: &buf), 
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 5: return .Refused(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 6: return .Network(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 7: return .Auth(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 8: return .Internal(
+            message: try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AgentsError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .NotFound(message):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .InvalidArgument(message):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Unsupported(deviceId,capability,message):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(deviceId, into: &buf)
+            FfiConverterOptionString.write(capability, into: &buf)
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Offline(deviceId,message):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(deviceId, into: &buf)
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Refused(message):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Network(message):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Auth(message):
+            writeInt(&buf, Int32(7))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Internal(message):
+            writeInt(&buf, Int32(8))
+            FfiConverterString.write(message, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentsError_lift(_ buf: RustBuffer) throws -> AgentsError {
+    return try FfiConverterTypeAgentsError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentsError_lower(_ value: AgentsError) -> RustBuffer {
+    return FfiConverterTypeAgentsError.lower(value)
 }
 
 
@@ -13224,6 +18316,93 @@ public func FfiConverterTypeClientEvent_lift(_ buf: RustBuffer) throws -> Client
 #endif
 public func FfiConverterTypeClientEvent_lower(_ value: ClientEvent) -> RustBuffer {
     return FfiConverterTypeClientEvent.lower(value)
+}
+
+
+
+
+public enum CloudCommand: Equatable, Hashable {
+    
+    case wake
+    case sleep
+    case retry
+    case setUp
+    case startFresh
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CloudCommand: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCloudCommand: FfiConverterRustBuffer {
+    typealias SwiftType = CloudCommand
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CloudCommand {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .wake
+        
+        case 2: return .sleep
+        
+        case 3: return .retry
+        
+        case 4: return .setUp
+        
+        case 5: return .startFresh
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CloudCommand, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .wake:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .sleep:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .retry:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .setUp:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .startFresh:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudCommand_lift(_ buf: RustBuffer) throws -> CloudCommand {
+    return try FfiConverterTypeCloudCommand.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudCommand_lower(_ value: CloudCommand) -> RustBuffer {
+    return FfiConverterTypeCloudCommand.lower(value)
 }
 
 
@@ -13838,6 +19017,12 @@ enum CoreError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
     case Closed
     case Internal(message: String
     )
+    /**
+     * A team's chat that is read and not written into from here: nothing
+     * was written or sent. `why` names the reason.
+     */
+    case ReadOnly(why: TeamChatReadOnly, message: String
+    )
 
     
 
@@ -13896,6 +19081,10 @@ public struct FfiConverterTypeCoreError: FfiConverterRustBuffer {
             )
         case 10: return .Closed
         case 11: return .Internal(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 12: return .ReadOnly(
+            why: try FfiConverterTypeTeamChatReadOnly.read(from: &buf), 
             message: try FfiConverterString.read(from: &buf)
             )
 
@@ -13961,6 +19150,12 @@ public struct FfiConverterTypeCoreError: FfiConverterRustBuffer {
         
         case let .Internal(message):
             writeInt(&buf, Int32(11))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .ReadOnly(why,message):
+            writeInt(&buf, Int32(12))
+            FfiConverterTypeTeamChatReadOnly.write(why, into: &buf)
             FfiConverterString.write(message, into: &buf)
             
         }
@@ -14215,6 +19410,173 @@ public func FfiConverterTypeDemoFixture_lower(_ value: DemoFixture) -> RustBuffe
 
 
 
+public enum DeviceKind: Equatable, Hashable {
+    
+    case computer
+    case server
+    case sandbox
+    case cloud
+    case phone
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DeviceKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDeviceKind: FfiConverterRustBuffer {
+    typealias SwiftType = DeviceKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DeviceKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .computer
+        
+        case 2: return .server
+        
+        case 3: return .sandbox
+        
+        case 4: return .cloud
+        
+        case 5: return .phone
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DeviceKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .computer:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .server:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .sandbox:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .cloud:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .phone:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceKind_lift(_ buf: RustBuffer) throws -> DeviceKind {
+    return try FfiConverterTypeDeviceKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDeviceKind_lower(_ value: DeviceKind) -> RustBuffer {
+    return FfiConverterTypeDeviceKind.lower(value)
+}
+
+
+
+
+public enum DevicePlacement: Equatable, Hashable {
+    
+    case preferred
+    case normal
+    case rare
+    case manual
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DevicePlacement: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDevicePlacement: FfiConverterRustBuffer {
+    typealias SwiftType = DevicePlacement
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DevicePlacement {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .preferred
+        
+        case 2: return .normal
+        
+        case 3: return .rare
+        
+        case 4: return .manual
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DevicePlacement, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .preferred:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .normal:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .rare:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .manual:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDevicePlacement_lift(_ buf: RustBuffer) throws -> DevicePlacement {
+    return try FfiConverterTypeDevicePlacement.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDevicePlacement_lower(_ value: DevicePlacement) -> RustBuffer {
+    return FfiConverterTypeDevicePlacement.lower(value)
+}
+
+
+
+
 public enum FaceRole: Equatable, Hashable {
     
     case sans
@@ -14417,6 +19779,92 @@ public func FfiConverterTypeFadeEdge_lower(_ value: FadeEdge) -> RustBuffer {
 
 
 
+public enum IntegrationState: Equatable, Hashable {
+    
+    case notConnected
+    case connected
+    /**
+     * A sign-in was started and hasn't finished.
+     */
+    case pending
+    /**
+     * The service no longer honours it: connect again.
+     */
+    case broken
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension IntegrationState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeIntegrationState: FfiConverterRustBuffer {
+    typealias SwiftType = IntegrationState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> IntegrationState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .notConnected
+        
+        case 2: return .connected
+        
+        case 3: return .pending
+        
+        case 4: return .broken
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: IntegrationState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .notConnected:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .connected:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .pending:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .broken:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIntegrationState_lift(_ buf: RustBuffer) throws -> IntegrationState {
+    return try FfiConverterTypeIntegrationState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeIntegrationState_lower(_ value: IntegrationState) -> RustBuffer {
+    return FfiConverterTypeIntegrationState.lower(value)
+}
+
+
+
+
 public enum MathFace: Equatable, Hashable {
     
     case fira
@@ -14506,6 +19954,364 @@ public func FfiConverterTypeMathFace_lift(_ buf: RustBuffer) throws -> MathFace 
 #endif
 public func FfiConverterTypeMathFace_lower(_ value: MathFace) -> RustBuffer {
     return FfiConverterTypeMathFace.lower(value)
+}
+
+
+
+
+public enum McpChangeKind: Equatable, Hashable {
+    
+    case add
+    case remove
+    case enable
+    case disable
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension McpChangeKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpChangeKind: FfiConverterRustBuffer {
+    typealias SwiftType = McpChangeKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpChangeKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .add
+        
+        case 2: return .remove
+        
+        case 3: return .enable
+        
+        case 4: return .disable
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: McpChangeKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .add:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .remove:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .enable:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .disable:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpChangeKind_lift(_ buf: RustBuffer) throws -> McpChangeKind {
+    return try FfiConverterTypeMcpChangeKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpChangeKind_lower(_ value: McpChangeKind) -> RustBuffer {
+    return FfiConverterTypeMcpChangeKind.lower(value)
+}
+
+
+
+/**
+ * The kind of server a request to add one names.
+ */
+
+public enum McpServerKind: Equatable, Hashable {
+    
+    /**
+     * One the device knows by name (`preset`).
+     */
+    case preset
+    /**
+     * One reached over the network at `url`.
+     */
+    case remote
+    /**
+     * A program the device starts itself (`command`), as the person
+     * signed in there.
+     */
+    case local
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension McpServerKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpServerKind: FfiConverterRustBuffer {
+    typealias SwiftType = McpServerKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpServerKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .preset
+        
+        case 2: return .remote
+        
+        case 3: return .local
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: McpServerKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .preset:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .remote:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .local:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpServerKind_lift(_ buf: RustBuffer) throws -> McpServerKind {
+    return try FfiConverterTypeMcpServerKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpServerKind_lower(_ value: McpServerKind) -> RustBuffer {
+    return FfiConverterTypeMcpServerKind.lower(value)
+}
+
+
+
+
+public enum McpServerState: Equatable, Hashable {
+    
+    case connected
+    case needsAuth
+    case authorizing
+    case reauthRequired
+    case error
+    case disabled
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension McpServerState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpServerState: FfiConverterRustBuffer {
+    typealias SwiftType = McpServerState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpServerState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .connected
+        
+        case 2: return .needsAuth
+        
+        case 3: return .authorizing
+        
+        case 4: return .reauthRequired
+        
+        case 5: return .error
+        
+        case 6: return .disabled
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: McpServerState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .connected:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .needsAuth:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .authorizing:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .reauthRequired:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .error:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .disabled:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpServerState_lift(_ buf: RustBuffer) throws -> McpServerState {
+    return try FfiConverterTypeMcpServerState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpServerState_lower(_ value: McpServerState) -> RustBuffer {
+    return FfiConverterTypeMcpServerState.lower(value)
+}
+
+
+
+
+public enum NeedsYouKind: Equatable, Hashable {
+    
+    case integrationRequest
+    case agentRequest
+    /**
+     * An agent asks to add, remove or switch one of a device's MCP
+     * servers; answered with `answer_mcp_request`.
+     */
+    case mcpRequest
+    case asks
+    case failed
+    case done
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension NeedsYouKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNeedsYouKind: FfiConverterRustBuffer {
+    typealias SwiftType = NeedsYouKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NeedsYouKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .integrationRequest
+        
+        case 2: return .agentRequest
+        
+        case 3: return .mcpRequest
+        
+        case 4: return .asks
+        
+        case 5: return .failed
+        
+        case 6: return .done
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: NeedsYouKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .integrationRequest:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .agentRequest:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .mcpRequest:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .asks:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .done:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNeedsYouKind_lift(_ buf: RustBuffer) throws -> NeedsYouKind {
+    return try FfiConverterTypeNeedsYouKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNeedsYouKind_lower(_ value: NeedsYouKind) -> RustBuffer {
+    return FfiConverterTypeNeedsYouKind.lower(value)
 }
 
 
@@ -15134,6 +20940,86 @@ public func FfiConverterTypeQueueGate_lower(_ value: QueueGate) -> RustBuffer {
 
 
 
+public enum RequestStatus: Equatable, Hashable {
+    
+    case pending
+    case approved
+    case declined
+    case failed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RequestStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRequestStatus: FfiConverterRustBuffer {
+    typealias SwiftType = RequestStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RequestStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .pending
+        
+        case 2: return .approved
+        
+        case 3: return .declined
+        
+        case 4: return .failed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RequestStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .pending:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .approved:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .declined:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestStatus_lift(_ buf: RustBuffer) throws -> RequestStatus {
+    return try FfiConverterTypeRequestStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRequestStatus_lower(_ value: RequestStatus) -> RustBuffer {
+    return FfiConverterTypeRequestStatus.lower(value)
+}
+
+
+
+
 public enum RowKind: Equatable, Hashable {
     
     case markdown
@@ -15242,6 +21128,82 @@ public func FfiConverterTypeRowKind_lower(_ value: RowKind) -> RustBuffer {
 
 
 
+public enum SandboxAction: Equatable, Hashable {
+    
+    case start
+    case stop
+    /**
+     * Makes one that failed anew.
+     */
+    case retry
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SandboxAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSandboxAction: FfiConverterRustBuffer {
+    typealias SwiftType = SandboxAction
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SandboxAction {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .start
+        
+        case 2: return .stop
+        
+        case 3: return .retry
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SandboxAction, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .start:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .stop:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .retry:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSandboxAction_lift(_ buf: RustBuffer) throws -> SandboxAction {
+    return try FfiConverterTypeSandboxAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSandboxAction_lower(_ value: SandboxAction) -> RustBuffer {
+    return FfiConverterTypeSandboxAction.lower(value)
+}
+
+
+
+
 public enum SandboxLevel: Equatable, Hashable {
     
     case readOnly
@@ -15310,6 +21272,86 @@ public func FfiConverterTypeSandboxLevel_lift(_ buf: RustBuffer) throws -> Sandb
 #endif
 public func FfiConverterTypeSandboxLevel_lower(_ value: SandboxLevel) -> RustBuffer {
     return FfiConverterTypeSandboxLevel.lower(value)
+}
+
+
+
+
+public enum SandboxRunState: Equatable, Hashable {
+    
+    case creating
+    case running
+    case stopped
+    case failed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SandboxRunState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSandboxRunState: FfiConverterRustBuffer {
+    typealias SwiftType = SandboxRunState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SandboxRunState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .creating
+        
+        case 2: return .running
+        
+        case 3: return .stopped
+        
+        case 4: return .failed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SandboxRunState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .creating:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .running:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .stopped:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSandboxRunState_lift(_ buf: RustBuffer) throws -> SandboxRunState {
+    return try FfiConverterTypeSandboxRunState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSandboxRunState_lower(_ value: SandboxRunState) -> RustBuffer {
+    return FfiConverterTypeSandboxRunState.lower(value)
 }
 
 
@@ -15836,6 +21878,851 @@ public func FfiConverterTypeSurfaceGesture_lift(_ buf: RustBuffer) throws -> Sur
 #endif
 public func FfiConverterTypeSurfaceGesture_lower(_ value: SurfaceGesture) -> RustBuffer {
     return FfiConverterTypeSurfaceGesture.lower(value)
+}
+
+
+
+
+public enum TaskLane: Equatable, Hashable {
+    
+    case todo
+    case doing
+    case waiting
+    case blocked
+    case done
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TaskLane: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTaskLane: FfiConverterRustBuffer {
+    typealias SwiftType = TaskLane
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TaskLane {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .todo
+        
+        case 2: return .doing
+        
+        case 3: return .waiting
+        
+        case 4: return .blocked
+        
+        case 5: return .done
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TaskLane, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .todo:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .doing:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .waiting:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .blocked:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .done:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTaskLane_lift(_ buf: RustBuffer) throws -> TaskLane {
+    return try FfiConverterTypeTaskLane.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTaskLane_lower(_ value: TaskLane) -> RustBuffer {
+    return FfiConverterTypeTaskLane.lower(value)
+}
+
+
+
+/**
+ * Whether the team still lets this member in.
+ */
+
+public enum TeamAccess: Equatable, Hashable {
+    
+    case member
+    /**
+     * They left, were removed, or are signed in elsewhere; `reason` is the
+     * team's sentence for it. The team then holds no agents and no chats.
+     */
+    case closedOut(reason: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TeamAccess: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamAccess: FfiConverterRustBuffer {
+    typealias SwiftType = TeamAccess
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamAccess {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .member
+        
+        case 2: return .closedOut(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TeamAccess, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .member:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .closedOut(reason):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamAccess_lift(_ buf: RustBuffer) throws -> TeamAccess {
+    return try FfiConverterTypeTeamAccess.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamAccess_lower(_ value: TeamAccess) -> RustBuffer {
+    return FfiConverterTypeTeamAccess.lower(value)
+}
+
+
+
+/**
+ * Why a team's chat is read and not written into.
+ */
+
+public enum TeamChatReadOnly: Equatable, Hashable {
+    
+    /**
+     * The agent started it from the member's own chat.
+     */
+    case startedByAgent
+    /**
+     * Its agent was put away: the chat stays to read.
+     */
+    case agentArchived
+    /**
+     * Its agent's home is no device of the team's any more: nothing would
+     * answer what is written.
+     */
+    case agentHomeless
+    /**
+     * The member may not use its agent (any more). Their own chat stays
+     * in the list to archive or delete; it is never opened, and opening
+     * its session is refused (`CoreError::ReadOnly`).
+     */
+    case noRight
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TeamChatReadOnly: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamChatReadOnly: FfiConverterRustBuffer {
+    typealias SwiftType = TeamChatReadOnly
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamChatReadOnly {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .startedByAgent
+        
+        case 2: return .agentArchived
+        
+        case 3: return .agentHomeless
+        
+        case 4: return .noRight
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TeamChatReadOnly, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .startedByAgent:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .agentArchived:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .agentHomeless:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .noRight:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamChatReadOnly_lift(_ buf: RustBuffer) throws -> TeamChatReadOnly {
+    return try FfiConverterTypeTeamChatReadOnly.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamChatReadOnly_lower(_ value: TeamChatReadOnly) -> RustBuffer {
+    return FfiConverterTypeTeamChatReadOnly.lower(value)
+}
+
+
+
+/**
+ * Why something asked of a team wasn't done. After every one of these the
+ * team reads as the team has it: nothing the person asked for stays shown
+ * that wasn't done.
+ */
+public 
+enum TeamError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    /**
+     * Not a team of the person signed in.
+     */
+    case NoTeam(message: String
+    )
+    /**
+     * No such agent or chat among what the member reads of the team.
+     */
+    case NotFound(message: String
+    )
+    case InvalidArgument(message: String
+    )
+    /**
+     * Refused on this device, by the member's rules; nothing was sent.
+     */
+    case Refused(what: TeamRefusal, message: String
+    )
+    /**
+     * Refused by the team, in its words; `what` where this build knows
+     * them.
+     */
+    case Rejected(what: TeamRefusal?, message: String
+    )
+    /**
+     * The team no longer lets this member in.
+     */
+    case ClosedOut(message: String
+    )
+    /**
+     * The team gave no answer in time. The write was taken back; nothing
+     * is sent later in the person's name.
+     */
+    case Unanswered
+    case Network(message: String
+    )
+    case Auth(message: String
+    )
+    case Internal(message: String
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension TeamError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamError: FfiConverterRustBuffer {
+    typealias SwiftType = TeamError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .NoTeam(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .NotFound(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 3: return .InvalidArgument(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 4: return .Refused(
+            what: try FfiConverterTypeTeamRefusal.read(from: &buf), 
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 5: return .Rejected(
+            what: try FfiConverterOptionTypeTeamRefusal.read(from: &buf), 
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 6: return .ClosedOut(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 7: return .Unanswered
+        case 8: return .Network(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 9: return .Auth(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 10: return .Internal(
+            message: try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TeamError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .NoTeam(message):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .NotFound(message):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .InvalidArgument(message):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Refused(what,message):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeTeamRefusal.write(what, into: &buf)
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Rejected(what,message):
+            writeInt(&buf, Int32(5))
+            FfiConverterOptionTypeTeamRefusal.write(what, into: &buf)
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .ClosedOut(message):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case .Unanswered:
+            writeInt(&buf, Int32(7))
+        
+        
+        case let .Network(message):
+            writeInt(&buf, Int32(8))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Auth(message):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .Internal(message):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(message, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamError_lift(_ buf: RustBuffer) throws -> TeamError {
+    return try FfiConverterTypeTeamError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamError_lower(_ value: TeamError) -> RustBuffer {
+    return FfiConverterTypeTeamError.lower(value)
+}
+
+
+/**
+ * Whether the machine an agent runs on is reachable, as far as this
+ * device is told. Not heard from is not the same as away: where this
+ * device can't say (it isn't listening to the team just now), an agent's
+ * `reach` is none.
+ */
+
+public enum TeamReach: Equatable, Hashable {
+    
+    /**
+     * Heard from just now.
+     */
+    case reachable
+    /**
+     * The team is listened to and the machine wasn't heard from: shown as
+     * not reachable.
+     */
+    case unreachable
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TeamReach: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamReach: FfiConverterRustBuffer {
+    typealias SwiftType = TeamReach
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamReach {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .reachable
+        
+        case 2: return .unreachable
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TeamReach, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .reachable:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .unreachable:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamReach_lift(_ buf: RustBuffer) throws -> TeamReach {
+    return try FfiConverterTypeTeamReach.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamReach_lower(_ value: TeamReach) -> RustBuffer {
+    return FfiConverterTypeTeamReach.lower(value)
+}
+
+
+
+/**
+ * What kind of write a member was refused.
+ */
+
+public enum TeamRefusal: Equatable, Hashable {
+    
+    /**
+     * Not something a member writes at all.
+     */
+    case notAMembersToWrite
+    /**
+     * A part of a chat that is the agent's or its host's to say.
+     */
+    case chatField
+    /**
+     * A chat of another member's.
+     */
+    case notOwnChat
+    /**
+     * No such chat of this member's.
+     */
+    case noChat
+    /**
+     * The chat was deleted and stays so.
+     */
+    case deletedChat
+    /**
+     * A chat of that id is already there.
+     */
+    case chatExists
+    /**
+     * The chat names no agent of the team's, or one that is gone.
+     */
+    case noAgent
+    /**
+     * The member may see the agent, not use it (or no longer either).
+     */
+    case notGranted
+    /**
+     * The chat would run somewhere its agent doesn't.
+     */
+    case notAgentsHost
+    /**
+     * The chat's id is not its row's.
+     */
+    case chatId
+    /**
+     * A chat the agent started from the member's: only marked as read.
+     */
+    case startedChat
+    /**
+     * The chat's id is one another chat already hangs on.
+     */
+    case movedChat
+    /**
+     * Something only the machine that hosts the chat says.
+     */
+    case hostsOnly
+    /**
+     * The agent was put away: no chat is started with it, and nothing is
+     * written into the chats there are.
+     */
+    case agentArchived
+    /**
+     * The agent's home is no device of the team's: no chat is started
+     * with it until who keeps it moves it.
+     */
+    case agentHomeless
+    /**
+     * The chat's id was another member's once, and stays theirs.
+     */
+    case chatIdTaken
+    /**
+     * Too much of the member's is still waiting for the team's agents to
+     * collect it.
+     */
+    case memberQuota
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TeamRefusal: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamRefusal: FfiConverterRustBuffer {
+    typealias SwiftType = TeamRefusal
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamRefusal {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .notAMembersToWrite
+        
+        case 2: return .chatField
+        
+        case 3: return .notOwnChat
+        
+        case 4: return .noChat
+        
+        case 5: return .deletedChat
+        
+        case 6: return .chatExists
+        
+        case 7: return .noAgent
+        
+        case 8: return .notGranted
+        
+        case 9: return .notAgentsHost
+        
+        case 10: return .chatId
+        
+        case 11: return .startedChat
+        
+        case 12: return .movedChat
+        
+        case 13: return .hostsOnly
+        
+        case 14: return .agentArchived
+        
+        case 15: return .agentHomeless
+        
+        case 16: return .chatIdTaken
+        
+        case 17: return .memberQuota
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TeamRefusal, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .notAMembersToWrite:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .chatField:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .notOwnChat:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .noChat:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .deletedChat:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .chatExists:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .noAgent:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .notGranted:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .notAgentsHost:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .chatId:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .startedChat:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .movedChat:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .hostsOnly:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .agentArchived:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .agentHomeless:
+            writeInt(&buf, Int32(15))
+        
+        
+        case .chatIdTaken:
+            writeInt(&buf, Int32(16))
+        
+        
+        case .memberQuota:
+            writeInt(&buf, Int32(17))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamRefusal_lift(_ buf: RustBuffer) throws -> TeamRefusal {
+    return try FfiConverterTypeTeamRefusal.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamRefusal_lower(_ value: TeamRefusal) -> RustBuffer {
+    return FfiConverterTypeTeamRefusal.lower(value)
+}
+
+
+
+/**
+ * What a member may do with one of a team's agents. Each holds the ones
+ * before it.
+ */
+
+public enum TeamRight: Equatable, Hashable {
+    
+    /**
+     * Know it is there: shown, with no way to write to it.
+     */
+    case see
+    /**
+     * Talk to it, in a chat of their own.
+     */
+    case use
+    /**
+     * Change it and say who else may use it. That is done on a computer;
+     * here it reads as `Use` does, and `integrations` is the team's word.
+     */
+    case manage
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TeamRight: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTeamRight: FfiConverterRustBuffer {
+    typealias SwiftType = TeamRight
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TeamRight {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .see
+        
+        case 2: return .use
+        
+        case 3: return .manage
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TeamRight, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .see:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .use:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .manage:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamRight_lift(_ buf: RustBuffer) throws -> TeamRight {
+    return try FfiConverterTypeTeamRight.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTeamRight_lower(_ value: TeamRight) -> RustBuffer {
+    return FfiConverterTypeTeamRight.lower(value)
 }
 
 
@@ -16426,6 +23313,159 @@ public func FfiConverterTypeVisualShape_lower(_ value: VisualShape) -> RustBuffe
 
 
 
+/**
+ * Why a call placed with `start_voice_call` ended by itself.
+ */
+
+public enum VoiceCallEnd: Equatable, Hashable {
+    
+    case microphoneDenied
+    case audioUnavailable
+    /**
+     * The host's Codex has no audio helper to speak with.
+     */
+    case runtimeMissing
+    case signInRequired
+    case usageUnavailable
+    case busy
+    case hostUnavailable
+    case hostIncompatible
+    case connectionLost
+    /**
+     * The call names who should answer and the host takes no such call:
+     * nothing was asked of it and the microphone never opened.
+     * `voice_update_host_hint` is what to do about it.
+     */
+    case updateHost
+    /**
+     * Whoever was named is archived, gone, or can't be spoken with there.
+     */
+    case calleeUnavailable
+    /**
+     * A reason this build has no word for.
+     */
+    case other
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension VoiceCallEnd: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVoiceCallEnd: FfiConverterRustBuffer {
+    typealias SwiftType = VoiceCallEnd
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceCallEnd {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .microphoneDenied
+        
+        case 2: return .audioUnavailable
+        
+        case 3: return .runtimeMissing
+        
+        case 4: return .signInRequired
+        
+        case 5: return .usageUnavailable
+        
+        case 6: return .busy
+        
+        case 7: return .hostUnavailable
+        
+        case 8: return .hostIncompatible
+        
+        case 9: return .connectionLost
+        
+        case 10: return .updateHost
+        
+        case 11: return .calleeUnavailable
+        
+        case 12: return .other
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: VoiceCallEnd, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .microphoneDenied:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .audioUnavailable:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .runtimeMissing:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .signInRequired:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .usageUnavailable:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .busy:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .hostUnavailable:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .hostIncompatible:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .connectionLost:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .updateHost:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .calleeUnavailable:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .other:
+            writeInt(&buf, Int32(12))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVoiceCallEnd_lift(_ buf: RustBuffer) throws -> VoiceCallEnd {
+    return try FfiConverterTypeVoiceCallEnd.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVoiceCallEnd_lower(_ value: VoiceCallEnd) -> RustBuffer {
+    return FfiConverterTypeVoiceCallEnd.lower(value)
+}
+
+
+
 
 public enum VoiceCallPhase: Equatable, Hashable {
     
@@ -16495,6 +23535,82 @@ public func FfiConverterTypeVoiceCallPhase_lift(_ buf: RustBuffer) throws -> Voi
 #endif
 public func FfiConverterTypeVoiceCallPhase_lower(_ value: VoiceCallPhase) -> RustBuffer {
     return FfiConverterTypeVoiceCallPhase.lower(value)
+}
+
+
+
+/**
+ * Who a call is for: one agent, or one chat. A call for nobody is the
+ * host's own choice: its chief when it has one, else its voice session.
+ */
+
+public enum VoiceCallTarget: Equatable, Hashable {
+    
+    case agent(agentId: String
+    )
+    case chat(chatId: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension VoiceCallTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVoiceCallTarget: FfiConverterRustBuffer {
+    typealias SwiftType = VoiceCallTarget
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VoiceCallTarget {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .agent(agentId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .chat(chatId: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: VoiceCallTarget, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .agent(agentId):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(agentId, into: &buf)
+            
+        
+        case let .chat(chatId):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(chatId, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVoiceCallTarget_lift(_ buf: RustBuffer) throws -> VoiceCallTarget {
+    return try FfiConverterTypeVoiceCallTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVoiceCallTarget_lower(_ value: VoiceCallTarget) -> RustBuffer {
+    return FfiConverterTypeVoiceCallTarget.lower(value)
 }
 
 
@@ -17518,6 +24634,30 @@ fileprivate struct FfiConverterOptionTypeSessionHandle: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeTeamListener: FfiConverterRustBuffer {
+    typealias SwiftType = TeamListener?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTeamListener.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTeamListener.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeUploadProgress: FfiConverterRustBuffer {
     typealias SwiftType = UploadProgress?
 
@@ -17558,6 +24698,54 @@ fileprivate struct FfiConverterOptionTypeVisualSession: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeVisualSession.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAgentSandbox: FfiConverterRustBuffer {
+    typealias SwiftType = AgentSandbox?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAgentSandbox.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAgentSandbox.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAgentView: FfiConverterRustBuffer {
+    typealias SwiftType = AgentView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAgentView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAgentView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -17710,6 +24898,30 @@ fileprivate struct FfiConverterOptionTypeInputRequest: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeMcpRequestDetail: FfiConverterRustBuffer {
+    typealias SwiftType = McpRequestDetail?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMcpRequestDetail.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMcpRequestDetail.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeProjectRef: FfiConverterRustBuffer {
     typealias SwiftType = ProjectRef?
 
@@ -17774,6 +24986,30 @@ fileprivate struct FfiConverterOptionTypePullRequest: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypePullRequest.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRequestView: FfiConverterRustBuffer {
+    typealias SwiftType = RequestView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRequestView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRequestView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -17878,6 +25114,30 @@ fileprivate struct FfiConverterOptionTypeSessionRow: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeTeamView: FfiConverterRustBuffer {
+    typealias SwiftType = TeamView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTeamView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTeamView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeTerminalCursor: FfiConverterRustBuffer {
     typealias SwiftType = TerminalCursor?
 
@@ -17974,6 +25234,30 @@ fileprivate struct FfiConverterOptionTypeWorktreeSpec: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeAgentChangeKind: FfiConverterRustBuffer {
+    typealias SwiftType = AgentChangeKind?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAgentChangeKind.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAgentChangeKind.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAuthCallback: FfiConverterRustBuffer {
     typealias SwiftType = AuthCallback?
 
@@ -17990,6 +25274,102 @@ fileprivate struct FfiConverterOptionTypeAuthCallback: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeAuthCallback.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeChatIndicator: FfiConverterRustBuffer {
+    typealias SwiftType = ChatIndicator?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeChatIndicator.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeChatIndicator.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCloudCommand: FfiConverterRustBuffer {
+    typealias SwiftType = CloudCommand?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCloudCommand.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCloudCommand.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMcpChangeKind: FfiConverterRustBuffer {
+    typealias SwiftType = McpChangeKind?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMcpChangeKind.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMcpChangeKind.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMcpServerKind: FfiConverterRustBuffer {
+    typealias SwiftType = McpServerKind?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMcpServerKind.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMcpServerKind.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -18038,6 +25418,150 @@ fileprivate struct FfiConverterOptionTypeSendState: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeSendState.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTaskLane: FfiConverterRustBuffer {
+    typealias SwiftType = TaskLane?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTaskLane.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTaskLane.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTeamChatReadOnly: FfiConverterRustBuffer {
+    typealias SwiftType = TeamChatReadOnly?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTeamChatReadOnly.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTeamChatReadOnly.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTeamReach: FfiConverterRustBuffer {
+    typealias SwiftType = TeamReach?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTeamReach.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTeamReach.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTeamRefusal: FfiConverterRustBuffer {
+    typealias SwiftType = TeamRefusal?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTeamRefusal.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTeamRefusal.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeVoiceCallEnd: FfiConverterRustBuffer {
+    typealias SwiftType = VoiceCallEnd?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeVoiceCallEnd.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeVoiceCallEnd.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeVoiceCallTarget: FfiConverterRustBuffer {
+    typealias SwiftType = VoiceCallTarget?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeVoiceCallTarget.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeVoiceCallTarget.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -18118,6 +25642,30 @@ fileprivate struct FfiConverterOptionTypeVoiceSpeaker: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
     typealias SwiftType = [UInt32]
 
@@ -18185,6 +25733,106 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAgentGroupView: FfiConverterRustBuffer {
+    typealias SwiftType = [AgentGroupView]
+
+    public static func write(_ value: [AgentGroupView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAgentGroupView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AgentGroupView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AgentGroupView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAgentGroupView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAgentHome: FfiConverterRustBuffer {
+    typealias SwiftType = [AgentHome]
+
+    public static func write(_ value: [AgentHome], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAgentHome.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AgentHome] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AgentHome]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAgentHome.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAgentTask: FfiConverterRustBuffer {
+    typealias SwiftType = [AgentTask]
+
+    public static func write(_ value: [AgentTask], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAgentTask.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AgentTask] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AgentTask]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAgentTask.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAgentView: FfiConverterRustBuffer {
+    typealias SwiftType = [AgentView]
+
+    public static func write(_ value: [AgentView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAgentView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AgentView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AgentView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAgentView.read(from: &buf))
         }
         return seq
     }
@@ -18318,6 +25966,56 @@ fileprivate struct FfiConverterSequenceTypeCloudAccountInfo: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeCloudAgentMachine: FfiConverterRustBuffer {
+    typealias SwiftType = [CloudAgentMachine]
+
+    public static func write(_ value: [CloudAgentMachine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCloudAgentMachine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CloudAgentMachine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CloudAgentMachine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCloudAgentMachine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCloudAgentModel: FfiConverterRustBuffer {
+    typealias SwiftType = [CloudAgentModel]
+
+    public static func write(_ value: [CloudAgentModel], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCloudAgentModel.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CloudAgentModel] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CloudAgentModel]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCloudAgentModel.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeCloudSessionInfo: FfiConverterRustBuffer {
     typealias SwiftType = [CloudSessionInfo]
 
@@ -18335,6 +26033,31 @@ fileprivate struct FfiConverterSequenceTypeCloudSessionInfo: FfiConverterRustBuf
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeCloudSessionInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeComputerNode: FfiConverterRustBuffer {
+    typealias SwiftType = [ComputerNode]
+
+    public static func write(_ value: [ComputerNode], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeComputerNode.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ComputerNode] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ComputerNode]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeComputerNode.read(from: &buf))
         }
         return seq
     }
@@ -18385,6 +26108,31 @@ fileprivate struct FfiConverterSequenceTypeDeviceAccountInfo: FfiConverterRustBu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeDeviceAccountInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDeviceNode: FfiConverterRustBuffer {
+    typealias SwiftType = [DeviceNode]
+
+    public static func write(_ value: [DeviceNode], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDeviceNode.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DeviceNode] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DeviceNode]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDeviceNode.read(from: &buf))
         }
         return seq
     }
@@ -18593,6 +26341,31 @@ fileprivate struct FfiConverterSequenceTypeHarnessInfo: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeIntegrationApp: FfiConverterRustBuffer {
+    typealias SwiftType = [IntegrationApp]
+
+    public static func write(_ value: [IntegrationApp], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeIntegrationApp.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [IntegrationApp] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [IntegrationApp]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeIntegrationApp.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeLinkHit: FfiConverterRustBuffer {
     typealias SwiftType = [LinkHit]
 
@@ -18635,6 +26408,31 @@ fileprivate struct FfiConverterSequenceTypeLoginOptionInfo: FfiConverterRustBuff
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeLoginOptionInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpServerInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [McpServerInfo]
+
+    public static func write(_ value: [McpServerInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpServerInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpServerInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpServerInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpServerInfo.read(from: &buf))
         }
         return seq
     }
@@ -18710,6 +26508,31 @@ fileprivate struct FfiConverterSequenceTypeModelOptionChoice: FfiConverterRustBu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeModelOptionChoice.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeNeedsYouItem: FfiConverterRustBuffer {
+    typealias SwiftType = [NeedsYouItem]
+
+    public static func write(_ value: [NeedsYouItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeNeedsYouItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [NeedsYouItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [NeedsYouItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeNeedsYouItem.read(from: &buf))
         }
         return seq
     }
@@ -18843,6 +26666,31 @@ fileprivate struct FfiConverterSequenceTypeRepoRef: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRequestLine: FfiConverterRustBuffer {
+    typealias SwiftType = [RequestLine]
+
+    public static func write(_ value: [RequestLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRequestLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RequestLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RequestLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRequestLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeRowPlacement: FfiConverterRustBuffer {
     typealias SwiftType = [RowPlacement]
 
@@ -18860,6 +26708,31 @@ fileprivate struct FfiConverterSequenceTypeRowPlacement: FfiConverterRustBuffer 
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeRowPlacement.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSandboxView: FfiConverterRustBuffer {
+    typealias SwiftType = [SandboxView]
+
+    public static func write(_ value: [SandboxView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSandboxView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SandboxView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SandboxView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSandboxView.read(from: &buf))
         }
         return seq
     }
@@ -18943,6 +26816,31 @@ fileprivate struct FfiConverterSequenceTypeSectionView: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeServerInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [ServerInfo]
+
+    public static func write(_ value: [ServerInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeServerInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ServerInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ServerInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeServerInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSessionRow: FfiConverterRustBuffer {
     typealias SwiftType = [SessionRow]
 
@@ -19010,6 +26908,81 @@ fileprivate struct FfiConverterSequenceTypeSubagentRow: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSubagentRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTeamAgentView: FfiConverterRustBuffer {
+    typealias SwiftType = [TeamAgentView]
+
+    public static func write(_ value: [TeamAgentView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTeamAgentView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TeamAgentView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TeamAgentView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTeamAgentView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTeamChatView: FfiConverterRustBuffer {
+    typealias SwiftType = [TeamChatView]
+
+    public static func write(_ value: [TeamChatView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTeamChatView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TeamChatView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TeamChatView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTeamChatView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTeamView: FfiConverterRustBuffer {
+    typealias SwiftType = [TeamView]
+
+    public static func write(_ value: [TeamView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTeamView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TeamView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TeamView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTeamView.read(from: &buf))
         }
         return seq
     }
@@ -19610,6 +27583,27 @@ public func voiceHostCapability() -> String  {
     )
 })
 }
+/**
+ * What a device says of itself when it takes a call for one agent or one
+ * chat. One without it still takes a call that names nobody.
+ */
+public func voiceTargetCapability() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_func_voice_target_capability(uniffiCallStatus
+    )
+})
+}
+/**
+ * What to do about `VoiceCallEnd::UpdateHost`, as every Wavex words it.
+ */
+public func voiceUpdateHostHint() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_wavex_mobile_fn_func_voice_update_host_hint(uniffiCallStatus
+    )
+})
+}
 public func debugLineStarts(textSystem: TextSystem, face: FaceRole, size: Float, width: Float, text: String) -> [UInt32]  {
     return try!  FfiConverterSequenceUInt32.lift(try! rustCall() {
         uniffiCallStatus in
@@ -19680,709 +27674,891 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_core_version() != 3829) {
+    if (uniffi_wavex_mobile_checksum_func_core_version() != 2792) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_auth_callback_scheme() != 22715) {
+    if (uniffi_wavex_mobile_checksum_func_auth_callback_scheme() != 29139) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_auth_exchange_code() != 33936) {
+    if (uniffi_wavex_mobile_checksum_func_auth_exchange_code() != 62496) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_auth_list_orgs() != 49579) {
+    if (uniffi_wavex_mobile_checksum_func_auth_list_orgs() != 40265) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_auth_production_edge_url() != 39974) {
+    if (uniffi_wavex_mobile_checksum_func_auth_production_edge_url() != 30322) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_auth_refresh() != 22671) {
+    if (uniffi_wavex_mobile_checksum_func_auth_refresh() != 40528) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_fallback_harnesses() != 5404) {
+    if (uniffi_wavex_mobile_checksum_func_fallback_harnesses() != 26593) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_fallback_models() != 64474) {
+    if (uniffi_wavex_mobile_checksum_func_fallback_models() != 18372) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_harness_label() != 26297) {
+    if (uniffi_wavex_mobile_checksum_func_harness_label() != 54457) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_jwt_expiry() != 47325) {
+    if (uniffi_wavex_mobile_checksum_func_jwt_expiry() != 17955) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_max_attachment_bytes() != 22420) {
+    if (uniffi_wavex_mobile_checksum_func_max_attachment_bytes() != 34565) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_model_label() != 26905) {
+    if (uniffi_wavex_mobile_checksum_func_model_label() != 49862) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_parse_auth_callback() != 21432) {
+    if (uniffi_wavex_mobile_checksum_func_parse_auth_callback() != 57746) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_parse_user_message() != 11906) {
+    if (uniffi_wavex_mobile_checksum_func_parse_user_message() != 8270) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_project_color_count() != 39876) {
+    if (uniffi_wavex_mobile_checksum_func_project_color_count() != 10611) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_project_color_index() != 62029) {
+    if (uniffi_wavex_mobile_checksum_func_project_color_index() != 17590) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_reasoning_label() != 22513) {
+    if (uniffi_wavex_mobile_checksum_func_reasoning_label() != 19630) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_relative_time_label() != 16847) {
+    if (uniffi_wavex_mobile_checksum_func_relative_time_label() != 33387) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_workos_authorize_url() != 62433) {
+    if (uniffi_wavex_mobile_checksum_func_workos_authorize_url() != 62269) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_agent_login_rules() != 61529) {
+    if (uniffi_wavex_mobile_checksum_func_agent_login_rules() != 43879) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_file_mention_link() != 63693) {
+    if (uniffi_wavex_mobile_checksum_func_file_mention_link() != 17461) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_default_voice_styles() != 12345) {
+    if (uniffi_wavex_mobile_checksum_func_default_voice_styles() != 14543) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_voice_host_capability() != 314) {
+    if (uniffi_wavex_mobile_checksum_func_voice_host_capability() != 43054) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_debug_line_starts() != 18568) {
+    if (uniffi_wavex_mobile_checksum_func_voice_target_capability() != 18830) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_layout_fixture_markdown() != 43451) {
+    if (uniffi_wavex_mobile_checksum_func_voice_update_host_hint() != 49821) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_math_font_data() != 25253) {
+    if (uniffi_wavex_mobile_checksum_func_debug_line_starts() != 25705) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_wallpaper_render() != 14285) {
+    if (uniffi_wavex_mobile_checksum_func_layout_fixture_markdown() != 54392) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_func_wallpaper_safe_opacity() != 62169) {
+    if (uniffi_wavex_mobile_checksum_func_math_font_data() != 938) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_captionfader_frame() != 19899) {
+    if (uniffi_wavex_mobile_checksum_func_wallpaper_render() != 49747) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_clientlistener_on_event() != 55106) {
+    if (uniffi_wavex_mobile_checksum_func_wallpaper_safe_opacity() != 60825) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_archive_session() != 22530) {
+    if (uniffi_wavex_mobile_checksum_method_captionfader_frame() != 35529) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_archived_sessions() != 33517) {
+    if (uniffi_wavex_mobile_checksum_method_clientlistener_on_event() != 648) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_assign_section() != 41447) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_archive_session() != 60987) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_child_sessions() != 54582) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_archived_sessions() != 27643) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_close_session() != 9575) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_assign_section() != 38078) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_models() != 19049) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_child_sessions() != 12433) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_connectivity() != 51284) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_close_session() != 51295) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_create_project() != 31138) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_models() != 50382) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_create_section() != 52059) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_connectivity() != 19861) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_create_session() != 60865) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_create_project() != 9005) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_create_worktree() != 38998) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_create_section() != 56175) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_delete_project() != 3844) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_create_session() != 28038) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_delete_section() != 25270) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_create_worktree() != 2986) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_delete_session() != 31581) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_delete_project() != 30202) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_device_id() != 9469) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_delete_section() != 56586) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_devices() != 57985) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_delete_session() != 32732) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_execution_devices() != 3628) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_device_id() != 49874) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_front_page() != 39027) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_devices() != 50870) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_is_demo() != 28119) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_execution_devices() != 32110) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_list_folders() != 12813) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_front_page() != 5527) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_list_harnesses() != 38823) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_is_demo() != 32733) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_list_models() != 64535) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_list_folders() != 13939) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_list_refs() != 27606) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_list_harnesses() != 13960) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_mark_seen() != 64234) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_list_models() != 13103) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_move_pin() != 32290) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_list_refs() != 49332) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_network_path_changed() != 29597) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_mark_seen() != 30187) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_on_background() != 13337) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_move_pin() != 46684) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_on_background_idle() != 45240) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_network_path_changed() != 63079) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_on_foreground() != 4753) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_on_background() != 40554) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_open_session() != 63393) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_on_background_idle() != 30909) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_org_id() != 50248) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_on_foreground() != 21438) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_pin_session() != 14361) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_open_session() != 59597) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_pin_session_at() != 35911) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_org_id() != 44125) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_place_session() != 5300) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_pin_session() != 60056) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_preload_sessions() != 56541) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_pin_session_at() != 33098) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_project() != 50153) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_place_session() != 35957) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_projectless_sessions() != 44851) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_preload_sessions() != 31771) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_projects() != 15952) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_project() != 27093) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_pull_requests() != 6395) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_projectless_sessions() != 42644) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_read_attachment() != 26476) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_projects() != 46095) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_register_push_target() != 9960) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_pull_requests() != 16082) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_rename_project() != 6571) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_read_attachment() != 53691) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_rename_section() != 28642) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_register_push_target() != 6907) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_rename_session() != 49666) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_rename_project() != 25377) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_search() != 33140) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_rename_section() != 20840) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_search_files() != 56784) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_rename_session() != 43803) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_session() != 30777) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_search() != 42834) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_session_config() != 4276) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_search_files() != 35346) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_session_row() != 59326) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_session() != 46262) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_set_network_online() != 46525) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_session_config() != 6557) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_set_section_collapsed() != 55017) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_session_row() != 21972) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_set_session_config() != 56055) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_network_online() != 52645) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_shutdown() != 26747) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_section_collapsed() != 63950) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_sleep_session() != 54922) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_session_config() != 8978) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_stop_waiting() != 12584) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_shutdown() != 35206) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_switch_ref() != 38339) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_sleep_session() != 29713) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_switch_session_ref() != 34201) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_stop_waiting() != 36578) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_unarchive_session() != 9932) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_switch_ref() != 3084) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_unpin_session() != 9102) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_switch_session_ref() != 40855) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_unregister_push_target() != 23920) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_unarchive_session() != 52454) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_update_tokens() != 3161) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_unpin_session() != 30439) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_upload_attachment() != 24136) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_unregister_push_target() != 12960) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_user_id() != 27711) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_update_tokens() != 34040) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_warm_direct() != 18043) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_upload_attachment() != 14244) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_workspace() != 47224) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_user_id() != 26585) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_workspace_revision() != 56357) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_warm_direct() != 46009) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_billing_checkout() != 50228) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_workspace() != 65408) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_billing_portal() != 39313) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_workspace_revision() != 13519) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_billing_status() != 46884) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_add_server() != 29605) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_enable() != 43237) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_agent_homes() != 50877) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_session_action() != 23921) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_answer_mcp_request() != 26715) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_sessions() != 26705) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_archive_and_continue_main_chat() != 60083) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_status() != 31325) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_connect_integration() != 12692) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_create_cloud_project() != 10315) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_create_agent_task() != 36232) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_create_cloud_session() != 19231) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_delete_agent() != 52712) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_github_branches() != 21291) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_delete_agent_group() != 11411) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_github_connect_poll() != 35425) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_disconnect_integration() != 23509) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_github_connect_start() != 57895) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_integrations() != 13265) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_github_repos() != 56655) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_list_mcp_servers() != 45315) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_provider_login_cancel() != 46441) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_list_sandboxes() != 21945) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_provider_login_finish() != 118) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_list_servers() != 43616) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_provider_login_start() != 37936) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_refresh_integrations() != 41239) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_accounts() != 19405) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_remove_server() != 34270) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_activate() != 9280) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_sandbox_action() != 2212) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_forget() != 1028) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_save_agent() != 33776) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_put_api_key() != 26229) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_save_agent_group() != 4103) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_status() != 51383) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_agent_archived() != 34275) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_usage() != 12632) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_task_lane() != 719) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_create_side_chat() != 51685) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_agent_action() != 64838) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_fork_side_chat() != 15979) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_agent_home() != 1198) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_device_activate_account() != 12658) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_agent_machines() != 26862) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_device_agent_accounts() != 49655) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_agent_offer() != 58201) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_device_forget_account() != 63647) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_delete_cloud_agent() != 16421) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_device_login_cancel() != 47230) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_save_cloud_agent() != 9450) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_device_login_complete() != 49141) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_cloud_agent_archived() != 64181) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_device_login_poll() != 8555) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_agent() != 15501) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_device_login_start() != 60209) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_agents() != 20517) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_set_harness_enabled() != 7212) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_answer_agent_request() != 46451) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_start_voice() != 63715) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_answer_integration_request() != 5361) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_attach_terminal() != 11474) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_confirm_request() != 49885) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_coreclient_open_terminal() != 62057) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_device_tree() != 37193) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_uploadprogress_on_progress() != 40458) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_dismiss_needs() != 59231) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_subagents() != 38218) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_message_agent() != 53119) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_begin_queued_edit() != 9014) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_needs_you() != 23029) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_chat_id() != 51345) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_refresh_requests() != 14626) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_clear_queue_error() != 4521) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_review_request() != 18483) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_composer() != 39437) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_device_placement() != 906) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_deliver_queued_now() != 58251) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_requests_live() != 62737) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_dismiss_restored_note() != 20077) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_billing_checkout() != 8918) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_enqueue() != 57529) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_billing_portal() != 24159) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_finish_queued_edit() != 60901) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_billing_status() != 17028) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_interrupt() != 42793) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_enable() != 38608) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_mark_seen() != 7987) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_session_action() != 45398) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_message_text() != 48957) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_sessions() != 63782) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_move_queued() != 48846) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_cloud_status() != 33816) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_move_queued_by() != 46268) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_create_cloud_project() != 25574) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_remove_queued() != 55718) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_create_cloud_session() != 39366) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_remove_send() != 21164) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_github_branches() != 48308) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_renew_queued_edit() != 7655) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_github_connect_poll() != 35364) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_respond_input() != 8132) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_github_connect_start() != 43474) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_retry_delivery() != 3040) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_github_repos() != 27994) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_send() != 45162) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_provider_login_cancel() != 63371) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_send_queued_now() != 29268) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_provider_login_finish() != 518) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_set_view_attached() != 2411) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_provider_login_start() != 35561) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_sessionhandle_transcript_status() != 12910) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_accounts() != 52317) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_voicecall_complete_media() != 27518) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_activate() != 37535) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_voicecall_set_muted() != 41942) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_forget() != 8856) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_voicecall_stop() != 33696) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_put_api_key() != 38476) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_voicemedialistener_on_request() != 10473) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_status() != 4869) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_voicesessionlistener_on_voice_state() != 7593) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_vault_usage() != 63656) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_voicesessionlistener_on_voice_closed() != 1750) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_create_side_chat() != 3228) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_build_micros() != 17231) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_fork_side_chat() != 60993) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_display() != 61509) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_device_activate_account() != 54932) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_index_at() != 26606) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_device_agent_accounts() != 12724) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_index_of() != 52386) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_device_forget_account() != 64871) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_message_text() != 65342) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_device_login_cancel() != 23206) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_placement() != 14501) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_device_login_complete() != 3244) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_plain_text() != 55415) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_device_login_poll() != 12067) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_prepared_heap_bytes() != 25018) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_device_login_start() != 19895) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_revision() != 35752) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_harness_enabled() != 42558) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_row_count() != 53856) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_archive_team_chat() != 57330) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_rows_in() != 46617) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_consent_to_team_apps() != 48141) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_style_count() != 46371) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_delete_team_chat() != 56709) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_styles() != 21725) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_mark_team_chat_seen() != 54304) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_total_height() != 27147) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_refresh_teams() != 44221) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutframe_width() != 16219) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_rename_team_chat() != 54409) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_layoutlistener_frame_ready() != 31990) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_team_consent() != 50787) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_platformmeasurer_measure() != 59931) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_set_team_listener() != 56896) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_platformmeasurer_measure_run() != 39147) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_start_team_chat() != 50221) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_attach() != 59614) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_team() != 55813) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_attach_subagent() != 36472) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_teams() != 60188) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_close() != 21021) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_start_voice() != 50346) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_frame() != 49122) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_start_voice_call() != 32566) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_set_debug_entries() != 8637) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_attach_terminal() != 63235) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_set_math() != 24625) {
+    if (uniffi_wavex_mobile_checksum_method_coreclient_open_terminal() != 11399) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_set_viewport() != 43528) {
+    if (uniffi_wavex_mobile_checksum_method_uploadprogress_on_progress() != 43236) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_set_visual_source() != 5858) {
+    if (uniffi_wavex_mobile_checksum_method_requestreview_can_approve() != 6575) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_toggle() != 54827) {
+    if (uniffi_wavex_mobile_checksum_method_requestreview_item() != 23622) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_toggle_detail() != 48675) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_subagents() != 59356) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_visual() != 781) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_begin_queued_edit() != 38539) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_transcriptview_workspace_changed() != 11168) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_chat_id() != 41645) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_orbrenderer_next_frame() != 28818) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_clear_queue_error() != 18540) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_orbrenderer_set_audio_levels() != 32212) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_composer() != 26551) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_orbrenderer_set_orb() != 18211) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_deliver_queued_now() != 18077) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminallistener_changed() != 61898) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_dismiss_restored_note() != 35723) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminallistener_bell() != 15702) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_enqueue() != 44003) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_clear_selection() != 21594) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_finish_queued_edit() != 20445) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_click() != 20120) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_interrupt() != 38595) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_close() != 11283) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_mark_seen() != 46636) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_detach() != 27774) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_message_text() != 36866) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_extend_selection() != 45725) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_move_queued() != 18003) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_frame() != 53573) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_move_queued_by() != 3120) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_info() != 8072) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_remove_queued() != 2108) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_is_direct() != 57585) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_remove_send() != 16757) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_paste() != 28012) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_renew_queued_edit() != 32283) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_phase() != 64436) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_respond_input() != 35830) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_press() != 56661) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_retry_delivery() != 60801) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_resize() != 32039) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_send() != 17716) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_revision() != 13209) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_send_queued_now() != 25393) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_scroll_to_position() != 47159) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_set_view_attached() != 29221) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_select() != 64002) {
+    if (uniffi_wavex_mobile_checksum_method_sessionhandle_transcript_status() != 43820) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_selection() != 61503) {
+    if (uniffi_wavex_mobile_checksum_method_teamlistener_on_team_changed() != 52778) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_set_dark() != 8127) {
+    if (uniffi_wavex_mobile_checksum_method_voicecall_complete_media() != 40122) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_set_focused() != 64284) {
+    if (uniffi_wavex_mobile_checksum_method_voicecall_set_muted() != 375) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_text() != 54070) {
+    if (uniffi_wavex_mobile_checksum_method_voicecall_stop() != 12876) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_title() != 15452) {
+    if (uniffi_wavex_mobile_checksum_method_voicecalllistener_on_voice_state() != 22274) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_type_text() != 52630) {
+    if (uniffi_wavex_mobile_checksum_method_voicecalllistener_on_voice_answered() != 51719) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_terminalsession_wheel() != 25268) {
+    if (uniffi_wavex_mobile_checksum_method_voicecalllistener_on_voice_closed() != 13116) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_visuallistener_display() != 33821) {
+    if (uniffi_wavex_mobile_checksum_method_voicemedialistener_on_request() != 12249) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_visuallistener_frame() != 6525) {
+    if (uniffi_wavex_mobile_checksum_method_voicesessionlistener_on_voice_state() != 15450) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_visualsession_activate() != 12632) {
+    if (uniffi_wavex_mobile_checksum_method_voicesessionlistener_on_voice_closed() != 36235) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_visualsession_attach() != 28354) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_build_micros() != 16975) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_visualsession_detach() != 24599) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_display() != 41307) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_visualsession_pointer() != 28063) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_index_at() != 51243) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_visualsession_set_appearance() != 2236) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_index_of() != 30864) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_visualsession_slide() != 44625) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_message_text() != 63065) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_method_visualsession_title() != 12743) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_placement() != 31811) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_constructor_captionfader_new() != 15591) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_plain_text() != 34143) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_constructor_coreclient_new() != 42322) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_prepared_heap_bytes() != 37690) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_constructor_textsystem_new() != 55727) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_revision() != 9691) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_constructor_transcriptview_new() != 26914) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_row_count() != 50947) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_wavex_mobile_checksum_constructor_orbrenderer_new() != 18134) {
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_rows_in() != 43630) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_style_count() != 61038) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_styles() != 15689) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_total_height() != 6855) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_layoutframe_width() != 35644) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_layoutlistener_frame_ready() != 49345) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_platformmeasurer_measure() != 40859) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_platformmeasurer_measure_run() != 12683) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_attach() != 42354) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_attach_subagent() != 7557) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_close() != 2855) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_frame() != 53820) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_set_debug_entries() != 7214) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_set_math() != 1867) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_set_viewport() != 55354) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_set_visual_source() != 11865) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_toggle() != 36038) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_toggle_detail() != 59683) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_visual() != 60459) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_transcriptview_workspace_changed() != 40840) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_orbrenderer_next_frame() != 36042) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_orbrenderer_set_audio_levels() != 45376) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_orbrenderer_set_orb() != 14682) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminallistener_changed() != 63269) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminallistener_bell() != 65166) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_clear_selection() != 62871) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_click() != 2227) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_close() != 29327) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_detach() != 39265) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_extend_selection() != 65143) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_frame() != 34873) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_info() != 30693) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_is_direct() != 64616) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_paste() != 1426) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_phase() != 59315) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_press() != 52177) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_resize() != 11203) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_revision() != 9570) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_scroll_to_position() != 22204) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_select() != 27187) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_selection() != 52501) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_set_dark() != 12839) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_set_focused() != 18014) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_text() != 32274) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_title() != 35447) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_type_text() != 13144) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_terminalsession_wheel() != 51779) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_visuallistener_display() != 31639) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_visuallistener_frame() != 57968) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_visualsession_activate() != 62064) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_visualsession_attach() != 30169) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_visualsession_detach() != 47575) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_visualsession_pointer() != 53278) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_visualsession_set_appearance() != 21242) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_visualsession_slide() != 41082) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_method_visualsession_title() != 54060) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_constructor_captionfader_new() != 31255) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_constructor_coreclient_new() != 24507) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_constructor_textsystem_new() != 60566) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_constructor_transcriptview_new() != 58059) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_wavex_mobile_checksum_constructor_orbrenderer_new() != 56331) {
         return InitializationResult.apiChecksumMismatch
     }
 
     uniffiCallbackInitClientListener()
     uniffiCallbackInitLayoutListener()
     uniffiCallbackInitPlatformMeasurer()
+    uniffiCallbackInitTeamListener()
     uniffiCallbackInitTerminalListener()
     uniffiCallbackInitUploadProgress()
     uniffiCallbackInitVisualListener()
+    uniffiCallbackInitVoiceCallListener()
     uniffiCallbackInitVoiceMediaListener()
     uniffiCallbackInitVoiceSessionListener()
     return InitializationResult.ok

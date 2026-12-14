@@ -154,9 +154,14 @@ impl RegistryDoc {
             .find(|s| s.id == space_id)
     }
 
-    pub(super) fn write_look_field(&mut self, space_id: &str, field: &str, value: Value) -> bool {
+    pub(super) fn write_look_field(
+        &mut self,
+        space_id: &str,
+        field: &str,
+        value: Value,
+    ) -> Result<bool, DocError> {
         let Some(row) = self.overlay_row(KIND_SPACES, space_id) else {
-            return false;
+            return Ok(false);
         };
         let hlc = self.next_hlc();
         let op = |kind: &str, id: &str, op: OpKind| RowOp {
@@ -176,8 +181,8 @@ impl RegistryDoc {
                 OpKind::Upsert,
             ));
         }
-        self.enqueue_ops(ops);
-        true
+        self.enqueue_checked(ops)?;
+        Ok(true)
     }
 }
 

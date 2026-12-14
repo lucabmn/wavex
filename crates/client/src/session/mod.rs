@@ -167,6 +167,15 @@ pub(crate) struct SessionCore {
     recompute_gate: Mutex<()>,
     view_attached: AtomicBool,
     touched_ms: std::sync::atomic::AtomicI64,
+    /// Set, under the write gate, while the write being made is the
+    /// message a person typed into a team's chat: the room names the batch
+    /// of that one write as a message (`RoomDeps::typed`).
+    typed: Arc<AtomicBool>,
+    /// What the chat's room refused a write with for good, and the
+    /// revision of the team's view it was refused under: until that view
+    /// is read again and says what the chat is now, nothing more is
+    /// written into it.
+    refused: Mutex<Option<(u64, crate::team::TeamChatReadOnly)>>,
 }
 
 impl SessionCore {
@@ -237,6 +246,8 @@ impl SessionCore {
             recompute_gate: Mutex::new(()),
             view_attached: AtomicBool::new(false),
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
+            typed: Arc::new(AtomicBool::new(false)),
+            refused: Mutex::new(None),
         });
         let weak = Arc::downgrade(&core);
         crate::runtime::shared().spawn(async move {
@@ -272,10 +283,14 @@ impl SessionCore {
         if lock(&self.room).is_some() {
             return;
         }
-        let Some(chat) = client.workspace.chat(&self.chat_id) else {
+        let Some(chat) = client.chat_row(&self.chat_id) else {
             return;
         };
-        if chat.room_gen.unwrap_or(1) < 2 {
+        // A team's chat is reached through its room and no other way: its
+        // member never says which generation it is, and has no relay to
+        // the team's machine to fall back to.
+        let team = client.team_of_chat(&self.chat_id).filter(|_| client.workspace.chat(&self.chat_id).is_none());
+        if chat.room_gen.unwrap_or(1) < 2 && team.is_none() {
             let newly = !std::mem::replace(&mut lock(&self.state).hydrated, true);
             if newly {
                 self.schedule_refresh();
@@ -310,13 +325,19 @@ impl SessionCore {
                 }
             }
         });
+        let refused_core = Arc::downgrade(self);
+        let on_refused: Arc<dyn Fn(&str, &str) + Send + Sync> = Arc::new(move |code, message| {
+            if let Some(core) = refused_core.upgrade() {
+                core.write_refused(code, message);
+            }
+        });
         let room = crate::live::room::Room::start(
             &self.doc,
             &self.chat_id,
             self.initial_cursor,
             crate::live::room::RoomDeps {
                 bearer: crate::live::LiveBackend::bearer(client),
-                edge: live.edge.clone(),
+                edge: client.chat_edge(live, team.as_deref()),
                 device_id: client.config.device_id.clone(),
                 store: live.store.clone(),
                 on_applied,
@@ -326,6 +347,8 @@ impl SessionCore {
                 route: self.relay_route(client, &chat),
                 journaled: self.journaled.load(Ordering::Acquire),
                 path: client.path_gate(),
+                typed: self.typed.clone(),
+                on_refused,
             },
         );
         let mut slot = lock(&self.room);
@@ -344,11 +367,15 @@ impl SessionCore {
         chat: &wavex_proto::Chat,
     ) -> crate::live::room::RelayRoute {
         use wavex_proto::relay_gen::CHAT_RELAY_CAPABILITY;
-        let workspace = client.workspace.snapshot();
+        let workspace = client.chat_workspace(&self.chat_id);
+        let team = client.workspace.chat(&self.chat_id).is_none() && client.team_of_chat(&self.chat_id).is_some();
         let device = workspace.device(&chat.device_id);
-        let host_online = device.is_some_and(|d| d.online);
+        // A team's chat is written to through its room whether or not its
+        // machine is heard from: the room keeps what is written until the
+        // machine reads it, and a member has no other way to it.
+        let host_online = team || device.is_some_and(|d| d.online);
         let on_screen = self.view_attached();
-        let generation = chat.room_gen.unwrap_or(1);
+        let generation = chat.room_gen.unwrap_or(1).max(if team { 2 } else { 1 });
         crate::live::room::RelayRoute {
             generation,
             host: chat.device_id.clone(),
@@ -361,7 +388,7 @@ impl SessionCore {
 
     pub(crate) fn refresh_relay(&self, client: &Arc<ClientInner>) {
         let Some(room) = self.room() else { return };
-        let Some(chat) = client.workspace.chat(&self.chat_id) else {
+        let Some(chat) = client.chat_row(&self.chat_id) else {
             return;
         };
         room.set_route(&self.relay_route(client, &chat));
@@ -385,17 +412,75 @@ impl SessionCore {
         lock(&self.state).hydrated = true;
     }
 
+    /// Why nothing is written into this chat from here, where it is a
+    /// team's and only read: by the team's view, or by what its room
+    /// answered a write with since that view was read.
+    fn unwritten(&self, client: &ClientInner) -> Option<crate::team::TeamChatReadOnly> {
+        if let Some(why) = client.unwritten_team_chat(&self.chat_id) {
+            return Some(why);
+        }
+        let (at, why) = (*lock(&self.refused))?;
+        let team = client.team_of_chat(&self.chat_id)?;
+        (team.view().revision == at).then_some(why)
+    }
+
+    /// Refuses, by name and before anything is written or sent, a write
+    /// into a team's chat that is only read.
+    pub(crate) fn writable(&self, client: &ClientInner) -> Result<()> {
+        match self.unwritten(client) {
+            Some(why) => Err(ClientError::ReadOnly { why, reason: why.words().to_owned() }),
+            None => Ok(()),
+        }
+    }
+
+    /// The chat's room refused a write for good (`read_only_chat`,
+    /// `agent_archived`): the batch is gone from the outbox already. The
+    /// reason is kept so that nothing more is written until the team's
+    /// view says what the chat is now, and the team is asked for that.
+    fn write_refused(&self, code: &str, message: &str) {
+        let Ok(client) = self.client() else { return };
+        let why = crate::team::TeamChatReadOnly::of_edge_code(code)
+            .unwrap_or(crate::team::TeamChatReadOnly::StartedByAgent);
+        if let Some(team) = client.team_of_chat(&self.chat_id) {
+            *lock(&self.refused) = Some((team.view().revision, why));
+            team.kick();
+        }
+        let words = if message.is_empty() { why.words().to_owned() } else { message.to_owned() };
+        self.update_state(|st| st.queue_error = Some(words));
+    }
+
     pub(crate) fn write<R>(
         &self,
+        f: impl FnOnce(&SessionDoc) -> std::result::Result<R, wavex_doc::DocError>,
+    ) -> Result<R> {
+        self.write_as(false, f)
+    }
+
+    /// A write into the chat's doc. `typed` says it is the message a
+    /// person typed: in a team's chat the batch of this one write is then
+    /// marked as a message, and no other batch ever is. Nothing at all is
+    /// written into a team's chat that is only read.
+    fn write_as<R>(
+        &self,
+        typed: bool,
         f: impl FnOnce(&SessionDoc) -> std::result::Result<R, wavex_doc::DocError>,
     ) -> Result<R> {
         let result = {
             let _gate = lock(&self.write_gate);
             let client = self.client()?;
+            self.writable(&client)?;
             if let Some(live) = client.live() {
                 live.persist_registry(&client)?;
             }
-            let result = f(&self.doc)?;
+            // The mark is for the one batch this write makes: set only for
+            // a team's chat, and cleared whatever the write did.
+            self.typed.store(typed && client.is_team_chat(&self.chat_id), Ordering::Release);
+            let result = f(&self.doc);
+            self.typed.store(false, Ordering::Release);
+            let result = result?;
+            if let Some(room) = self.room() {
+                room.hurry();
+            }
             if let Some(live) = client.live() {
                 live.store
                     .schedule_sync_job(&self.chat_id, crate::live::delivery::JOB)
@@ -438,7 +523,7 @@ impl SessionCore {
         let dirty = std::mem::take(&mut *lock(&self.dirty));
         let now = now_ms();
         let degraded = client.chat_delivery_degraded(&self.chat_id);
-        let workspace = client.workspace.snapshot();
+        let workspace = client.chat_workspace(&self.chat_id);
         let (indicator_working, working_since_ms) = workspace
             .session(&self.chat_id)
             .map_or((false, None), |row| {
@@ -545,7 +630,7 @@ impl SessionCore {
 
     pub(crate) fn recompute_composer(&self, client: &Arc<ClientInner>) {
         let _gate = lock(&self.recompute_gate);
-        let workspace = client.workspace.snapshot();
+        let workspace = client.chat_workspace(&self.chat_id);
         let row = workspace.session(&self.chat_id).cloned();
         let snapshot = self.snapshot();
         let degraded = client.chat_delivery_degraded(&self.chat_id);
@@ -628,17 +713,19 @@ impl SessionCore {
         }
         let attached_at = self.attached_at_ms.load(Ordering::Acquire);
         let room = self.room();
+        let team = client.workspace.chat(&self.chat_id).is_none() && client.team_of_chat(&self.chat_id).is_some();
         snapshot::transcript_load(snapshot::LoadInputs {
             has_content: false,
             has_messages: client
-                .workspace
-                .chat(&self.chat_id)
+                .chat_row(&self.chat_id)
                 .is_some_and(|chat| chat.last_message_at.is_some()),
             network: client.network_online()
                 && client.connectivity().state != ConnectivityState::Offline,
-            generation: row.map_or(1, |r| r.room_gen),
+            // A team's chat is its room's from the start, and read from
+            // the room whether or not its machine is there.
+            generation: row.map_or(1, |r| r.room_gen).max(if team { 2 } else { 1 }),
             room_answered: room.is_some_and(|room| room.answered()),
-            host_online: device.is_some_and(|d| d.online),
+            host_online: team || device.is_some_and(|d| d.online),
             waited_too_long: self.view_attached()
                 && attached_at > 0
                 && now_ms() - attached_at >= LOAD_PATIENCE_MS,
@@ -666,7 +753,13 @@ impl SessionCore {
     }
 
     fn queue_command(&self, device_id: &str, payload: SessionCommandPayload) -> Result<String> {
-        self.queue_command_as(crate::new_id(), device_id, payload)
+        self.queue_command_as(crate::new_id(), device_id, payload, false)
+    }
+
+    /// The command that carries the message a person typed (a run, or a
+    /// steer): in a team's chat its batch is marked as a message.
+    fn queue_typed(&self, device_id: &str, payload: SessionCommandPayload) -> Result<String> {
+        self.queue_command_as(crate::new_id(), device_id, payload, true)
     }
 
     fn queue_command_as(
@@ -674,12 +767,13 @@ impl SessionCore {
         id: String,
         device_id: &str,
         payload: SessionCommandPayload,
+        typed: bool,
     ) -> Result<String> {
         let now = now_ms();
         let cloud = self
             .client()
             .ok()
-            .and_then(|client| client.workspace.chat(&self.chat_id))
+            .and_then(|client| client.chat_row(&self.chat_id))
             .is_some_and(|chat| wavex_proto::is_cloud_device(&chat.device_id, ""));
         let entry = SessionCommandEntry {
             id,
@@ -695,7 +789,7 @@ impl SessionCore {
             resolution: None,
         };
         let id = entry.id.clone();
-        self.write(|doc| doc.queue_command(&entry))?;
+        self.write_as(typed, |doc| doc.queue_command(&entry))?;
         Ok(id)
     }
 
@@ -707,7 +801,10 @@ impl SessionCore {
                     .read_commands()
                     .is_ok_and(|commands| commands.iter().any(|c| c.id == send.id));
                 if !present {
-                    self.queue_command_as(send.id.clone(), device_id, payload.clone())?;
+                    // A send held for its files: no team's chat has one (a
+                    // file has no way to a team's machine yet), so none is
+                    // ever a marked message.
+                    self.queue_command_as(send.id.clone(), device_id, payload.clone(), false)?;
                 }
             }
             HeldBody::Row { item } => {
@@ -1198,7 +1295,7 @@ impl SessionHandle {
     pub fn subagents(&self) -> Vec<crate::SubagentInfo> {
         let entries = self.snapshot().transcript_messages();
         match self.core.client() {
-            Ok(client) => crate::subagents::all_subagents(&entries, &self.core.chat_id, &client.workspace.snapshot()),
+            Ok(client) => crate::subagents::all_subagents(&entries, &self.core.chat_id, &client.chat_workspace(&self.core.chat_id)),
             Err(_) => crate::subagents::subagents(&entries),
         }
     }
@@ -1278,11 +1375,26 @@ impl SessionHandle {
     pub fn send(&self, request: SendRequest) -> Result<SendOutcome> {
         let client = self.core.client()?;
         let chat = client
-            .workspace
-            .chat(&self.core.chat_id)
+            .chat_row(&self.core.chat_id)
             .ok_or_else(|| ClientError::NotFound(self.core.chat_id.clone()))?;
         if request.text.trim().is_empty() && request.attachments.is_empty() {
             return Err(ClientError::InvalidArgument("empty message".into()));
+        }
+        if !client.is_team_chat(&self.core.chat_id) {
+            crate::cloud_agents::check_assignment(&client, &chat)?;
+        }
+        // What the agent started from the member's chat is theirs to read,
+        // and so is a chat whose agent takes no message any more.
+        self.core.writable(&client)?;
+        if client.is_team_chat(&self.core.chat_id) {
+            // A file has no way to a team's machine from here yet.
+            if !request.attachments.is_empty() {
+                return Err(ClientError::Unsupported(
+                    "files can't be sent to a team's agent yet".into(),
+                ));
+            }
+            // The room is what names the batch of the typed message.
+            self.core.ensure_room(&client);
         }
         let composer = self.composer();
         let starting = composer
@@ -1410,7 +1522,8 @@ impl SessionHandle {
             let id = crate::new_id();
             self.hold(client, &id, HeldBody::Command { payload }, refs)
         } else {
-            self.core.queue_command(device_id, payload).map(|_| ())
+            // The run or the steer that carries what the person typed.
+            self.core.queue_typed(device_id, payload).map(|_| ())
         }
     }
 
@@ -1495,6 +1608,7 @@ impl SessionHandle {
 
     pub fn interrupt(&self) -> Result<()> {
         let client = self.core.client()?;
+        self.core.writable(&client)?;
         self.core.queue_command(
             &client.config.device_id,
             SessionCommandPayload::Interrupt {},
@@ -1505,6 +1619,7 @@ impl SessionHandle {
 
     pub fn respond_input(&self, request_id: &str, answers: Vec<UserInputAnswer>) -> Result<()> {
         let client = self.core.client()?;
+        self.core.writable(&client)?;
         self.core.queue_command(
             &client.config.device_id,
             SessionCommandPayload::RespondInput {
@@ -1543,7 +1658,8 @@ impl SessionHandle {
             let refs = item.attachments.clone();
             self.hold(&client, &id, HeldBody::Row { item }, &refs)?;
         } else {
-            self.core.write(|doc| doc.push_queued(&item))?;
+            // The queued row that carries what the person typed.
+            self.core.write_as(true, |doc| doc.push_queued(&item))?;
         }
         Ok(id)
     }
@@ -1558,6 +1674,15 @@ impl SessionHandle {
         if text.trim().is_empty() {
             return Err(ClientError::InvalidArgument("empty message".into()));
         }
+        self.core.writable(&client)?;
+        if client.is_team_chat(&self.core.chat_id) {
+            if !attachments.is_empty() {
+                return Err(ClientError::Unsupported(
+                    "files can't be sent to a team's agent yet".into(),
+                ));
+            }
+            self.core.ensure_room(&client);
+        }
         let id = self.enqueue_inner(
             &client.config.device_id,
             text,
@@ -1569,6 +1694,7 @@ impl SessionHandle {
     }
 
     pub fn move_queued(&self, id: &str, to: usize) -> Result<bool> {
+        self.core.writable(&*self.core.client()?)?;
         {
             let st = lock(&self.core.state);
             let row = st.queue.iter().find(|q| q.id == id);
@@ -1709,6 +1835,7 @@ impl SessionHandle {
     }
 
     async fn queue_action(&self, id: &str, action: QueueAction) -> Result<bool> {
+        self.core.writable(&*self.core.client()?)?;
         let send_now = action != QueueAction::Remove;
         {
             let mut st = lock(&self.core.state);
@@ -1800,6 +1927,7 @@ impl SessionHandle {
 
     pub fn retry_delivery(&self) -> Result<()> {
         let client = self.core.client()?;
+        self.core.writable(&client)?;
         let now = now_ms();
         let device_id = client.config.device_id.clone();
         if let Some(live) = client.live() {

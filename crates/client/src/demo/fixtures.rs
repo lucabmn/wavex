@@ -2,14 +2,17 @@ use chrono::Utc;
 use wavex_doc::RegistryDoc;
 use wavex_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatConfig, CheckoutChangeRequestStatus,
-    ChildKind, ConversationSourceContext, Device, HarnessId, ReasoningLevel, SandboxLevel, Session,
-    SessionStatus, SessionWaiting, SidebarPinChange, SidebarSectionChange, Space, WaitingKind,
-    WaitingOn,
+    ChatTask, ChildKind, ConversationSourceContext, Device, HarnessId, ReasoningLevel,
+    SandboxLevel, Session, SessionStatus, SessionWaiting, SidebarPinChange, SidebarSectionChange,
+    Space, TaskLane, WaitingKind, WaitingOn,
 };
 
 use crate::client::ms;
 use crate::config::DemoFixture;
 use crate::rpc::capability;
+use crate::workspace::HeldRequests;
+
+use super::team;
 
 pub(crate) const MAC: &str = "dev-mac";
 pub(crate) const VPS: &str = "dev-vps";
@@ -35,6 +38,51 @@ pub(crate) struct DemoChat {
     pub waiting_on: Option<&'static str>,
     pub sleep: Option<(i64, i64)>,
     pub delegated: bool,
+    /// The agent whose chat it is: its main chat, or a task of its.
+    pub agent: Option<&'static str>,
+    /// The chat that handed the task over; none when the person did.
+    pub assigned_by: Option<&'static str>,
+    pub lane: Option<TaskLane>,
+    /// What the agent said it needs the person for.
+    pub needs: Option<&'static str>,
+    /// Its last turn ran to the end.
+    pub completed: bool,
+}
+
+/// A chat nothing is said of but where it is and what it is called.
+pub(crate) fn plain(
+    id: &'static str,
+    space: Option<&'static str>,
+    device: &'static str,
+    title: &'static str,
+    preview: &'static str,
+) -> DemoChat {
+    DemoChat {
+        id,
+        space,
+        device,
+        title,
+        preview,
+        harness: HarnessId::ClaudeCode,
+        model: "claude-fable-5",
+        reasoning: ReasoningLevel::XHigh,
+        branch: None,
+        pr: None,
+        status: None,
+        last_ago_ms: HOUR,
+        created_ago_ms: DAY,
+        seen: true,
+        archived: false,
+        parent: None,
+        waiting_on: None,
+        sleep: None,
+        delegated: false,
+        agent: None,
+        assigned_by: None,
+        lane: None,
+        needs: None,
+        completed: false,
+    }
 }
 
 fn waiting_on_children(parent: &str, all: &[DemoChat], now: i64) -> Option<SessionWaiting> {
@@ -61,35 +109,15 @@ fn waiting_on_children(parent: &str, all: &[DemoChat], now: i64) -> Option<Sessi
     })
 }
 
-const MIN: i64 = 60_000;
-const HOUR: i64 = 60 * MIN;
-const DAY: i64 = 24 * HOUR;
+pub(crate) const MIN: i64 = 60_000;
+pub(crate) const HOUR: i64 = 60 * MIN;
+pub(crate) const DAY: i64 = 24 * HOUR;
 
 pub(crate) fn chats() -> Vec<DemoChat> {
     use ChangeRequestState::*;
     use HarnessId::*;
     use ReasoningLevel::*;
-    let chat = |id, space, device, title, preview| DemoChat {
-        id,
-        space,
-        device,
-        title,
-        preview,
-        harness: ClaudeCode,
-        model: "claude-fable-5",
-        reasoning: XHigh,
-        branch: None,
-        pr: None,
-        status: None,
-        last_ago_ms: HOUR,
-        created_ago_ms: DAY,
-        seen: true,
-        archived: false,
-        parent: None,
-        waiting_on: None,
-        sleep: None,
-        delegated: false,
-    };
+    let chat = plain;
     vec![
         DemoChat {
             branch: Some("veil-fade"),
@@ -436,15 +464,17 @@ pub(crate) fn devices(self_id: &str, self_name: &str, now: i64) -> Vec<Device> {
             created_at: Some(ms(now - 30 * DAY)),
             version: Some(version.into()),
             cursor_sdk_version: None,
-            capabilities: if caps {
-                capability::ALL_QUEUE
-                    .iter()
-                    .chain([&capability::PROVIDER_SWITCH_V1])
-                    .map(|c| (*c).to_owned())
-                    .collect()
-            } else {
-                Vec::new()
+            capabilities: match (caps, id == MAC) {
+                // The MacBook runs sandbox machines for the agents at home on it.
+                (true, true) => {
+                    let mut caps = host_capabilities();
+                    caps.push(wavex_proto::capabilities::SANDBOX_DEVICE_V1.to_owned());
+                    caps
+                }
+                (true, false) => host_capabilities(),
+                (false, _) => Vec::new(),
             },
+            placement: Default::default(),
         };
     vec![
         device(
@@ -482,10 +512,24 @@ pub(crate) fn devices(self_id: &str, self_name: &str, now: i64) -> Vec<Device> {
     ]
 }
 
-pub(crate) const ONLINE: &[&str] = &[MAC, VPS];
+/// What a demo computer on a current build says it can do.
+pub(crate) fn host_capabilities() -> Vec<String> {
+    capability::ALL_QUEUE
+        .iter()
+        .chain([&capability::PROVIDER_SWITCH_V1])
+        .chain(&team::REQUEST_CAPABILITIES)
+        .chain([&wavex_proto::capabilities::AGENTS_V1])
+        .map(|c| (*c).to_owned())
+        .collect()
+}
 
+pub(crate) const ONLINE: &[&str] = &[MAC, VPS, team::SANDBOX, team::SERVER];
+
+#[derive(Default)]
 pub(crate) struct Seeded {
     pub change_requests: Vec<CheckoutChangeRequestStatus>,
+    /// What the computers hold for the person to answer.
+    pub requests: HeldRequests,
 }
 
 pub(crate) fn seed(
@@ -503,14 +547,14 @@ pub(crate) fn seed(
                 doc.upsert_device(phone)?;
             }
             doc.reconcile_sidebar_pins(true)?;
-            return Ok(Seeded { change_requests });
+            return Ok(Seeded::default());
         }
         DemoFixture::NoProjects => {
             for device in &all_devices {
                 doc.upsert_device(device)?;
             }
             doc.reconcile_sidebar_pins(true)?;
-            return Ok(Seeded { change_requests });
+            return Ok(Seeded::default());
         }
         DemoFixture::Standard => {}
     }
@@ -521,8 +565,9 @@ pub(crate) fn seed(
     for space in &spaces {
         doc.upsert_space(space)?;
     }
-    let all = chats();
-    for demo in chats() {
+    team::seed(doc, host_capabilities(), now)?;
+    let all: Vec<DemoChat> = chats().into_iter().chain(team::chats()).collect();
+    for demo in &all {
         let space = demo.space.and_then(|id| spaces.iter().find(|s| s.id == id));
         let last = now - demo.last_ago_ms;
         let source_context = match (demo.branch, space) {
@@ -569,11 +614,29 @@ pub(crate) fn seed(
             parent_chat_id: demo.parent.map(str::to_owned),
             child_kind: demo.delegated.then_some(ChildKind::Subagent),
             sleep: None,
+            agent_id: None,
+            task: None,
+            member_id: None,
         };
         doc.upsert_chat(&chat)?;
-        if let Some(status) = demo.status {
+        // Each its own write, as on a computer: a chat's upsert names none
+        // of them.
+        if let Some(agent) = demo.agent {
+            doc.set_chat_agent(demo.id, Some(agent))?;
+        }
+        if demo.assigned_by.is_some() || demo.lane.is_some() {
+            doc.set_chat_task(
+                demo.id,
+                &ChatTask { assigned_by: demo.assigned_by.map(str::to_owned), lane: demo.lane, ..Default::default() },
+            )?;
+        }
+        if demo.needs.is_some() {
+            doc.set_chat_needs(demo.id, demo.needs)?;
+        }
+        let status = demo.status.or(demo.completed.then_some(SessionStatus::Idle));
+        if let Some(status) = status {
             doc.upsert_session(&Session {
-                last_completed_turn: None,
+                last_completed_turn: demo.completed.then(|| format!("turn-{}", demo.id)),
                 last_turn_outcome: None,
                 terminal_activity: None,
                 running_subagents: 0,
@@ -651,5 +714,5 @@ pub(crate) fn seed(
             })?;
         }
     }
-    Ok(Seeded { change_requests })
+    Ok(Seeded { change_requests, requests: team::requests(now) })
 }

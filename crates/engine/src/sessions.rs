@@ -257,6 +257,10 @@ pub(super) struct WavexToolsSetup {
     pub(super) disable_native_subagents: bool,
 }
 
+/// Why a call's relay line didn't start, as the person reads it.
+const RELAY_UNCONFINED: &str = "This call's line couldn't be held to passing messages on to the agent's main chat, so it wasn't started. Write to the agent in Wavex instead.";
+const RELAY_NEEDS_CODEX: &str = "A call with an agent that doesn't work on this computer runs on Codex only. Write to the agent in Wavex instead.";
+
 pub(super) fn extra_mcp_digest(servers: &[wavex_proto::McpServer]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut ordered: Vec<&wavex_proto::McpServer> = servers.iter().collect();
@@ -807,6 +811,22 @@ impl SessionsEngine {
         let _ = self.inner.scratch_root.set(root);
     }
 
+    /// Who the chat's agent is, as a run of the chat is told; `None` for a
+    /// chat that belongs to no agent.
+    pub(crate) fn agent_persona(&self, chat_id: &str) -> Option<String> {
+        self.inner.agent_persona(chat_id)
+    }
+
+    /// What `chat_id` is as a call's line on this device.
+    pub(crate) fn voice_line(&self, chat_id: &str) -> wavex_mcp::relay::VoiceLine {
+        self.inner.voice_line(chat_id)
+    }
+
+    /// The empty folder the relay line of a call with `agent_id` runs in.
+    pub(crate) fn relay_line_dir(&self, agent_id: &str) -> Result<String, String> {
+        self.inner.relay_line_dir(agent_id)
+    }
+
     pub fn set_generated_images(
         &self,
         uploads: crate::uploads::Uploads,
@@ -1301,6 +1321,16 @@ impl SessionsEngine {
         ))
     }
 
+    /// On a team's device, holds `request` to the member's thread `chat_id`
+    /// is in before anything is made of it; `dispatch` does so again.
+    pub(crate) fn confine_member_run(
+        &self,
+        chat_id: &str,
+        request: &mut RunRequest,
+    ) -> Result<Option<HarnessId>, EngineError> {
+        self.inner.confine_member_run(chat_id, request)
+    }
+
     pub async fn dispatch(
         &self,
         chat_id: &str,
@@ -1353,6 +1383,14 @@ impl SessionsEngine {
             .get()
             .cloned()
             .unwrap_or_else(|| crate::repos::home_dir().join(".wavex").join("scratch"));
+        // On a team's device every run passes here, so here it is held to
+        // its member's thread, whoever built the request.
+        let harness_id = self.inner.confine_member_run(chat_id, &mut request)?.unwrap_or(harness_id);
+        if self.inner.relays(chat_id) {
+            self.inner
+                .confine_relay(chat_id, harness_id, &mut request)
+                .map_err(EngineError::Other)?;
+        }
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
         wavex_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
@@ -1533,9 +1571,7 @@ impl SessionsEngine {
         }
 
         if let Some(id) = &message_id
-            && lock(&self.inner.cancelled_sends)
-                .get_mut(chat_id)
-                .is_some_and(|ids| ids.remove(id))
+            && self.take_cancelled_send(chat_id, id)
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             return Ok(String::new());
@@ -1732,7 +1768,7 @@ impl SessionsEngine {
                 code_mode,
                 wavex_mcp_only,
                 delegation,
-                extra_mcp_key: self.inner.expected_extra_mcp_key(harness_id, &request),
+                extra_mcp_key: self.inner.expected_extra_mcp_key(chat_id, harness_id, &request),
                 tools_mode: self.inner.wavex_tools_mode(harness_id, &request),
             },
         );
@@ -1914,7 +1950,7 @@ impl SessionsEngine {
         if self.turn_in_flight(chat_id) || self.holds_background_work(chat_id) {
             return false;
         }
-        let current = self.inner.expected_extra_mcp_key(harness_id, request);
+        let current = self.inner.expected_extra_mcp_key(chat_id, harness_id, request);
         if &current == started {
             return false;
         }
@@ -2023,6 +2059,13 @@ impl SessionsEngine {
         message_id: Option<String>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
+        // As a run's (`team_device::confine_run`): on a team's device no
+        // path in a member's message is read by the harness.
+        let attachments = if self.inner.workspace().is_some_and(|workspace| workspace.team_device().is_some()) {
+            Vec::new()
+        } else {
+            attachments
+        };
         let target = lock(&self.inner.runs)
             .get(chat_id)
             .filter(|h| h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire))
@@ -2233,6 +2276,12 @@ impl SessionsEngine {
             .entry(chat_id.to_string())
             .or_default()
             .extend(message_ids);
+    }
+
+    pub(crate) fn take_cancelled_send(&self, chat_id: &str, message_id: &str) -> bool {
+        lock(&self.inner.cancelled_sends)
+            .get_mut(chat_id)
+            .is_some_and(|ids| ids.remove(message_id))
     }
 
     pub async fn interrupt(&self, chat_id: &str) -> Result<bool, EngineError> {
@@ -3478,10 +3527,12 @@ impl Inner {
         }
     }
 
-    pub(super) fn external_server_names(&self) -> Vec<String> {
+    /// The servers a run of `chat_id` is told it can call.
+    pub(super) fn external_server_names(&self, chat_id: &str) -> Vec<String> {
+        let scope = wavex_mcp::pool::SessionScope { chat_id: Some(chat_id.to_owned()), ..Default::default() };
         self.mcp_servers
             .get()
-            .map(|m| m.external_pool().ready_server_names())
+            .map(|m| m.external_pool().ready_server_names(&scope))
             .unwrap_or_default()
     }
 
@@ -3555,15 +3606,239 @@ impl Inner {
         };
         let allow_external_pool_calls = Self::allows_external_pool_calls_for(mode, access);
         let delegation = self.delegation(chat_id);
-        let external_servers = self.external_server_names();
-        Some(wavex_mcp::cli_instructions(
+        let external_servers = self.external_server_names(chat_id);
+        let mut said = wavex_mcp::cli_instructions(
             waits,
             side_chats_only,
             delegation,
             &external_servers,
             sandboxed_bridge,
             allow_external_pool_calls,
-        ))
+        );
+        if self.in_member_thread(chat_id) {
+            said.push_str(wavex_mcp::MEMBER_THREAD_NOTE);
+        }
+        Some(said)
+    }
+
+    /// Whether `chat_id` is in a member's thread on a team's device: what
+    /// its Wavex tools are cut to (`wavex_mcp`'s `member`), never what it
+    /// may do, which the gate decides at each call.
+    fn in_member_thread(&self, chat_id: &str) -> bool {
+        self.workspace()
+            .is_some_and(|workspace| workspace.team_device().is_some() && workspace.member_thread(chat_id).is_some())
+    }
+
+    /// What `chat_id` is as a call's line on this device (see
+    /// `wavex_mcp::relay`). Read from the registry each time: an agent moved
+    /// behind a wall has a relay from its next run on.
+    pub(super) fn voice_line(&self, chat_id: &str) -> wavex_mcp::relay::VoiceLine {
+        use wavex_mcp::relay::VoiceLine;
+        if !wavex_proto::voice::is_agent_voice_chat(chat_id) {
+            return VoiceLine::Own;
+        }
+        // With no registry nobody can say whose line this is: it hands on
+        // to nobody rather than running as a chat with every tool.
+        let Some(workspace) = self.workspace() else {
+            return VoiceLine::Relay(None);
+        };
+        let chat: Vec<wavex_proto::Chat> = workspace.chat(chat_id).ok().flatten().into_iter().collect();
+        wavex_mcp::relay::voice_line(chat_id, &chat, &workspace.read_agents(), &self.device_id)
+    }
+
+    pub(super) fn relays(&self, chat_id: &str) -> bool {
+        self.voice_line(chat_id) != wavex_mcp::relay::VoiceLine::Own
+    }
+
+    pub(super) fn relay_line_dir(&self, agent_id: &str) -> Result<String, String> {
+        let scratch_root = self
+            .scratch_root
+            .get()
+            .cloned()
+            .unwrap_or_else(|| crate::repos::home_dir().join(".wavex").join("scratch"));
+        crate::agents::empty_line_dir(crate::repos::data_dir_of(&scratch_root), agent_id)
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .map_err(|error| format!("could not make an empty folder for the call's line: {error}"))
+    }
+
+    /// Holds a run of a call's relay line to what a relay is, whoever asked
+    /// for the run and with whatever config: Codex (the only harness Wavex
+    /// can take the tools from), read-only, nothing approved without the
+    /// person, in a folder of its own with nothing in it.
+    fn confine_relay(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        request: &mut RunRequest,
+    ) -> Result<(), String> {
+        if harness_id != HarnessId::Codex {
+            return Err(RELAY_NEEDS_CODEX.into());
+        }
+        let agent = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+            .and_then(|chat| chat.agent_id)
+            .ok_or(RELAY_UNCONFINED)?;
+        request.cwd = self.relay_line_dir(&agent)?;
+        request.sandbox = wavex_proto::SandboxLevel::ReadOnly;
+        request.access = wavex_proto::AccessMode::Supervised;
+        request.auto_approve = false;
+        request.plan = false;
+        request.attachments.clear();
+        request.worktree = None;
+        Ok(())
+    }
+
+    /// On a team's device, holds a run of `chat_id` to its member's thread
+    /// (see `crate::team_device`) and says which harness it is on, whatever
+    /// the request named. `None` is a person's device: nothing is touched.
+    pub(super) fn confine_member_run(
+        &self,
+        chat_id: &str,
+        request: &mut RunRequest,
+    ) -> Result<Option<HarnessId>, EngineError> {
+        let Some(workspace) = self.workspace().filter(|workspace| workspace.team_device().is_some()) else {
+            return Ok(None);
+        };
+        let data_dir = self.data_dir();
+        let confined = crate::team_device::confine_run(&workspace, &data_dir, chat_id, request)
+            .map_err(EngineError::Other)?;
+        if let Some(harness_id) = confined
+            && let Ok(harness) = self.registry.resolve(harness_id)
+            && let Some(refusal) = crate::team_device::harness_refused(
+                crate::team_device::MEMBER_HARNESSES,
+                harness_id,
+                request.access,
+                harness.access_modes(),
+            )
+        {
+            return Err(EngineError::Other(refusal.into()));
+        }
+        Ok(confined)
+    }
+
+    /// The data directory agents' folders sit in.
+    fn data_dir(&self) -> std::path::PathBuf {
+        let scratch_root = self
+            .scratch_root
+            .get()
+            .cloned()
+            .unwrap_or_else(|| crate::repos::home_dir().join(".wavex").join("scratch"));
+        crate::repos::data_dir_of(&scratch_root).to_path_buf()
+    }
+
+    /// The tools of a call's relay line: Wavex's own server, which offers it
+    /// the relay and nothing else (`wavex_mcp::relay`), marked so the
+    /// harness starts it with no tools of its own. Never the CLI (a relay
+    /// has no shell to run it in) and no other server.
+    fn relay_tools_setup(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        request: &RunRequest,
+    ) -> WavexToolsSetup {
+        let access = request.effective_access();
+        let mode = match self.wavex_tools_mode_for_access(harness_id, access) {
+            WavexToolsMode::None => WavexToolsMode::None,
+            WavexToolsMode::LegacyMcp => WavexToolsMode::LegacyMcp,
+            WavexToolsMode::CliOnly | WavexToolsMode::CompactBridge => WavexToolsMode::CompactBridge,
+        };
+        let server = self.wavex_mcp(chat_id, false, false, false, access, Some(request.cwd.clone()), false);
+        let (mcp, grant) = match server {
+            Some((mut server, grant)) => {
+                server
+                    .env
+                    .insert(wavex_harness::codex::VOICE_RELAY_ENV.to_owned(), "1".to_owned());
+                (Some(server), grant)
+            }
+            None => (None, None),
+        };
+        WavexToolsSetup {
+            mode: if mcp.is_some() { mode } else { WavexToolsMode::None },
+            mcp,
+            grant,
+            run_file: None,
+            include_managed_external_mcp: false,
+            system_instructions: None,
+            disable_native_subagents: true,
+        }
+    }
+
+    /// Who the chat's agent is, for a chat that belongs to one: its name,
+    /// instructions and folder, as every run of the chat is told.
+    pub(super) fn agent_persona(&self, chat_id: &str) -> Option<String> {
+        let workspace = self.workspace()?;
+        // A team's agent is told whose chat this is, and of no other.
+        if workspace.team_device().is_some() {
+            return crate::team_device::member_run(&workspace, &self.data_dir(), chat_id)
+                .ok()
+                .flatten()
+                .map(|run| crate::team_device::member_persona(&run));
+        }
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let agent_id = chat.agent_id.as_deref()?;
+        let agents = workspace.read_agents();
+        let agent = agents.iter().find(|agent| agent.id == agent_id)?;
+        let scratch_root = self
+            .scratch_root
+            .get()
+            .cloned()
+            .unwrap_or_else(|| crate::repos::home_dir().join(".wavex").join("scratch"));
+        let folder = crate::agents::ensure_workspace(crate::repos::data_dir_of(&scratch_root), &agent.id)
+            .inspect_err(|error| tracing::warn!(agent = %agent.id, %error, "agents: no folder for the agent"))
+            .ok();
+        let handed_by = chat
+            .task
+            .as_ref()
+            .and_then(|task| task.assigned_by.as_deref())
+            .and_then(|from| workspace.agent_of_chat(from));
+        let voice_of = agent
+            .main_chat_id
+            .as_deref()
+            .filter(|_| wavex_proto::voice::is_agent_voice_chat(chat_id));
+        let part = if let Some(main) = voice_of {
+            // A call's chat keeps no notes of its own: its folder is the
+            // main chat's business.
+            let part = if wavex_mcp::relay::at_home(agent, &self.device_id) {
+                crate::agents::ChatPart::Voice { main }
+            } else {
+                crate::agents::ChatPart::Relay { main }
+            };
+            return Some(crate::agents::persona(agent, None, part, &agents));
+        } else if agent.main_chat_id.as_deref() == Some(chat_id) {
+            crate::agents::ChatPart::Main
+        } else {
+            crate::agents::ChatPart::Task { from: handed_by.as_ref().map(|agent| agent.name.as_str()) }
+        };
+        let mut persona = crate::agents::persona(agent, folder.as_deref(), part, &agents);
+        // A main chat that carries on from an archived one says where that is,
+        // as it begins with it: the run is told it before its first message.
+        if matches!(part, crate::agents::ChatPart::Main)
+            && let Some(note) = self
+                .doc_host()
+                .and_then(|host| host.open(chat_id).ok())
+                .and_then(|handle| handle.handover_note())
+        {
+            persona.push_str("\n\n## Where this chat comes from\n\n");
+            persona.push_str(&note);
+        }
+        Some(persona)
+    }
+
+    /// What a run of `chat_id` is told before its first message: who its
+    /// agent is, then how Wavex's own tools work.
+    pub(super) fn run_system_instructions(
+        &self,
+        chat_id: &str,
+        mode: WavexToolsMode,
+        access: wavex_proto::AccessMode,
+        side_chats_only: bool,
+        waits: bool,
+    ) -> Option<String> {
+        crate::agents::with_persona(
+            self.agent_persona(chat_id),
+            self.wavex_system_instructions(chat_id, mode, access, side_chats_only, waits),
+        )
     }
 
     pub(super) fn build_wavex_tools(
@@ -3574,6 +3849,23 @@ impl Inner {
         side_chats_only: bool,
         waits: bool,
     ) -> WavexToolsSetup {
+        let mut setup = self.wavex_tools_setup(chat_id, harness_id, request, side_chats_only, waits);
+        setup.system_instructions =
+            crate::agents::with_persona(self.agent_persona(chat_id), setup.system_instructions.take());
+        setup
+    }
+
+    fn wavex_tools_setup(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        request: &RunRequest,
+        side_chats_only: bool,
+        waits: bool,
+    ) -> WavexToolsSetup {
+        if self.relays(chat_id) {
+            return self.relay_tools_setup(chat_id, harness_id, request);
+        }
         let access = request.effective_access();
         let cwd = Some(request.cwd.clone());
         let mode = self.wavex_tools_mode_for_access(harness_id, access);
@@ -3658,6 +3950,7 @@ impl Inner {
                     access,
                     cwd: cwd.clone(),
                     allow_external_pool_calls: true,
+                    member_thread: self.in_member_thread(chat_id),
                 };
                 match endpoint.grant(origin) {
                     Ok(grant) => {
@@ -3741,6 +4034,10 @@ impl Inner {
         if !allow_external_pool_calls {
             env.insert("WAVEX_RESTRICT_EXTERNAL_POOL".to_owned(), "1".to_owned());
         }
+        let member_thread = self.in_member_thread(chat_id);
+        if member_thread {
+            env.insert(wavex_mcp::MEMBER_THREAD_ENV.to_owned(), "1".to_owned());
+        }
         let delegation = self.delegation(chat_id);
         if let Some(value) = delegation.env_value() {
             env.insert(
@@ -3760,6 +4057,7 @@ impl Inner {
                 access,
                 cwd,
                 allow_external_pool_calls,
+                member_thread,
             };
             match endpoint.grant(origin) {
                 Ok(grant) => {
@@ -3883,9 +4181,14 @@ impl Inner {
 
     pub(super) fn expected_extra_mcp_key(
         &self,
+        chat_id: &str,
         harness_id: HarnessId,
         request: &RunRequest,
     ) -> [u8; 32] {
+        // A call's relay line is given Wavex's own server and no other.
+        if self.relays(chat_id) {
+            return extra_mcp_digest(&[]);
+        }
         let access = request.effective_access();
         let mode = self.wavex_tools_mode_for_access(harness_id, access);
         let include = self.include_managed_external_mcp_for(mode, access);
@@ -3901,7 +4204,7 @@ impl Inner {
             && let Some(mcp_servers) = self.mcp_servers.get()
         {
             let endpoint = lock(&self.mcp_endpoint).clone();
-            for server in mcp_servers.extra_mcp_server_descriptors(endpoint.as_deref()) {
+            for server in mcp_servers.extra_mcp_server_descriptors(endpoint.as_deref(), Some(chat_id)) {
                 if seen.insert(server.name.clone()) {
                     out.push(server);
                 }
@@ -6391,11 +6694,19 @@ async fn drive_run(
             taken = inner.take_warm(&chat_id, harness_id) => taken,
         }
     };
+    // A call's relay line starts from nothing every time: a process parked
+    // for the chat was started as whatever the chat was then.
+    let relay = inner.relays(&chat_id);
+    if relay && let Some(taken) = warm.take() {
+        inner
+            .discard_taken(harness.as_ref(), &chat_id, taken, "a call's relay line starts fresh")
+            .await;
+    }
     inner.refresh_mcp_servers_for_run().await;
     let expected_access = request.effective_access();
     let expected_tools_mode = inner.wavex_tools_mode_for_access(harness_id, expected_access);
-    let expected_extra_mcp_key = inner.expected_extra_mcp_key(harness_id, &request);
-    let expected_instructions = inner.wavex_system_instructions(
+    let expected_extra_mcp_key = inner.expected_extra_mcp_key(&chat_id, harness_id, &request);
+    let expected_instructions = inner.run_system_instructions(
         &chat_id,
         expected_tools_mode,
         expected_access,
@@ -6416,7 +6727,7 @@ async fn drive_run(
         } else if taken.parked.tools_mode != expected_tools_mode {
             Some("Wavex tools transport changed")
         } else if taken.parked.system_instructions != expected_instructions {
-            Some("Wavex system instructions changed")
+            Some("system instructions changed")
         } else {
             None
         }
@@ -6491,8 +6802,23 @@ async fn drive_run(
     {
         handle.extra_mcp_key = stamped_extra_mcp_key;
     }
-    request.code_mode = code_mode;
-    request.wavex_mcp_only = wavex_mcp_only;
+    request.code_mode = code_mode && !relay;
+    request.wavex_mcp_only = wavex_mcp_only || relay;
+    // A relay that couldn't be made one doesn't run: without Wavex's own
+    // server the harness would start it as an ordinary chat, shell and all.
+    let mut relay_fault = None;
+    if relay {
+        request.extra_mcp.clear();
+        _extra_mcp_grants.clear();
+        let confined = harness_id == HarnessId::Codex
+            && request.mcp.as_ref().is_some_and(wavex_harness::codex::is_voice_relay)
+            && request.sandbox == wavex_proto::SandboxLevel::ReadOnly
+            && request.effective_access() == wavex_proto::AccessMode::Supervised;
+        if !confined {
+            tracing::warn!(chat = %chat_id, "voice: a relay line could not be confined; not starting it");
+            relay_fault = Some(wavex_harness::HarnessError::Protocol(RELAY_UNCONFINED.into()));
+        }
+    }
     let mut known_servers: Vec<wavex_harness::process::KnownServer> = request
         .mcp
         .iter()
@@ -6668,6 +6994,10 @@ async fn drive_run(
         .map_err(|e| wavex_harness::HarnessError::Protocol(e.to_string()))
     } else {
         Ok(())
+    };
+    let prepared = match relay_fault {
+        Some(fault) => Err(fault),
+        None => prepared,
     };
     let mut _execution_lease = None;
     if warm.is_some() && inner.registry.update_pending(harness_id)
@@ -10705,7 +11035,7 @@ mod tests {
             assert_eq!(
                 sessions
                     .inner
-                    .expected_extra_mcp_key(HarnessId::Codex, &sandboxed_req),
+                    .expected_extra_mcp_key("chat-1", HarnessId::Codex, &sandboxed_req),
                 extra_mcp_digest(&stamped_auto),
                 "expected and stamped extra_mcp digests must match identically for restricted Codex"
             );
@@ -10722,6 +11052,7 @@ mod tests {
             );
             assert_eq!(
                 sessions.inner.expected_extra_mcp_key(
+                    "chat-1",
                     HarnessId::ClaudeCode,
                     &RunRequest {
                         prompt: "hi".into(),

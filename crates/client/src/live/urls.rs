@@ -118,13 +118,17 @@ pub(crate) fn chat_rows(
     )
 }
 
-pub(crate) fn chat_push(edge: &str, chat_id: &str, batch_id: &str, device_id: &str) -> String {
+/// Where a batch is posted. `message` says the batch is the message a
+/// person typed into a team's chat: `message=1`, exactly once, and nothing
+/// where it isn't one (`queryMarksMessage` in `edge/src/chat-authors.ts`).
+pub(crate) fn chat_push(edge: &str, chat_id: &str, batch_id: &str, device_id: &str, message: bool) -> String {
     format!(
-        "{}/chat2/{}/rows?batchId={}&device={}",
+        "{}/chat2/{}/rows?batchId={}&device={}{}",
         edge.trim_end_matches('/'),
         encode(chat_id),
         encode(batch_id),
-        encode(device_id)
+        encode(device_id),
+        if message { "&message=1" } else { "" }
     )
 }
 
@@ -163,6 +167,16 @@ mod tests {
         assert_eq!(
             registry_rows("https://e.sh", "o", "d", 7, true),
             "https://e.sh/registry/o/rows?device=d&beat=1&since=7&relay=1"
+        );
+        assert_eq!(
+            chat_push("https://e.sh/team/o", "c", "b-1", "d", false),
+            "https://e.sh/team/o/chat2/c/rows?batchId=b-1&device=d",
+            "a batch that is no typed message says nothing of one"
+        );
+        assert_eq!(
+            chat_push("https://e.sh/team/o", "c", "msg-1", "d", true),
+            "https://e.sh/team/o/chat2/c/rows?batchId=msg-1&device=d&message=1",
+            "the mark is said exactly once"
         );
         assert_eq!(
             chat_rows("https://e.sh", "c", 3, "d", PullReader::Stored),

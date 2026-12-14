@@ -19,6 +19,9 @@ pub enum ClientEvent {
     ConnectivityChanged(Connectivity),
     AuthRefreshed(AuthTokens),
     AuthExpired { reason: String },
+    /// A team's view changed (`Client::team`): its agents, the member's
+    /// rights and consents, or their chats with them.
+    TeamChanged { org_id: String, revision: u64 },
 }
 
 pub trait ClientListener: Send + Sync + 'static {
@@ -37,6 +40,7 @@ struct Pending {
     workspace: Option<u64>,
     sessions: BTreeMap<String, u64>,
     composers: BTreeMap<String, u64>,
+    teams: BTreeMap<String, u64>,
 }
 
 impl Pending {
@@ -45,6 +49,7 @@ impl Pending {
             && self.workspace.is_none()
             && self.sessions.is_empty()
             && self.composers.is_empty()
+            && self.teams.is_empty()
     }
 
     fn drain(&mut self) -> Vec<ClientEvent> {
@@ -57,6 +62,9 @@ impl Pending {
         }
         for (chat_id, revision) in std::mem::take(&mut self.composers) {
             out.push(ClientEvent::ComposerChanged { chat_id, revision });
+        }
+        for (org_id, revision) in std::mem::take(&mut self.teams) {
+            out.push(ClientEvent::TeamChanged { org_id, revision });
         }
         out
     }
@@ -121,6 +129,15 @@ impl EventPump {
         {
             let mut pending = lock(&self.pending);
             let slot = pending.composers.entry(chat_id.to_owned()).or_default();
+            *slot = (*slot).max(revision);
+        }
+        self.notify.notify_one();
+    }
+
+    pub(crate) fn team(&self, org_id: &str, revision: u64) {
+        {
+            let mut pending = lock(&self.pending);
+            let slot = pending.teams.entry(org_id.to_owned()).or_default();
             *slot = (*slot).max(revision);
         }
         self.notify.notify_one();

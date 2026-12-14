@@ -57,12 +57,13 @@ return function(props: Props): Node
 	local function in_session(): boolean
 		return route.chat:get().name == "session"
 	end
+	-- On a page that isn't a chat: a plugin's, or the agents'.
 	local function on_plugin(): boolean
-		return route.current:get().name == "plugin"
+		return route.on_page()
 	end
 
 	local view = ui.presence(function(): string
-		if route.chat:get().name == "plugin" then
+		if route.is_page(route.chat:get().name) then
 			return "none"
 		end
 		return if in_session() then "session" else "home"
@@ -480,6 +481,40 @@ return function(props: Props): Node
 			}
 		)
 	)
+	-- The agents pages stand where a plugin's page does: everyone in the office, or one agent's own page.
+	table.insert(
+		pane,
+		ui.show(
+			function(): boolean
+				local name = route.current:get().name
+				return name == "agents" or name == "agent" or name == "team_agent"
+			end,
+			ui.column {
+				id = "agents-page-area",
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = TITLE_H - INSET,
+				bottom = 0,
+				ui.presence(function(): string
+					local c = route.current:get()
+					if c.name == "team_agent" then
+						return `team/{c.agent or ""}`
+					end
+					return if c.name == "agent" then `agent/{c.agent or ""}` else "agents"
+				end, function(key: string): Node
+					local id = string.match(key, "^agent/(.+)$")
+					local of_team = string.match(key, "^team/(.+)$")
+					return boundary.screen(boundary.named("shell.boundary.screen.agents"), "@app/screens/agents", function(agents): Node
+						if of_team then
+							return agents.TeamDetail { id = of_team }
+						end
+						return if id then agents.Detail { id = id } else agents.Page()
+					end)
+				end, { w_full = true, h_full = true }),
+			}
+		)
+	)
 
 	local TREE = fit.TREE
 	local files_w = ui.persist("shell_files_width", FILES_W)
@@ -490,7 +525,8 @@ return function(props: Props): Node
 	local edge_drag = seam.drag()
 	local stepping = ui.use_state(false)
 	local shown = ui.computed(function(): boolean
-		return props.files:get() and (in_session() or on_plugin() or home()) and fit.current:get().right
+		-- A chat with a team's agent has no files, terminal or changes to show: the agent works on the team's device, not here.
+		return props.files:get() and (in_session() or on_plugin() or home()) and not route.in_team_chat() and fit.current:get().right
 	end)
 	local function sidebar_settled(): number
 		local f = fit.current:get()

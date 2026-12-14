@@ -13,6 +13,10 @@ use crate::http_error::describe_http_error;
 
 pub const SESSION_FILE: &str = "cloud-session.json";
 
+mod agent;
+pub use agent::{AgentSession, agent_session, session_machine};
+pub(crate) use agent::load_machine;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudSession {
@@ -47,6 +51,9 @@ impl CloudSession {
     }
 
     pub fn resolve_with(data_dir: &Path, var: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        if var("WAVEX_CLOUD_AGENT").is_some_and(|id| !id.is_empty()) {
+            return None;
+        }
         let file = data_dir.join(SESSION_FILE);
         if let Some(session) = Self::from_vars(var) {
             match serde_json::to_vec_pretty(&session) {
@@ -539,6 +546,9 @@ const TOKEN_DOMAIN: &str = "wavex-runner-token";
 const GRANT_DOMAIN: &str = "wavex-vault-grant";
 
 pub fn device_platform() -> String {
+    if agent_session().is_some() {
+        return wavex_proto::CLOUD_PLATFORM.to_owned();
+    }
     platform_from(std::env::var(PLATFORM_ENV).ok())
 }
 
@@ -709,6 +719,18 @@ impl RunnerIdentity {
         &self.config.device_id
     }
 
+    /// A person's server or a team's device: a computer of its own, with
+    /// none of what a Cloud machine is handed or reports.
+    pub fn is_server(&self) -> bool {
+        wavex_proto::is_enrolled_computer(&self.config.device_id)
+    }
+
+    /// The team this computer was enrolled for, when it is a team's device
+    /// and not a person's (see `crate::team_device`).
+    pub fn team(&self) -> Option<crate::team_device::TeamDevice> {
+        crate::team_device::TeamDevice::of(&self.config.device_id, &self.config.org_id, &self.config.user_id)
+    }
+
     pub fn edge_url(&self) -> &str {
         self.config.edge_url.trim_end_matches('/')
     }
@@ -870,6 +892,20 @@ pub async fn bootstrap_with(
         (Ok(None), None) => Ok(None),
         (Err(err), None) => Err(err),
         (persisted, Some(code)) => {
+            if let Ok(Some(old)) = &persisted
+                && (wavex_proto::is_cloud_agent_device(old.device_id())
+                    || wavex_proto::is_cloud_agent_device(&code.device_id))
+            {
+                return Err(EngineError::Other("A Cloud agent can't reuse another machine's volume".into()));
+            }
+            // A team's device never starts from a data folder that is a
+            // person's: see `crate::team_device`. A device of the same
+            // team enrolled anew keeps what its agents kept.
+            if let Some(team) = crate::team_device::TeamDevice::of(&code.device_id, &code.org_id, &code.user_id) {
+                let the_teams_already = matches!(&persisted, Ok(Some(old)) if old.team().as_ref() == Some(&team));
+                crate::team_device::refuse_somebody_elses(data_dir, team.org(), the_teams_already)?;
+                crate::team_device::bring_team_folders_back(data_dir, team.org());
+            }
             if let Ok(Some(old)) = &persisted {
                 tracing::warn!(previous = %old.device_id(), device = %code.device_id,
                     "runner: this disk carries another Cloud device's identity; \
@@ -879,6 +915,158 @@ pub async fn bootstrap_with(
             enroll_with_retry(data_dir, edge_url, &code, http)
                 .await
                 .map(Some)
+        }
+    }
+}
+
+/// What the edge answers a server's short code with.
+#[derive(Debug, Deserialize)]
+struct Claimed {
+    enroll: String,
+}
+
+/// How long a server waits on the edge while it is being added.
+const CLAIM_LIMIT: Duration = Duration::from_secs(45);
+
+/// Adds this computer to a person's account as their server: trades the
+/// short `code` they were shown in Wavex for an enrollment and enrolls with
+/// a key made here (`wavex login --code`). The next engine start runs as
+/// that server. A computer that is already someone's device is left as it
+/// is.
+pub async fn claim_server(data_dir: &Path, edge_url: &str, code: &str) -> Result<RunnerIdentity, EngineError> {
+    claim_server_with(data_dir, edge_url, code, &http_client()).await
+}
+
+pub async fn claim_server_with(
+    data_dir: &Path,
+    edge_url: &str,
+    code: &str,
+    http: &reqwest::Client,
+) -> Result<RunnerIdentity, EngineError> {
+    if let Some(identity) = RunnerIdentity::load(data_dir)? {
+        return Err(EngineError::Other(format!(
+            "this computer is already enrolled as {}; run `wavex logout` first to add it anew",
+            identity.device_id()
+        )));
+    }
+    let edge = edge_url.trim_end_matches('/');
+    let res = http
+        .post(format!("{edge}/runner/claim"))
+        .json(&serde_json::json!({ "code": code.trim() }))
+        .send()
+        .await
+        .map_err(|err| EngineError::Other(format!("couldn't reach {edge}: {}", describe_http_error(err))))?;
+    if !res.status().is_success() {
+        let status = res.status().as_u16();
+        let body = EdgeErrorBody::read(res).await;
+        return Err(EngineError::Other(if body.message.is_empty() {
+            format!("the code was refused ({status}): {}", body.describe())
+        } else {
+            body.message
+        }));
+    }
+    let claimed: Claimed = res
+        .json()
+        .await
+        .map_err(|err| EngineError::Other(format!("unreadable answer to the code: {err}")))?;
+    let enroll = EnrollCode::parse(&claimed.enroll)?;
+    if !enroll.device_id.starts_with(wavex_proto::SERVER_DEVICE_PREFIX) {
+        return Err(EngineError::Other("the code is not for a server".into()));
+    }
+    std::fs::create_dir_all(data_dir)?;
+    match tokio::time::timeout(CLAIM_LIMIT, enroll_with_retry(data_dir, edge, &enroll, http)).await {
+        Ok(enrolled) => enrolled,
+        Err(_) => {
+            // The key made for it is no one's now; the computer's own id stays.
+            let _ = std::fs::remove_file(data_dir.join(RUNNER_KEY_FILE));
+            Err(EngineError::Other(format!(
+                "couldn't finish with {edge} in time; the code is spent, so remove this server in Wavex and add it again"
+            )))
+        }
+    }
+}
+
+/// Whether `raw` reads as what the edge hands a team admin for a new
+/// device of the team (`{org}.team-{org}.tdev-….{code}`), and not as the
+/// short code of a person's server.
+pub fn is_team_enrollment(raw: &str) -> bool {
+    EnrollCode::parse(raw).is_ok_and(|enroll| {
+        crate::team_device::TeamDevice::of(&enroll.device_id, &enroll.org_id, &enroll.user_id).is_some()
+    })
+}
+
+/// Makes this computer a device of the team `enroll` was issued for (`wavex
+/// login --code` with what Wavex showed a team admin): enrolls with a key
+/// made here. The next engine start, and every one after it, runs as that
+/// device. A computer that is already someone's device is left as it is.
+pub async fn enroll_team_device(data_dir: &Path, edge_url: &str, enroll: &str) -> Result<RunnerIdentity, EngineError> {
+    enroll_team_device_with(data_dir, edge_url, enroll, &http_client()).await
+}
+
+pub async fn enroll_team_device_with(
+    data_dir: &Path,
+    edge_url: &str,
+    enroll: &str,
+    http: &reqwest::Client,
+) -> Result<RunnerIdentity, EngineError> {
+    if let Some(identity) = RunnerIdentity::load(data_dir)? {
+        return Err(EngineError::Other(format!(
+            "this computer is already enrolled as {}; run `wavex logout` first to add it anew",
+            identity.device_id()
+        )));
+    }
+    let enroll = EnrollCode::parse(enroll)?;
+    let Some(team) = crate::team_device::TeamDevice::of(&enroll.device_id, &enroll.org_id, &enroll.user_id) else {
+        return Err(EngineError::Other("that enrollment is not for a team's device".into()));
+    };
+    // Before anything is asked of the edge or written here: a data folder
+    // that is a person's stays theirs, and the enrollment stays unused.
+    crate::team_device::refuse_somebody_elses(data_dir, team.org(), false)?;
+    std::fs::create_dir_all(data_dir)?;
+    let edge = edge_url.trim_end_matches('/');
+    let enrolled = match tokio::time::timeout(CLAIM_LIMIT, enroll_with_retry(data_dir, edge, &enroll, http)).await {
+        Ok(enrolled) => enrolled,
+        Err(_) => Err(EngineError::Other(format!(
+            "couldn't finish with {edge} in time; an enrollment is good once and for a few minutes, so remove this device in Wavex and add it again"
+        ))),
+    };
+    if enrolled.is_err() {
+        // The key made for it is no one's now; the computer's own id stays.
+        let _ = std::fs::remove_file(data_dir.join(RUNNER_KEY_FILE));
+    } else {
+        // What the team's agents kept here when it was the team's before.
+        crate::team_device::bring_team_folders_back(data_dir, team.org());
+    }
+    enrolled
+}
+
+/// Takes this computer out of the team `org`: what `wavex logout` does on
+/// a team's device. The folders the team's agents kept are put aside first
+/// (see `crate::team_device`), and the computer stays the team's when that
+/// fails, so that nobody who uses it next finds them under an agent of
+/// their own. Returns where they went, when there were any.
+pub fn forget_team_device(data_dir: &Path, org: &str) -> Result<Option<std::path::PathBuf>, EngineError> {
+    let aside = crate::team_device::put_team_folders_aside(data_dir, org).map_err(|error| {
+        EngineError::Other(format!(
+            "the folders of the team's agents couldn't be put aside ({error}), so this computer was left as the \
+             team's device. Close what has a file open under {} and run `wavex logout` again",
+            data_dir.join(wavex_proto::AGENT_WORKSPACES_DIR).display()
+        ))
+    })?;
+    forget_server(data_dir);
+    Ok(aside)
+}
+
+/// Takes this computer's enrollment as a server away from it: what `wavex
+/// logout` does there. Its key goes on being good at the edge until the
+/// person removes the server in Wavex. The logins found on the computer are
+/// its own and stay.
+pub fn forget_server(data_dir: &Path) {
+    for name in [RUNNER_FILE, RUNNER_KEY_FILE, "device-id"] {
+        match std::fs::remove_file(data_dir.join(name)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => tracing::warn!(file = name, error = %err, "runner: forgetting this server failed"),
         }
     }
 }
@@ -1308,6 +1496,223 @@ mod tests {
         assert!(!counts(1, 1, 0).working());
         assert!(counts(2, 1, 0).working());
         assert!(counts(0, 0, 1).working());
+    }
+
+    /// An edge that knows one server code, and hears what it is sent.
+    async fn code_edge() -> (String, Arc<Mutex<Vec<(String, serde_json::Value)>>>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let heard: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+        let log = heard.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    loop {
+                        let head_end = loop {
+                            if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break at + 4;
+                            }
+                            let mut chunk = vec![0; 1 << 16];
+                            match socket.read(&mut chunk).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                            }
+                        };
+                        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                        let target = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0)))
+                            .unwrap_or(0);
+                        while buf.len() < head_end + len {
+                            let mut chunk = vec![0; 1 << 16];
+                            match socket.read(&mut chunk).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                            }
+                        }
+                        let body: serde_json::Value = serde_json::from_slice(&buf[head_end..head_end + len]).unwrap_or_default();
+                        buf.drain(..head_end + len);
+                        let (status, answer) = match (target.as_str(), body["code"].as_str().unwrap_or_default()) {
+                            ("/runner/claim", "ABCD-EFGH") => ("200 OK", serde_json::json!({ "enroll": "org1.user_1.srv-box.long-code", "deviceId": "srv-box" })),
+                            ("/runner/claim", "CLOU-DBOX") => ("200 OK", serde_json::json!({ "enroll": "org1.user_1.cloud-box.long-code" })),
+                            ("/runner/claim", _) => ("404 Not Found", serde_json::json!({ "error": "unknown_code", "message": "That code isn't known, or it has run out." })),
+                            ("/runner/enroll", "long-code") => ("200 OK", serde_json::json!({ "ok": true })),
+                            _ => ("403 Forbidden", serde_json::json!({ "error": "bad_code" })),
+                        };
+                        log.lock().unwrap().push((target, body));
+                        let answer = answer.to_string();
+                        let _ = socket
+                            .write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}", answer.len()).as_bytes())
+                            .await;
+                    }
+                });
+            }
+        });
+        (url, heard)
+    }
+
+    #[tokio::test]
+    async fn a_server_trades_its_short_code_for_an_enrollment_and_gives_it_up_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        std::fs::write(data.join("device-id"), "desk-before").unwrap();
+        let (edge, heard) = code_edge().await;
+        let http = reqwest::Client::new();
+        let kept = |name: &str| std::fs::read_to_string(data.join(name)).ok();
+
+        // A code the edge doesn't know: its words, and nothing of this computer changes.
+        let unknown = claim_server_with(data, &edge, "ZZZZ-ZZZZ", &http).await.unwrap_err().to_string();
+        assert!(unknown.contains("isn't known"), "{unknown}");
+        // Nor for a code that would make it something other than a server.
+        let other = claim_server_with(data, &edge, "CLOU-DBOX", &http).await.unwrap_err().to_string();
+        assert!(other.contains("not for a server"), "{other}");
+        assert!(RunnerIdentity::load(data).unwrap().is_none());
+        assert_eq!((kept(RUNNER_FILE), kept("device-id").as_deref()), (None, Some("desk-before")));
+
+        // The code as the person typed it; the key is made here and only its public half leaves.
+        let server = claim_server_with(data, &format!("{edge}/"), " ABCD-EFGH\n", &http).await.unwrap();
+        assert!(server.is_server());
+        assert_eq!((server.org_id(), server.user_id(), server.device_id(), server.edge_url()), ("org1", "user_1", "srv-box", edge.as_str()));
+        {
+            let heard = heard.lock().unwrap();
+            let (path, sent) = heard.last().unwrap();
+            assert_eq!(path, "/runner/enroll");
+            assert_eq!(
+                (sent["orgId"].as_str(), sent["userId"].as_str(), sent["deviceId"].as_str(), sent["publicKey"].as_str()),
+                (Some("org1"), Some("user_1"), Some("srv-box"), Some(server.public_key().as_str()))
+            );
+            assert!(heard.iter().any(|(path, sent)| path == "/runner/claim" && sent["code"] == "ABCD-EFGH"), "{heard:?}");
+        }
+        // What the next start finds: this server, under its own id.
+        let again = RunnerIdentity::load(data).unwrap().unwrap();
+        assert_eq!((again.device_id(), again.public_key()), ("srv-box", server.public_key()));
+        assert_eq!(kept("device-id").as_deref(), Some("srv-box"));
+
+        // Enrolled, it is not added a second time.
+        let twice = claim_server_with(data, &edge, "ABCD-EFGH", &http).await.unwrap_err().to_string();
+        assert!(twice.contains("already enrolled as srv-box"), "{twice}");
+
+        // Giving it up leaves a computer that is nobody's server and takes a new id.
+        forget_server(data);
+        assert!(RunnerIdentity::load(data).unwrap().is_none());
+        assert_eq!((kept(RUNNER_FILE), kept(RUNNER_KEY_FILE), kept("device-id")), (None, None, None));
+    }
+
+    #[tokio::test]
+    async fn a_computer_enrolls_as_a_teams_device_with_what_a_team_admin_was_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        std::fs::write(data.join("device-id"), "desk-before").unwrap();
+        let (edge, heard) = code_edge().await;
+        let http = reqwest::Client::new();
+        let kept = |name: &str| std::fs::read_to_string(data.join(name)).ok();
+        let line = "org1.team-org1.tdev-box.long-code";
+
+        // Only what a team admin was shown is one: a person's server's
+        // enrollment, a short code and a team's of another organization aren't.
+        assert!(is_team_enrollment(line) && is_team_enrollment(&format!(" {line}\n")));
+        for other in ["org1.user_1.srv-box.long-code", "org1.user_1.tdev-box.long-code", "org1.team-org2.tdev-box.long-code", "org1.team-org1.srv-box.long-code", "ABCD-EFGH", ""] {
+            assert!(!is_team_enrollment(other), "{other}");
+        }
+        let other = enroll_team_device_with(data, &edge, "org1.user_1.srv-box.long-code", &http).await.unwrap_err().to_string();
+        assert!(other.contains("not for a team's device"), "{other}");
+        // An enrollment the edge no longer takes: nothing of this computer changes.
+        let stale = enroll_team_device_with(data, &edge, "org1.team-org1.tdev-box.used-up", &http).await;
+        assert!(stale.is_err());
+        assert!(RunnerIdentity::load(data).unwrap().is_none());
+        assert_eq!((kept(RUNNER_FILE), kept(RUNNER_KEY_FILE), kept("device-id").as_deref()), (None, None, Some("desk-before")));
+
+        // The key is made here and only its public half leaves; nobody signs in.
+        let device = enroll_team_device_with(data, &format!("{edge}/"), &format!(" {line}\n"), &http).await.unwrap();
+        assert_eq!(device.team().map(|team| team.org().to_owned()).as_deref(), Some("org1"));
+        assert_eq!((device.org_id(), device.user_id(), device.device_id(), device.edge_url()), ("org1", "team-org1", "tdev-box", edge.as_str()));
+        {
+            let heard = heard.lock().unwrap();
+            let (path, sent) = heard.last().unwrap();
+            assert_eq!(path, "/runner/enroll");
+            assert_eq!(
+                (sent["orgId"].as_str(), sent["userId"].as_str(), sent["deviceId"].as_str(), sent["publicKey"].as_str()),
+                (Some("org1"), Some("team-org1"), Some("tdev-box"), Some(device.public_key().as_str()))
+            );
+            assert!(heard.iter().all(|(path, _)| path != "/runner/claim"), "{heard:?}");
+        }
+        // What the next start finds: the team's device, under the id the team gave it.
+        let again = RunnerIdentity::load(data).unwrap().unwrap();
+        assert_eq!((again.device_id(), again.public_key(), again.team()), ("tdev-box", device.public_key(), device.team()));
+        assert_eq!(kept("device-id").as_deref(), Some("tdev-box"));
+        // Like a person's server it is a computer of its own, and no Cloud machine.
+        assert!(again.is_server());
+
+        // Enrolled, it is not added a second time.
+        let twice = enroll_team_device_with(data, &edge, line, &http).await.unwrap_err().to_string();
+        assert!(twice.contains("already enrolled as tdev-box"), "{twice}");
+
+        // Leaving the team leaves a computer that is nobody's and takes a
+        // new id. What the team's agents kept is put aside, whole.
+        let notes = data.join("agents").join("research").join("memory").join("MEMORY.md");
+        std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
+        std::fs::write(&notes, "The team's notes.").unwrap();
+        let aside = forget_team_device(data, "org1").unwrap().expect("the team's folders");
+        assert!(RunnerIdentity::load(data).unwrap().is_none());
+        assert_eq!((kept(RUNNER_FILE), kept(RUNNER_KEY_FILE), kept("device-id")), (None, None, None));
+        assert!(!data.join("agents").join("research").exists());
+        assert_eq!(std::fs::read_to_string(aside.join("research").join("memory").join("MEMORY.md")).unwrap(), "The team's notes.");
+
+        // The same team's again, it has them back.
+        heard.lock().unwrap().clear();
+        enroll_team_device_with(data, &edge, line, &http).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "The team's notes.");
+        assert!(!aside.exists());
+    }
+
+    #[tokio::test]
+    async fn a_computer_with_a_persons_wavex_on_it_is_not_made_a_teams_device() {
+        let (edge, heard) = code_edge().await;
+        let http = reqwest::Client::new();
+        let line = "org1.team-org1.tdev-box.long-code";
+
+        // Somebody is signed in; somebody was, and their chats are here;
+        // somebody's agents keep their files here.
+        let signed_in = tempfile::tempdir().unwrap();
+        std::fs::write(signed_in.path().join("session.json"), "{}").unwrap();
+        let was = tempfile::tempdir().unwrap();
+        let theirs = crate::EngineProfile::synced(was.path(), "org1", "user_1");
+        std::fs::create_dir_all(theirs.store_root()).unwrap();
+        std::fs::write(theirs.store_root().join("docs.sqlite3"), b"a person's").unwrap();
+        let agents = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(agents.path().join("agents").join("research").join("memory")).unwrap();
+
+        for (dir, found) in [
+            (&signed_in, "somebody is signed in to Wavex here"),
+            (&was, "holds the chats of an account that was signed in here"),
+            (&agents, "holds the folders somebody's agents keep their files in"),
+        ] {
+            let data = dir.path();
+            std::fs::write(data.join("device-id"), "desk-before").unwrap();
+            let refused = enroll_team_device_with(data, &edge, line, &http).await.unwrap_err().to_string();
+            assert!(refused.contains(found) && refused.contains("WAVEX_DATA_DIR"), "{refused}");
+            // The computer is whose it was, under the id it had.
+            assert!(RunnerIdentity::load(data).unwrap().is_none());
+            assert!(!data.join(RUNNER_FILE).exists() && !data.join(RUNNER_KEY_FILE).exists());
+            assert_eq!(std::fs::read_to_string(data.join("device-id")).unwrap(), "desk-before");
+
+            // Started headless with the same enrollment, it is refused too.
+            let credentials = crate::credentials::BrokerConfig::detect(data);
+            let started = bootstrap_with(data, &edge, Some(line), &http, &credentials).await.unwrap_err().to_string();
+            assert!(started.contains(found), "{started}");
+            assert!(!data.join(RUNNER_FILE).exists());
+            assert_eq!(std::fs::read_to_string(data.join("device-id")).unwrap(), "desk-before");
+        }
+        assert!(signed_in.path().join("session.json").exists());
+        assert_eq!(std::fs::read(theirs.store_root().join("docs.sqlite3")).unwrap(), b"a person's");
+        assert!(agents.path().join("agents").join("research").join("memory").is_dir());
+        // The enrollment was never spent: the edge heard nothing of it.
+        assert!(heard.lock().unwrap().is_empty(), "{:?}", heard.lock().unwrap());
     }
 
     fn session_vars(name: &str) -> Option<String> {

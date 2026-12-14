@@ -55,6 +55,9 @@ pub(crate) struct ClientInner {
     pub(crate) credentials: Credentials,
     pub(crate) events: Arc<EventPump>,
     pub(crate) workspace: WorkspaceStore,
+    /// The teams of the person signed in, each in a store of its own and
+    /// never in `workspace` (`crate::team`).
+    pub(crate) teams: crate::team::Teams,
     pub(crate) tokens: TokenProvider,
     pub(crate) attachment_cache: AttachmentCache,
     backend: OnceLock<Backend>,
@@ -66,6 +69,8 @@ pub(crate) struct ClientInner {
     path_report: tokio::sync::watch::Sender<Option<bool>>,
     started_at: tokio::time::Instant,
     foreground: AtomicBool,
+    /// The app shows what waits on the person and wants it as it changes.
+    requests_live: AtomicBool,
     synced: AtomicBool,
     pub(crate) harness_catalogs: Mutex<HashMap<String, Vec<HarnessInfo>>>,
     pub(crate) cloud_repos: Mutex<HashMap<String, crate::cloud::CloudRepoRef>>,
@@ -166,6 +171,7 @@ impl ClientInner {
         self.recompute_connectivity();
         self.recompute_workspace();
         self.reconcile_change_request_watches();
+        self.reconcile_request_watches();
         for core in self.cores() {
             core.ensure_room(self);
             core.refresh_relay(self);
@@ -229,6 +235,44 @@ impl ClientInner {
         live.relay.reconcile_watches(self, targets);
     }
 
+    pub(crate) fn set_requests_live(self: &Arc<Self>, live: bool) {
+        if self.requests_live.swap(live, Ordering::AcqRel) != live {
+            self.reconcile_request_watches();
+        }
+    }
+
+    /// Follows what each computer holds for the person to answer, while the
+    /// app wants that and is in front: one stream per computer and kind it
+    /// says it holds. Off, or in the background, none is kept.
+    pub(crate) fn reconcile_request_watches(self: &Arc<Self>) {
+        use crate::live::relay::{RequestKind, RequestWatchKey};
+        let Some(live) = self.live() else { return };
+        if !(self.requests_live.load(Ordering::Acquire) && self.foreground.load(Ordering::Acquire)) {
+            live.relay.stop_request_watches();
+            return;
+        }
+        let (state, _) = self.workspace.state();
+        let targets = state
+            .devices
+            .iter()
+            .filter(|device| device.id != self.config.device_id)
+            .flat_map(|device| {
+                RequestKind::ALL
+                    .into_iter()
+                    .filter(|kind| device.supports(kind.capability()))
+                    .map(|kind| RequestWatchKey { device_id: device.id.clone(), kind })
+            })
+            .collect();
+        live.relay.reconcile_request_watches(self, targets);
+        // A device that left the account holds nothing for the person.
+        if self
+            .workspace
+            .retain_requests(|device| state.devices.iter().any(|known| known.id == device))
+        {
+            self.recompute_workspace();
+        }
+    }
+
     pub(crate) fn nudge_host(self: &Arc<Self>, chat_id: &str) {
         let Some(live) = self.live() else { return };
         if let Err(err) = live
@@ -257,7 +301,25 @@ impl ClientInner {
     }
 
     pub(crate) fn mark_seen(self: &Arc<Self>, chat_id: &str) {
+        // A team's chat is marked in the team's registry, as its member.
+        if self.workspace.chat(chat_id).is_none()
+            && let Some(team) = self.team_of_chat(chat_id)
+        {
+            let _ = self.mark_team_chat_seen(&team, chat_id);
+            return;
+        }
         let _ = self.registry_write(|doc| doc.set_chat_seen(chat_id, Utc::now()));
+    }
+
+    /// Lets go of the session open on a chat that is no longer there to
+    /// open: its room is left, and nothing more is sent into it.
+    pub(crate) fn drop_session(&self, chat_id: &str) {
+        // Taken out first: what follows reads the open sessions itself.
+        let core = lock(&self.sessions).remove(chat_id);
+        if let Some(core) = core {
+            core.close_room();
+            core.refresh();
+        }
     }
 
     pub(crate) fn recompute_connectivity(self: &Arc<Self>) {
@@ -328,6 +390,10 @@ impl ClientInner {
         ) {
             return true;
         }
+        // Whether a team's machine is reachable is not a member's to know.
+        if self.workspace.chat(chat_id).is_none() && self.team_of_chat(chat_id).is_some() {
+            return false;
+        }
         self.workspace
             .snapshot()
             .session(chat_id)
@@ -357,7 +423,14 @@ impl ClientInner {
         harness: Option<&str>,
     ) -> HostCapabilities {
         let workspace = self.workspace.snapshot();
-        let Some(device) = workspace.device(device_id) else {
+        // A team's machine is in its team's view, never in the person's own.
+        let team_device = || {
+            self.teams
+                .all()
+                .iter()
+                .find_map(|team| team.store.snapshot().device(device_id).cloned())
+        };
+        let Some(device) = workspace.device(device_id).cloned().or_else(team_device) else {
             return HostCapabilities::default();
         };
         let has = |cap: &str| device.capabilities.iter().any(|c| c == cap);
@@ -511,6 +584,9 @@ impl ClientInner {
         }
         self.recompute_connectivity();
         self.recompute_workspace();
+        for team in self.teams.all() {
+            self.team_changed(&team);
+        }
         for core in self.cores() {
             if core.has_pending_sends() {
                 core.refresh();
@@ -685,6 +761,7 @@ impl Client {
         };
         let inner = Arc::new(ClientInner {
             workspace: WorkspaceStore::new(registry),
+            teams: Default::default(),
             events: events.clone(),
             tokens,
             attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES),
@@ -704,6 +781,7 @@ impl Client {
             path_report: tokio::sync::watch::Sender::new(None),
             started_at: tokio::time::Instant::now(),
             foreground: AtomicBool::new(true),
+            requests_live: AtomicBool::new(false),
             synced: AtomicBool::new(false),
             harness_catalogs: Mutex::new(HashMap::new()),
             cloud_repos: Mutex::new(HashMap::new()),
@@ -753,6 +831,7 @@ impl Client {
             Backend::Live(live) => {
                 live.start(&inner);
                 inner.recompute_connectivity();
+                inner.start_teams();
             }
         }
         if !inner.is_demo() {
@@ -804,6 +883,7 @@ impl Client {
             Backend::Demo(demo) => demo.stop(),
             Backend::Live(live) => {
                 live.flush_registry(&self.inner);
+                self.inner.stop_teams();
                 live.stop();
             }
         }
@@ -872,6 +952,9 @@ impl Client {
                 (device_id.clone(), None, cwd)
             }
         };
+        if device_id.starts_with(wavex_proto::CLOUD_AGENT_DEVICE_PREFIX) {
+            return Err(ClientError::InvalidArgument("Start a task from the Cloud agent instead".into()));
+        }
         let chat = Chat {
             id,
             device_id,
@@ -894,6 +977,9 @@ impl Client {
             parent_chat_id: None,
             child_kind: None,
             sleep: None,
+            agent_id: None,
+            task: None,
+            member_id: None,
         };
         let id = chat.id.clone();
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
@@ -1316,10 +1402,15 @@ impl Client {
     }
 
     pub fn open_session(&self, chat_id: &str) -> Result<SessionHandle> {
+        // A team's chat whose agent the member may not use: the team gives
+        // none of it to read, so there is nothing to open.
+        if let Some(why @ crate::team::TeamChatReadOnly::NoRight) = self.inner.unwritten_team_chat(chat_id) {
+            return Err(ClientError::ReadOnly { why, reason: why.words().to_owned() });
+        }
         if let Some(core) = self.inner.session_core(chat_id) {
             return Ok(SessionHandle { core });
         }
-        if self.inner.workspace.chat(chat_id).is_none() {
+        if self.inner.chat_row(chat_id).is_none() {
             return Err(ClientError::NotFound(chat_id.to_owned()));
         }
         let mut journaled = 0;
@@ -1485,11 +1576,7 @@ impl Client {
             &self.inner.config.device_id,
         );
         let token_value = self.inner.tokens.bearer().await?;
-        let body = serde_json::json!({
-            "token": token,
-            "environment": environment,
-            "prefs": { "done": prefs.done, "input": prefs.input, "failed": prefs.failed },
-        });
+        let body = push_registration(token, environment, prefs);
         let response = crate::auth::http()
             .post(url)
             .bearer_auth(token_value)
@@ -1775,7 +1862,10 @@ impl Client {
             }
             live.relay.clear_unsupported();
             self.inner.reconcile_change_request_watches();
+            self.inner.reconcile_request_watches();
         }
+        // Back from the browser: a sign-in under way is asked after.
+        self.integrations_foreground();
         self.inner.tick();
     }
 
@@ -1847,6 +1937,21 @@ pub struct PushPrefs {
     pub done: bool,
     pub input: bool,
     pub failed: bool,
+    /// A request waits for the person on one of their devices: an agent
+    /// asks to change their agents or a device's MCP servers. The edge
+    /// tells only a phone that said so when it registered.
+    pub requests: bool,
+}
+
+/// What a phone registers for pushes with. `requests` is said only when it
+/// is wanted, so a phone that doesn't want them registers as it always did
+/// (the edge reads no `requests` as none).
+fn push_registration(token: &str, environment: &str, prefs: PushPrefs) -> serde_json::Value {
+    let mut said = serde_json::json!({ "done": prefs.done, "input": prefs.input, "failed": prefs.failed });
+    if prefs.requests {
+        said["requests"] = serde_json::Value::Bool(true);
+    }
+    serde_json::json!({ "token": token, "environment": environment, "prefs": said })
 }
 
 fn newly_fresh(before: &HashMap<String, i64>, after: &HashMap<String, i64>, now: i64) -> Vec<String> {
@@ -1861,6 +1966,26 @@ fn newly_fresh(before: &HashMap<String, i64>, after: &HashMap<String, i64>, now:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_that_wants_requests_says_so_when_it_registers_and_one_that_doesnt_registers_as_before() {
+        let prefs = PushPrefs { done: true, input: false, failed: true, requests: false };
+        assert_eq!(
+            push_registration("tok", "sandbox", prefs),
+            serde_json::json!({
+                "token": "tok",
+                "environment": "sandbox",
+                "prefs": { "done": true, "input": false, "failed": true },
+            }),
+            "no word of requests where none are wanted"
+        );
+        let wanted = push_registration("tok", "production", PushPrefs { requests: true, ..prefs });
+        assert_eq!(
+            wanted["prefs"],
+            serde_json::json!({ "done": true, "input": false, "failed": true, "requests": true })
+        );
+        assert_eq!((wanted["token"].as_str(), wanted["environment"].as_str()), (Some("tok"), Some("production")));
+    }
 
     #[test]
     fn a_device_counts_as_back_only_when_it_turns_fresh() {

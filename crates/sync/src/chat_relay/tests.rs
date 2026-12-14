@@ -904,3 +904,32 @@ async fn an_ask_of_a_host_that_has_left_is_answered_when_it_joins() {
     until("the host's answer", || viewer.relay.host_answered(ticket)).await;
     assert!(joined.elapsed() < Duration::from_secs(5), "took {:?}", joined.elapsed());
 }
+
+/// A member who only reads the chat holds no copy of it, and the room
+/// answers for them that they have none (`gone` and `noDoc`): they are
+/// asked once and not again, unlike a peer that answers nothing.
+#[tokio::test(start_paused = true)]
+async fn a_reader_with_no_copy_is_asked_once_and_not_again() {
+    let room = Room::default();
+    let viewer = Device::viewer("viewer");
+    let _socket = room.join("viewer", &viewer.relay);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let claimed = LoroDoc::new();
+    claimed.get_text("body").insert(0, "never sent").unwrap();
+    claimed.commit();
+    viewer.relay.room_frame(wire::WireFrame {
+        kind: frame_type::ANNOUNCE,
+        header: json!({ "device": "reader" }),
+        payload: claimed.oplog_vv().encode(),
+    });
+    for _ in 0..600 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        viewer.relay.room_frame(wire::WireFrame {
+            kind: frame_type::SYNC_DATA,
+            header: json!({ "device": "reader", "xfer": "", "offset": 0, "total": 0, "gone": true, "noDoc": true }),
+            payload: Vec::new(),
+        });
+    }
+    let rounds = viewer.relay.stats().sync_rounds;
+    assert!(rounds <= 1, "a reader with no copy was asked {rounds} times");
+}

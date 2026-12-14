@@ -20,11 +20,55 @@ case "${1:-}" in
     ;;
   ui)
     zgx="${2:-zgx}"
-    log="$(mktemp)"
-    cd "$root/apps/zgx"
+    scratch=
+    case "$(uname -s)" in
+      MINGW*|MSYS*|CYGWIN*)
+        # Resolve explicit paths before changing directory. Bare names use PATH.
+        case "$zgx" in
+          */*|*\\*)
+            if [[ ! -f "$zgx" ]]; then cd "$root/apps/zgx"; fi
+            zgx="$(realpath "$zgx")"
+            ;;
+        esac
+        cd "$root/apps/zgx"
+        parent="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+        scratch="$(mktemp -d "$parent/wavex-zgx.XXXXXXXXXX")"
+        identity="$(stat -c '%d:%i' -- "$scratch")"
+        cleanup_ui() {
+          cd "$root/apps/zgx" || return 1
+          if [[ -d "$scratch" && ! -L "$scratch" &&
+                "${scratch%/*}" == "$parent" && "${scratch##*/}" == wavex-zgx.?????????? &&
+                "$(realpath -e -- "$scratch")" == "$scratch" &&
+                "$(stat -c '%d:%i' -- "$scratch")" == "$identity" ]]; then
+            rm -rf -- "$scratch"
+          else
+            echo "::error::refusing to remove changed zgx test directory" >&2
+            return 1
+          fi
+        }
+        trap cleanup_ui EXIT
+        node "$root/scripts/ci/zgx-windows-ui.mjs" "$scratch"
+        cd "$scratch"
+        log=results.log
+        ;;
+      *)
+        cd "$root/apps/zgx"
+        log="$(mktemp)"
+        trap 'rm -f -- "$log"' EXIT
+        ;;
+    esac
     status=0
     "$zgx" test ui 2>&1 | tee "$log" | grep -vE '^warning: Luau was built with its asserts' || status=$?
-    failed="$(sed -n 's/^FAIL \(.*\) ([^()]*)$/\1/p' "$log" | sort -u)"
+    failed="$(awk '/^FAIL / {
+      sub(/\r$/, "")
+      if ($0 !~ /^FAIL .+ \([^()]*\)$/) exit 1
+      sub(/^FAIL /, "")
+      sub(/ \([^()]*\)$/, "")
+      print
+    }' "$log" | sort -u)" || {
+      echo "::error::could not read all zgx UI failures"
+      exit 1
+    }
     expected="$(listed luau | sort -u)"
     new="$(comm -23 <(printf '%s\n' "$failed") <(printf '%s\n' "$expected") | sed '/^$/d')"
     fixed="$(comm -13 <(printf '%s\n' "$failed") <(printf '%s\n' "$expected") | sed '/^$/d')"
@@ -37,6 +81,10 @@ case "${1:-}" in
     if [ -n "$new" ]; then
       echo "::error::zgx UI tests that failed and aren't known failures:"
       printf '  %s\n' "$new"
+      exit 1
+    fi
+    if [[ "$status" -gt 1 ]]; then
+      echo "::error::zgx test ui exited $status"
       exit 1
     fi
     if [ "$ran" -eq 0 ] || { [ "$status" -ne 0 ] && [ -z "$failed" ]; }; then

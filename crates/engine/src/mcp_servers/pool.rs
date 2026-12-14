@@ -1064,6 +1064,17 @@ impl PoolInner {
         }
     }
 
+    /// Refuses a server the chat's agent wasn't given.
+    fn allowed(&self, scope: &SessionScope, view: &McpServerView) -> Result<(), String> {
+        if self.servers()?.allows(scope.chat_id.as_deref(), &view.id) {
+            return Ok(());
+        }
+        Err(format!(
+            "This chat's agent isn't allowed the MCP server '{}'. Which servers an agent may call is set where the agent is edited: by the person for an agent of their own, by a team admin for a team's.",
+            display_name(view)
+        ))
+    }
+
     fn verify_server_ready(&self, server_id: &str) -> Result<McpServerView, String> {
         let mgr = self.servers()?;
         let snap = mgr.snapshot();
@@ -2870,13 +2881,15 @@ impl PoolInner {
 }
 
 impl ExternalMcpPool for McpClientPool {
-    fn list_servers(&self) -> PoolFuture<Vec<PooledServerInfo>> {
+    fn list_servers(&self, scope: &SessionScope) -> PoolFuture<Vec<PooledServerInfo>> {
         let inner = self.inner.clone();
+        let chat_id = scope.chat_id.clone();
         Box::pin(async move {
             let Ok(mgr) = inner.servers() else {
                 return Vec::new();
             };
             let snap = mgr.snapshot();
+            let limit = mgr.limit(chat_id.as_deref());
             let mut per_server_counts: HashMap<String, Option<usize>> = HashMap::new();
             for (key, slot) in lock(&inner.catalogs).iter() {
                 let Some(count) = slot.cached_tool_count() else {
@@ -2893,6 +2906,7 @@ impl ExternalMcpPool for McpClientPool {
             }
             snap.servers
                 .into_iter()
+                .filter(|view| limit.as_ref().is_none_or(|ids| ids.contains(&view.id)))
                 .map(|view| {
                     let ready = PoolInner::is_ready(&view);
                     let agent_name = display_name(&view).to_owned();
@@ -2913,14 +2927,16 @@ impl ExternalMcpPool for McpClientPool {
         })
     }
 
-    fn ready_server_names(&self) -> Vec<String> {
+    fn ready_server_names(&self, scope: &SessionScope) -> Vec<String> {
         let Ok(mgr) = self.inner.servers() else {
             return Vec::new();
         };
+        let limit = mgr.limit(scope.chat_id.as_deref());
         mgr.snapshot()
             .servers
             .into_iter()
             .filter(PoolInner::is_ready)
+            .filter(|view| limit.as_ref().is_none_or(|ids| ids.contains(&view.id)))
             .map(|v| display_name(&v).to_owned())
             .collect()
     }
@@ -2945,13 +2961,17 @@ impl ExternalMcpPool for McpClientPool {
                 .map(str::to_ascii_lowercase);
 
             let targets: Vec<McpServerView> = if let Some(ref filter) = server {
-                vec![inner.resolve_server(filter)?]
+                let view = inner.resolve_server(filter)?;
+                inner.allowed(&scope, &view)?;
+                vec![view]
             } else {
                 let mgr = inner.servers()?;
+                let limit = mgr.limit(scope.chat_id.as_deref());
                 mgr.snapshot()
                     .servers
                     .into_iter()
                     .filter(PoolInner::is_ready)
+                    .filter(|view| limit.as_ref().is_none_or(|ids| ids.contains(&view.id)))
                     .collect()
             };
 
@@ -3033,6 +3053,7 @@ impl ExternalMcpPool for McpClientPool {
                 return Err("Wavex MCP pool has shut down".to_owned());
             }
             let view = inner.resolve_server(&server)?;
+            inner.allowed(&scope, &view)?;
             let server_name = display_name(&view).to_owned();
             let tools = inner.fetch_server_tools(&scope, &view, false).await?;
             let found = tools
@@ -3080,6 +3101,7 @@ impl ExternalMcpPool for McpClientPool {
                 return Err("Wavex MCP pool has shut down".to_owned());
             }
             let view = inner.resolve_server(&server)?;
+            inner.allowed(&scope, &view)?;
             let slot = inner.lease_session(&view.id, &scope, view.transport)?;
             let args = if arguments.is_null() {
                 json!({})
@@ -4521,7 +4543,7 @@ mod tests {
 
         let pool = mgr.pool();
         let scope = chat_scope("chat-1");
-        assert_eq!(pool.ready_server_names(), vec!["slack"]);
+        assert_eq!(pool.ready_server_names(&scope), vec!["slack"]);
 
         let tools = pool
             .list_tools(&scope, Some("slack".into()), None, false)
@@ -4572,6 +4594,38 @@ mod tests {
             .unwrap();
         assert_eq!(other.content[0]["text"], "slack_send_message:C999:sess-3");
         assert_eq!(init_count.load(Ordering::SeqCst), 3);
+
+        // A chat whose agent was given other servers finds none here, and
+        // nothing of its asking reaches this one.
+        mgr.set_allowance(Arc::new(|chat_id| match chat_id {
+            "chat-limited" => Some(vec!["notion".into()]),
+            "chat-given" => Some(vec!["slack".into()]),
+            _ => None,
+        }));
+        let limited = chat_scope("chat-limited");
+        let (lists, inits) = (list_count.load(Ordering::SeqCst), init_count.load(Ordering::SeqCst));
+        assert!(pool.ready_server_names(&limited).is_empty());
+        assert!(pool.list_servers(&limited).await.is_empty());
+        assert!(pool.list_tools(&limited, None, None, true).await.unwrap().is_empty());
+        for refused in [
+            pool.list_tools(&limited, Some("slack".into()), None, false).await.map(drop),
+            pool.tool_schema(&limited, "slack".into(), "slack_send_message".into()).await.map(drop),
+            pool.call_tool(&limited, "id:slack".into(), "slack_send_message".into(), json!({ "channel": "C1" })).await.map(drop),
+        ] {
+            let error = refused.unwrap_err();
+            assert!(error.contains("isn't allowed the MCP server 'slack'"), "{error}");
+        }
+        assert_eq!((list_count.load(Ordering::SeqCst), init_count.load(Ordering::SeqCst)), (lists, inits));
+        // One that was given it, and a chat of no agent, use it as before.
+        let given = chat_scope("chat-given");
+        assert_eq!(pool.ready_server_names(&given), vec!["slack"]);
+        assert_eq!(pool.list_servers(&given).await.len(), 1);
+        assert_eq!(pool.list_servers(&scope).await.len(), 1);
+        let call = pool
+            .call_tool(&given, "slack".into(), "slack_send_message".into(), json!({ "channel": "C7" }))
+            .await
+            .unwrap();
+        assert!(!call.is_error);
 
         pool.shutdown();
         server_task.abort();

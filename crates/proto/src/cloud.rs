@@ -4,6 +4,14 @@ pub const CLOUD_PLATFORM: &str = "cloud";
 
 pub const CLOUD_DEVICE_PREFIX: &str = "cloud-";
 
+pub const CLOUD_AGENT_DEVICE_PREFIX: &str = "cloud-agent-";
+
+pub fn is_cloud_agent_device(id: &str) -> bool {
+    id.strip_prefix(CLOUD_AGENT_DEVICE_PREFIX).is_some_and(|suffix| {
+        !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
 pub const CLOUD_ACCOUNT_CAPABILITY: &str = "cloud-account";
 
 pub const CLOUD_SESSION_CAPABILITY: &str = "cloud-session";
@@ -116,6 +124,8 @@ pub struct CloudWakeBlocked {
 #[serde(rename_all = "camelCase")]
 pub struct CloudStatus {
     pub state: CloudState,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_sessions: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,8 +153,8 @@ pub struct CloudStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CloudReach {
-    #[default]
     Devices,
+    #[default]
     Isolated,
 }
 
@@ -198,6 +208,36 @@ pub struct CloudSessions {
     pub sessions: Vec<CloudSession>,
     #[serde(default)]
     pub available: bool,
+}
+
+/// One private machine for all of an agent's chats. No repository or chat
+/// identifies it. Keep optional status details from newer edges intact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAgentSession {
+    pub agent_id: String,
+    pub device_id: String,
+    pub state: CloudState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_blocked: Option<CloudWakeBlocked>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<f64>,
+    #[serde(flatten)]
+    pub details: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAgentSessions {
+    pub sessions: Vec<CloudAgentSession>,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -558,6 +598,30 @@ pub struct GithubRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn policy_cloud_devices_are_opt_in() {
+        assert_eq!(CloudReach::default(), CloudReach::Isolated);
+    }
+
+    #[test]
+    fn agent_sessions_have_no_project_and_preserve_expiry_and_wake_details() {
+        let session = serde_json::json!({
+            "agentId":"_reader-1", "deviceId":"cloud-agent-42", "state":"data_expired",
+            "machine":"small", "wakeBlocked":{"reason":"disk","neededGiB":42.0},
+            "expiresAt":1000.0, "stage":"starting", "reach":"isolated"
+        });
+        let parsed: CloudAgentSession = serde_json::from_value(session.clone()).unwrap();
+        assert_eq!(parsed.state, CloudState::DataExpired);
+        assert!(is_cloud_agent_device(&parsed.device_id));
+        assert!(!is_cloud_agent_device("cloud-project-42"));
+        assert!(!is_cloud_agent_device("cloud-agent-../foo"));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), session);
+        assert!(serde_json::from_value::<CloudSession>(session).is_err());
+        let legacy: CloudStatus = serde_json::from_value(serde_json::json!({"state":"ready","available":true})).unwrap();
+        assert!(!legacy.agent_sessions);
+        assert!(serde_json::to_value(legacy).unwrap().get("agentSessions").is_none());
+    }
 
     #[test]
     fn provider_wire_names_match_the_vault() {

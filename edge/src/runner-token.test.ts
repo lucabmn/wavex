@@ -48,6 +48,31 @@ describe("runner tokens", () => {
     expect(await verifyToken(devEnv, "alice@org_1")).toEqual({ userId: "alice", orgId: "org_1", kind: "user" });
     expect(await verifyToken(baseEnv, "runner:user_1@org_1:cloud-abc")).toBeUndefined();
   });
+
+  it("reads a machine in a team's name only as one of that team's own devices", async () => {
+    const devEnv = { ...baseEnv, AUTH_MODE: "dev" } as Env;
+    const signing = { ...baseEnv, ...(await keyPair()) } as Env;
+    const device = { userId: "team-org_1", orgId: "org_1", deviceId: "tdev-abc" };
+    const signed = async (who: typeof device) => verifyToken(signing, (await mintRunnerToken(signing, who))!.accessToken);
+    expect(await verifyToken(devEnv, devRunnerBearer(device))).toEqual({ ...device, kind: "runner" });
+    expect(await signed(device)).toEqual({ ...device, kind: "runner" });
+    // No other kind of machine is a team's, and no other organization's team
+    // is this one's: by a name, and by what the edge signed itself.
+    for (const other of [
+      { ...device, deviceId: "cloud-abc" },
+      { ...device, deviceId: "sbx-abc" },
+      { ...device, deviceId: "srv-abc" },
+      { ...device, deviceId: "laptop" },
+      { ...device, deviceId: "tdev-" },
+      { ...device, orgId: "org_2" }
+    ]) {
+      expect(await verifyToken(devEnv, devRunnerBearer(other)), devRunnerBearer(other)).toBeUndefined();
+      expect(await signed(other), devRunnerBearer(other)).toBeUndefined();
+    }
+    // A person's machines are theirs as before, whatever they are called.
+    const own = { userId: "user_1", orgId: "org_1", deviceId: "tdev-abc" };
+    expect(await verifyToken(devEnv, devRunnerBearer(own))).toEqual({ ...own, kind: "runner" });
+  });
 });
 
 describe("runner signatures", () => {

@@ -5,6 +5,7 @@ local material = require("@ds/material")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
+local team = require("@account/team")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
 local fit = require("@app/screens/shell/fit")
@@ -77,6 +78,29 @@ local function session_items(): { Item }
 	end
 	for _, c in now.archived or {} do
 		add(c, true)
+	end
+	-- The person's chats with the team's agents: named by their agent, and opened as the team's.
+	for _, a in team.agents:get() do
+		for _, c in a.chats or {} do
+			local agent, chat = a, c
+			table.insert(out, {
+				id = `team:{chat.id}`,
+				label = if chat.title ~= "" then chat.title else ui.t("agents.team.chat.untitled"):get(),
+				section = locale.s("shell.palette.sessions"),
+				session = {
+					status = chat.status,
+					time = chat.updated,
+					project = agent.name,
+					hue = if agent.icon then agent.icon.hue else nil,
+					emoji = if agent.icon then agent.icon.emoji else nil,
+					archived = chat.archived,
+				},
+				verb = locale.s("shell.palette.open"),
+				run = function()
+					route.open_team_chat(chat.id, agent.id)
+				end,
+			})
+		end
 	end
 	return out
 end

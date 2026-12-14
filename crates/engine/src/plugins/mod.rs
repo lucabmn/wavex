@@ -2926,8 +2926,8 @@ impl Plugins {
     fn trusted_from(&self, claimed: String, unverified: &mut bool) -> String {
         match wavex_rpc::caller() {
             wavex_rpc::Caller::Local => claimed,
-            wavex_rpc::Caller::Peer { device: Some(device) } => device,
-            wavex_rpc::Caller::Peer { device: None } | wavex_rpc::Caller::Agent { .. } => {
+            wavex_rpc::Caller::Peer { device: Some(device), .. } => device,
+            wavex_rpc::Caller::Peer { device: None, .. } | wavex_rpc::Caller::Agent { .. } => {
                 *unverified = true;
                 String::new()
             }

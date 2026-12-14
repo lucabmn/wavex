@@ -1,6 +1,10 @@
 import {
   AUTH_ORG_HEADER,
   AUTH_USER_HEADER,
+  MEMBER_HEADER,
+  MEMBER_NAME_HEADER,
+  MEMBER_READS_HEADER,
+  MEMBER_ROLE_HEADER,
   ROOM_KIND_HEADER,
   RUNNER_ACCOUNT_HEADER,
   RUNNER_DEVICE_HEADER,
@@ -8,13 +12,28 @@ import {
   type Env
 } from "./env";
 import type { RunnerDrop } from "./runner-revocation";
+import { isServerDevice } from "./servers";
+
+/** What the worker knows of a team's member it sends into a chat's room. */
+export interface MemberGuest {
+  /** Who they are by their login, never by what they sent. */
+  readonly member: string;
+  /** Whether they only read there (member-access.ts). */
+  readonly reads?: boolean;
+  /** The device that hosts the chat, by the team's registry: the only one
+   * a `hostDevice` hint of theirs may name. */
+  readonly host?: string;
+}
 
 export function chatRoute(
   request: Request,
   env: Pick<Env, "CHAT_ROOMS">,
   userId: string,
   orgId?: string,
-  runner?: RunnerDrop
+  runner?: RunnerDrop,
+  /** The team's member the request is from, where it came by the team's
+   * routes. */
+  guest?: MemberGuest
 ): Promise<Response> | Response | undefined {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
@@ -39,6 +58,13 @@ export function chatRoute(
     };
     if (!routes[route]?.includes(request.method)) return new Response("not found", { status: 404 });
   }
+  // A `hostDevice` hint has the room wake that device for the chat, in the
+  // name of the room's owner. A person names their own devices. A team's
+  // member names any id they learnt, so theirs is passed on only where it
+  // is the chat's host by the team's registry. A runner cannot use its own
+  // chat to wake an arbitrary device. A person's server keeps its rights.
+  const only = guest !== undefined ? (guest.host ?? "") : runner !== undefined && !isServerDevice(runner.device) ? "" : undefined;
+  if (only !== undefined && url.searchParams.get("hostDevice") !== only) url.searchParams.delete("hostDevice");
   url.searchParams.set("chatId", chat);
   url.pathname = `/${route}`;
   const headers = new Headers(request.headers);
@@ -46,6 +72,12 @@ export function chatRoute(
   headers.delete(RUNNER_DEVICE_HEADER);
   headers.delete(RUNNER_ACCOUNT_HEADER);
   headers.delete(RUNNER_EPOCH_HEADER);
+  headers.delete(MEMBER_HEADER);
+  headers.delete(MEMBER_ROLE_HEADER);
+  headers.delete(MEMBER_NAME_HEADER);
+  headers.delete(MEMBER_READS_HEADER);
+  if (guest) headers.set(MEMBER_HEADER, guest.member);
+  if (guest?.reads) headers.set(MEMBER_READS_HEADER, "1");
   if (runner) {
     headers.set(RUNNER_DEVICE_HEADER, runner.device);
     headers.set(RUNNER_EPOCH_HEADER, String(runner.epoch));

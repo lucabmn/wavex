@@ -84,6 +84,8 @@ fun ComposerSurface(
     modifier: Modifier = Modifier,
     alwaysCard: Boolean = false,
     attach: Boolean = true,
+    // A chat that takes no attachments has no button to add one.
+    attachShown: Boolean = true,
     focusRequester: FocusRequester = remember { FocusRequester() },
     chips: @Composable RowScope.() -> Unit = {},
 ) {
@@ -98,7 +100,7 @@ fun ComposerSurface(
         Column(Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
             AnimatedVisibility(model.images.isNotEmpty() && card) { StagedThumbnails(model) }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 56.dp)) {
-                if (!card) {
+                if (!card && attachShown) {
                     Spacer(Modifier.width(4.dp))
                     AttachButton(model, attach)
                 } else {
@@ -139,7 +141,7 @@ fun ComposerSurface(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(start = 4.dp, end = 8.dp, bottom = 8.dp),
                 ) {
-                    AttachButton(model, attach)
+                    if (attachShown) AttachButton(model, attach) else Spacer(Modifier.width(12.dp))
                     Row(
                         Modifier
                             .weight(1f)
@@ -304,6 +306,7 @@ fun ChoiceMenu(expanded: Boolean, onDismiss: () -> Unit, sections: List<MenuSect
                         shapes = MenuDefaults.itemShape(index++, all),
                         leadingIcon = choice.leading,
                         selectedLeadingIcon = choice.leading,
+                        enabled = choice.enabled,
                         trailingIcon = if (choice.selected) {
                             { ZIcon(ZIcons.Check, null, Modifier.size(20.dp)) }
                         } else {

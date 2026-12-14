@@ -103,6 +103,12 @@ fun Composer(
     draft: ComposerModel,
     beforeSend: () -> Boolean = { true },
     openModelPicker: Boolean = false,
+    // Set in a team's chat: no attachment, no model or access to pick, and
+    // no way into the files of the machine its agent is on.
+    team: TeamChatRef? = null,
+    // Whether the chat is known to be the person's own. One not known yet
+    // (opened before the teams were read) gets as little as a team's.
+    own: Boolean = team == null,
 ) {
     val scope = rememberCoroutineScope()
     var picker by remember { mutableStateOf(false) }
@@ -112,7 +118,7 @@ fun Composer(
             picker = true
         }
     }
-    SessionModelPicker(client, c, row, picker, onDismiss = { picker = false })
+    if (own) SessionModelPicker(client, c, row, picker, onDismiss = { picker = false })
     val focus = remember { FocusRequester() }
     var error by remember { mutableStateOf<String?>(null) }
     var delivery by remember { mutableStateOf(Delivery.Queue) }
@@ -213,7 +219,8 @@ fun Composer(
             delivery = Delivery.Queue
             if (queued) transcript.expectQueuedTurn() else transcript.beginOwnTurn()
         } catch (e: Exception) {
-            error = "Couldn't send: ${e.message}"
+            // The core's own sentence, not the bindings' "reason=…" of `e.message`.
+            error = teamReadOnlyError(e) ?: "Couldn't send: ${codes.wavex.android.core.CloudStore.message(e)}"
         }
     }
 
@@ -236,9 +243,11 @@ fun Composer(
 
     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
         if (c.queue.isNotEmpty()) QueuePanel(c.queue, handle, editingId, onEdit = ::beginEdit)
-        MentionSuggestions(draft, search = { q ->
-            client.searchFiles(c.host.deviceId, c.chatId, null, q)
-        })
+        if (own) {
+            MentionSuggestions(draft, search = { q ->
+                client.searchFiles(c.host.deviceId, c.chatId, null, q)
+            })
+        }
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 16.dp, bottom = 6.dp))
         }
@@ -250,7 +259,11 @@ fun Composer(
         }
         ComposerSurface(
             model = draft,
-            placeholder = if (editingId != null) "Edit queued message" else "Message ${row?.harnessLabel ?: "the agent"}",
+            placeholder = when {
+                editingId != null -> "Edit queued message"
+                team != null -> "Message ${team.agent.name}"
+                else -> "Message ${row?.harnessLabel ?: "the agent"}"
+            },
             action = when {
                 editingId != null -> ComposerAction.Send
                 running && !draft.hasContent -> ComposerAction.Stop
@@ -259,10 +272,11 @@ fun Composer(
             },
             onAction = { if (editingId == null && running && !draft.hasContent) runCatching { handle.interrupt() } else send() },
             attach = editingId == null,
+            attachShown = own,
             focusRequester = focus,
         ) {
             if (running && editingId == null) DeliveryChip(delivery, canSteer) { delivery = it }
-            SessionChips(client, c, row, onOpenPicker = { picker = true })
+            if (own) SessionChips(client, c, row, onOpenPicker = { picker = true })
         }
     }
 }

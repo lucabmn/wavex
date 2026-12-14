@@ -69,7 +69,7 @@ fun SignInScreen(model: AppModel) {
         Spacer(Modifier.height(48.dp))
         Button(
             onClick = {
-                val url = model.beginSignIn()
+                val url = model.beginSignIn() ?: return@Button
                 CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, Uri.parse(url))
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight),

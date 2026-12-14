@@ -182,6 +182,148 @@ impl wavex_sync::UrlProvider for EdgeRoomUrl {
 mod relay;
 pub use relay::relay_layer_enabled;
 
+/// A chat this device reads in rooms that aren't the person's own: a
+/// team's, as its member (`crate::team_member`). Its row is the team
+/// registry's and never the person's, its room and blobs are under `edge`
+/// (`{edge}/team/{org}`), and it is never hosted here.
+#[derive(Clone)]
+pub struct GuestChat {
+    pub row: wavex_proto::Chat,
+    pub edge: EdgeConfig,
+    /// Whether the machine the chat runs on reads a relayed room's queue.
+    pub host_relays: bool,
+    /// What this device does in the chat's room.
+    pub part: GuestPart,
+    /// Since when the person's view shows this device writing into the
+    /// chat ([`GuestPart::Writes`]): what the room refused before then was
+    /// refused of a part the team has taken back since. `None` where it
+    /// doesn't write there.
+    pub writes_since: Option<std::time::Instant>,
+}
+
+/// What a writer is told of the chat's agent put away, in the room's own
+/// words for it (`agent_archived`, `edge/src/member-access.ts`).
+pub(crate) const ARCHIVED_AGENTS_CHAT: &str =
+    "This chat's agent was put away: the chat can be read, and nothing is written to it";
+
+/// What the room refused of a guest's write for good, as the writer is told
+/// it. A room says `read_only_chat` to whoever only reads there, also in the
+/// member's own chat: there it reads only because the chat's agent was put
+/// away since, and that is said instead of a chat the agent started.
+fn refusal_words(code: &str, message: &str, own_chat: bool) -> String {
+    if code == "agent_archived" || (own_chat && code == "read_only_chat") {
+        return ARCHIVED_AGENTS_CHAT.to_owned();
+    }
+    match message.trim() {
+        "" => format!("The team didn't take this message ({code}): nothing will answer it"),
+        said => said.to_owned(),
+    }
+}
+
+/// The id an agent's new main chat's handover note begins with.
+const HANDOVER_PREFIX: &str = "handover:";
+
+/// A room's refusal for good, kept until a writer is told.
+struct KeptRefusal {
+    code: String,
+    message: String,
+    at: std::time::Instant,
+}
+
+/// What a guest does in a chat's room, as the room lets it
+/// (`edge/src/member-access.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GuestPart {
+    /// The member's own chat with an agent that is there: read, listened
+    /// to, and written into by what the person does (a message, an
+    /// interrupt, an answer to a question) and by nothing else.
+    #[default]
+    Writes,
+    /// A chat the agent started from the member's: read and listened to,
+    /// and nothing of this device's is ever written to it.
+    Listens,
+    /// A chat whose agent was put away: read over HTTPS alone. The room
+    /// gives no socket and takes no write.
+    Reads,
+}
+
+thread_local! {
+    /// Whether the commit being made on this thread is the row of a message
+    /// a person typed into a team's chat ([`TypedMessage`]).
+    static TYPED_MESSAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn typed_message() -> bool {
+    TYPED_MESSAGE.with(std::cell::Cell::get)
+}
+
+/// Marks what this thread commits, while it lives, as a person's typed
+/// message. A doc's local updates are handed on within the commit, on the
+/// thread that makes it, so the mark reaches exactly that commit's batch.
+struct TypedMessage;
+
+impl TypedMessage {
+    fn mark() -> Self {
+        TYPED_MESSAGE.with(|typed| typed.set(true));
+        Self
+    }
+}
+
+impl Drop for TypedMessage {
+    fn drop(&mut self) {
+        TYPED_MESSAGE.with(|typed| typed.set(false));
+    }
+}
+
+thread_local! {
+    /// Whether the commit being made on this thread stays on this device
+    /// ([`StaysHere`]).
+    static STAYS_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn stays_here() -> bool {
+    STAYS_HERE.with(std::cell::Cell::get)
+}
+
+/// Marks what this thread commits, while it lives, as this device's alone:
+/// what it makes of a room's refusal in a chat read as a guest (the message
+/// taken out of the queue, the words why) is never sent to that room.
+struct StaysHere;
+
+impl StaysHere {
+    fn mark() -> Self {
+        STAYS_HERE.with(|here| here.set(true));
+        Self
+    }
+}
+
+impl Drop for StaysHere {
+    fn drop(&mut self) {
+        STAYS_HERE.with(|here| here.set(false));
+    }
+}
+
+/// Who knows the chats this device reads as a guest.
+pub trait GuestChats: Send + Sync + 'static {
+    /// Whether this chat is one read as a guest, now or ever on this disk:
+    /// such a chat is never hosted here, also once the guest is let in no
+    /// more (its transcript and its queue may still be kept here, and
+    /// neither is this device's to run).
+    fn is_guest_chat(&self, chat_id: &str) -> bool;
+    /// Its row and where its room is, while the guest is let in.
+    fn guest_chat(&self, chat_id: &str) -> Option<GuestChat>;
+}
+
+/// What a chat is to this device beside the person's own registry.
+enum Guesthood {
+    /// The person's own, or no guest's at all.
+    Own,
+    /// A guest's chat whose room lets this device in.
+    Open(GuestChat),
+    /// A guest's chat whose room lets it in no more: not synced, not run.
+    Closed,
+}
+
 #[derive(Debug, Clone)]
 pub struct DocHostConfig {
     pub device_id: String,
@@ -280,6 +422,7 @@ struct DocHostInner {
     wake_checks: AtomicUsize,
     dispatching: Arc<AtomicUsize>,
     workspace: OnceLock<WorkspaceHost>,
+    guests: OnceLock<Arc<dyn GuestChats>>,
     repos: OnceLock<crate::repos::Repos>,
     project_action_runtime: OnceLock<(ProjectActionsStore, Terminals)>,
     shutdown: CancellationToken,
@@ -573,8 +716,13 @@ pub struct ChatDocHandle {
     steered_rows: Mutex<Vec<String>>,
     held_sends: Mutex<HashMap<String, wavex_proto::RunRequest>>,
     stopped_by: Mutex<Option<String>>,
+    /// A personal Stop holds these IDs for an explicit send. Later rows can still run.
+    stopped_rows: Mutex<HashSet<String>>,
     queue_paused: AtomicBool,
     queue_frozen_by_recovery: AtomicBool,
+    /// Rows present at the pause. A personal Stop moves them to stopped_rows.
+    /// On a team's device a member's next message ends the pause.
+    held_when_paused: Mutex<Option<HashSet<String>>>,
     mirror_dirty: AtomicBool,
     last_access: AtomicI64,
     last_focus: AtomicU64,
@@ -602,6 +750,17 @@ pub struct ChatDocHandle {
     relay: Mutex<Option<Arc<relay::ChatRelayState>>>,
     reopen: Mutex<ReopenRefresh>,
     sync_caught_up_logged: AtomicBool,
+    /// What the chat's room last said when it refused a write for good
+    /// (its code and its words), until someone is told.
+    room_refusal: Mutex<Option<KeptRefusal>>,
+    /// Whether this is a chat read as a guest that the member opened
+    /// themselves (no chat the agent started from theirs).
+    own_guest_chat: bool,
+    /// The first of this device's own ops the room refused for good, by
+    /// peer, to be sent again with the next write. Kept in the store too
+    /// ([`DocsStore::refused_own_ops`]): a chat opened again after a
+    /// restart writes under a new peer, and still owes what the old one did.
+    own_refused: Mutex<std::collections::BTreeMap<loro::PeerID, loro::Counter>>,
     _sub: loro::Subscription,
 }
 
@@ -690,6 +849,60 @@ pub(crate) fn latest_switch(
 }
 
 impl ChatDocHandle {
+    /// Keeps what the room said when it refused a write for good, and says
+    /// it in the log once per refusal that differs.
+    pub(crate) fn note_room_refusal(&self, code: &str, message: &str) {
+        let mut kept = lock(&self.room_refusal);
+        if kept.as_ref().is_none_or(|before| before.code != code) {
+            tracing::warn!(chat = %self.chat_id, code, message, "chat2: the room takes nothing written here");
+        }
+        *kept = Some(KeptRefusal { code: code.to_owned(), message: message.to_owned(), at: std::time::Instant::now() });
+    }
+
+    /// The room refused a write of this device's for good (the chat is one
+    /// read, or its agent was put away): the messages this device queued in
+    /// it are taken out of the queue, since nothing will answer them, and
+    /// the room's words stand in the chat as a failed turn does. Both stay
+    /// on this device: the room takes nothing more from it.
+    pub(crate) fn refused_for_good(&self, code: &str, message: &str) {
+        self.note_room_refusal(code, message);
+        let _here = StaysHere::mark();
+        let Ok(queue) = self.doc.read_queue() else {
+            return;
+        };
+        let mut first = None;
+        for item in queue.iter().filter(|item| item.issued_by == self.device_id) {
+            match self.doc.remove_queued(&item.id) {
+                Ok(true) => {
+                    first.get_or_insert_with(|| item.id.clone());
+                }
+                Ok(false) => {}
+                Err(error) => tracing::warn!(chat = %self.chat_id, %error, "chat2: a refused message stays queued"),
+            }
+        }
+        let Some(first) = first else {
+            return;
+        };
+        self.publish_queue();
+        let note = refusal_words(code, message, self.own_guest_chat);
+        if let Err(error) = self.note_turn_failure(&format!("refused-{first}"), &note) {
+            tracing::warn!(chat = %self.chat_id, %error, "chat2: a refused message wasn't said in the chat");
+        }
+    }
+
+    /// The room refused for good a batch of this device's own that began at
+    /// `counter`. Every op of this device's after it hangs on it, so a room
+    /// that takes a later write would hold something nobody can read in:
+    /// the next write carries everything from here along (the message the
+    /// room refused, and its taking out of the queue, with it).
+    /// The store keeps it as well ([`DocsStore::note_refused_own_ops`]).
+    pub(crate) fn refused_own_ops_from(&self, peer: loro::PeerID, counter: loro::Counter) {
+        lock(&self.own_refused)
+            .entry(peer)
+            .and_modify(|kept| *kept = (*kept).min(counter))
+            .or_insert(counter);
+    }
+
     pub(crate) fn uploadable_updates(&self, pending: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
         match &*lock(&self.relay) {
             Some(state) => state.uploadable(pending),
@@ -705,6 +918,13 @@ impl ChatDocHandle {
         if let Some(client) = &*lock(&self.chat2) {
             client.enqueue_batch(uuid::Uuid::new_v4().to_string(), bytes);
         }
+    }
+
+    fn next_queued(&self) -> Option<QueuedMessage> {
+        let queue = self.doc.read_queue().ok()?;
+        let stopped = lock(&self.stopped_rows);
+        // An edit or review still blocks everything behind it.
+        queue.into_iter().find(|row| row.delivery_gate.is_some() || !stopped.contains(&row.id))
     }
 
     pub(crate) fn continues_with_sent_message(&self) -> bool {
@@ -733,7 +953,7 @@ impl ChatDocHandle {
         if self.queue_paused.load(Ordering::Acquire) {
             return false;
         }
-        let Ok(Some(head)) = self.doc.read_queue().map(|q| q.into_iter().next()) else {
+        let Some(head) = self.next_queued() else {
             return false;
         };
         head.delivery_gate.is_none()
@@ -1008,6 +1228,38 @@ impl ChatDocHandle {
         Ok(())
     }
 
+    /// The note an agent's new main chat begins with, pointing to the one it
+    /// carries on from (`ArchiveAndContinueMainChat`). Written once.
+    pub(crate) fn note_handover(&self, previous_chat_id: &str, note: &str) -> Result<(), DocError> {
+        let id = format!("{HANDOVER_PREFIX}{previous_chat_id}");
+        if self.doc.read_entries_shared()?.iter().any(|entry| entry.id == id) {
+            return Ok(());
+        }
+        self.doc.push_message(&SessionMessageEntry {
+            id: id.clone(),
+            role: MessageRole::System,
+            parts: vec![MessagePart::Text { id: format!("{id}-note"), text: note.to_owned() }],
+            created_at: now_ms(),
+            device_id: self.device_id.clone(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })?;
+        self.publish_messages();
+        Ok(())
+    }
+
+    /// The handover note this chat begins with, if it carries on from an
+    /// agent's earlier main chat.
+    pub(crate) fn handover_note(&self) -> Option<String> {
+        let entries = self.doc.read_entries_shared().ok()?;
+        let first = entries.iter().find(|entry| entry.id.starts_with(HANDOVER_PREFIX))?;
+        first.parts.iter().find_map(|part| match part {
+            MessagePart::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
     pub(crate) fn publish_messages(&self) {
         let _import = lock(&self.transcript_import);
         self.publish_messages_locked();
@@ -1084,6 +1336,7 @@ impl DocHost {
                 wake_checks: AtomicUsize::new(0),
                 dispatching: Arc::new(AtomicUsize::new(0)),
                 workspace: OnceLock::new(),
+                guests: OnceLock::new(),
                 repos: OnceLock::new(),
                 project_action_runtime: OnceLock::new(),
                 shutdown: CancellationToken::new(),
@@ -1384,6 +1637,86 @@ impl DocHost {
         let _ = self.inner.repos.set(repos);
     }
 
+    /// Drops what is kept here of a chat, without keeping this host alive.
+    pub(crate) fn purger(&self) -> impl Fn(&str) + Send + Sync + 'static {
+        let weak = Arc::downgrade(&self.inner);
+        move |chat_id: &str| {
+            if let Some(inner) = weak.upgrade() {
+                DocHost { inner }.purge_chat(chat_id);
+            }
+        }
+    }
+
+    /// Says who knows the chats this device reads as a guest ([`GuestChats`]).
+    /// Whether this device runs the chat: never one read as a guest.
+    pub fn hosts(&self, chat_id: &str) -> bool {
+        self.is_host(chat_id)
+    }
+
+    pub fn set_guest_chats(&self, guests: Arc<dyn GuestChats>) {
+        let _ = self.inner.guests.set(guests);
+    }
+
+    fn guesthood(&self, chat_id: &str) -> Guesthood {
+        let Some(guests) = self.inner.guests.get() else {
+            return Guesthood::Own;
+        };
+        if !guests.is_guest_chat(chat_id) {
+            return Guesthood::Own;
+        }
+        // The person's own registry is asked first: a chat it has is theirs.
+        if self.workspace().is_some_and(|ws| matches!(ws.chat(chat_id), Ok(Some(_)))) {
+            return Guesthood::Own;
+        }
+        match guests.guest_chat(chat_id) {
+            Some(chat) => Guesthood::Open(chat),
+            None => Guesthood::Closed,
+        }
+    }
+
+    /// Whether this chat is read as a guest: never hosted, saved or run here.
+    pub(crate) fn is_guest_chat(&self, chat_id: &str) -> bool {
+        !matches!(self.guesthood(chat_id), Guesthood::Own)
+    }
+
+    /// The chat's row: the person's own registry's, or the one of the rooms
+    /// this device reads it in as a guest.
+    pub(crate) fn chat_row(&self, chat_id: &str) -> Option<wavex_proto::Chat> {
+        match self.guesthood(chat_id) {
+            Guesthood::Own => self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten()),
+            Guesthood::Open(guest) => Some(guest.row),
+            Guesthood::Closed => None,
+        }
+    }
+
+    /// What the room of a chat read as a guest said when it last refused a
+    /// write for good, in its own words, taken so that it is told once:
+    /// who writes next hears why the last write went nowhere. Nothing once
+    /// the person's view shows the chat written into again since: the
+    /// refusal was of a part the team has taken back (an agent put away and
+    /// brought back), and the next write goes through.
+    pub(crate) fn take_room_refusal(&self, chat_id: &str) -> Option<String> {
+        let handle = lock(&self.inner.handles).get(chat_id).cloned()?;
+        let kept = lock(&handle.room_refusal).take()?;
+        if let Guesthood::Open(guest) = self.guesthood(chat_id)
+            && guest.writes_since.is_some_and(|since| since > kept.at)
+        {
+            return None;
+        }
+        Some(refusal_words(&kept.code, &kept.message, handle.own_guest_chat))
+    }
+
+    /// Where this chat's room and blobs are: the edge, or under it the base
+    /// of the rooms it is read in as a guest. `None` offline, and for a
+    /// guest's chat whose room lets this device in no more.
+    pub(crate) fn chat_edge(&self, chat_id: &str) -> Option<EdgeConfig> {
+        match self.guesthood(chat_id) {
+            Guesthood::Own => self.inner.config.edge.clone(),
+            Guesthood::Open(guest) => Some(guest.edge),
+            Guesthood::Closed => None,
+        }
+    }
+
     pub fn set_project_action_runtime(
         &self,
         project_actions: ProjectActionsStore,
@@ -1412,8 +1745,12 @@ impl DocHost {
     }
 
     fn thaw_recovered_queue(&self, handle: &ChatDocHandle, sessions: &SessionsEngine) {
+        // Nobody sits at a cloud machine or reaches a team's device who
+        // could send on what a restart left waiting.
+        let unattended = wavex_proto::is_cloud_device(&self.inner.config.device_id, "")
+            || self.is_members_own_chat(&handle.chat_id);
         if !handle.queue_frozen_by_recovery.load(Ordering::Acquire)
-            || !wavex_proto::is_cloud_device(&self.inner.config.device_id, "")
+            || !unattended
             || !self.inner.boot_recovery_finished.load(Ordering::Acquire)
             || sessions.revival_pending(&handle.chat_id)
         {
@@ -1421,6 +1758,46 @@ impl DocHost {
         }
         if handle.queue_frozen_by_recovery.swap(false, Ordering::AcqRel) {
             handle.queue_paused.store(false, Ordering::Release);
+        }
+    }
+
+    /// Whether `chat_id` is a member's own chat with one of the team's
+    /// agents, on the team's device it runs on.
+    fn is_members_own_chat(&self, chat_id: &str) -> bool {
+        self.workspace().is_some_and(|workspace| {
+            workspace.team_device().is_some()
+                && workspace.is_host(chat_id)
+                && workspace.member_thread(chat_id).is_some_and(|thread| thread.root_chat_id == chat_id)
+        })
+    }
+
+    /// Ends a pause of a member's own chat once the member has written
+    /// again. A person at their own device sends a held message on, takes
+    /// it out, or starts the next turn themselves; a member reaches the
+    /// team's device with none of that, only with the next message. So
+    /// what they stopped stays stopped, and their next message goes on from
+    /// there, after whatever still waited.
+    fn resume_for_member(&self, handle: &ChatDocHandle) {
+        if !handle.queue_paused.load(Ordering::Acquire) {
+            *lock(&handle.held_when_paused) = None;
+            return;
+        }
+        if !self.is_members_own_chat(&handle.chat_id) {
+            return;
+        }
+        let Ok(queue) = handle.doc.read_queue() else {
+            return;
+        };
+        let mut held = lock(&handle.held_when_paused);
+        match held.as_ref() {
+            None => *held = Some(queue.into_iter().map(|row| row.id).collect()),
+            Some(before) if queue.iter().any(|row| !before.contains(&row.id)) => {
+                *held = None;
+                handle.queue_frozen_by_recovery.store(false, Ordering::Release);
+                handle.queue_paused.store(false, Ordering::Release);
+                tracing::info!(chat = %handle.chat_id, "team: the member wrote again; their chat goes on");
+            }
+            Some(_) => {}
         }
     }
 
@@ -1673,6 +2050,14 @@ impl DocHost {
             return Ok(handle.clone());
         }
         self.inner.document_loads.fetch_add(1, Ordering::Relaxed);
+        // What this device does in the room of a chat it reads as a guest;
+        // `None` for the person's own. A room that lets it in no more is
+        // written to as little as one it only reads.
+        let (guest_part, own_guest_chat) = match self.guesthood(chat_id) {
+            Guesthood::Own => (None, false),
+            Guesthood::Open(guest) => (Some(guest.part), guest.row.parent_chat_id.is_none()),
+            Guesthood::Closed => (Some(GuestPart::Reads), false),
+        };
         let stored = self.inner.store.load_snapshot_with_cursor(chat_id)?;
         let stored_epoch = stored.as_ref().map(|(_, _, e)| *e).unwrap_or(0);
         let room_gen = if stored_epoch >= crate::chat2_host::CHAT2_DOC_EPOCH {
@@ -1737,6 +2122,10 @@ impl DocHost {
                     }
                     SessionDoc::init(chat_id)?
                 }
+                // A guest's chat is its host's to make: opened here with
+                // nothing in it, so that opening it writes nothing to its
+                // room, and filled by what the room holds.
+                None if guest_part.is_some() => SessionDoc::from_doc(loro::LoroDoc::new()),
                 None => {
                     let doc = SessionDoc::init(chat_id)?;
                     if let Ok(snapshot) = doc.export_snapshot() {
@@ -1834,7 +2223,31 @@ impl DocHost {
             changed_tx.send_modify(|v| *v = v.wrapping_add(1));
         }));
         let initial_queue = doc.read_queue().unwrap_or_default();
-        let recovered_queue_pending = !initial_queue.is_empty();
+        let personal = (snapshot_len > 0 || !initial_queue.is_empty()) && self.personal_queue(chat_id);
+        let stopped_rows = if personal && !initial_queue.is_empty() {
+            self.load_stopped_rows(chat_id, &initial_queue)
+        } else {
+            HashSet::new()
+        };
+        // A prompt waiting for attachment bytes may have no queue row yet.
+        let mut stopped_by = None;
+        if personal && snapshot_len > 0 {
+            let commands = doc.read_commands()?;
+            if let Some(at) = commands.iter().rposition(|c| {
+                c.status == SessionCommandStatus::Applied
+                    && matches!(c.payload, SessionCommandPayload::Interrupt {})
+            }) && commands[..at].iter().any(|c| {
+                c.status == SessionCommandStatus::Pending
+                    && matches!(
+                        c.payload,
+                        SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+                    )
+            })
+            {
+                stopped_by = Some(commands[at].id.clone());
+            }
+        }
+        let recovered_queue_pending = initial_queue.iter().any(|row| !stopped_rows.contains(&row.id));
         let (queue_tx, _) = watch::channel(initial_queue);
 
         doc.set_keep_read_cache(false);
@@ -1855,9 +2268,11 @@ impl DocHost {
             command_drain_lock: tokio::sync::Mutex::new(()),
             steered_rows: Mutex::new(Vec::new()),
             held_sends: Mutex::new(HashMap::new()),
-            stopped_by: Mutex::new(None),
+            stopped_by: Mutex::new(stopped_by),
+            stopped_rows: Mutex::new(stopped_rows),
             queue_paused: AtomicBool::new(recovered_queue_pending),
             queue_frozen_by_recovery: AtomicBool::new(recovered_queue_pending),
+            held_when_paused: Mutex::new(None),
             mirror_dirty: AtomicBool::new(true),
             last_access: AtomicI64::new(now_ms()),
             last_focus: AtomicU64::new(0),
@@ -1885,6 +2300,17 @@ impl DocHost {
             relay: Mutex::new(None),
             reopen: Mutex::new(ReopenRefresh::default()),
             sync_caught_up_logged: AtomicBool::new(false),
+            room_refusal: Mutex::new(None),
+            own_guest_chat,
+            own_refused: Mutex::new(
+                self.inner
+                    .store
+                    .refused_own_ops(chat_id)
+                    .inspect_err(|error| tracing::warn!(chat = %chat_id, %error, "chat2: refused own ops not read"))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+            ),
             _sub: sub,
         });
         self.arm_existing_queue_edit_expiries(&handle);
@@ -1892,8 +2318,13 @@ impl DocHost {
         if self.inner.config.edge.is_some() {
             if room_gen >= 2 {
                 if !self.inner.store.chat_outbox_initialized(chat_id)? {
-                    let updates = crate::chat2_host::publication_updates(doc.doc())
-                        .map_err(EngineError::Other)?;
+                    // What a guest keeps of a chat is its host's and came
+                    // from the room: none of it is sent there again.
+                    let updates = match guest_part {
+                        Some(_) => Vec::new(),
+                        None => crate::chat2_host::publication_updates(doc.doc())
+                            .map_err(EngineError::Other)?,
+                    };
                     self.inner.store.initialize_chat_outbox(chat_id, &updates)?;
                 }
                 let weak_push = Arc::downgrade(&handle);
@@ -1901,15 +2332,56 @@ impl DocHost {
                 let publication_chat = chat_id.to_string();
                 let publication_kick = self.inner.sync_kick.clone();
                 let own_order = Mutex::new(crate::chat2_host::OwnOpsOrder::new(doc.doc()));
+                // A chat read as a guest is asked, at each commit, whether
+                // it is one this device writes into: one it only reads has
+                // nothing of this device's on its way to its room, ever.
+                let guest_gate = guest_part.and_then(|_| self.inner.guests.get().cloned());
                 let sub = doc
                     .doc()
                     .subscribe_local_update(Box::new(move |bytes: &Vec<u8>| {
                         if let Some(handle) = weak_push.upgrade() {
                             let client_guard = lock(&handle.chat2);
                             let relay_state = lock(&handle.relay).clone();
-                            for bytes in lock(&own_order).order(handle.doc.doc(), bytes) {
-                                let batch_id = uuid::Uuid::new_v4().to_string();
+                            // The commit of a message a person typed into a
+                            // team's chat says so to its room, by its id.
+                            let typed = typed_message();
+                            let unwritten = stays_here()
+                                || guest_gate.as_ref().is_some_and(|guests| {
+                                    !guests.guest_chat(&publication_chat).is_some_and(|guest| guest.part == GuestPart::Writes)
+                                });
+                            if unwritten {
+                                // Not counted as sent: whatever this device
+                                // writes next carries it along, since what
+                                // comes after it hangs on it.
+                                tracing::debug!(chat = %publication_chat, "chat2: a chat only read; a local commit stays here");
+                                return true;
+                            }
+                            // What the room refused for good is sent again
+                            // with what is written now: without it, nothing
+                            // written after it is taken in. What an earlier
+                            // opening of the chat wrote (another peer) goes
+                            // first, as it was.
+                            let refused = std::mem::take(&mut *lock(&handle.own_refused));
+                            let ordered = {
+                                let mut order = lock(&own_order);
+                                let doc = handle.doc.doc();
+                                let own = doc.peer_id();
+                                let mut out = crate::chat2_host::refused_before(doc, &refused, own);
+                                if let Some(&from) = refused.get(&own) {
+                                    order.rewind(from);
+                                }
+                                out.extend(order.order(doc, bytes));
+                                out
+                            };
+                            let mut carried = true;
+                            for bytes in ordered {
+                                let batch_id = if typed {
+                                    wavex_sync::chat_frames::message_batch_id()
+                                } else {
+                                    uuid::Uuid::new_v4().to_string()
+                                };
                                 if let Err(err) = publication_store.enqueue_chat_update(&publication_chat, &batch_id, &bytes) {
+                                    carried = false;
                                     handle.publication_failed.store(true, Ordering::Release);
                                     lock(&handle.chat2_pending_local).push((batch_id.clone(), bytes.clone()));
                                     publication_kick.notify_one();
@@ -1920,6 +2392,15 @@ impl DocHost {
                                 }
                                 if let Some(client) = &*client_guard {
                                     client.enqueue_batch(batch_id, bytes);
+                                }
+                            }
+                            // In the outbox now: owed no more, past a restart
+                            // too. Kept while the outbox didn't take it.
+                            if carried {
+                                for (&peer, &from) in &refused {
+                                    if let Err(error) = publication_store.carried_refused_own_ops(&publication_chat, peer, from) {
+                                        tracing::warn!(chat = %publication_chat, %error, "chat2: carried refused ops not noted");
+                                    }
                                 }
                             }
                         }
@@ -1972,6 +2453,15 @@ impl DocHost {
         handle: &ChatDocHandle,
         wake_version: Option<i64>,
     ) -> Result<Option<SyncAdmission>, EngineError> {
+        match self.guesthood(&handle.chat_id) {
+            Guesthood::Own => {}
+            // A guest joins the room its host keeps and never seeds one.
+            Guesthood::Open(_) => return Ok(Some(SyncAdmission::Join)),
+            Guesthood::Closed => {
+                handle.sync_requested.store(false, Ordering::Release);
+                return Ok(None);
+            }
+        }
         if handle.room_gen >= 2 {
             return Ok(Some(SyncAdmission::Join));
         }
@@ -1997,11 +2487,28 @@ impl DocHost {
         }
     }
 
+    /// Whether this device would join `chat_id`'s room as its row stands,
+    /// rather than seed one from what it keeps.
+    #[cfg(test)]
+    pub(crate) fn would_join(&self, chat_id: &str) -> bool {
+        let Ok(handle) = self.open_local(chat_id) else {
+            return false;
+        };
+        matches!(self.prepare_sync_admission(&handle, None), Ok(Some(SyncAdmission::Join)))
+    }
+
     fn prepare_stored_sync_admission(
         &self,
         chat_id: &str,
         wake_version: Option<i64>,
     ) -> Result<Option<SyncAdmission>, EngineError> {
+        match self.guesthood(chat_id) {
+            Guesthood::Own => {}
+            Guesthood::Open(_) => return Ok(Some(SyncAdmission::Join)),
+            // What is still kept for a room that lets this device in no
+            // more stays where it is: nothing of it is sent anywhere else.
+            Guesthood::Closed => return Ok(None),
+        }
         if self.inner.store.snapshot_epoch(chat_id)? >= crate::chat2_host::CHAT2_DOC_EPOCH {
             return Ok(Some(SyncAdmission::Join));
         }
@@ -2415,13 +2922,15 @@ impl DocHost {
                     handle.sync_wake_ticket.store(0, Ordering::Release);
                     handle.sync_caught_up_logged.store(false, Ordering::Release);
                     *lock(&handle.reopen) = ReopenRefresh { asked_at: now_ms(), ..Default::default() };
+                    // A chat read as a guest has its room under its team's base.
+                    let edge = host.chat_edge(&handle.chat_id).unwrap_or_else(|| edge.clone());
                     match action {
                         SyncAdmission::Join => {
                             let cursor = handle.persistence.as_ref().map_or(0, |p| p.cursor());
-                            host.spawn_chat2_join(edge.clone(), &handle, cursor);
+                            host.spawn_chat2_join(edge, &handle, cursor);
                         }
                         SyncAdmission::Seed => {
-                            host.spawn_chat2_seed_when_quiet(edge.clone(), &handle.chat_id, &handle);
+                            host.spawn_chat2_seed_when_quiet(edge, &handle.chat_id, &handle);
                         }
                     }
                 }
@@ -2526,9 +3035,18 @@ impl DocHost {
                 edge.clone(),
                 chat.clone(),
             ).with_priority(priority));
-            let remote_host = host.remote_host_for(&chat);
+            // A guest's chat names the machine it runs on as the room's hint
+            // of whom to wake; nothing else is sent that machine's way.
+            let guest = host.is_guest_chat(&chat);
+            let remote_host = host
+                .remote_host_for(&chat)
+                .or_else(|| host.chat_row(&chat).filter(|_| guest).map(|row| row.device_id));
             let url = edge.room_url_with_host(format!("/chat2/{chat}/ws"), remote_host.clone());
-            let relay_state = relay::relay_layer_enabled()
+            // A chat whose agent was put away is read over HTTPS alone: its
+            // room gives a member no socket, so none is asked for.
+            let unlistened = guest
+                && matches!(host.guesthood(&chat), Guesthood::Open(guest) if guest.part == GuestPart::Reads);
+            let relay_state = (relay::relay_layer_enabled() && !unlistened)
                 .then(|| host.relay_state_for(&weak, &device, sink.clone()))
                 .flatten();
             let relay = relay_state.as_ref().map(|state| state.relay.clone());
@@ -2536,27 +3054,41 @@ impl DocHost {
             let mut online = wavex_sync::wake::subscribe_online();
             let mut backoff = crate::workspace_host::JOIN_RETRY_BASE;
             loop {
-                if weak.upgrade().is_none() {
+                let Some(handle) = weak.upgrade() else {
+                    return;
+                };
+                // A room that lets the guest in no more is not dialed again
+                // and again: the chat is asked for anew once it is back.
+                if guest && matches!(host.guesthood(&chat), Guesthood::Closed) {
+                    handle.sync_requested.store(false, Ordering::Release);
+                    handle.sync_started.store(false, Ordering::Release);
+                    tracing::info!(chat = %chat, "chat2: a guest's room closed; leaving it");
                     return;
                 }
+                drop(handle);
                 let transport = Arc::new(crate::chat2_host::EdgeChatTransport::new(
                     host.inner.http.clone(),
                     edge.clone(),
                     chat.clone(),
                     device.clone(),
                 ).with_host_device(remote_host.clone()).with_priority(priority).with_relay(relay.is_some()));
-                let dial = tokio::time::timeout(
-                    std::time::Duration::from_secs(60),
-                    wavex_sync::ChatClient::connect_via_relay(
-                        url.clone(),
-                        sink.clone(),
-                        fetcher.clone(),
-                        &device,
-                        cursor,
-                        transport,
-                        relay.clone(),
-                    ),
-                )
+                let dial = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                    if unlistened {
+                        wavex_sync::ChatClient::connect_unlistened(sink.clone(), fetcher.clone(), &device, cursor, transport)
+                            .await
+                    } else {
+                        wavex_sync::ChatClient::connect_via_relay(
+                            url.clone(),
+                            sink.clone(),
+                            fetcher.clone(),
+                            &device,
+                            cursor,
+                            transport,
+                            relay.clone(),
+                        )
+                        .await
+                    }
+                })
                 .await;
                 match dial {
                     Ok(Ok(client)) => {
@@ -2571,7 +3103,16 @@ impl DocHost {
                         {
                             let mut client_slot = lock(&handle.chat2);
                             if host.inner.edge_disconnected.load(Ordering::Acquire) || cancel.is_cancelled() { return; }
-                            let pending = host.inner.store.pending_chat_updates(&chat).unwrap_or_default();
+                            // What an older build left in the outbox of a chat
+                            // this device only reads is dropped unsent.
+                            let reader = guest
+                                && !matches!(host.guesthood(&chat), Guesthood::Open(guest) if guest.part == GuestPart::Writes);
+                            let mut pending = host.inner.store.pending_chat_updates(&chat).unwrap_or_default();
+                            if reader && !pending.is_empty() {
+                                let ids: Vec<String> = pending.drain(..).map(|(id, _)| id).collect();
+                                tracing::info!(chat = %chat, batches = ids.len(), "chat2: a chat only read; dropping what was kept to send");
+                                let _ = host.inner.store.acknowledge_chat_updates(&chat, &ids);
+                            }
                             let pending = match &relay_state {
                                 Some(state) => state.uploadable(pending),
                                 None => pending,
@@ -3044,6 +3585,10 @@ impl DocHost {
         if lock(&handle.relay).as_ref().is_some_and(|state| state.relaying()) {
             return;
         }
+        // A guest reads a room: its tail and its checkpoints are its host's.
+        if self.is_guest_chat(&handle.chat_id) {
+            return;
+        }
         let stats = match &*lock(&handle.chat2) {
             Some(client) => client.stats(),
             None => return,
@@ -3106,6 +3651,9 @@ impl DocHost {
         let Some(edge) = self.inner.config.edge.clone() else {
             return;
         };
+        if self.is_guest_chat(&handle.chat_id) {
+            return;
+        }
         if let Some(workspace) = self.workspace()
             && let Ok(Some(chat)) = workspace.chat(&handle.chat_id)
             && !relay::posts_checkpoint(reason, chat.room_gen.unwrap_or(1), workspace.is_host(&handle.chat_id))
@@ -3600,7 +4148,68 @@ impl DocHost {
         rows
     }
 
+    fn personal_queue(&self, chat_id: &str) -> bool {
+        !wavex_proto::is_cloud_device(&self.inner.config.device_id, "")
+            && self.workspace().is_none_or(|ws| ws.team_device().is_none())
+            && self.is_host(chat_id)
+    }
+
+    // Only the host needs the stopped IDs. Keep them beside this profile's docs store.
+    fn stopped_rows_path(&self, chat_id: &str) -> std::path::PathBuf {
+        self.inner.store.path().with_file_name("stopped-queues")
+            .join(format!("{:x}.json", Sha256::digest(chat_id.as_bytes())))
+    }
+
+    fn load_stopped_rows(&self, chat_id: &str, queue: &[QueuedMessage]) -> HashSet<String> {
+        let saved = std::fs::read(self.stopped_rows_path(chat_id))
+            .and_then(|b| serde_json::from_slice::<HashSet<String>>(&b).map_err(std::io::Error::other));
+        match saved {
+            Ok(ids) => queue
+                .iter()
+                .filter(|row| ids.contains(&row.id))
+                .map(|row| row.id.clone())
+                .collect(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, %err, "cannot read stopped IDs; holding the recovered queue");
+                queue.iter().map(|row| row.id.clone()).collect()
+            }
+        }
+    }
+
+    fn save_stopped_rows(&self, chat_id: &str, ids: &HashSet<String>) -> Result<(), EngineError> {
+        let path = self.stopped_rows_path(chat_id);
+        if ids.is_empty() {
+            if let Err(err) = std::fs::remove_file(path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(err.into());
+            }
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(ids).map_err(std::io::Error::other)?;
+        crate::runner::write_private_atomic(&path, &bytes)
+    }
+
+    // Only Send now on a stopped row resumes the rest. A removal releases no other row.
+    fn release_stopped_row(&self, handle: &ChatDocHandle, id: &str, resume: bool) {
+        let mut stopped = lock(&handle.stopped_rows);
+        if !stopped.remove(id) {
+            return;
+        }
+        let empty = HashSet::new();
+        let remaining = if resume { &empty } else { &*stopped };
+        if let Err(err) = self.save_stopped_rows(&handle.chat_id, remaining) {
+            tracing::warn!(chat = %handle.chat_id, %err, "could not update stopped IDs; keeping the remaining rows held");
+        } else if resume {
+            stopped.clear();
+        }
+    }
+
     pub fn purge_chat(&self, chat_id: &str) {
+        if let Err(err) = self.save_stopped_rows(chat_id, &HashSet::new()) {
+            tracing::warn!(chat = %chat_id, %err, "could not clear stopped IDs");
+        }
         let removed = lock(&self.inner.handles).remove(chat_id);
         drop(removed);
         if let Err(err) = self.inner.store.delete_snapshot(chat_id) {
@@ -3741,6 +4350,26 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<wavex_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
+        self.queue_message_as(chat_id, text, attachments, hold_for_turn_end, transfers, config, false)
+    }
+
+    /// Queues a message; `typed` says it is one a person typed. In a team's
+    /// chat such a row is sent to the room marked as a message
+    /// (`"message": 1`, `edge/src/chat-authors.ts`), which is what lets the
+    /// chat's agent read the person's connected accounts for a while.
+    /// Nothing else is ever marked: not what a routine, an agent or a
+    /// plugin queues, not a command, not a row sent again.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn queue_message_as(
+        &self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+        hold_for_turn_end: bool,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        config: Option<wavex_proto::ChatConfig>,
+        typed: bool,
+    ) -> Result<String, EngineError> {
         let handle = self.open(chat_id)?;
         let id = new_id();
         let item = QueuedMessage {
@@ -3758,7 +4387,12 @@ impl DocHost {
             self.unarchive_on_send(chat_id);
             return Ok(id);
         }
-        handle.doc.push_queued(&item)?;
+        {
+            // Marked for the one commit that is the message's row, and only
+            // in a chat read as a guest: a chat of one's own says nothing.
+            let _typed = (typed && self.is_guest_chat(chat_id)).then(TypedMessage::mark);
+            handle.doc.push_queued(&item)?;
+        }
         handle.publish_queue();
         self.spawn_row_transfers(chat_id, transfers);
         self.unarchive_on_send(chat_id);
@@ -3775,6 +4409,9 @@ impl DocHost {
         let handle = self.open(chat_id)?;
         let changed = handle.doc.set_queued_text(id, text, now_ms())?;
         if changed {
+            if text.trim().is_empty() {
+                self.release_stopped_row(&handle, id, false);
+            }
             handle.publish_queue();
         }
         Ok(changed)
@@ -3809,6 +4446,7 @@ impl DocHost {
         let _drain = handle.drain_lock.lock().await;
         let removed = handle.doc.remove_queued(id)?;
         if removed {
+            self.release_stopped_row(&handle, id, false);
             handle.publish_queue();
         }
         Ok(removed)
@@ -4051,6 +4689,9 @@ impl DocHost {
             )? {
                 return Ok(FinishQueueEditOutcome::Missing);
             }
+            if replacement.is_some_and(|text| text.trim().is_empty()) {
+                self.release_stopped_row(&handle, id, false);
+            }
             handle.publish_queue();
             self.save_snapshot(&handle);
             match action {
@@ -4188,6 +4829,7 @@ impl DocHost {
             handle.publish_queue();
             return Err(err);
         }
+        self.release_stopped_row(&handle, id, true);
         Ok(true)
     }
 
@@ -4231,6 +4873,7 @@ impl DocHost {
             handle
                 .doc
                 .insert_queued(handle.steer_slot(&item.id)?, &item)?;
+            self.release_stopped_row(&handle, id, false);
             handle.queue_paused.store(false, Ordering::Release);
             handle.publish_queue();
             return Ok(true);
@@ -4248,6 +4891,7 @@ impl DocHost {
             handle.publish_queue();
             return Err(err);
         }
+        self.release_stopped_row(&handle, id, false);
         Ok(true)
     }
 
@@ -4263,11 +4907,12 @@ impl DocHost {
         }
         let _drain = handle.drain_lock.lock().await;
         self.thaw_recovered_queue(handle, &sessions);
+        self.resume_for_member(handle);
         if handle.queue_paused.load(Ordering::Acquire) {
             return;
         }
         loop {
-            let Ok(Some(head)) = handle.doc.read_queue().map(|q| q.into_iter().next()) else {
+            let Some(head) = handle.next_queued() else {
                 return;
             };
             match &head.delivery_gate {
@@ -4447,9 +5092,22 @@ impl DocHost {
         }
         handle.queue_frozen_by_recovery.store(false, Ordering::Release);
         handle.queue_paused.store(true, Ordering::Release);
+        // What waits now is what the Stop holds back.
+        *lock(&handle.held_when_paused) =
+            handle.doc.read_queue().ok().map(|queue| queue.into_iter().map(|row| row.id).collect());
         self.cancel_held_sends(handle);
         match sessions.interrupt(&handle.chat_id).await {
-            Ok(true) => Ok(true),
+            Ok(true) => {
+                if self.personal_queue(&handle.chat_id)
+                    && let Some(waiting) = lock(&handle.held_when_paused).take()
+                {
+                    let mut stopped = lock(&handle.stopped_rows);
+                    *stopped = waiting;
+                    self.save_stopped_rows(&handle.chat_id, &stopped)?;
+                    handle.queue_paused.store(false, Ordering::Release);
+                }
+                Ok(true)
+            }
             Ok(false) => {
                 handle.queue_paused.store(false, Ordering::Release);
                 Ok(false)
@@ -4545,10 +5203,13 @@ impl DocHost {
         request.prompt = prompt;
         request.resume = None;
         request.attachments = attachments;
+        let confined = sessions.confine_member_run(chat_id, &mut request)?.is_some();
         let harness = self.harness_for_request(chat_id, &request);
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
+        // What a member's message asked to run on isn't what it ran on.
         if let Some(cfg) = &item.config
+            && !confined
             && let Some(ws) = self.workspace()
         {
             let mut updated = ws.chat_config(chat_id).unwrap_or_else(|| cfg.clone());
@@ -4574,10 +5235,14 @@ impl DocHost {
 
     fn remote_host_for(&self, chat_id: &str) -> Option<String> {
         let workspace = self.workspace()?;
-        let host_device = match workspace.chat(chat_id) {
-            Ok(Some(chat)) => chat.device_id,
-            _ => return None,
-        };
+        let chat = workspace.chat(chat_id).ok().flatten()?;
+        let host_device = chat.device_id;
+        if wavex_proto::is_cloud_agent_device(&host_device) {
+            let agent = workspace.chat_owner(chat_id).flatten()?;
+            if agent.archived || agent.run_device() != host_device {
+                return None;
+            }
+        }
         (host_device != self.inner.config.device_id).then_some(host_device)
     }
 
@@ -5385,11 +6050,11 @@ impl DocHost {
         if !valid {
             return Err(EngineError::Other(format!("bad blob ref: {blob_ref}")));
         }
-        let Some(edge) = self.inner.config.edge.clone() else {
+        let (chat, part) = blob_ref.split_once('/').expect("validated above");
+        let Some(edge) = self.chat_edge(chat) else {
             return Err(EngineError::Other("offline: no edge configured".into()));
         };
         let bearer = edge.bearer().await?;
-        let (chat, part) = blob_ref.split_once('/').expect("validated above");
         let url = format!(
             "{}/blob/{}/{}",
             edge.url.trim_end_matches('/'),
@@ -5421,10 +6086,25 @@ impl DocHost {
     }
 
     fn is_host(&self, chat_id: &str) -> bool {
+        // A chat read as a guest is unknown to the person's own registry,
+        // which would count it as hosted here.
+        if self.is_guest_chat(chat_id) {
+            return false;
+        }
         self.workspace().is_none_or(|ws| ws.is_host(chat_id))
     }
 
     pub(crate) fn harness_for(&self, chat_id: &str) -> HarnessId {
+        // On a team's device a chat runs on its agent's harness, whatever
+        // its own row says.
+        if let Some(ws) = self.workspace().filter(|ws| ws.team_device().is_some())
+            && let Some(config) = ws
+                .member_thread(chat_id)
+                .and_then(|thread| ws.agent(&thread.agent_id))
+                .and_then(|agent| agent.config)
+        {
+            return config.harness;
+        }
         self.workspace()
             .and_then(|ws| ws.chat_config(chat_id))
             .map(|config| config.harness)
@@ -5661,10 +6341,7 @@ impl DocHost {
         });
         command_waiting
             || handle
-                .doc
-                .read_queue()
-                .ok()
-                .and_then(|q| q.into_iter().next())
+                .next_queued()
                 .is_some_and(|head| !self.missing_row_attachments(&head).is_empty())
     }
 
@@ -5793,11 +6470,23 @@ impl DocHost {
                 delivery_gate: None,
                 config: None,
             };
-            let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
-            if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
-                tracing::warn!(chat = %chat_id, error = %err, "message cancelled by a Stop not kept in the queue");
+            if self.personal_queue(chat_id) {
+                let _drain = handle.drain_lock.lock().await;
+                if !handle.doc.read_queue()?.iter().any(|r| r.id == row.id) {
+                    handle.doc.insert_queued(0, &row)?;
+                }
+                // This command already honored the Stop. A later explicit send reuses its ID.
+                sessions.take_cancelled_send(chat_id, &row.id);
+                let mut stopped = lock(&handle.stopped_rows);
+                stopped.insert(row.id);
+                self.save_stopped_rows(chat_id, &stopped)?;
+            } else {
+                let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
+                if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
+                    tracing::warn!(chat = %chat_id, error = %err, "message cancelled by a Stop not kept in the queue");
+                }
+                handle.queue_paused.store(true, Ordering::Release);
             }
-            handle.queue_paused.store(true, Ordering::Release);
             handle.publish_queue();
             tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: held in the queue");
             return Ok((
@@ -5819,6 +6508,11 @@ impl DocHost {
                 request.code_mode = false;
                 request.wavex_mcp_only = false;
                 self.resolve_request_attachments(&mut request);
+                // A member's request names what it likes: on a team's device
+                // it is held to their thread before anything is made of it.
+                if sessions.confine_member_run(chat_id, &mut request)?.is_some() {
+                    request.resume = None;
+                }
                 let worktree_spec = request.worktree.take();
                 let fresh_worktree = match &worktree_spec {
                     Some(spec) => {
@@ -5929,24 +6623,28 @@ impl DocHost {
             SessionCommandPayload::Interrupt {} => {
                 self.await_earlier_prompts(sessions, handle, &entry.id)
                     .await;
-                *lock(&handle.stopped_by) = Some(entry.id.clone());
-                if let Ok(commands) = handle.doc.read_commands()
-                    && let Some(at) = commands.iter().position(|c| c.id == entry.id)
+                // Publish the Stop only once a late command can consume its cancellation.
                 {
-                    let earlier = commands[..at]
-                        .iter()
-                        .filter(|c| c.status == SessionCommandStatus::Pending)
-                        .filter_map(|c| match &c.payload {
-                            SessionCommandPayload::Run { message_id, .. } => {
-                                Some(message_id.clone())
-                            }
-                            SessionCommandPayload::Steer { message_id, .. } => {
-                                Some(message_id.clone().unwrap_or_else(|| c.id.clone()))
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    sessions.cancel_sent_messages(&handle.chat_id, earlier);
+                    let mut stopped_by = lock(&handle.stopped_by);
+                    if let Ok(commands) = handle.doc.read_commands()
+                        && let Some(at) = commands.iter().position(|c| c.id == entry.id)
+                    {
+                        let earlier = commands[..at]
+                            .iter()
+                            .filter(|c| c.status == SessionCommandStatus::Pending)
+                            .filter_map(|c| match &c.payload {
+                                SessionCommandPayload::Run { message_id, .. } => {
+                                    Some(message_id.clone())
+                                }
+                                SessionCommandPayload::Steer { message_id, .. } => {
+                                    Some(message_id.clone().unwrap_or_else(|| c.id.clone()))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        sessions.cancel_sent_messages(&handle.chat_id, earlier);
+                    }
+                    *stopped_by = Some(entry.id.clone());
                 }
                 self.interrupt_and_pause_queue(sessions, handle).await?;
                 Ok((SessionCommandStatus::Applied, None))
@@ -6327,7 +7025,7 @@ impl DocHost {
             }
         };
         let config = chat.config;
-        Some(wavex_proto::RunRequest {
+        let mut request = wavex_proto::RunRequest {
             mcp: None,
             prompt: prompt.to_string(),
             harness: config.as_ref().map(|c| c.harness),
@@ -6354,7 +7052,14 @@ impl DocHost {
             extra_mcp: Vec::new(),
             system_instructions: None,
             disable_native_subagents: false,
-        })
+        };
+        // The row is a member's on a team's device: what it says of harness,
+        // folder and access gives way to the agent's. A chat that may not
+        // run there is told so when it is dispatched.
+        if let Some(sessions) = self.sessions() {
+            let _ = sessions.confine_member_run(chat_id, &mut request);
+        }
+        Some(request)
     }
 
     fn save_snapshot(&self, handle: &ChatDocHandle) {
@@ -6959,7 +7664,7 @@ async fn chat_task(host: DocHost, weak: Weak<ChatDocHandle>, mut changed_rx: wat
             }
         }
     });
-    if crate::runner::session().is_some() {
+    if crate::runner::session_machine() {
         let settling = host.clone();
         let settling_weak = weak.clone();
         host.spawn_worker(async move { settling.settle_rolled_back_turn(settling_weak).await });

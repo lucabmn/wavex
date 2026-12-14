@@ -14,6 +14,14 @@ export const attachmentKey = (userId: string, chatId: string, uploadId: string):
 export const DEFAULT_QUOTA_BYTES = 1024 * 1024 * 1024;
 export const DEFAULT_QUOTA_OBJECTS = 500;
 
+/** The part of a team's room for waiting files that one member may fill:
+ * a file a member sent is noted as theirs, and theirs together stay within
+ * this part, so no one member fills what all of them share. */
+export const MEMBER_QUOTA_SHARE = 4;
+
+/** Where a waiting file says which member of a team sent it. */
+const SENT_BY = "member";
+
 type QuotaEnv = Pick<Env, "ATTACHMENT_QUOTA_BYTES" | "ATTACHMENT_QUOTA_OBJECTS">;
 
 const positive = (value: string | undefined, fallback: number): number => {
@@ -26,25 +34,37 @@ export const quotaOf = (env: QuotaEnv) => ({
   objects: positive(env.ATTACHMENT_QUOTA_OBJECTS, DEFAULT_QUOTA_OBJECTS)
 });
 
+/** What waits under `userId`, and how much of it `member` sent. */
 const usageOf = async (
   bucket: R2Bucket,
   userId: string,
   except: string,
-  stopAfter: number
-): Promise<{ bytes: number; objects: number }> => {
+  stopAfter: number,
+  member?: string
+): Promise<{ bytes: number; objects: number; theirs: { bytes: number; objects: number } }> => {
   let bytes = 0;
   let objects = 0;
+  const theirs = { bytes: 0, objects: 0 };
   let cursor: string | undefined;
   do {
-    const page = await bucket.list({ prefix: `attachments/${userId}/`, cursor, limit: 1000 });
+    const page = await bucket.list({
+      prefix: `attachments/${userId}/`,
+      cursor,
+      limit: 1000,
+      ...(member === undefined ? {} : { include: ["customMetadata" as const] })
+    });
     for (const object of page.objects) {
       if (object.key === except) continue;
       bytes += object.size;
       objects += 1;
+      if (member !== undefined && object.customMetadata?.[SENT_BY] === member) {
+        theirs.bytes += object.size;
+        theirs.objects += 1;
+      }
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor && objects <= stopAfter);
-  return { bytes, objects };
+  return { bytes, objects, theirs };
 };
 
 const hex = (bytes: ArrayBuffer): string =>
@@ -55,7 +75,11 @@ export const handleAttachmentBlob = async (
   env: Pick<Env, "BLOBS" | "REGISTRY_ROOMS"> & QuotaEnv,
   auth: Verified,
   chatId: string,
-  uploadId: string
+  uploadId: string,
+  /** The team's member who sends, where the file is kept under their team
+   * (team-routes.ts): a guest there, who is told that there is no room and
+   * never how much the team holds, and who fills only a part of it. */
+  guest?: string
 ): Promise<Response> => {
   const admission = await runnerChatGate(env, auth, chatId);
   if (admission.refused) return admission.refused;
@@ -71,8 +95,11 @@ export const handleAttachmentBlob = async (
       const sha256 = request.headers.get(SHA256_HEADER)?.toLowerCase();
       if (sha256 !== undefined && !SHA256_RE.test(sha256)) return json({ error: "bad_checksum" }, 400);
       const quota = quotaOf(env);
-      const used = await usageOf(env.BLOBS, auth.userId, key, quota.objects);
+      const used = await usageOf(env.BLOBS, auth.userId, key, quota.objects, guest);
       if (used.objects + 1 > quota.objects || used.bytes + length > quota.bytes) {
+        if (guest !== undefined) {
+          return json({ error: "quota_exceeded", message: "Too many files are waiting in this team for its agents to collect them." }, 507);
+        }
         return json(
           {
             error: "quota_exceeded",
@@ -85,10 +112,17 @@ export const handleAttachmentBlob = async (
           507
         );
       }
+      if (guest !== undefined) {
+        const part = { bytes: Math.ceil(quota.bytes / MEMBER_QUOTA_SHARE), objects: Math.ceil(quota.objects / MEMBER_QUOTA_SHARE) };
+        if (used.theirs.objects + 1 > part.objects || used.theirs.bytes + length > part.bytes) {
+          return json({ error: "member_quota_exceeded", message: "Too many files of yours are waiting for this team's agents to collect them." }, 507);
+        }
+      }
       try {
         await env.BLOBS.put(key, request.body ?? new Uint8Array(), {
           ...(sha256 ? { sha256 } : {}),
-          httpMetadata: { contentType: "application/octet-stream" }
+          httpMetadata: { contentType: "application/octet-stream" },
+          ...(guest === undefined ? {} : { customMetadata: { [SENT_BY]: guest } })
         });
       } catch (e) {
         console.warn("attachment store failed", String(e));

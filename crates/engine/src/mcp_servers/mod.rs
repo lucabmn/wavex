@@ -4,6 +4,8 @@ pub mod oauth;
 pub mod pool;
 pub mod presets;
 mod requests;
+mod review;
+pub(crate) use review::ServerReview;
 pub mod vault_client;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -144,9 +146,31 @@ pub struct McpServers {
     answering: Mutex<std::collections::HashSet<String>>,
     windows: Arc<std::sync::atomic::AtomicUsize>,
     pool: std::sync::OnceLock<Arc<pool::McpClientPool>>,
+    allowance: std::sync::OnceLock<Allowance>,
 }
 
+/// Which servers a chat is limited to, by id: `None` is no limit. Asked on
+/// every use, so a change to an agent holds from its chats' next call.
+pub type Allowance = Arc<dyn Fn(&str) -> Option<Vec<String>> + Send + Sync>;
+
 impl McpServers {
+    /// Sets who says which servers a chat may use. Without one, every chat
+    /// may use every server.
+    pub fn set_allowance(&self, allowance: Allowance) {
+        let _ = self.allowance.set(allowance);
+    }
+
+    /// The servers `chat_id` is limited to. A call from no chat is the
+    /// person's own, and limited to nothing.
+    pub(crate) fn limit(&self, chat_id: Option<&str>) -> Option<Vec<String>> {
+        let chat_id = chat_id.filter(|id| !id.is_empty())?;
+        self.allowance.get().and_then(|allowance| allowance(chat_id))
+    }
+
+    pub(crate) fn allows(&self, chat_id: Option<&str>, server_id: &str) -> bool {
+        self.limit(chat_id).is_none_or(|ids| ids.iter().any(|id| id == server_id))
+    }
+
     pub fn new(
         profile: &EngineProfile,
         data_dir: &Path,
@@ -207,6 +231,7 @@ impl McpServers {
             answering: Mutex::default(),
             windows: Arc::default(),
             pool: std::sync::OnceLock::new(),
+            allowance: std::sync::OnceLock::new(),
         });
 
         manager.publish_snapshot();
@@ -252,6 +277,7 @@ impl McpServers {
             answering: Mutex::default(),
             windows: Arc::default(),
             pool: std::sync::OnceLock::new(),
+            allowance: std::sync::OnceLock::new(),
         });
         manager.publish_snapshot();
         manager
@@ -273,7 +299,10 @@ impl McpServers {
         let mut should_refresh = false;
         {
             let mut state = lock(&self.vault);
-            if let Some(identity) = auth.runner_identity() {
+            let server = auth.runner_identity().is_some_and(|identity| identity.is_server());
+            if server {
+                // A server keeps no vault: its MCP servers are the ones set up on it.
+            } else if let Some(identity) = auth.runner_identity() {
                 let client = VaultClient::new(
                     edge_url,
                     identity.org_id().to_owned(),
@@ -647,6 +676,12 @@ impl McpServers {
             (available, views)
         };
 
+        self.snapshot_from(vault_available, vault_views, self.local_store.list_views())
+    }
+
+    fn snapshot_from(
+        &self, vault_available: bool, vault_views: Vec<McpServerView>, local_views: Vec<McpServerView>,
+    ) -> McpServersSnapshot {
         let mut seen = HashSet::new();
         let mut servers = Vec::new();
         for mut view in vault_views {
@@ -657,7 +692,7 @@ impl McpServers {
                 servers.push(view);
             }
         }
-        for mut view in self.local_store.list_views() {
+        for mut view in local_views {
             if self.oauth_flows.is_authorizing(&view.id) {
                 view.status = McpServerStatus::Authorizing;
             }
@@ -924,31 +959,40 @@ impl McpServers {
         unreachable!("loop returns on resolve or retry exhaustion")
     }
 
+    /// The managed servers a run of `origin`'s chat is handed directly.
     pub fn extra_mcp_servers(
         &self,
         endpoint: Option<&wavex_mcp::http::McpHttpServer>,
         origin: Option<&wavex_mcp::Origin>,
     ) -> (Vec<McpServer>, Vec<wavex_mcp::http::Grant>) {
-        self.build_extra_mcp_servers(endpoint, origin, true)
+        let chat_id = origin.and_then(|origin| origin.chat_id.as_deref());
+        self.build_extra_mcp_servers(endpoint, origin, chat_id, true)
     }
 
+    /// The same servers as [`Self::extra_mcp_servers`] hands `chat_id`,
+    /// without the grants.
     pub fn extra_mcp_server_descriptors(
         &self,
         endpoint: Option<&wavex_mcp::http::McpHttpServer>,
+        chat_id: Option<&str>,
     ) -> Vec<McpServer> {
-        self.build_extra_mcp_servers(endpoint, None, false).0
+        self.build_extra_mcp_servers(endpoint, None, chat_id, false).0
     }
 
     fn build_extra_mcp_servers(
         &self,
         endpoint: Option<&wavex_mcp::http::McpHttpServer>,
         origin: Option<&wavex_mcp::Origin>,
+        chat_id: Option<&str>,
         mint_grants: bool,
     ) -> (Vec<McpServer>, Vec<wavex_mcp::http::Grant>) {
         let mut out = Vec::new();
         let mut grants = Vec::new();
         let mut seen = HashSet::new();
         seen.insert(RESERVED_SERVER_ID.to_owned());
+        // A chat of an agent that was given only some servers is handed only those.
+        let limit = self.limit(chat_id);
+        let allowed = |id: &str| limit.as_ref().is_none_or(|ids| ids.iter().any(|allowed| allowed == id));
 
         let proxy_cmd = crate::managed::mcp_executable()
             .and_then(|p| p.to_str().map(str::to_owned))
@@ -1014,7 +1058,7 @@ impl McpServers {
         };
 
         for view in vault_views {
-            if !view.enabled || !is_remote_ready(&view) {
+            if !view.enabled || !is_remote_ready(&view) || !allowed(&view.id) {
                 continue;
             }
             if !seen.insert(view.id.clone()) {
@@ -1029,7 +1073,7 @@ impl McpServers {
         }
 
         for server in self.local_store.list_raw() {
-            if !server.enabled {
+            if !server.enabled || !allowed(&server.id) {
                 continue;
             }
             let view = server.to_view();
@@ -1129,6 +1173,17 @@ impl McpServers {
                 to_unary(&view)
             }
             methods::RESOLVE_MCP_REQUEST => {
+                // This device's window, or another device of the person's
+                // (which the RPC gate holds to the person signed in here):
+                // never an agent, and never a machine.
+                if !wavex_rpc::caller().is_person() {
+                    return Err(RpcError::Failed(
+                        "Only the person answers a request for an MCP server, in Wavex on one of their own devices".into(),
+                    ));
+                }
+                if params.get("expectedRevision").is_some() {
+                    return Err(RpcError::BadParams("Use ResolveReviewedRequest for a reviewed answer".into()));
+                }
                 let req: wavex_proto::McpRequestParams = parse_params(params)?;
                 let view = self
                     .resolve_request(&req.id, req.approve)
@@ -1532,6 +1587,12 @@ impl McpServers {
     }
 
     fn resolve_server_id(&self, req: &UpsertMcpServerRequest, name: &str) -> Result<String, String> {
+        Self::allocate_server_id(req, name, &self.snapshot().servers)
+    }
+
+    fn allocate_server_id(
+        req: &UpsertMcpServerRequest, name: &str, servers: &[McpServerView],
+    ) -> Result<String, String> {
         if let Some(raw_id) = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let id = strip_mcp_prefix(raw_id);
             validate_server_id(id)?;
@@ -1551,20 +1612,15 @@ impl McpServers {
             base
         };
 
-        let existing_ids: HashSet<String> = self
-            .snapshot()
-            .servers
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        if !existing_ids.contains(&base) {
+        let existing_ids: HashSet<&str> = servers.iter().map(|s| s.id.as_str()).collect();
+        if !existing_ids.contains(base.as_str()) {
             return Ok(base);
         }
         for n in 2..=999 {
             let suffix = format!("-{n}");
             let prefix_len = MAX_SERVER_ID_LEN.saturating_sub(suffix.len());
             let candidate = format!("{}{}", &base[..base.len().min(prefix_len)], suffix);
-            if !existing_ids.contains(&candidate) {
+            if !existing_ids.contains(candidate.as_str()) {
                 return Ok(candidate);
             }
         }
@@ -1832,7 +1888,9 @@ fn shown_to(caller: &wavex_rpc::Caller, mut snapshot: McpServersSnapshot) -> Mcp
         server.url = server.url.as_deref().and_then(gateway::url_origin);
         server.args.clear();
     }
-    if matches!(caller, wavex_rpc::Caller::Peer { .. }) {
+    // What an agent asks is shown whole to whoever answers it: the person,
+    // from any of their devices (`ResolveMcpRequest`). Never to a machine.
+    if matches!(caller, wavex_rpc::Caller::Peer { runner: true, .. }) {
         snapshot.requests.clear();
     }
     snapshot

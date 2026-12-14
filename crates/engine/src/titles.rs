@@ -139,6 +139,15 @@ impl TitleGenerator {
         _cwd: &str,
     ) -> Option<String> {
         let settings = self.inner.registry.title_settings();
+        // A member's prompt must not be handed to an old title provider,
+        // or to a different provider when this one has no title support.
+        if self.inner.workspace.team_device().is_some()
+            && (crate::team_device::MEMBER_HARNESSES.check(harness_id).is_err()
+                || settings.harness.is_some_and(|id| id != harness_id)
+                || !wavex_harness::supports_titles(harness_id))
+        {
+            return None;
+        }
         let enabled = self.inner.registry.enabled_set();
         let harness_id = settings.harness.or_else(|| {
             if wavex_harness::supports_titles(harness_id) {
@@ -487,6 +496,27 @@ mod tests {
             ])
             .boxed())
         }
+    }
+
+    #[tokio::test]
+    async fn policy_team_titles_never_send_a_members_prompt_to_a_legacy_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("device-id"), "tdev-box").unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let recorder = Arc::new(RecordingTitleHarness(Default::default()));
+        registry.register(recorder.clone());
+        let core = crate::EngineCore::assemble_with_identity(
+            dir.path(), registry.clone(), HarnessId::Codex, None, "org_1", "team-org_1",
+        ).unwrap();
+        assert!(core.workspace.team_device().is_some());
+        registry.set_title_settings(crate::registry::TitleSettings {
+            harness: Some(HarnessId::ClaudeCode),
+            model: Some("legacy-title-model".into()),
+        }).unwrap();
+        let generator = TitleGenerator::new(core.workspace.clone(), registry, core.repos.clone());
+        assert!(generator.run_title_model(HarnessId::Codex, "A member's message", "").await.is_none());
+        assert!(recorder.0.lock().unwrap().is_empty());
+        core.shutdown().await;
     }
 
     #[tokio::test]

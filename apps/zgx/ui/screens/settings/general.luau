@@ -8,13 +8,18 @@ local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
 local chat = require("@app/screens/chat/store")
 local language = require("@app/screens/language")
+local autostart = require("@app/screens/autostart")
 
 local M = {}
 
 M.ID = "general"
 M.TITLE = "General"
 
-search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), {
+-- The agent dock (src/dock.rs): whether it is on, and whether this system has one at all.
+local dock = ui.shared("dock", { on = false, available = false } :: { on: boolean, available: boolean })
+local HAS_DOCK = dock:peek().available
+
+local indexed: { any } = {
 	{ key = "language", title = ui.t("settings.general.language.label"), terms = ui.t("settings.general.language.terms") },
 	{ key = "send_with", title = ui.t("settings.general.send_with.label"), terms = ui.t("settings.general.send_with.terms") },
 	{ key = "compact_mode", title = ui.t("settings.general.compact_mode.label"), terms = ui.t("settings.general.compact_mode.terms") },
@@ -27,7 +32,15 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "async_delegation", title = ui.t("settings.general.async_delegation.label"), terms = ui.t("settings.general.async_delegation.terms") },
 	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
 	{ key = "commit_credit", title = ui.t("settings.general.commit_credit.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.commit_credit.terms") },
-})
+}
+-- After the rows every system has, so that one without them simply has a shorter list: the start at sign-in is the installed app's on Windows, and Linux has no dock.
+if autostart.AVAILABLE then
+	table.insert(indexed, { key = "autostart", title = ui.t("settings.general.autostart.label"), terms = ui.t("settings.general.autostart.terms") })
+end
+if HAS_DOCK then
+	table.insert(indexed, { key = "dock", title = ui.t("settings.general.dock.label"), terms = ui.t("settings.general.dock.terms") })
+end
+search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), indexed)
 
 type Credit = { enabled: boolean, cloud: boolean? }
 type Worktrees = {
@@ -68,6 +81,7 @@ local function load(name: string, method: string, into: State<any>)
 end
 
 local keep_local = ui.state("settings_keep_chats_local", nil :: boolean?)
+
 
 local function set_keep_local(on: boolean)
 	local before = keep_local:peek()
@@ -212,10 +226,41 @@ end
 function M.view(): Node
 	visits.once("general", function()
 		load_all()
+		autostart.read()
 		if chat.catalog:peek().state ~= "ready" then
 			chat.load_catalog()
 		end
 	end)
+	-- The rows only some systems have, after the ones every system has: the group ends sooner without them.
+	local own: { Node } = {}
+	if autostart.AVAILABLE then
+		table.insert(own, row("autostart", {
+			label = ui.t("settings.general.autostart.label"),
+			description = function()
+				return if autostart.on:get() then ui.t("settings.general.autostart.on"):get() else ui.t("settings.general.autostart.off"):get()
+			end,
+			control = engine_switch(ui.t("settings.general.autostart.label"), function(): boolean?
+				return autostart.on:get()
+			end, function(on: boolean)
+				autostart.set(on, function()
+					toast.show { title = ui.t("settings.engine.couldnt_save"):get(), body = ui.t("settings.general.autostart.login_refused"):get(), tone = "danger" }
+				end)
+			end),
+		}))
+	end
+	if HAS_DOCK then
+		table.insert(own, row("dock", {
+			label = ui.t("settings.general.dock.label"),
+			description = function()
+				return if dock:get().on then ui.t("settings.general.dock.on"):get() else ui.t("settings.general.dock.off"):get()
+			end,
+			control = engine_switch(ui.t("settings.general.dock.label"), function(): boolean?
+				return dock:get().on
+			end, function(on: boolean)
+				host.invoke("dock.set", on)
+			end),
+		}))
+	end
 	return ds.Settings.Page {
 		title = ui.t("settings.general.title"),
 		ds.Settings.Section {
@@ -276,6 +321,7 @@ function M.view(): Node
 						return background:get() == nil
 					end),
 				}),
+				table.unpack(own),
 			},
 		},
 		ds.Settings.Section {

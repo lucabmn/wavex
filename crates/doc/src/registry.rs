@@ -18,10 +18,18 @@ pub const KIND_PREFERENCES: &str = "preferences";
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
+mod agents;
+pub use agents::{KIND_AGENT_GROUPS, KIND_AGENTS, SaveAgentError};
+mod agent_grants;
+pub use agent_grants::KIND_AGENT_GRANTS;
+mod guest;
+pub use guest::{GuestRefusal, MEMBER_CHAT_FIELDS, NEW_MEMBER_CHAT_FIELDS};
 mod cloud_agents;
 pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
 mod op_budget;
 mod repository_looks;
+mod requests;
+pub use requests::{KIND_REQUESTS, WaitingRequest};
 mod row_cache;
 mod sidebar_pins;
 mod sidebar_sections;
@@ -367,6 +375,10 @@ struct PersistedState {
     clock: HlcClock,
     #[serde(default)]
     local_writes: bool,
+    /// The member whose view of a team's registry this is
+    /// ([`RegistryDoc::guest`]); absent in a registry of one's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guest: Option<String>,
     rows: Vec<RegistryRow>,
     pending: Vec<PendingBatch>,
 }
@@ -397,6 +409,11 @@ pub struct RegistryDoc {
     cache: std::sync::Mutex<row_cache::RowCache>,
     unsaved: Option<HashSet<(String, String)>>,
     rows_parsed: std::sync::atomic::AtomicU64,
+    /// Set where this is a team's registry as one of its members reads it
+    /// (`registry/guest.rs`).
+    guest: Option<guest::Guest>,
+    /// Where writes go instead of the queue while [`Self::unqueued`] runs.
+    unqueued: Option<Vec<RowOp>>,
 }
 
 impl RegistryDoc {
@@ -414,6 +431,8 @@ impl RegistryDoc {
             cache: std::sync::Mutex::new(row_cache::RowCache::default()),
             unsaved: Some(HashSet::new()),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
+            guest: None,
+            unqueued: None,
         }
     }
 
@@ -477,6 +496,14 @@ impl RegistryDoc {
     }
 
     pub fn set_local_only(&mut self, local_only: bool) {
+        if self.guest.is_some() {
+            // A member's view is never the only copy: folding its queue into
+            // rows the next state replaces would lose what was queued.
+            if local_only {
+                tracing::warn!("registry: a member's view of a team's registry is never local-only; left as it is");
+            }
+            return;
+        }
         self.local_only = local_only;
         if local_only {
             let pending = std::mem::take(&mut self.pending);
@@ -503,9 +530,36 @@ impl RegistryDoc {
                 .authoritative
                 .values()
                 .flat_map(|m| m.values())
+                .filter(|row| self.seeds(row))
                 .map(row_to_seed_op)
                 .collect();
             self.enqueue_ops(seed);
+        }
+    }
+
+    /// Whether this doc sends `row` back to a room that lost it. A device
+    /// of a team's own writes only what it hosts and its own device row
+    /// (`teamDeviceOpRefusal` at the edge): another device's chat, session
+    /// or row, and the team's agents, groups and grants, are left to whose
+    /// they are, also where the room has them no more.
+    fn seeds(&self, row: &RegistryRow) -> bool {
+        if !self.device_id.starts_with(wavex_proto::TEAM_DEVICE_PREFIX) {
+            return true;
+        }
+        let host = || row.fields.get("deviceId").and_then(Value::as_str);
+        match row.kind.as_str() {
+            KIND_DEVICES => row.id == self.device_id,
+            KIND_CHATS | KIND_SESSIONS | KIND_SPACES => {
+                // A row deleted here says no host: it is sent back only as
+                // what was this device's, by the chat it names.
+                let host = host().or_else(|| {
+                    (row.kind == KIND_SESSIONS)
+                        .then(|| self.authoritative.get(KIND_CHATS)?.get(&row.id)?.fields.get("deviceId")?.as_str())
+                        .flatten()
+                });
+                host == Some(self.device_id.as_str())
+            }
+            _ => false,
         }
     }
 
@@ -530,6 +584,7 @@ impl RegistryDoc {
             gc_floor: self.gc_floor,
             clock: self.clock.clone(),
             local_writes: self.local_writes,
+            guest: self.guest.as_ref().map(|guest| guest.member.clone()),
             rows,
             pending: self.pending.clone(),
         };
@@ -562,6 +617,16 @@ impl RegistryDoc {
     }
 
     pub fn from_saved(
+        base: &[u8],
+        chain: &[Vec<u8>],
+        tail: &[Vec<u8>],
+        device_id: &str,
+    ) -> Result<(Self, bool), DocError> {
+        let (doc, clean) = Self::load_saved(base, chain, tail, device_id)?;
+        Ok((doc.kept_as(None)?, clean))
+    }
+
+    fn load_saved(
         base: &[u8],
         chain: &[Vec<u8>],
         tail: &[Vec<u8>],
@@ -617,6 +682,10 @@ impl RegistryDoc {
     }
 
     pub fn from_bytes(bytes: &[u8], device_id: &str) -> Result<Self, DocError> {
+        Self::load_bytes(bytes, device_id)?.kept_as(None)
+    }
+
+    fn load_bytes(bytes: &[u8], device_id: &str) -> Result<Self, DocError> {
         let state: PersistedState = serde_json::from_slice(bytes)?;
         let mut doc = Self::from_state(state, device_id)?;
         doc.coalesce_loaded();
@@ -639,6 +708,7 @@ impl RegistryDoc {
         doc.gc_floor = state.gc_floor;
         doc.clock = state.clock;
         doc.local_writes = state.local_writes;
+        doc.guest = state.guest.map(|member| guest::Guest { member });
         doc.pending = state.pending;
         for row in state.rows {
             doc.authoritative
@@ -783,11 +853,28 @@ impl RegistryDoc {
             self.gc_floor = gc_floor;
             return StateOutcome::Delta;
         }
+        if self.guest.is_some() {
+            // What a member reads is what the room sends them: a row that is
+            // no longer in it was taken from them, and is nothing of theirs
+            // to send back. What they queued is not in these rows and stays.
+            self.authoritative = HashMap::new();
+            for row in rows {
+                self.authoritative
+                    .entry(row.kind.clone())
+                    .or_default()
+                    .insert(row.id.clone(), row);
+            }
+            self.touch_everything();
+            self.server_seq = seq;
+            self.gc_floor = gc_floor;
+            return StateOutcome::Replaced;
+        }
         if seq < self.server_seq {
             let seed: Vec<RowOp> = self
                 .authoritative
                 .values()
                 .flat_map(|m| m.values())
+                .filter(|row| self.seeds(row))
                 .map(row_to_seed_op)
                 .collect();
             for row in rows {
@@ -810,7 +897,7 @@ impl RegistryDoc {
         let mut seed: Vec<RowOp> = Vec::new();
         for (kind, by_id) in &self.authoritative {
             for (id, row) in by_id {
-                if !incoming.get(kind).is_some_and(|m| m.contains_key(id)) {
+                if !incoming.get(kind).is_some_and(|m| m.contains_key(id)) && self.seeds(row) {
                     seed.push(row_to_seed_op(row));
                 }
             }
@@ -1089,16 +1176,42 @@ impl RegistryDoc {
         folded
     }
 
-    fn write(&mut self, kind: &str, id: &str, op: OpKind, set: BTreeMap<String, Value>) {
+    /// Queues writes a caller asked for. Unlike [`Self::enqueue_ops`],
+    /// which also carries what the doc itself re-sends, this is where a
+    /// member's doc refuses what is not a member's to write, and where
+    /// [`Self::unqueued`] takes the writes for itself.
+    fn enqueue_checked(&mut self, ops: Vec<RowOp>) -> Result<(), DocError> {
+        if let Some(taken) = &mut self.unqueued {
+            taken.extend(ops);
+            return Ok(());
+        }
+        if let Some(guest) = &self.guest {
+            for op in &ops {
+                if let Some(refusal) = self.member_op_refusal(&guest.member, op) {
+                    return Err(refusal.into());
+                }
+            }
+        }
+        self.enqueue_ops(ops);
+        Ok(())
+    }
+
+    fn write(
+        &mut self,
+        kind: &str,
+        id: &str,
+        op: OpKind,
+        set: BTreeMap<String, Value>,
+    ) -> Result<(), DocError> {
         let hlc = self.next_hlc();
-        self.enqueue_ops(vec![RowOp {
+        self.enqueue_checked(vec![RowOp {
             kind: kind.to_string(),
             id: id.to_string(),
             op,
             set: Some(set),
             hlc,
             clocks: None,
-        }]);
+        }])
     }
 
     fn update_changed(
@@ -1107,7 +1220,7 @@ impl RegistryDoc {
         id: &str,
         set: BTreeMap<String, Value>,
         same: impl Fn(&str, &Value, &Value) -> bool,
-    ) {
+    ) -> Result<(), DocError> {
         let current = self.overlay_row(kind, id);
         let set: BTreeMap<String, Value> = set
             .into_iter()
@@ -1120,11 +1233,12 @@ impl RegistryDoc {
             })
             .collect();
         if !set.is_empty() {
-            self.write(kind, id, OpKind::Update, set);
+            self.write(kind, id, OpKind::Update, set)?;
         }
+        Ok(())
     }
 
-    fn delete_row_ops(&mut self, keys: &[(&str, &str)]) {
+    fn delete_row_ops(&mut self, keys: &[(&str, &str)]) -> Result<(), DocError> {
         let hlc = self.next_hlc();
         let ops = keys
             .iter()
@@ -1137,7 +1251,21 @@ impl RegistryDoc {
                 clocks: None,
             })
             .collect();
-        self.enqueue_ops(ops);
+        self.enqueue_checked(ops)
+    }
+
+    /// For the few writes whose signature has no error to give: says a
+    /// refusal loudly, and answers whether the write was made. Only a
+    /// member's doc refuses ([`Self::enqueue_checked`]), and a member has
+    /// a write of its own for each thing it may say (`registry/guest.rs`).
+    fn written(&self, result: Result<(), DocError>, what: &'static str) -> bool {
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(%error, what, "registry: a write that is not this doc's to make was dropped");
+                false
+            }
+        }
     }
 
     fn pending_ops(&self) -> impl Iterator<Item = &RowOp> {
@@ -1268,7 +1396,7 @@ impl RegistryDoc {
             ("cursorSdkEngineVersion", opt_str(device.version.as_deref())),
             ("capabilities", json!(device.capabilities)),
         ]);
-        self.write(KIND_DEVICES, &device.id.clone(), OpKind::Upsert, set);
+        self.write(KIND_DEVICES, &device.id.clone(), OpKind::Upsert, set)?;
         Ok(())
     }
 
@@ -1281,7 +1409,22 @@ impl RegistryDoc {
             device_id,
             OpKind::Update,
             fields([("name", json!(name))]),
-        );
+        )?;
+        Ok(true)
+    }
+
+    /// How readily the computer is given new agents. The person's word on
+    /// it, so a device's own row (`upsert_device`) never carries it.
+    pub fn set_device_placement(
+        &mut self,
+        device_id: &str,
+        placement: wavex_proto::DevicePlacement,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_DEVICES, device_id) {
+            return Ok(false);
+        }
+        let value = if placement.is_normal() { Value::Null } else { json!(placement) };
+        self.write(KIND_DEVICES, device_id, OpKind::Update, fields([("placement", value)]))?;
         Ok(true)
     }
 
@@ -1289,7 +1432,7 @@ impl RegistryDoc {
         if !self.row_exists(KIND_DEVICES, device_id) {
             return Ok(false);
         }
-        self.delete_row_ops(&[(KIND_DEVICES, device_id)]);
+        self.delete_row_ops(&[(KIND_DEVICES, device_id)])?;
         Ok(true)
     }
 
@@ -1306,13 +1449,26 @@ impl RegistryDoc {
             device_id,
             OpKind::Update,
             fields([("lastSeenAt", json!(at.timestamp_millis()))]),
-        );
+        )?;
         Ok(true)
     }
 
     pub fn device_deleted(&self, id: &str) -> bool {
         self.overlay_row_or_tombstone(KIND_DEVICES, id)
             .is_some_and(|r| r.deleted)
+    }
+
+    /// The computer each sandbox machine's row says it runs on
+    /// (`parentDeviceId`), by the machine's id. `Device` doesn't carry it:
+    /// only a device list that nests sandboxes reads it.
+    pub fn device_parents(&self) -> HashMap<String, String> {
+        self.overlay_rows(KIND_DEVICES)
+            .into_iter()
+            .filter_map(|row| {
+                let parent = row.fields.get("parentDeviceId")?.as_str()?.trim().to_owned();
+                (!parent.is_empty()).then_some((row.id, parent))
+            })
+            .collect()
     }
 
     pub fn chat_deleted(&self, chat_id: &str) -> bool {
@@ -1344,7 +1500,7 @@ impl RegistryDoc {
         if let Some(icon) = &space.icon {
             set.insert("icon".into(), json!(icon));
         }
-        self.write(KIND_SPACES, &space.id.clone(), OpKind::Upsert, set);
+        self.write(KIND_SPACES, &space.id.clone(), OpKind::Upsert, set)?;
         Ok(())
     }
 
@@ -1357,12 +1513,12 @@ impl RegistryDoc {
     }
 
     pub fn rename_space(&mut self, space_id: &str, name: Option<&str>) -> Result<bool, DocError> {
-        Ok(self.write_look_field(space_id, "name", opt_str(name)))
+        self.write_look_field(space_id, "name", opt_str(name))
     }
 
     pub fn set_space_icon(&mut self, space_id: &str, icon: Option<&wavex_proto::SpaceIcon>) -> Result<bool, DocError> {
         let value = icon.map_or(Value::Null, |icon| json!(icon));
-        Ok(self.write_look_field(space_id, "icon", value))
+        self.write_look_field(space_id, "icon", value)
     }
 
     pub fn set_space_git(
@@ -1388,7 +1544,7 @@ impl RegistryDoc {
                 ("githubRepo", opt_str(github_repo)),
                 ("gitCheckedAt", json!(checked_at.timestamp_millis())),
             ]),
-        );
+        )?;
         Ok(true)
     }
 
@@ -1406,11 +1562,14 @@ impl RegistryDoc {
             keys.push((KIND_SESSIONS, chat_id));
         }
         keys.push((KIND_SPACES, space_id));
-        self.delete_row_ops(&keys);
+        self.delete_row_ops(&keys)?;
         Ok(DeletedSpace { existed, chat_ids })
     }
 
     pub fn upsert_chat(&mut self, chat: &Chat) -> Result<(), DocError> {
+        if self.guest.is_some() {
+            return self.upsert_member_chat(chat);
+        }
         let config = match &chat.config {
             Some(config) => serde_json::to_value(config)?,
             None => Value::Null,
@@ -1460,7 +1619,7 @@ impl RegistryDoc {
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
             ("childKind", opt_str(chat.child_kind.map(wavex_proto::ChildKind::as_str))),
         ]);
-        self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
+        self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set)?;
         Ok(())
     }
 
@@ -1482,7 +1641,8 @@ impl RegistryDoc {
         if let Some(space_id) = space_id {
             set.insert("spaceId".into(), json!(space_id));
         }
-        self.write(KIND_CHATS, chat_id, OpKind::Upsert, set);
+        let claimed = self.write(KIND_CHATS, chat_id, OpKind::Upsert, set);
+        self.written(claimed, "claim_chat");
     }
 
     pub fn set_chat_seen(&mut self, chat_id: &str, at: DateTime<Utc>) -> Result<bool, DocError> {
@@ -1498,7 +1658,7 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("lastSeenAt", json!(at.timestamp_millis()))]),
-        );
+        )?;
         Ok(true)
     }
 
@@ -1520,7 +1680,7 @@ impl RegistryDoc {
                 ("sleptAt", json!(until.map(|_| at.timestamp_millis()))),
                 ("sleepWokeAt", Value::Null),
             ]),
-        );
+        )?;
         Ok(true)
     }
 
@@ -1536,7 +1696,7 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("sleepWokeAt", json!(at.timestamp_millis()))]),
-        );
+        )?;
         Ok(true)
     }
 
@@ -1545,6 +1705,13 @@ impl RegistryDoc {
             .overlay_row(KIND_CHATS, chat_id)
             .and_then(|row| row_to::<crate::workspace::RawChat>(&row))
             .map(Chat::from))
+    }
+
+    /// The name the edge wrote beside a team chat's member (`memberName`),
+    /// when it wrote one. Read only: like `memberId`, it is the edge's to say.
+    pub fn chat_member_name(&self, chat_id: &str) -> Option<String> {
+        let row = self.overlay_row(KIND_CHATS, chat_id)?;
+        row.fields.get("memberName")?.as_str().map(str::to_owned)
     }
 
     pub fn chat_parent_recorded(&self, chat_id: &str) -> bool {
@@ -1568,7 +1735,7 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("title", json!(title))]),
-        );
+        )?;
         Ok(true)
     }
 
@@ -1581,7 +1748,7 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("archived", json!(archived))]),
-        );
+        )?;
         Ok(true)
     }
 
@@ -1602,7 +1769,7 @@ impl RegistryDoc {
             set.insert("createdAt".to_string(), json!(ms));
         }
         if !set.is_empty() {
-            self.write(KIND_CHATS, chat_id, OpKind::Update, set);
+            self.write(KIND_CHATS, chat_id, OpKind::Update, set)?;
         }
         Ok(true)
     }
@@ -1616,7 +1783,7 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("deviceId", json!(device_id))]),
-        );
+        )?;
         Ok(true)
     }
 
@@ -1629,7 +1796,7 @@ impl RegistryDoc {
             chat_id,
             fields([("roomGen", json!(room_gen))]),
             same_value,
-        );
+        )?;
         Ok(true)
     }
 
@@ -1642,7 +1809,7 @@ impl RegistryDoc {
             chat_id,
             fields([("branch", json!(branch))]),
             same_value,
-        );
+        )?;
         Ok(true)
     }
 
@@ -1675,7 +1842,7 @@ impl RegistryDoc {
                 };
                 observed(now) == observed(next)
             },
-        );
+        )?;
         Ok(true)
     }
 
@@ -1683,7 +1850,7 @@ impl RegistryDoc {
         if !self.row_exists(KIND_CHATS, chat_id) {
             return Ok(false);
         }
-        self.update_changed(KIND_CHATS, chat_id, fields([("cwd", json!(cwd))]), same_value);
+        self.update_changed(KIND_CHATS, chat_id, fields([("cwd", json!(cwd))]), same_value)?;
         Ok(true)
     }
 
@@ -1700,7 +1867,7 @@ impl RegistryDoc {
             chat_id,
             fields([("checkoutId", json!(checkout_id))]),
             same_value,
-        );
+        )?;
         Ok(true)
     }
 
@@ -1718,7 +1885,7 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("config", value)]),
-        );
+        )?;
         Ok(true)
     }
 
@@ -1741,7 +1908,7 @@ impl RegistryDoc {
                 ("harnessSessionHarness", opt_str(harness)),
             ]),
             same_value,
-        );
+        )?;
         Ok(true)
     }
 
@@ -1762,13 +1929,29 @@ impl RegistryDoc {
                 ("lastMessagePreview", json!(preview)),
                 ("lastMessageAt", json!(at.timestamp_millis())),
             ]),
-        );
+        )?;
         Ok(true)
     }
 
     pub fn delete_chat(&mut self, chat_id: &str) -> Result<bool, DocError> {
         let existed = self.row_exists(KIND_CHATS, chat_id);
-        self.delete_row_ops(&[(KIND_CHATS, chat_id), (KIND_SESSIONS, chat_id)]);
+        if self.guest.is_some() {
+            // A member deletes the chat's row and no more: its session is
+            // the hosting device's to write.
+            if existed {
+                self.delete_row_ops(&[(KIND_CHATS, chat_id)])?;
+            }
+            return Ok(existed);
+        }
+        // A chat this device hosts has a session only where this device
+        // wrote one: none here is none at all, and a team's room refuses a
+        // device's delete of a row that isn't there (`registry-runner.ts`).
+        let own = self.chat(chat_id)?.is_some_and(|chat| chat.device_id == self.device_id);
+        if own && !self.row_exists(KIND_SESSIONS, chat_id) {
+            self.delete_row_ops(&[(KIND_CHATS, chat_id)])?;
+        } else {
+            self.delete_row_ops(&[(KIND_CHATS, chat_id), (KIND_SESSIONS, chat_id)])?;
+        }
         Ok(existed)
     }
 
@@ -1796,7 +1979,7 @@ impl RegistryDoc {
             ),
             ("blockedOnWait", json!(session.blocked_on_wait)),
         ]);
-        self.write(KIND_SESSIONS, &session.chat_id.clone(), OpKind::Upsert, set);
+        self.write(KIND_SESSIONS, &session.chat_id.clone(), OpKind::Upsert, set)?;
         Ok(())
     }
 
@@ -1835,7 +2018,7 @@ impl RegistryDoc {
             return Ok(false);
         }
         let initialized = self.sidebar_pins_initialized();
-        self.initialize_sidebar_pins();
+        self.initialize_sidebar_pins()?;
         let known: std::collections::HashSet<String> = chat_ids.map(str::to_owned).collect();
         let removed: Vec<_> = self
             .ordered_sidebar_pins()
@@ -1986,7 +2169,7 @@ impl RegistryDoc {
         }
         let count = ops.len();
         for chunk in ops.chunks(400) {
-            self.enqueue_ops(chunk.to_vec());
+            self.enqueue_checked(chunk.to_vec())?;
         }
         Ok(count)
     }
@@ -2089,3 +2272,6 @@ fn row_to<T: serde::de::DeserializeOwned>(row: &RegistryRow) -> Option<T> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod team_tests;

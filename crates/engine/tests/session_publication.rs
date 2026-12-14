@@ -204,18 +204,36 @@ async fn wait(mut f: impl FnMut() -> bool) {
     .await
     .expect("condition converges");
 }
-fn assemble(profile: &EngineProfile, live: bool) -> EngineCore {
-    let harness = if live {
-        CodexHarness::new().with_executable(
-            std::env::var_os("SESSION_SYNC_CODEX")
-                .expect("set SESSION_SYNC_CODEX to installed codex"),
+fn fake_codex(_dir: &std::path::Path) -> std::path::PathBuf {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../harness/tests/fixtures/fake-codex.sh");
+    #[cfg(not(windows))]
+    return fixture;
+
+    #[cfg(windows)]
+    {
+        let bash = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap())
+            .join("Git/bin/bash.exe");
+        assert!(bash.is_file(), "Git Bash required at {}", bash.display());
+        let script = std::fs::read_to_string(fixture).unwrap().replace("\r\n", "\n");
+        std::fs::write(_dir.join("fake-codex.sh"), script).unwrap();
+        let shim = _dir.join("fake-codex.cmd");
+        std::fs::write(
+            &shim,
+            concat!(
+                "@echo off\r\n",
+                "setlocal DisableDelayedExpansion\r\n",
+                "set \"BASH_ENV=\"\r\n",
+                "set \"PATH=%ProgramFiles%\\Git\\usr\\bin;%PATH%\"\r\n",
+                "\"%ProgramFiles%\\Git\\bin\\bash.exe\" --noprofile --norc \"%~dp0fake-codex.sh\"\r\n",
+            ),
         )
-    } else {
-        CodexHarness::new().with_executable(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../harness/tests/fixtures/fake-codex.sh"),
-        )
-    };
+        .unwrap();
+        shim
+    }
+}
+fn assemble(profile: &EngineProfile, executable: &std::path::Path) -> EngineCore {
+    let harness = CodexHarness::new().with_executable(executable);
     let registry = Arc::new(HarnessRegistry::new());
     registry.register(Arc::new(harness));
     EngineCore::assemble_with_profile(
@@ -292,7 +310,14 @@ async fn turn(core: &EngineCore, cwd: &std::path::Path, live: bool, second: bool
 async fn regression(live: bool) {
     let temp = tempfile::tempdir().unwrap();
     let profile = EngineProfile::development(temp.path(), "test-org", "test-user");
-    let core = assemble(&profile, live);
+    let executable = if live {
+        std::env::var_os("SESSION_SYNC_CODEX")
+            .expect("set SESSION_SYNC_CODEX to installed codex")
+            .into()
+    } else {
+        fake_codex(temp.path())
+    };
+    let core = assemble(&profile, &executable);
     turn(&core, temp.path(), live, false).await;
     println!("first turn complete");
     core.shutdown().await;
@@ -314,7 +339,7 @@ async fn regression(live: bool) {
     store
         .save_snapshot_with_cursor(CHAT, &orphan_snapshot, 42, 2)
         .unwrap();
-    let core = assemble(&profile, live);
+    let core = assemble(&profile, &executable);
     turn(&core, temp.path(), live, true).await;
     println!("resumed turn complete");
     let handle = core.doc_host.open(CHAT).unwrap();

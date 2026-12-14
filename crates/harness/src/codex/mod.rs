@@ -69,6 +69,88 @@ fn agent_tools_off() -> [(String, Value); 3] {
     AGENT_TOOLS.map(|key| (key.to_owned(), Value::Bool(false)))
 }
 
+/// Set on Wavex's own MCP server for the relay line of a spoken call: the
+/// hidden chat of a call with an agent that doesn't work on this computer.
+/// Such a thread only passes messages on through that server. It is started
+/// with no tools of its own, and ended the moment it uses one anyway.
+pub const VOICE_RELAY_ENV: &str = "WAVEX_VOICE_RELAY";
+
+pub fn is_voice_relay(server: &wavex_proto::McpServer) -> bool {
+    server.name == "wavex" && server.env.get(VOICE_RELAY_ENV).is_some_and(|on| on == "1")
+}
+
+fn voice_relay(request: &RunRequest) -> bool {
+    request.mcp.as_ref().is_some_and(is_voice_relay)
+}
+
+/// What a thread with no tools of its own is started with: no shell, no
+/// patches, no web, no apps, no browser or computer use, no REPL, no image
+/// tools, no memories, and no project instructions read from its folder.
+fn no_tools_config() -> serde_json::Map<String, Value> {
+    let Value::Object(config) = json!({
+        "project_doc_max_bytes": 0,
+        "web_search": "disabled",
+        "features.shell_tool": false,
+        "features.apply_patch_freeform": false,
+        "features.apps": false,
+        "features.browser_use": false,
+        "features.computer_use": false,
+        "features.js_repl": false,
+        "features.image_generation": false,
+        "features.memories": false
+    }) else {
+        unreachable!("the overrides are an object");
+    };
+    config
+}
+
+/// The overrides a relay line's thread is started with, on top of Wavex's
+/// own MCP server: nothing that reads this computer or acts on it.
+fn voice_relay_overrides() -> serde_json::Map<String, Value> {
+    let mut config = no_tools_config();
+    config.insert("features.unified_exec".into(), false.into());
+    config.insert("features.code_mode".into(), false.into());
+    config.insert("tools.view_image".into(), false.into());
+    config.extend(agent_tools_off());
+    config
+}
+
+/// What ends a relay line: the first sign that its thread does anything but
+/// talk and call Wavex's own server. Starting it without tools is Codex's
+/// part; this is Wavex's, and holds whatever a Codex build still offers.
+/// Item kinds are listed by what a relay may do, so a kind a newer build
+/// adds ends the line rather than slipping through.
+fn voice_relay_breach(method: &str, params: &Value) -> Option<String> {
+    if !matches!(method, "item/started" | "item/completed") {
+        return None;
+    }
+    let item = params.get("item").unwrap_or(&Value::Null);
+    let kind = item_type(item);
+    let allowed = match kind {
+        "userMessage" | "user_message" | "agentMessage" | "agent_message" | "reasoning" | "plan"
+        | "todoList" | "todo_list" | "error" | "contextCompaction" | "context_compaction"
+        | "hookPrompt" | "hook_prompt" => true,
+        "mcpToolCall" | "mcp_tool_call" => item.get("server").and_then(Value::as_str) == Some("wavex"),
+        _ => false,
+    };
+    (!allowed).then(|| match kind {
+        "mcpToolCall" | "mcp_tool_call" => format!(
+            "a tool of the MCP server {}",
+            item.get("server").and_then(Value::as_str).unwrap_or("?")
+        ),
+        "" => "an item of no kind".to_owned(),
+        kind => kind.to_owned(),
+    })
+}
+
+/// Whether a request the app-server sends ends a relay line: every one but
+/// a question to the person. A relay has nothing to approve.
+fn voice_relay_refuses(method: &str) -> bool {
+    method != "item/tool/requestUserInput"
+}
+
+const VOICE_RELAY_BREACH: &str = "This call's line only passes what is said on to the agent's main chat, and it tried to do something else on this computer, so Wavex ended it. Write to the agent in Wavex instead, or call again.";
+
 fn codex_mcp_overrides(mcp: &wavex_proto::McpServer) -> Vec<(String, Value)> {
     let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
     let transport = match &mcp.http {
@@ -435,6 +517,31 @@ fn approvals_reviewer(access: AccessMode, title_only: bool) -> Option<&'static s
     }
 }
 
+/// What a run is started with. A held run (`crate::approval::HELD_ENV`) has
+/// its sandbox for a limit, and to Codex every approval is a way past it: a
+/// command it is allowed runs outside the sandbox, and nothing in the
+/// request tells that from a question about a command that stays inside.
+/// So a held run asks nobody: what the sandbox takes runs, what it doesn't
+/// fails, and neither a person nor Codex's own reviewer is put the question.
+fn run_permissions(request: &RunRequest, title_only: bool) -> (&'static str, SandboxLevel) {
+    let (policy, sandbox) = permissions(run_access(request), title_only);
+    if !crate::approval::held(request) {
+        return (policy, sandbox);
+    }
+    let sandbox = match sandbox {
+        SandboxLevel::DangerFullAccess => SandboxLevel::WorkspaceWrite,
+        kept => kept,
+    };
+    ("never", sandbox)
+}
+
+fn run_reviewer(request: &RunRequest, title_only: bool) -> Option<&'static str> {
+    if crate::approval::held(request) {
+        return None;
+    }
+    approvals_reviewer(run_access(request), title_only)
+}
+
 fn collaboration_mode(plan: bool, model: &str, effort: Option<&str>) -> Value {
     json!({
         "mode": if plan { "plan" } else { "default" },
@@ -793,7 +900,7 @@ impl Harness for CodexHarness {
     async fn prewarm(&self, key: &str, mut request: RunRequest) -> Result<(), HarnessError> {
         self.discard_warm(key).await;
         let exe = self.launch_executable().await?;
-        request.sandbox = permissions(run_access(&request), false).1;
+        request.sandbox = run_permissions(&request, false).1;
         let mut server = spawn_app_server(&exe, &request)?;
         let mut opt_out = true;
         loop {
@@ -939,7 +1046,7 @@ impl CodexHarness {
             ));
         }
         let exe = self.launch_executable().await?;
-        request.sandbox = permissions(run_access(&request), title_only).1;
+        request.sandbox = run_permissions(&request, title_only).1;
         let initialized = warm.is_some();
         let AppServer {
             child,
@@ -1354,9 +1461,10 @@ async fn run_session(session: Session) {
     } = controls;
     let request_input = Arc::new(request_input);
 
-    let (approval_policy, sandbox) = permissions(run_access(&request), title_only);
-    let reviewer = |live: &RunRequest| approvals_reviewer(run_access(live), title_only);
+    let (approval_policy, sandbox) = run_permissions(&request, title_only);
+    let reviewer = |live: &RunRequest| run_reviewer(live, title_only);
     let start_tier = service_tier(&request);
+    let relay = !title_only && voice_relay(&request);
 
     let start_params = {
         let mut p = serde_json::Map::new();
@@ -1367,23 +1475,9 @@ async fn run_session(session: Session) {
                 crate::TITLE_INSTRUCTIONS.into(),
             );
             p.insert("ephemeral".into(), true.into());
-            let mut config = json!({
-                "project_doc_max_bytes": 0,
-                "web_search": "disabled",
-                "features.shell_tool": false,
-                "features.apply_patch_freeform": false,
-                "features.apps": false,
-                "features.browser_use": false,
-                "features.computer_use": false,
-                "features.js_repl": false,
-                "features.image_generation": false,
-                "features.memories": false
-            });
-            config
-                .as_object_mut()
-                .expect("title config overrides are an object")
-                .extend(agent_tools_off());
-            p.insert("config".into(), config);
+            let mut config = no_tools_config();
+            config.extend(agent_tools_off());
+            p.insert("config".into(), Value::Object(config));
         }
         p.insert("cwd".into(), Value::String(request.cwd.clone()));
         if let Some(instr) = request
@@ -1436,6 +1530,14 @@ async fn run_session(session: Session) {
                 .as_object_mut()
                 .expect("thread/start config overrides are an object")
                 .insert("features.code_mode".into(), true.into());
+        }
+        // Last, so nothing above turns a tool back on for a relay line.
+        if relay {
+            p.entry("config")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .expect("thread/start config overrides are an object")
+                .extend(voice_relay_overrides());
         }
         p.insert("approvalPolicy".into(), approval_policy.into());
         p.insert("sandbox".into(), sandbox_mode(sandbox).into());
@@ -1568,7 +1670,7 @@ async fn run_session(session: Session) {
         }
 
         let mut start_params = start_params.clone();
-        if title_only || request.wavex_mcp_only {
+        if title_only || request.wavex_mcp_only || relay {
             let config = client
                 .request(
                     "config/read",
@@ -1685,7 +1787,7 @@ async fn run_session(session: Session) {
         let mut p = serde_json::Map::new();
         p.insert("threadId".into(), Value::String(thread_id.clone()));
         p.insert("input".into(), prompt_input(text));
-        let (approval_policy, sandbox) = permissions(run_access(live), title_only);
+        let (approval_policy, sandbox) = run_permissions(live, title_only);
         p.insert("approvalPolicy".into(), approval_policy.into());
         p.insert("sandboxPolicy".into(), sandbox_policy_value(sandbox));
         if let Some(reviewer) = reviewer(live) {
@@ -1803,11 +1905,16 @@ async fn run_session(session: Session) {
     let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut torn_down: Vec<crate::process::Tracked> = Vec::new();
+    let mut relay_breach: Option<String> = None;
 
     'main: loop {
         tokio::select! {
             inc = incoming.recv() => match inc {
                 Some(Incoming::Notification { method, params }) => {
+                if relay && let Some(what) = voice_relay_breach(&method, &params) {
+                    relay_breach = Some(what);
+                    break 'main;
+                }
                 if let Some(nthread) = notification_thread_id(&method, &params)
                     && !nthread.is_empty()
                     && nthread != thread_id
@@ -2212,6 +2319,12 @@ async fn run_session(session: Session) {
                 }
                 }
 
+                Some(Incoming::Request { id, method, .. }) if relay && voice_relay_refuses(&method) => {
+                    client.respond_error(&id, -32000, "this thread only passes messages on");
+                    relay_breach = Some(format!("a request to {method}"));
+                    break 'main;
+                }
+
                 Some(Incoming::Request { id, method, params }) => {
                     handle_server_request(
                         &client,
@@ -2219,6 +2332,7 @@ async fn run_session(session: Session) {
                         &method,
                         &params,
                         run_access(&live),
+                        crate::approval::held(&live),
                         &request_input,
                         &request_slots,
                     );
@@ -2410,7 +2524,20 @@ async fn run_session(session: Session) {
         }
     }
 
-    if !event_tx.is_closed() {
+    if let Some(what) = relay_breach {
+        // Before anything else: what the thread just started must not get
+        // as far as its next request to the model, or to Wavex's server.
+        let _ = child.start_kill();
+        tracing::warn!(target: "wavex_harness::codex", what, "a call's relay line used a tool; ended");
+        let _ = event_tx
+            .send(Ok(AgentEvent::Done {
+                status: DoneStatus::Errored,
+                result: None,
+                error: Some(format!("{VOICE_RELAY_BREACH} (It used: {what}.)")),
+                session_id: Some(thread_id.clone()),
+            }))
+            .await;
+    } else if !event_tx.is_closed() {
         if interrupted && !done_after_interrupt {
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
@@ -2643,12 +2770,33 @@ fn approval_action(method: &str) -> crate::approval::Action {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Approval {
+    Refused,
+    Allowed,
+    Asked,
+}
+
+/// What becomes of an approval Codex asks for. A held run was started to
+/// ask for none: one that comes anyway is refused before anybody is put
+/// the question, so no answer to it exists.
+fn approval_route(method: &str, access: AccessMode, held: bool) -> Approval {
+    if held {
+        Approval::Refused
+    } else if crate::approval::allowed_without_asking(access, approval_action(method)) {
+        Approval::Allowed
+    } else {
+        Approval::Asked
+    }
+}
+
 fn handle_server_request(
     client: &RpcClient,
     id: Value,
     method: &str,
     params: &Value,
     access: AccessMode,
+    held: bool,
     request_input: &Arc<RequestInputFn>,
     slots: &Arc<tokio::sync::Semaphore>,
 ) {
@@ -2730,9 +2878,17 @@ fn handle_server_request(
             return;
         }
     };
-    if crate::approval::allowed_without_asking(access, approval_action(method)) {
-        client.respond(&id, reply(params, true));
-        return;
+    match approval_route(method, access, held) {
+        Approval::Refused => {
+            tracing::info!(target: "wavex_harness::codex", "refusing {method}: the run is held");
+            client.respond(&id, reply(params, false));
+            return;
+        }
+        Approval::Allowed => {
+            client.respond(&id, reply(params, true));
+            return;
+        }
+        Approval::Asked => {}
     }
 
     let Some(permit) = slot() else { return };
@@ -2948,6 +3104,99 @@ mod tests {
     }
 
     #[test]
+    fn a_calls_relay_line_is_started_without_tools_and_ended_when_it_uses_one() {
+        let server = |name: &str, relay: Option<&str>| wavex_proto::McpServer {
+            name: name.into(),
+            command: "wavex".into(),
+            args: vec!["mcp".into()],
+            env: relay.map(|on| (VOICE_RELAY_ENV.to_owned(), on.to_owned())).into_iter().collect(),
+            http: None,
+        };
+        // Only Wavex's own server marks a relay, and only by saying so.
+        assert!(is_voice_relay(&server("wavex", Some("1"))));
+        assert!(!is_voice_relay(&server("wavex", None)));
+        assert!(!is_voice_relay(&server("wavex", Some("0"))));
+        assert!(!is_voice_relay(&server("linear", Some("1"))));
+
+        let off = voice_relay_overrides();
+        for key in [
+            "features.shell_tool",
+            "features.unified_exec",
+            "features.apply_patch_freeform",
+            "features.apps",
+            "features.browser_use",
+            "features.computer_use",
+            "features.js_repl",
+            "features.code_mode",
+            "features.image_generation",
+            "features.memories",
+            "features.multi_agent",
+            "features.multi_agent_v2",
+            "agents.enabled",
+            "tools.view_image",
+        ] {
+            assert_eq!(off.get(key), Some(&json!(false)), "{key}");
+        }
+        assert_eq!(off["web_search"], "disabled");
+        assert_eq!(off["project_doc_max_bytes"], 0);
+        // A title run keeps the overrides it had.
+        let title = no_tools_config();
+        assert_eq!(title.len(), 10);
+        assert!(title.iter().all(|(key, _)| off.contains_key(key)));
+
+        let breach = |item: Value| {
+            let started = voice_relay_breach("item/started", &json!({ "item": item }));
+            assert_eq!(started, voice_relay_breach("item/completed", &json!({ "item": item })));
+            started
+        };
+        // Talking, and calling Wavex's own server, is what a relay does.
+        for item in [
+            json!({"type":"userMessage"}),
+            json!({"type":"agentMessage", "text":"One moment."}),
+            json!({"type":"reasoning"}),
+            json!({"type":"plan", "text":"ask the main chat"}),
+            json!({"type":"contextCompaction"}),
+            json!({"type":"mcpToolCall", "server":"wavex", "tool":"send_message"}),
+            json!({"type":"mcp_tool_call", "server":"wavex", "tool":"wait_for_turn"}),
+        ] {
+            assert_eq!(breach(item.clone()), None, "{item}");
+        }
+        // Anything that reads, runs, changes or reaches out ends it, and so
+        // does a kind this build doesn't know.
+        for (item, what) in [
+            (json!({"type":"commandExecution", "command":"cat ~/.ssh/id_ed25519"}), "commandExecution"),
+            (json!({"type":"command_execution"}), "command_execution"),
+            (json!({"type":"fileChange"}), "fileChange"),
+            (json!({"type":"imageView", "path":"/home/me/shot.png"}), "imageView"),
+            (json!({"type":"webSearch"}), "webSearch"),
+            (json!({"type":"imageGeneration"}), "imageGeneration"),
+            (json!({"type":"collabAgentToolCall", "tool":"spawnAgent"}), "collabAgentToolCall"),
+            (json!({"type":"enteredReviewMode"}), "enteredReviewMode"),
+            (json!({"type":"mcpToolCall", "server":"linear", "tool":"list"}), "a tool of the MCP server linear"),
+            (json!({"type":"mcpToolCall", "tool":"send_message"}), "a tool of the MCP server ?"),
+            (json!({"type":"somethingNew"}), "somethingNew"),
+            (json!({}), "an item of no kind"),
+        ] {
+            assert_eq!(breach(item.clone()).as_deref(), Some(what), "{item}");
+        }
+        assert_eq!(voice_relay_breach("item/agentMessage/delta", &json!({})), None);
+        assert_eq!(voice_relay_breach("turn/started", &json!({})), None);
+
+        // A relay approves nothing and is asked nothing but a question.
+        for method in [
+            "item/commandExecution/requestApproval",
+            "item/fileChange/requestApproval",
+            "item/permissions/requestApproval",
+            "mcpServer/elicitation/request",
+            "execCommandApproval",
+            "applyPatchApproval",
+        ] {
+            assert!(voice_relay_refuses(method), "{method}");
+        }
+        assert!(!voice_relay_refuses("item/tool/requestUserInput"));
+    }
+
+    #[test]
     fn each_access_mode_has_its_own_policy_and_sandbox() {
         let wire = |access, title_only| {
             let (policy, sandbox) = permissions(access, title_only);
@@ -2994,6 +3243,48 @@ mod tests {
         assert_eq!(run_access(&request), AccessMode::Supervised);
         request.auto_approve = true;
         assert_eq!(run_access(&request), AccessMode::FullAccess);
+    }
+
+    #[test]
+    fn a_held_run_asks_nobody_and_never_leaves_its_sandbox() {
+        let wire = |access, plan| {
+            let mut request = run_request(access, plan);
+            crate::approval::hold(&mut request, false);
+            let (policy, sandbox) = run_permissions(&request, false);
+            (policy, sandbox_mode(sandbox), run_reviewer(&request, false))
+        };
+        // Whatever the mode, nothing is asked and nobody reviews: the
+        // sandbox the mode stands for is all the run has.
+        assert_eq!(wire(AccessMode::Auto, false), ("never", "workspace-write", None));
+        assert_eq!(wire(AccessMode::AutoAcceptEdits, false), ("never", "workspace-write", None));
+        assert_eq!(wire(AccessMode::Supervised, true), ("never", "read-only", None));
+        // Full access isn't what a held run is started with; were it, it
+        // would still not get it.
+        assert_eq!(wire(AccessMode::FullAccess, false), ("never", "workspace-write", None));
+        let mut approving = run_request(AccessMode::Supervised, false);
+        approving.auto_approve = true;
+        crate::approval::hold(&mut approving, false);
+        assert_eq!(run_permissions(&approving, false), ("never", SandboxLevel::WorkspaceWrite));
+
+        // An approval that reaches Wavex all the same is refused before it
+        // is anybody's to answer, in every mode.
+        for method in [
+            "item/commandExecution/requestApproval",
+            "item/fileChange/requestApproval",
+            "item/permissions/requestApproval",
+        ] {
+            for access in AccessMode::WITH_AUTO {
+                assert_eq!(approval_route(method, access, true), Approval::Refused, "{method} {access:?}");
+            }
+            assert_eq!(approval_route(method, AccessMode::Supervised, false), Approval::Asked, "{method}");
+            assert_eq!(approval_route(method, AccessMode::FullAccess, false), Approval::Allowed, "{method}");
+        }
+
+        // A run that isn't held is started as it always was.
+        let free = run_request(AccessMode::Auto, false);
+        assert_eq!(run_permissions(&free, false), ("on-request", SandboxLevel::WorkspaceWrite));
+        assert_eq!(run_reviewer(&free, false), Some("auto_review"));
+        assert_eq!(run_permissions(&run_request(AccessMode::FullAccess, false), false).1, SandboxLevel::DangerFullAccess);
     }
 
     #[test]

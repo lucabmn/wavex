@@ -42,6 +42,13 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var onHeightChange: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
     var mentionSearch: ((String) async -> [FileMatch])?
+    /// A chat that takes no attachments has no button to add one.
+    var attachHidden = false {
+        didSet {
+            attachButton.isHidden = attachHidden
+            attachWidth?.constant = attachHidden ? 0 : Self.control
+        }
+    }
 
     var running = false { didSet { if running != oldValue { refreshAction(animated: true) } } }
     var canSteer = false { didSet { refreshAction(animated: false) } }
@@ -74,6 +81,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private var textHeight: NSLayoutConstraint!
     private var thumbsHeight: NSLayoutConstraint!
     private var toolbarHeight: NSLayoutConstraint!
+    private var attachWidth: NSLayoutConstraint?
     private var compactConstraints: [NSLayoutConstraint] = []
     private var cardConstraints: [NSLayoutConstraint] = []
     private(set) var isCard = false
@@ -174,6 +182,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         textHeight = textView.heightAnchor.constraint(equalToConstant: Self.compactHeight)
         thumbsHeight = thumbsScroll.heightAnchor.constraint(equalToConstant: 0)
         toolbarHeight = toolbar.heightAnchor.constraint(equalToConstant: 0)
+        attachWidth = attachButton.widthAnchor.constraint(equalToConstant: c)
         NSLayoutConstraint.activate([
             glass.topAnchor.constraint(equalTo: topAnchor),
             glass.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -202,7 +211,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: textView.trailingAnchor),
             placeholderLabel.topAnchor.constraint(equalTo: textView.topAnchor, constant: 14),
 
-            attachButton.widthAnchor.constraint(equalToConstant: c),
+            attachWidth!,
             attachButton.heightAnchor.constraint(equalToConstant: c),
             actionButton.heightAnchor.constraint(equalToConstant: c),
             actionButton.widthAnchor.constraint(greaterThanOrEqualToConstant: c),

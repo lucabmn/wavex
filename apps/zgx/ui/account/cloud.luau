@@ -4,9 +4,26 @@ local toast = require("@ds/toast")
 
 local M = {}
 
+-- A reply (including a retry or a rollback) belongs to the account that
+-- made the request, even if the same chat id is visible after a switch.
+local generation = 0
+local function after_current(request: any, done: (any) -> (), failed: (any) -> ())
+	local owner = generation
+	request:after(function(reply: any)
+		if owner == generation then
+			done(reply)
+		end
+	end, function(err: any)
+		if owner == generation then
+			failed(err)
+		end
+	end)
+end
+
 export type Status = {
 	state: string,
 	available: boolean,
+	agent_sessions: boolean?,
 	device: string?,
 	credits: number?,
 	error: string?,
@@ -53,7 +70,6 @@ export type Now = {
 	repos_failure: string?,
 	failure: string?,
 	machine_failure: string?,
-	reach_failure: string?,
 }
 
 M.now = ui.state("account_cloud", { phase = "unknown", repos_loading = false } :: Now)
@@ -132,7 +148,7 @@ function M.load()
 	if M.now:peek().phase == "unknown" or M.now:peek().phase == "failed" then
 		patch { phase = "loading" }
 	end
-	ui.call("cloud.status", nil):after(function(s: any)
+	after_current(ui.call("cloud.status", nil), function(s: any)
 		M.take(s)
 	end, function(e: any)
 		if M.now:peek().status then
@@ -145,7 +161,7 @@ end
 
 function M.load_repos(done: (() -> ())?)
 	patch { repos_loading = true }
-	ui.call("cloud.repos", nil):after(function(list: any)
+	after_current(ui.call("cloud.repos", nil), function(list: any)
 		patch { repos = list or {}, repos_loading = false, repos_failure = nil :: any }
 		if done then
 			done()
@@ -178,16 +194,13 @@ end
 function M.ask_set_machine(machine: string): any
 	return ui.call("cloud.set_machine", { machine = machine })
 end
-function M.ask_set_reach(reach: string): any
-	return ui.call("cloud.set_reach", { reach = reach })
-end
 function M.ask_set_session_reach(chat: string, reach: string): any
 	return ui.call("cloud.set_session_reach", { chat = chat, reach = reach })
 end
 
 function M.reach(): string?
 	local s = M.now:get().status
-	return s and s.reach
+	return if s and (s.reach == "isolated" or s.reach == "devices") then "isolated" else nil
 end
 
 function M.machines(): { Machine }
@@ -269,7 +282,7 @@ function M.load_sessions(force: boolean?)
 		return
 	end
 	reading, read_at = true, ui.now()
-	M.ask_sessions():after(function(list: any)
+	after_current(M.ask_sessions(), function(list: any)
 		reading = false
 		local next_list = list or {}
 		note_holding(next_list)
@@ -358,7 +371,7 @@ end
 
 local function act(chat: string, ask: () -> any)
 	set_wake(chat, { busy = true })
-	ask():after(function(s: any)
+	after_current(ask(), function(s: any)
 		set_wake(chat, nil)
 		if s then
 			take_session(s)
@@ -396,7 +409,7 @@ function M.resize(chat: string, machine: string)
 		return
 	end
 	set_wake(chat, { busy = true })
-	M.ask_sleep({ chat = chat }):after(function()
+	after_current(M.ask_sleep({ chat = chat }), function()
 		set_wake(chat, nil)
 		M.wake(chat, machine)
 	end, function(e: any)
@@ -413,7 +426,7 @@ function M.set_machine(id: string)
 	local shown = table.clone(status) :: any
 	shown.machine = id
 	patch { status = shown, machine_failure = nil :: any }
-	M.ask_set_machine(id):after(function(s: any)
+	after_current(M.ask_set_machine(id), function(s: any)
 		if s then
 			M.take(s)
 		end
@@ -424,37 +437,25 @@ function M.set_machine(id: string)
 	end)
 end
 
-function M.set_reach(reach: string)
-	local status = M.now:peek().status
-	if not status or status.reach == nil or status.reach == reach then
-		return
+function M.project_session(chat: string, device: string?): Session?
+	local s = M.session_for(chat, nil)
+	if not s or not s.reach or s.device ~= device or not M.on_device(device) or string.match(s.device, "^cloud%-agent%-") then
+		return nil
 	end
-	local was = status.reach
-	local shown = table.clone(status) :: any
-	shown.reach = reach
-	patch { status = shown, reach_failure = nil :: any }
-	M.ask_set_reach(reach):after(function(s: any)
-		if s then
-			M.take(s)
-		end
-	end, function(e: any)
-		local back = table.clone(M.now:peek().status or status) :: any
-		back.reach = was
-		patch { status = back, reach_failure = word_of(e) }
-	end)
+	return s
 end
 
 function M.set_session_reach(chat: string, reach: string)
 	local s = M.session_for(chat, nil)
-	if not s or s.reach == reach then
+	if not s or not M.project_session(chat, s.device) or s.reach == reach then
 		return
 	end
 	local was = s.reach
 	local shown = table.clone(s) :: any
 	shown.reach = reach
 	take_session(shown)
-	M.ask_set_session_reach(chat, reach):after(function(answer: any)
-		if answer then
+	after_current(M.ask_set_session_reach(chat, reach), function(answer: any)
+		if answer and answer.chat == chat and answer.device == s.device then
 			take_session(answer)
 		end
 	end, function(e: any)
@@ -487,6 +488,9 @@ function M.device(): string?
 end
 
 function M.forget()
+	generation += 1
+	reading, read_at = false, -READ_GAP_MS
+	held_at, sends_seen = -math.huge, {}
 	M.now:set { phase = "unknown", repos_loading = false }
 	M.sessions:set({})
 	M.wakes:set({})

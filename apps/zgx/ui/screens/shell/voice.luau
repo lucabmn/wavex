@@ -1,7 +1,11 @@
 -- The voice agent: a spoken call with Codex that works across chats, as the phones have it (src/voice_call.rs runs it; this computer owns the microphone and speaker). The sidebar's foot starts one; its card, under the title bar at the right, has the orb, who is speaking, the last words, and mute, transcript and end. The call goes on with the card put away, a small orb standing where it was to bring it back.
 
+-- A call can be with one of the person's agents: the chief, when there is one, for a call that names nobody, and any agent from its page, its seat or the head of its main chat. The card then carries that agent's face and name, and the voice is its.
+
 local ds = require("@ds")
+local roster = require("@account/roster")
 local sessions = require("@account/sessions")
+local model = require("@app/screens/agents/model")
 local route = require("@app/screens/shell/route")
 local prefs = require("@app/screens/settings/prefs")
 local locale = require("@ds/locale")
@@ -10,6 +14,11 @@ local M = {}
 
 M.state = ui.shared("voice_call", { phase = "idle" } :: any)
 M.open = ui.state("shell_voice_open", false)
+
+-- The device that speaks and the voice, told to the app as Settings has them and again whenever they change: the dock calls with them, and keeps no settings of its own. A fixture has no app to tell.
+ui.effect(function()
+	pcall(ui.invoke, "voice.prefs", { host = prefs.voice_host:get(), voice = prefs.voice_style:get() })
+end)
 local told = ui.state("shell_voice_told", 0)
 local seconds = ui.state("shell_voice_seconds", 0)
 
@@ -35,6 +44,8 @@ local ENDED: { [string]: string } = {
 	hostUnavailable = "shell.voice.ended.host_unavailable",
 	hostIncompatible = "shell.voice.ended.host_incompatible",
 	connectionLost = "shell.voice.ended.connection_lost",
+	updateHost = "shell.voice.ended.update_host",
+	calleeUnavailable = "shell.voice.ended.callee_unavailable",
 }
 
 function M.live(): boolean
@@ -85,10 +96,50 @@ local function ask(args: { [string]: any }, after: (() -> ())?)
 	end, failed)
 end
 
+-- Who the call is with: the agent it asked for, then the one the voice device says answers. Nobody is Codex's own voice session, as before agents could be called.
+function M.callee(): roster.Agent?
+	local id = M.state:get().agent
+	return if type(id) == "string" then roster.agent(id) else nil
+end
+
+-- Who a call that names nobody reaches: the chief, once it has a chat to hand to (the voice device decides the same way).
+function M.chief(): roster.Agent?
+	for _, a in roster.agents:get() do
+		if a.chief == true and a.archived ~= true and a.mainChatId ~= nil then
+			return a
+		end
+	end
+	return nil
+end
+
+-- The agent whose main chat is the open one: the chat's head can call it.
+function M.here(): roster.Agent?
+	local at: any = route.current:get()
+	if at.name ~= "session" or at.session == nil then
+		return nil
+	end
+	for _, a in roster.agents:get() do
+		if a.mainChatId == at.session and a.archived ~= true then
+			return a
+		end
+	end
+	return nil
+end
+
 function M.start()
 	if not M.live() then
 		local style = prefs.voice_style:peek()
 		ask({ op = "start", host = host(), voice = if style == "" then nil else style })
+	end
+	M.open:set(true)
+end
+
+-- Calls one agent, or whoever's chat `chat` is. One call at a time: a call with somebody else ends for this one.
+function M.call(target: { agent: string?, chat: string? })
+	local with = M.state:peek().agent
+	if not (M.live() and target.agent ~= nil and with == target.agent) then
+		local style = prefs.voice_style:peek()
+		ask({ op = "start", host = host(), voice = if style == "" then nil else style, agent = target.agent, chat = target.chat })
 	end
 	M.open:set(true)
 end
@@ -184,7 +235,11 @@ function M.Row(): Node
 				return ds.Orb { id = "sidebar-voice-orb", preset = "inline", size = ui.raw(16, "the orb at the row's glyph size") }
 			end, ds.Icon { name = "waveform", size = 16 }),
 			function(): string
-				return if M.live() then M.status() else locale.s("shell.voice.start")
+				if M.live() then
+					return M.status()
+				end
+				local chief = M.chief()
+				return if chief then locale.s("shell.voice.agent.start", { name = chief.name }) else locale.s("shell.voice.start")
 			end,
 		},
 	}
@@ -207,10 +262,15 @@ local function caption(): Node
 			items = "center",
 			ds.Text {
 				function(): string
-					return locale.s(if M.state:get().speaker == "user" then "shell.voice.you" else "shell.voice.codex")
+					if M.state:get().speaker == "user" then
+						return locale.s("shell.voice.you")
+					end
+					local a = M.callee()
+					return if a then a.name else locale.s("shell.voice.codex")
 				end,
 				style = "caption",
 				tone = "tertiary",
+				literal = true,
 			},
 			ui.text {
 				said,
@@ -222,7 +282,12 @@ local function caption(): Node
 			},
 		}, ds.Text {
 			function(): string
-				return locale.s(if M.state:get().phase == "active" then "shell.voice.hint" else "shell.voice.connecting_hint")
+				local active = M.state:get().phase == "active"
+				local a = M.callee()
+				if a then
+					return locale.s(if active then "shell.voice.agent.hint" else "shell.voice.agent.connecting_hint", { name = a.name })
+				end
+				return locale.s(if active then "shell.voice.hint" else "shell.voice.connecting_hint")
 			end,
 			style = "caption",
 			tone = "tertiary",
@@ -273,7 +338,11 @@ local function controls(): Node
 					end,
 					on_click = M.transcript,
 					function(): string
-						return locale.s(if awaiting() then "shell.voice.answer" else "shell.voice.transcript")
+						if not awaiting() then
+							return locale.s("shell.voice.transcript")
+						end
+						local a = M.callee()
+						return if a then locale.s("shell.voice.agent.answer", { name = a.name }) else locale.s("shell.voice.answer")
 					end,
 				},
 				ui.show(awaiting, ui.div {
@@ -349,6 +418,40 @@ function M.Card(): Node
 				ds.Text { M.status, id = "voice-status", style = "label", tone = "secondary" },
 				ds.Text { M.clock, id = "voice-clock", style = "caption", tone = "tertiary", tabular = true },
 			},
+			ui.show(function(): boolean
+				return M.callee() ~= nil
+			end, function(): Node
+				return ui.row {
+					id = "voice-callee",
+					max_w = M.CARD_W - 32,
+					items = "center",
+					gap = "$space.2",
+					ds.Tile {
+						size = 20,
+						label = function(): string?
+							local a = M.callee()
+							return if a then a.name else nil
+						end,
+						hue = function(): string?
+							local a = M.callee()
+							return if a then model.hue(a) else nil
+						end,
+						emoji = function(): string?
+							local a = M.callee()
+							return if a and a.icon then a.icon.emoji else nil
+						end,
+					},
+					ds.Text {
+						function(): string
+							local a = M.callee()
+							return if a then a.name else ""
+						end,
+						style = "label",
+						truncate = true,
+						literal = true,
+					},
+				}
+			end),
 			ds.Orb { id = "voice-orb", preset = "hero", size = M.ORB, label = M.status },
 			caption(),
 			controls(),

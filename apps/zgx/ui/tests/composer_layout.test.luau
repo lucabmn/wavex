@@ -35,6 +35,21 @@ test("composer geometry: compact destination and measured controls", function()
 	expect(unknown_controls).to_equal(g)
 end)
 
+test("composer geometry: without a leading control the line's text starts where an opened box's does", function()
+	local with = Layout.calculate(input(), false)
+	local g = Layout.calculate(input({ leading = false }), false)
+	expect(g.mode).to_be("compact")
+	expect(g.text).to_equal({ left = 16, right = 81.5, top = 12.5, width = 560.5, height = 22 })
+	expect(g.compact_text).to_equal({ left = 16, right = 81.5 })
+	expect(g.controls.leading.height).to_be(0)
+	expect(g.controls.trailing).to_equal(with.controls.trailing)
+	-- Opening it moves the text nowhere sideways.
+	local opened = Layout.calculate(input({ leading = false, expanded = true }), false)
+	expect(opened.text.left).to_be(g.text.left)
+	-- Said to be there, it is as when nothing is said.
+	expect(Layout.calculate(input({ leading = true }), false)).to_equal(with)
+end)
+
 test("composer geometry: expansion and contraction have distinct exact boundaries", function()
 	local p = input()
 	p.sample = { unwrapped_width = 531, wrapped_height = 22, line_height = 22 }

@@ -102,7 +102,7 @@ class VoiceCallService : Service() {
         val controller = controller ?: return
         scope.launch {
             controller.snapshot
-                .map { Key(it.hostName, it.statusText, it.muted, it.activeSinceWall, it.awaitingInput) }
+                .map { Key(it.hostName, it.calleeName, it.statusText, it.muted, it.activeSinceWall, it.awaitingInput) }
                 .distinctUntilChanged()
                 .collect { key ->
                     if (key != lastKey) post()
@@ -114,11 +114,11 @@ class VoiceCallService : Service() {
     private fun post() {
         val snapshot = controller?.snapshot?.value ?: return
         if (!snapshot.live) return
-        lastKey = Key(snapshot.hostName, snapshot.statusText, snapshot.muted, snapshot.activeSinceWall, snapshot.awaitingInput)
+        lastKey = Key(snapshot.hostName, snapshot.calleeName, snapshot.statusText, snapshot.muted, snapshot.activeSinceWall, snapshot.awaitingInput)
         runCatching { NotificationManagerCompat.from(this).notify(NOTIFICATION, build(snapshot)) }
     }
 
-    private data class Key(val host: String, val status: String, val muted: Boolean, val since: Long?, val awaiting: Boolean)
+    private data class Key(val host: String, val callee: String, val status: String, val muted: Boolean, val since: Long?, val awaiting: Boolean)
 
     private fun finish() {
         if (instance === this) instance = null
@@ -165,16 +165,17 @@ class VoiceCallService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val host = snapshot.hostName.ifEmpty { "your computer" }
-        val caller = Person.Builder().setName("Codex on $host").setImportant(true).build()
+        val title = "${snapshot.calleeName} on $host"
+        val caller = Person.Builder().setName(title).setImportant(true).build()
         val status = when {
             !snapshot.active -> snapshot.statusText
-            snapshot.awaitingInput -> "Codex needs your answer"
+            snapshot.awaitingInput -> "${snapshot.calleeName} needs your answer"
             snapshot.muted -> "Muted"
             else -> snapshot.statusText
         }
         val builder = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.zi_microphone)
-            .setContentTitle("Codex on $host")
+            .setContentTitle(title)
             .setContentText(status)
             .setContentIntent(open)
             .setOngoing(true)

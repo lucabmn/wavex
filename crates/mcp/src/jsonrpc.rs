@@ -115,6 +115,22 @@ pub fn cli_instructions(
     out
 }
 
+/// [`instructions_for_mode`], with what is different in a member's chat
+/// with a team's agent said after it (see `crate::tools::member`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn instructions_for_chat(
+    waits: bool,
+    side_chats_only: bool,
+    delegation: crate::Delegation,
+    external_servers: &[String],
+    compact_bridge: bool,
+    allow_external_pool_calls: bool,
+    member_thread: bool,
+) -> std::borrow::Cow<'static, str> {
+    let said = instructions_for_mode(waits, side_chats_only, delegation, external_servers, compact_bridge, allow_external_pool_calls);
+    if member_thread { format!("{said}{}", crate::tools::member::NOTE).into() } else { said }
+}
+
 pub(crate) fn instructions_for_mode(
     waits: bool,
     side_chats_only: bool,
@@ -389,13 +405,14 @@ pub(crate) async fn handle_request_with_context(
                         "name": "wavex",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": instructions_for_mode(
+                    "instructions": instructions_for_chat(
                         tools.waits_on_background(),
                         tools.side_chats_only(),
                         tools.delegation(),
                         &tools.external_server_names(),
                         tools.is_compact_bridge(),
                         tools.allows_external_pool_calls(),
+                        tools.member_thread(),
                     ),
                 }),
             )

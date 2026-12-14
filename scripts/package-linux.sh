@@ -89,6 +89,21 @@ cat >"$STAGE/install.sh" <<'INSTALL'
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION="__VERSION__"
+# Advisory only. Desktop and headless use do not require a local VM.
+kvm_notice() {
+  case "$1" in
+    missing) echo "note: /dev/kvm is missing. Local VMs need KVM. Wavex still runs without it." >&2 ;;
+    denied) echo "note: Local VMs need read and write access to /dev/kvm. Wavex still runs without it." >&2 ;;
+  esac
+}
+kvm=accessible
+if [ ! -c /dev/kvm ]; then
+  kvm=missing
+elif [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+  kvm=denied
+fi
+kvm_notice "$kvm"
+
 APP_ROOT="$HOME/.wavex/app"
 case "$VERSION" in
   *-beta.*) DEST="$APP_ROOT/beta-$VERSION" ;;

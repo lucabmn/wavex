@@ -15,6 +15,12 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         var accessory: Accessory = .disclosure
         var destructive = false
         var disabled = false
+        var indent = 0
+        var placement: DevicePlacement?
+        var footnote = false
+        /// A sandbox or a server of the person's: its row's menu has what
+        /// can be done to it.
+        var machine = false
 
         enum Accessory: Hashable {
             case disclosure
@@ -49,8 +55,8 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         let cell = UICollectionView.CellRegistration<UICollectionViewListCell, Row> { [weak self] cell, _, row in
             var c = UIListContentConfiguration.subtitleCell()
             c.text = row.title
-            c.textProperties.font = Fonts.ui(.sansMedium, 16)
-            c.textProperties.color = row.destructive ? Palette.danger : row.disabled ? Palette.tertiary : Palette.text
+            c.textProperties.font = row.footnote ? Fonts.ui(.sans, 13) : Fonts.ui(.sansMedium, 16)
+            c.textProperties.color = row.destructive ? Palette.danger : row.disabled ? Palette.tertiary : row.footnote ? Palette.secondary : Palette.text
             c.secondaryText = row.subtitle
             c.secondaryTextProperties.font = Fonts.ui(.sans, 13)
             c.secondaryTextProperties.color = Palette.secondary
@@ -80,6 +86,10 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
                 }, for: .valueChanged)
                 cell.accessories = [.customView(configuration: .init(customView: toggle, placement: .trailing()))]
             }
+            if let self, let menu = self.deviceMenu(row) {
+                cell.accessories.append(.popUpMenu(menu, displayed: .always, options: .init(tintColor: Palette.text)))
+            }
+            cell.indentationLevel = row.indent
             cell.accessibilityIdentifier = "settings-\(row.id)"
         }
         let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] view, _, path in
@@ -96,6 +106,10 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         reload()
         wallpaperObserver = NotificationCenter.default.addObserver(forName: WallpaperStore.didChange, object: nil, queue: .main) { [weak self] _ in self?.reload() }
         appToken = app.observe { [weak self] in self?.reload() }
+        workspaceToken = app.observeWorkspace { [weak self] in
+            guard let self, self.deviceRows() != self.shownDevices else { return }
+            self.reload()
+        }
         cloudToken = app.cloud.observe { [weak self] in self?.reload() }
         app.cloud.refresh()
         foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -180,7 +194,115 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
 
     private var wallpaperObserver: NSObjectProtocol?
     private var appToken: AnyObject?
+    private var workspaceToken: AnyObject?
     private var cloudToken: AnyObject?
+    private var shownDevices: [Row] = []
+    private let privateCloud = PrivateCloudMachines()
+
+    private func deviceRows() -> [Row] {
+        guard let tree = app.deviceTree else { return [] }
+        let cloudAgents = (app.agents?.agents ?? []).filter { $0.place == .cloud }
+        privateCloud.update(cloudAgents, app: app) { [weak self] in self?.reload() }
+        let names = Dictionary((app.agents?.agents ?? []).filter { $0.place != .cloud }.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        func row(_ device: DeviceNode, indent: Int = 0) -> Row {
+            var facts = [AgentLabels.deviceKind(device.kind), AgentLabels.presence(device), device.version.map { "v\($0)" }].compactMap { $0 }
+            if device.canPlace { facts.append("New agents: \(AgentLabels.placement(device.placement))") }
+            var lines = [facts.joined(separator: " · ")]
+            let agents = device.agentIds.compactMap { names[$0] }
+            if !agents.isEmpty { lines.append("Agents: \(agents.joined(separator: ", "))") }
+            return Row(
+                id: "device:\(device.id)",
+                title: device.name,
+                subtitle: lines.joined(separator: "\n"),
+                symbol: AgentLabels.deviceSymbol(device.kind),
+                accessory: .dot(device.online || device.isSelf),
+                indent: indent,
+                placement: device.canPlace ? device.placement : nil,
+                machine: (device.kind == .sandbox && device.parentDeviceId != nil) || (device.kind == .server && !device.isSelf)
+            )
+        }
+        var rows: [Row] = []
+        for computer in tree.computers {
+            rows.append(row(computer.device))
+            rows += computer.sandboxes.map { row($0, indent: 1) }
+        }
+        let assigned = Set(cloudAgents.map(\.runDeviceId))
+        rows += tree.cloud.filter { !assigned.contains($0.id) }.map { row($0) }
+        rows += cloudAgents.map { agent in
+            Row(id: "private-cloud:\(agent.id)", title: agent.name, subtitle: privateCloud.description(agent),
+                symbol: "cloud", accessory: .none)
+        }
+        rows += tree.phones.map { row($0) }
+        rows += tree.straySandboxes.map { row($0) }
+        if tree.allManual {
+            rows.append(Row(
+                id: "devices:manual",
+                title: "Every computer is set to “Only by hand”, so a new agent nobody places has nowhere to go.",
+                symbol: "exclamationmark.triangle",
+                tint: Palette.warning,
+                accessory: .none,
+                footnote: true
+            ))
+        }
+        return rows
+    }
+
+    /// How the person's accounts in other services stand, in a few words.
+    private func integrationsSummary() -> String {
+        guard let view = app.integrations(), view.known, view.available, !view.apps.isEmpty else {
+            return "Accounts in other services"
+        }
+        let connected = view.apps.filter { $0.state == .connected }.map(\.name)
+        if view.apps.contains(where: { $0.state == .broken }) { return "One needs connecting again" }
+        return connected.isEmpty ? "None connected" : connected.joined(separator: ", ")
+    }
+
+    /// The device row's menu: where new agents go, and what can be done to
+    /// a sandbox or a server.
+    private func deviceMenu(_ row: Row) -> UIMenu? {
+        guard row.id.hasPrefix("device:") else { return nil }
+        let deviceId = String(row.id.dropFirst("device:".count))
+        let placement = row.placement.map { placementMenu(row, $0) }
+        guard row.machine, let node = deviceNode(deviceId) else { return placement }
+        var sections: [UIMenuElement] = []
+        if let placement { sections.append(UIMenu(title: placement.title, options: .displayInline, children: placement.children)) }
+        switch node.kind {
+        case .sandbox:
+            guard let keeper = node.parentDeviceId else { break }
+            let keeperName = deviceNode(keeper)?.name ?? keeper
+            sections.append(DeviceActions.sandboxMenu(app: app, keeper: keeper, keeperName: keeperName, sandbox: node.id, host: self) { [weak self] in self?.reload() })
+        case .server:
+            let remove = UIAction(title: "Remove \(row.title)", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                guard let self else { return }
+                DeviceActions.removeServer(app: self.app, deviceId: deviceId, name: row.title, host: self) { [weak self] in self?.reload() }
+            }
+            sections.append(UIMenu(title: "", options: .displayInline, children: [remove]))
+        case .computer, .cloud, .phone:
+            break
+        }
+        return sections.isEmpty ? placement : UIMenu(title: row.title, children: sections)
+    }
+
+    private func deviceNode(_ id: String) -> DeviceNode? {
+        guard let tree = app.deviceTree else { return nil }
+        var all: [DeviceNode] = tree.computers.flatMap { [$0.device] + $0.sandboxes }
+        all += tree.cloud
+        all += tree.phones
+        all += tree.straySandboxes
+        return all.first { $0.id == id }
+    }
+
+    private func placementMenu(_ row: Row, _ current: DevicePlacement) -> UIMenu {
+        let deviceId = String(row.id.dropFirst("device:".count))
+        return UIMenu(title: "New agents on \(row.title)", children: AgentLabels.placements.map { placement in
+            let action = UIAction(title: AgentLabels.placement(placement), subtitle: AgentLabels.placementDetail(placement)) { [weak self] _ in
+                self?.app.setDevicePlacement(deviceId, placement)
+                self?.reload()
+            }
+            action.state = placement == current ? .on : .off
+            return action
+        })
+    }
 
     private func reload() {
         var s = NSDiffableDataSourceSnapshot<String, Row>()
@@ -199,9 +321,13 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             let plan = cloud.billing?.plan.map { "\($0.name) plan" }
             agents.append(Row(id: "billing", title: "Billing", subtitle: [plan, credits].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Plans and credits", symbol: "creditcard"))
         }
+        agents.append(Row(id: "integrations", title: "Integrations", subtitle: integrationsSummary(), symbol: "link"))
         s.appendItems(agents)
-        s.appendSections(["Devices"])
-        s.appendItems(app.hostOptions.map { Row(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) })
+        shownDevices = deviceRows()
+        if app.deviceTree != nil {
+            s.appendSections(["Devices"])
+            s.appendItems(shownDevices + [Row(id: "devices:add-server", title: "Add a server", subtitle: DeviceActions.addBody, symbol: "plus.circle", tint: Palette.accent, accessory: .none)])
+        }
         if app.voice.available {
             s.appendSections(["Voice"])
             s.appendItems([Row(id: "voice", title: "Voice", subtitle: app.voice.selectedStyle.map { "Codex voice · \($0.capitalized)" } ?? "Codex voice device and style", symbol: "waveform")])
@@ -254,6 +380,10 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             navigationController?.pushViewController(CloudSettingsViewController(app: app), animated: true)
         case "billing":
             navigationController?.pushViewController(BillingViewController(app: app), animated: true)
+        case "integrations":
+            navigationController?.pushViewController(IntegrationsViewController(app: app), animated: true)
+        case "devices:add-server":
+            DeviceActions.addServer(app: app, host: self) { [weak self] in self?.reload() }
         case let id where id.hasPrefix("appearance:"):
             let style = Int(id.dropFirst(11)) ?? 0
             UserDefaults.standard.set(style, forKey: "appearance")
@@ -299,6 +429,8 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             present(sheet, animated: true)
         case "wallpaper:remove":
             WallpaperStore.remove()
+        // A device's placement is picked from its row's pop-up menu, as on
+        // the Providers and Voice pages; the tap opens that menu.
         case "archived":
             navigationController?.pushViewController(FolderViewController(app: app, folder: FolderRowVM(id: "archived", name: "Archived", count: 0, symbol: "archivebox")), animated: true)
         case "signout":

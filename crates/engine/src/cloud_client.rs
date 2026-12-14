@@ -15,6 +15,8 @@ struct AccountList {
     #[serde(default)]
     accounts: Vec<VaultAccount>,
 }
+
+mod agents;
 use wavex_rpc::{RpcError, RpcReply, TokenError, TokenSource, methods, parse_params};
 
 use crate::EngineError;
@@ -81,6 +83,33 @@ enum Failure {
     Error(EngineError),
 }
 
+/// How the edge refused a call, in its own code and words, for a caller
+/// that tells the codes apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EdgeRefusal {
+    pub status: u16,
+    /// The edge's `error`; empty when it gave none.
+    pub code: String,
+    pub message: String,
+    /// What a `no_consent` says of the member's yes, where it says: `none`
+    /// (never given, or taken back) or `app` (given, but not for this app).
+    pub consent: Option<String>,
+}
+
+/// A call that came back with no answer: the edge refused it, or it never
+/// got that far.
+#[derive(Debug)]
+pub enum EdgeFailure {
+    Refused(EdgeRefusal),
+    Failed(EngineError),
+}
+
+impl From<EngineError> for EdgeFailure {
+    fn from(error: EngineError) -> Self {
+        EdgeFailure::Failed(error)
+    }
+}
+
 impl From<EngineError> for Failure {
     fn from(error: EngineError) -> Self {
         Failure::Error(error)
@@ -98,6 +127,29 @@ pub(crate) fn claude_base_url(claude: bool, input: Option<&str>) -> Result<Optio
         return Err(invalid());
     }
     Ok(Some(url.as_str().trim_end_matches('/').to_owned()))
+}
+
+/// The edge as the person signed in on this engine reaches it; unavailable
+/// in a local workspace, without an edge, or signed out.
+pub(crate) fn for_workspace(
+    scope: crate::WorkspaceScope,
+    workspace: &crate::WorkspaceHost,
+    auth: Option<&crate::auth::Auth>,
+) -> CloudClient {
+    if scope == crate::WorkspaceScope::Local {
+        return CloudClient::unavailable();
+    }
+    let Some(edge) = workspace.edge() else {
+        return CloudClient::unavailable();
+    };
+    let org_id = match auth {
+        Some(auth) if auth.workos_enabled() => match auth.state() {
+            crate::auth::AuthState::SignedIn { org_id: Some(org_id), .. } => org_id,
+            _ => return CloudClient::unavailable(),
+        },
+        _ => workspace.org_id().to_string(),
+    };
+    CloudClient::new(edge.url.clone(), org_id, edge.token.clone())
 }
 
 impl CloudClient {
@@ -141,6 +193,261 @@ impl CloudClient {
         self.target
             .as_deref()
             .ok_or_else(|| EngineError::Other(UNAVAILABLE.into()))
+    }
+
+    /// Asks the edge to let a sandbox machine in as a device under this
+    /// computer (`POST /sandboxes/{org}`). The answer is the machine's
+    /// `WAVEX_RUNNER_ENROLL`: good once, for a few minutes.
+    pub async fn issue_sandbox(
+        &self,
+        device_id: &str,
+        parent_device_id: &str,
+        agent_id: &str,
+    ) -> Result<String, EngineError> {
+        #[derive(Deserialize)]
+        struct Issued {
+            enroll: String,
+        }
+        let body = serde_json::json!({ "deviceId": device_id, "parentDeviceId": parent_device_id, "agentId": agent_id });
+        let issued: Issued = self
+            .target()?
+            .call(reqwest::Method::POST, &["sandboxes"], &[], Some(body), "Make a sandbox")
+            .await
+            .map_err(Failure::into_error)?;
+        Ok(issued.enroll)
+    }
+
+    /// Removes a sandbox machine from the workspace: its tokens stop
+    /// working and its connections close. One the edge doesn't know is gone
+    /// already.
+    pub async fn revoke_sandbox(&self, device_id: &str) -> Result<(), EngineError> {
+        let removed = self
+            .target()?
+            .call_raw(reqwest::Method::DELETE, &["sandboxes", device_id], &[], None, "Remove a sandbox")
+            .await;
+        match removed {
+            Ok(_) | Err(Failure::Missing(..)) => Ok(()),
+            Err(Failure::Error(error)) => Err(error),
+        }
+    }
+
+    /// Where servers are kept. Without an account there is nowhere to add
+    /// one to, which has nothing to do with Cloud.
+    fn servers_target(&self) -> Result<&Target, EngineError> {
+        self.target.as_deref().ok_or_else(|| {
+            EngineError::Other(
+                "A server is added to a signed-in Wavex account with sync on. Sign in from Settings → Account.".into(),
+            )
+        })
+    }
+
+    /// The person's own servers (`GET /servers/{org}`): those enrolled and
+    /// those still expected. An edge from before servers has none.
+    pub async fn servers(&self) -> Result<Vec<wavex_proto::Server>, EngineError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            #[serde(default)]
+            devices: Vec<wavex_proto::Server>,
+        }
+        let Some(target) = self.target.as_deref() else {
+            return Ok(Vec::new());
+        };
+        match target.call::<Listed>(reqwest::Method::GET, &["servers"], &[], None, "Servers").await {
+            Ok(listed) => Ok(listed.devices),
+            Err(Failure::Missing(..)) => Ok(Vec::new()),
+            Err(Failure::Error(error)) => Err(error),
+        }
+    }
+
+    /// Lets a server in (`POST /servers/{org}`). The answer holds the short
+    /// code `wavex login --code` trades on the server: good once, for a
+    /// few minutes.
+    pub async fn add_server(&self, name: Option<&str>) -> Result<wavex_proto::AddedServer, EngineError> {
+        let body = match name {
+            Some(name) => serde_json::json!({ "name": name }),
+            None => serde_json::json!({}),
+        };
+        self.servers_target()?
+            .call(reqwest::Method::POST, &["servers"], &[], Some(body), "Add a server")
+            .await
+            .map_err(Failure::into_error)
+    }
+
+    /// Sends a server away: its key and any code still out for it stop
+    /// working and its connections close. One the edge doesn't know is gone
+    /// already.
+    pub async fn remove_server(&self, device_id: &str) -> Result<(), EngineError> {
+        let removed = self
+            .servers_target()?
+            .call_raw(reqwest::Method::DELETE, &["servers", device_id], &[], None, "Remove a server")
+            .await;
+        match removed {
+            Ok(_) | Err(Failure::Missing(..)) => Ok(()),
+            Err(Failure::Error(error)) => Err(error),
+        }
+    }
+
+    /// What can be connected and what is (`GET /integrations/{org}`). Where
+    /// there is no edge, or the edge has no integrations, nothing is
+    /// available.
+    pub async fn integrations(&self) -> Result<wavex_proto::IntegrationsState, EngineError> {
+        let Some(target) = self.target.as_deref() else {
+            return Ok(wavex_proto::IntegrationsState::default());
+        };
+        match target.call(reqwest::Method::GET, &["integrations"], &[], None, "Integrations").await {
+            Ok(state) => Ok(state),
+            Err(Failure::Missing(..)) => Ok(wavex_proto::IntegrationsState::default()),
+            Err(Failure::Error(error)) => Err(error),
+        }
+    }
+
+    /// Starts connecting `app`; the answer holds `url`, a page the person
+    /// signs in on.
+    pub async fn connect_integration(&self, app: &str) -> Result<serde_json::Value, EngineError> {
+        self.target()?
+            .call(reqwest::Method::POST, &["integrations", "connect"], &[], Some(serde_json::json!({ "app": app })), "Connect an integration")
+            .await
+            .map_err(Failure::into_error)
+    }
+
+    pub async fn disconnect_integration(&self, id: &str) -> Result<(), EngineError> {
+        self.target()?
+            .call_raw(reqwest::Method::DELETE, &["integrations", "connections", id], &[], None, "Disconnect an integration")
+            .await
+            .map(drop)
+            .map_err(Failure::into_error)
+    }
+
+    /// Every tool of `app`, those that change things too, each saying which
+    /// it is.
+    pub async fn integration_tools(&self, app: &str) -> Result<Vec<wavex_proto::IntegrationTool>, EngineError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            #[serde(default)]
+            tools: Vec<wavex_proto::IntegrationTool>,
+        }
+        let listed: Listed = self
+            .target()?
+            .call(reqwest::Method::GET, &["integrations", "tools"], &[("app", app), ("writes", "1")], None, "Integration tools")
+            .await
+            .map_err(Failure::into_error)?;
+        Ok(listed.tools)
+    }
+
+    /// Runs a tool as the person signed in. `write` says they agreed to a
+    /// tool that changes something; the edge refuses one without it. The
+    /// answer is `{ ok, result, error? }`: a tool's own failure is an
+    /// answer, not an error.
+    pub async fn integration_call(
+        &self,
+        app: &str,
+        tool: &str,
+        arguments: &serde_json::Map<String, serde_json::Value>,
+        write: bool,
+    ) -> Result<serde_json::Value, EngineError> {
+        let mut body = serde_json::json!({ "app": app, "tool": tool, "arguments": arguments });
+        if write {
+            body["write"] = serde_json::Value::Bool(true);
+        }
+        self.target()?
+            .call(reqwest::Method::POST, &["integrations", "call"], &[], Some(body), "Run an integration tool")
+            .await
+            .map_err(Failure::into_error)
+    }
+
+    /// What a team's agent may read for the member whose chat `chat` is
+    /// (`GET /integrations/{org}/chat/{chat}`). Only a team's device asks
+    /// this way; who the member is, the edge works out itself.
+    pub async fn member_integrations(&self, chat: &str) -> Result<wavex_proto::IntegrationsState, EdgeFailure> {
+        // A connection's id is its owner's to hold, so the edge leaves it
+        // out here: it comes back empty.
+        #[derive(Deserialize)]
+        struct Connection {
+            #[serde(default)]
+            id: String,
+            state: wavex_proto::IntegrationConnectionState,
+        }
+        #[derive(Deserialize)]
+        struct App {
+            id: String,
+            name: String,
+            #[serde(default)]
+            connection: Option<Connection>,
+            #[serde(default, rename = "needsConsent")]
+            needs_consent: bool,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            #[serde(default)]
+            available: bool,
+            #[serde(default)]
+            apps: Vec<App>,
+        }
+        let listed: Listed = self
+            .target()?
+            .call_coded(reqwest::Method::GET, &["integrations", "chat", chat], &[], None, "Integrations")
+            .await?;
+        Ok(wavex_proto::IntegrationsState {
+            available: listed.available,
+            apps: listed
+                .apps
+                .into_iter()
+                .map(|app| wavex_proto::IntegrationApp {
+                    id: app.id,
+                    name: app.name,
+                    connection: app
+                        .connection
+                        .map(|c| wavex_proto::IntegrationConnection { id: c.id, state: c.state }),
+                    needs_consent: app.needs_consent,
+                })
+                .collect(),
+        })
+    }
+
+    /// The tools of `app` a team's agent may run in the member's chat
+    /// `chat`: the ones that only read.
+    pub async fn member_integration_tools(
+        &self,
+        chat: &str,
+        app: &str,
+    ) -> Result<Vec<wavex_proto::IntegrationTool>, EdgeFailure> {
+        #[derive(Deserialize)]
+        struct Listed {
+            #[serde(default)]
+            tools: Vec<wavex_proto::IntegrationTool>,
+        }
+        let listed: Listed = self
+            .target()?
+            .call_coded(
+                reqwest::Method::GET,
+                &["integrations", "chat", chat, "tools"],
+                &[("app", app)],
+                None,
+                "Integration tools",
+            )
+            .await?;
+        Ok(listed.tools)
+    }
+
+    /// Runs a tool as the member whose chat `chat` is. Never with the
+    /// go-ahead for one that changes something: the edge refuses those.
+    pub async fn member_integration_call(
+        &self,
+        chat: &str,
+        app: &str,
+        tool: &str,
+        arguments: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, EdgeFailure> {
+        let body = serde_json::json!({ "app": app, "tool": tool, "arguments": arguments });
+        self.target()?
+            .call_coded(
+                reqwest::Method::POST,
+                &["integrations", "chat", chat, "call"],
+                &[],
+                Some(body),
+                "Run an integration tool",
+            )
+            .await
     }
 
     pub async fn status(&self) -> Result<CloudStatus, EngineError> {
@@ -233,9 +540,8 @@ impl CloudClient {
         if let Some(branch) = branch {
             body["branch"] = serde_json::Value::String(branch.to_owned());
         }
-        if let Some(reach) = reach {
-            body["reach"] = reach.as_str().into();
-        }
+        // Even an older edge must not apply a saved account preference.
+        body["reach"] = reach.unwrap_or_default().as_str().into();
         self.target()?
             .call::<CloudSession>(
                 reqwest::Method::POST,
@@ -263,6 +569,9 @@ impl CloudClient {
     }
 
     pub async fn set_reach(&self, reach: CloudReach) -> Result<CloudStatus, EngineError> {
+        if reach == CloudReach::Devices {
+            return Err(EngineError::Other("Allow device access for each Cloud chat separately".into()));
+        }
         self.target()?
             .call::<CloudStatus>(
                 reqwest::Method::PUT,
@@ -1029,6 +1338,16 @@ pub(crate) async fn dispatch(
     method: &str,
     raw: serde_json::Value,
 ) -> Result<RpcReply, RpcError> {
+    if matches!(method, methods::CLOUD_SET_REACH | methods::CLOUD_SESSION_SET_REACH)
+        && !wavex_rpc::caller().is_local()
+    {
+        return Err(RpcError::Failed("Change device access locally in Wavex".into()));
+    }
+    // Account status from an older edge is never a grant for a new chat.
+    let status = |mut value: CloudStatus| {
+        value.reach = Some(CloudReach::Isolated);
+        RpcReply::value(&value)
+    };
     if matches!(
         method,
         methods::VAULT_PUT_API_KEY | methods::VAULT_DISCONNECT | methods::VAULT_CONNECT_CODEX | methods::VAULT_CONNECT_CLAUDE
@@ -1036,17 +1355,17 @@ pub(crate) async fn dispatch(
         crate::cloud_accounts::forget_active_accounts();
     }
     match method {
-        methods::CLOUD_STATUS => RpcReply::value(&cloud.status().await.map_err(failed)?),
-        methods::CLOUD_ENABLE => RpcReply::value(&cloud.enable().await.map_err(failed)?),
-        methods::CLOUD_DELETE => RpcReply::value(&cloud.delete().await.map_err(failed)?),
+        methods::CLOUD_STATUS => status(cloud.status().await.map_err(failed)?),
+        methods::CLOUD_ENABLE => status(cloud.enable().await.map_err(failed)?),
+        methods::CLOUD_DELETE => status(cloud.delete().await.map_err(failed)?),
         methods::CLOUD_SESSIONS => RpcReply::value(&cloud.sessions().await.map_err(failed)?),
         methods::CLOUD_SET_MACHINE => {
             let p: MachineParams = params(raw)?;
-            RpcReply::value(&cloud.set_machine(&p.machine).await.map_err(failed)?)
+            status(cloud.set_machine(&p.machine).await.map_err(failed)?)
         }
         methods::CLOUD_SET_REACH => {
             let p: ReachParams = params(raw)?;
-            RpcReply::value(&cloud.set_reach(p.reach).await.map_err(failed)?)
+            status(cloud.set_reach(p.reach).await.map_err(failed)?)
         }
         methods::CLOUD_SESSION_SET_REACH => {
             let p: ChatReachParams = params(raw)?;
@@ -1335,6 +1654,33 @@ impl Target {
         })
     }
 
+    /// Like [`Self::call`], but a refusal comes back as the edge worded it
+    /// instead of as one sentence for the person.
+    async fn call_coded<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        body: Option<serde_json::Value>,
+        what: &str,
+    ) -> Result<T, EdgeFailure> {
+        let (status, bytes) = self
+            .send(method, segments, query, body, what)
+            .await
+            .map_err(|failure| EdgeFailure::Failed(failure.into_error()))?;
+        if !(200..300).contains(&status) {
+            let parsed = serde_json::from_slice::<EdgeErrorBody>(&bytes).ok();
+            let code = parsed.as_ref().and_then(|body| body.error.clone()).unwrap_or_default();
+            let consent = parsed.as_ref().and_then(|body| body.consent.clone()).filter(|said| !said.is_empty());
+            let message = parsed.and_then(|body| body.message).map(|m| m.trim().to_owned()).unwrap_or_default();
+            tracing::warn!(status, %code, %what, "cloud: edge refused");
+            return Err(EdgeFailure::Refused(EdgeRefusal { status, code, message, consent }));
+        }
+        serde_json::from_slice::<T>(&bytes).map_err(|e| {
+            EdgeFailure::Failed(EngineError::Other(format!("{what}: unexpected reply from Wavex's servers ({e})")))
+        })
+    }
+
     async fn call_raw(
         &self,
         method: reqwest::Method,
@@ -1343,9 +1689,30 @@ impl Target {
         body: Option<serde_json::Value>,
         what: &str,
     ) -> Result<Vec<u8>, Failure> {
-        let url = self.url(segments, query)?;
         let is_read = method == reqwest::Method::GET;
         let is_delete = method == reqwest::Method::DELETE;
+        let (status, bytes) = self.send(method, segments, query, body, what).await?;
+        if !(200..300).contains(&status) {
+            let error = edge_error(status, &bytes, what);
+            if (is_read && matches!(status, 404 | 501 | 503)) || (is_delete && status == 404) {
+                return Err(Failure::Missing(status, error));
+            }
+            return Err(Failure::Error(error));
+        }
+        Ok(bytes)
+    }
+
+    /// Sends one request as this device and returns what came back, whatever
+    /// its status.
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        body: Option<serde_json::Value>,
+        what: &str,
+    ) -> Result<(u16, Vec<u8>), Failure> {
+        let url = self.url(segments, query)?;
         let token = self.token.token().await.map_err(token_error)?;
         let mut request = self
             .http
@@ -1372,14 +1739,7 @@ impl Target {
                 describe_http_error(e)
             ))
         })?;
-        if !(200..300).contains(&status) {
-            let error = edge_error(status, &bytes, what);
-            if (is_read && matches!(status, 404 | 501 | 503)) || (is_delete && status == 404) {
-                return Err(Failure::Missing(status, error));
-            }
-            return Err(Failure::Error(error));
-        }
-        Ok(bytes.to_vec())
+        Ok((status, bytes.to_vec()))
     }
 }
 
@@ -1463,6 +1823,9 @@ struct EdgeErrorBody {
     error: Option<String>,
     #[serde(default)]
     message: Option<String>,
+    /// Said with `no_consent` only.
+    #[serde(default)]
+    consent: Option<String>,
 }
 
 fn edge_error(status: u16, body: &[u8], what: &str) -> EngineError {
@@ -1476,6 +1839,7 @@ fn edge_error(status: u16, body: &[u8], what: &str) -> EngineError {
     let code = parsed.and_then(|b| b.error);
     let text = message.unwrap_or_else(|| match (code.as_deref(), status) {
         (Some("disabled"), _) => "The credential vault is turned off for this account.".into(),
+        (Some("machine_changed"), 409) => "The Cloud machine changed. Refresh this agent".into(),
         (Some("needs_reconnect"), _) => {
             "The provider rejected the stored sign-in — connect it again from this device.".into()
         }
@@ -2223,5 +2587,84 @@ mod tests {
         assert!(!is_day("2026-1-05"));
         assert!(!is_day("2026/01/05"));
         assert!(!is_day("２０２６-01-05"));
+    }
+
+    #[tokio::test]
+    async fn a_teams_device_asks_for_a_members_chat_and_is_told_the_edges_own_refusal() {
+        fn edge(method: &str, target: &str, body: &serde_json::Value) -> (u16, serde_json::Value) {
+            use serde_json::json;
+            match (method, target) {
+                ("GET", "/integrations/org_1/chat/root") => (
+                    200,
+                    json!({"available": true, "apps": [
+                        {"id": "outlook", "name": "Outlook", "connection": {"state": "connected"}},
+                        {"id": "sharepoint", "name": "SharePoint"}
+                    ]}),
+                ),
+                ("GET", "/integrations/org_1/chat/root/tools?app=outlook") => (
+                    200,
+                    json!({"app": "outlook", "tools": [{"name": "search", "title": "Search", "writes": false}]}),
+                ),
+                ("POST", "/integrations/org_1/chat/root/call") if body["tool"] == "search" => {
+                    (200, json!({"ok": true, "result": {"hits": 1}}))
+                }
+                ("POST", "/integrations/org_1/chat/root/call") => (
+                    403,
+                    json!({"error": "write_not_allowed", "message": " send changes something in Outlook. "}),
+                ),
+                ("GET", "/integrations/org_1/chat/stale") => (403, json!({"error": "no_recent_message"})),
+                ("GET", "/integrations/org_1/chat/unasked") => (
+                    403,
+                    json!({"error": "no_consent", "message": "Not allowed yet.", "consent": "app"}),
+                ),
+                _ => (502, json!("not json the client knows")),
+            }
+        }
+        let edge = MockEdge::start(edge).await;
+        let client = edge.client("org_1");
+
+        let state = client.member_integrations("root").await.unwrap();
+        assert!(state.available);
+        // The member's connection comes without its id, and is still one.
+        assert!(state.apps[0].connected() && state.apps[0].connection.as_ref().unwrap().id.is_empty());
+        assert!(state.apps[1].connection.is_none());
+        let tools = client.member_integration_tools("root", "outlook").await.unwrap();
+        assert_eq!(tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["search"]);
+        let arguments = serde_json::Map::from_iter([("query".to_owned(), serde_json::json!("invoice"))]);
+        let ran = client.member_integration_call("root", "outlook", "search", &arguments).await.unwrap();
+        assert_eq!(ran["result"]["hits"], 1);
+
+        let refused = |failure| match failure {
+            EdgeFailure::Refused(refusal) => refusal,
+            other => panic!("expected the edge's refusal, got {other:?}"),
+        };
+        let write = client.member_integration_call("root", "outlook", "send", &arguments).await.unwrap_err();
+        assert_eq!(
+            refused(write),
+            EdgeRefusal {
+                status: 403,
+                code: "write_not_allowed".into(),
+                message: "send changes something in Outlook.".into(),
+                consent: None
+            }
+        );
+        let stale = client.member_integrations("stale").await.unwrap_err();
+        assert_eq!(refused(stale), EdgeRefusal { status: 403, code: "no_recent_message".into(), ..Default::default() });
+        // A missing yes says which one is missing.
+        let unasked = client.member_integrations("unasked").await.unwrap_err();
+        assert_eq!(refused(unasked).consent.as_deref(), Some("app"));
+        // A reply that is no refusal the edge worded keeps its status.
+        let odd = client.member_integration_tools("elsewhere", "outlook").await.unwrap_err();
+        assert_eq!(refused(odd), EdgeRefusal { status: 502, ..Default::default() });
+
+        // Every one of them went to the member's chat, as this device, and
+        // none to a person's own integrations.
+        let requests = edge.requests();
+        assert_eq!(requests.len(), 7);
+        assert!(requests.iter().all(|r| r.target.starts_with("/integrations/org_1/chat/")));
+        assert!(requests.iter().all(|r| r.authorization.as_deref() == Some("Bearer user-bearer")));
+        let call = requests.iter().find(|r| r.method == "POST").unwrap();
+        assert_eq!(call.body, serde_json::json!({"app": "outlook", "tool": "search", "arguments": {"query": "invoice"}}));
+        assert!(requests.iter().all(|r| r.body.get("write").is_none()));
     }
 }

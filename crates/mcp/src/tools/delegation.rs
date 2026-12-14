@@ -72,21 +72,21 @@ pub(super) fn inherited_access(ceiling: AccessMode, modes: &[AccessMode]) -> Acc
         .unwrap_or(ceiling)
 }
 
-const CREATE_CHAT: &str = "Delegate work to a child of your chat (kind subagent, the default): any connected provider (see list_harnesses), whichever you run on, on this device or another of the person's. Put the whole task in `prompt`. It runs in the background: this returns a taskId at once, you carry on or end your turn, your chat then reads as waiting, and Wavex wakes you with the result. Don't wait or poll. `mode: \"wait\"` blocks instead: only for something short you can't go on without. For several at once use create_chats. Delegation is one level deep: a chat that has a parent cannot create chats. kind side is a side conversation for the person; kind chat is a standalone session with no parent, on any device: only when the person asks for one, or the work has to live outside this chat. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Without a project, device or cwd it works in your own folder; name a project and/or device to put it elsewhere (catalogs are validated on that host).";
-const CREATE_CHATS: &str = "Delegate to several children at once (create_chat's arguments per request, each with its prompt). All run together in the background and wake you as they settle (`wake: \"all\"` on each: once, when every one has). End your turn when you have nothing else to do. Results preserve request order and include per-request errors; successful requests are not rolled back.";
-const SEND_MESSAGE: &str = "Send one of your child chats more work or a correction. Messages are attributed to your chat. A child that's idle starts a turn, one that's working reads it at its next step, and either way its result wakes you (mode async, the default: returns at once). mode 'wait' blocks for the reply instead; 'queue' holds it until the child's turn ends. Any other chat needs peer: true.";
-const SEND_MESSAGES: &str = "Send messages to several of your child chats at once (send_message's arguments per request). Results preserve request order and include per-request errors; successful sends are not rolled back. Do not include dependent messages to the same chat.";
-const WAIT_FOR_TURN: &str = "Block until a chat's turn settles: completed, awaitingInput, interrupted, errored, or timedOut. Your children's results come to you without it: end your turn and you're woken. Use it only when the person asked you to wait, or for a chat that isn't your child. Native pendingInput can be answered with respond_to_input; terminalActivity input must be handled in its terminal. Stale/offline activity is not completion.";
+const CREATE_CHAT: &str = "Delegate the full prompt to any connected provider on this or another of your devices. For background work, continue or end your turn (shown as waiting). Wavex wakes you with results. Don't poll. Use mode wait only for short blocking tasks. For parallel work use create_chats. Use kind chat only if needed or requested. Children cannot create chats. If a personal agent omits parent, the requesting chat is parent even for kind chat. A child without its own agentId can request changes only for the agent in its parent chain and gains no routine permissions. Without project, device or cwd, use your folder. The host validates catalogs.";
+const CREATE_CHATS: &str = "Run create_chat requests with prompts in parallel. If a personal agent omits parent, the requesting chat is parent even for kind chat. Background tasks wake you individually. Set wake to all on each for one wake after all finish. End your turn when idle. Results and errors follow request order. No rollback.";
+const SEND_MESSAGE: &str = "Send work or corrections attributed to your chat. Idle children start a turn. Busy ones read at the next step. async (default) returns immediately and wakes you with the result. wait blocks for a reply. queue holds delivery until the child's turn ends. Other chats require peer=true.";
+const SEND_MESSAGES: &str = "Message children in parallel using send_message arguments. Results and errors follow request order. No rollback. Never batch dependent messages to the same chat.";
+const WAIT_FOR_TURN: &str = "Wait for completed, awaitingInput, interrupted, errored or timedOut. For children, wait only if the person asked. Otherwise end your turn and their results wake you. Answer native pendingInput via respond_to_input. Handle terminalActivity input in its terminal. Stale or offline activity is not completion.";
 
-const WAIT_ON_BACKGROUND: &str = "Say that you'll wait on background commands your own tools started (a test run, a build), so this chat reads as waiting after your turn ends, until they end and you're woken. Pass the ids your tools gave them. Never for a dev server or a file watcher. Not for chats you delegated to: their tasks are waited on already, and their task ids aren't taken here. `waiting: false` takes a mark back.";
+const WAIT_ON_BACKGROUND: &str = "Track your tools' background commands (tests, builds) by ID. After your turn, the chat shows waiting until completion wakes you. Never track dev servers or file watchers. Delegated chats already wake you and their task IDs are invalid here. waiting=false unmarks a task.";
 
 pub(super) fn adapt(tools: &mut Vec<ToolDef>, delegation: Delegation) {
     if delegation == Delegation::Off {
         return;
     }
     let parent = delegation == Delegation::Parent;
-    let wake = json!({ "type": "string", "enum": ["each", "all"], "default": "each", "description": "When the result wakes you: each as it settles (with whatever else settled by then), or once all the tasks this turn started have." });
-    let peer = json!({ "type": "boolean", "default": false, "description": "For a chat that isn't your child: set only when the person asked for this, when you're answering a message that chat sent you, or when there is no other way." });
+    let wake = json!({ "type": "string", "enum": ["each", "all"], "default": "each", "description": "Wake on each result (including others ready then), or once all tasks started this turn settle." });
+    let peer = json!({ "type": "boolean", "default": false, "description": "For non-child chats, set only if the person asked, you're replying to that chat, or there's no other way." });
     for tool in tools.iter_mut() {
         let properties = match tool.name {
             "create_chats" | "send_messages" => &mut tool.input_schema["properties"]["requests"]["items"]["properties"],
@@ -94,7 +94,7 @@ pub(super) fn adapt(tools: &mut Vec<ToolDef>, delegation: Delegation) {
         };
         match tool.name {
             "create_chat" | "create_chats" if parent => {
-                properties["mode"] = json!({ "type": "string", "enum": ["async", "wait"], "default": "async", "description": "With prompt, for a subagent: async returns a taskId at once and wakes you with the result; wait blocks until the first turn finishes and returns the reply." });
+                properties["mode"] = json!({ "type": "string", "enum": ["async", "wait"], "default": "async", "description": "For subagents with a prompt, async returns taskId now and wakes you on reply. wait blocks for the first reply." });
                 properties["wake"] = wake.clone();
                 if let Some(properties) = properties.as_object_mut() {
                     properties.remove("wait");
@@ -121,14 +121,14 @@ pub(super) fn adapt(tools: &mut Vec<ToolDef>, delegation: Delegation) {
     if parent {
         tools.push(ToolDef {
             name: TASK_STATUS,
-            description: "The work you delegated: each task's child chat, device, agent and status (queued, running, awaitingInput, completed, failed, cancelled), and whether its device can be reached now. You don't need it to get results: they wake you.",
+            description: "Delegated tasks with child chat, device, current reachability, agent and status (queued, running, awaitingInput, completed, failed, cancelled). Results wake you automatically.",
             input_schema: json!({ "type": "object", "properties": {
                 "task": { "type": "string", "description": "One task's id. Omit for all, newest first." }
             } }),
         });
         tools.push(ToolDef {
             name: CANCEL_TASK,
-            description: "Take back a task you delegated: stops its child chat's turn, and its result no longer wakes you.",
+            description: "Cancel a task you delegated. The child's turn stops and its result won't wake you.",
             input_schema: json!({ "type": "object", "properties": {
                 "task": { "type": "string", "description": "The task's id." }
             }, "required": ["task"] }),

@@ -22,6 +22,8 @@ export type Input = {
 	asking: boolean,
 	dictating: boolean,
 	multiline: boolean,
+	-- Whether a control stands at the start of the line (the attach button); nil is yes. Without one the text takes its place.
+	leading: boolean?,
 }
 export type Controls = {
 	leading: { left: number, bottom: number, height: number },
@@ -107,7 +109,9 @@ end
 function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 	local chrome = chrome_of(p.control_corner)
 	local tail = if p.trailing_width > 0 then p.trailing_width else CONTROL * 2 + TEXT_SIDE
-	local line_left = INSET_LINE + CONTROL + TEXT_SIDE
+	local lead = p.leading ~= false
+	-- With nothing at its start, the line's text begins where an opened box's does, so opening it moves nothing sideways.
+	local line_left = if lead then INSET_LINE + CONTROL + TEXT_SIDE else TEXT_OPEN_SIDE
 	local line_right = TEXT_SIDE + tail + INSET_LINE
 	local room = p.width - M.BORDER * 2 - line_left - line_right
 	local forced = p.expanded or p.cargo or p.asking or p.dictating
@@ -157,10 +161,10 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 			height = if expanded then box - TEXT_TOP - TEXT_BOTTOM else compact_line,
 		},
 		controls = {
-			leading = { left = inset, bottom = inset, height = CONTROL },
+			leading = { left = inset, bottom = inset, height = if lead then CONTROL else 0 },
 			trailing = { right = inset, bottom = inset - 2, height = 32 },
 			voice = {
-				left = inset + CONTROL + TEXT_SIDE,
+				left = if lead then inset + CONTROL + TEXT_SIDE else inset,
 				right = inset + CONTROL * 2 + TEXT_SIDE * 2,
 				bottom = inset,
 			},

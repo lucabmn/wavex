@@ -4232,7 +4232,8 @@ impl AcpHarness {
             None
         };
         let concurrent_prompt_steer = guards.unified_antigravity_cli;
-        tokio::spawn(run_session(Session {
+        let held_run = crate::approval::held(&request).then(|| request.cwd.clone());
+        tokio::spawn(HELD_RUN.scope(held_run, run_session(Session {
             child,
             guards,
             client,
@@ -4263,7 +4264,7 @@ impl AcpHarness {
             session_load_timeout: self.session_load_timeout,
             stderr_tail,
             sign_in_prompted,
-        }));
+        })));
 
         let events = futures::stream::unfold(event_rx, |mut rx| async move {
             rx.recv().await.map(|ev| (ev, rx))
@@ -5083,6 +5084,13 @@ impl PendingQuestions {
     }
 }
 
+tokio::task_local! {
+    /// The folder of the held run this task is (`approval::HELD_ENV`), for
+    /// what is asked of it while nobody is there to be asked: loading its
+    /// session, setting its mode and its model.
+    static HELD_RUN: Option<String>;
+}
+
 fn handle_server_request_unattended(
     client: &RpcClient,
     id: Value,
@@ -5090,6 +5098,13 @@ fn handle_server_request_unattended(
     params: &Value,
     access: AccessMode,
 ) -> Vec<AgentEvent> {
+    // A held run is refused what would give it more than it was started
+    // with here too, whatever its access says.
+    let held = HELD_RUN.try_with(Clone::clone).ok().flatten();
+    if method == "session/request_permission" && held.is_some_and(|cwd| permission::held_refuses(&cwd, params)) {
+        client.respond(&id, permission::outcome(&permission_options(params), false));
+        return Vec::new();
+    }
     if method != "session/request_permission" || access.is_full_access() {
         return handle_server_request(client, id, method, params);
     }
@@ -5117,6 +5132,7 @@ fn handle_server_request_live(
     session_id: &str,
     questions: &mut PendingQuestions,
     access: AccessMode,
+    held: Option<&str>,
     agent_name: &str,
 ) -> Vec<AgentEvent> {
     if params
@@ -5131,8 +5147,14 @@ fn handle_server_request_live(
         return handle_server_request(client, id, method, params);
     }
     let options = permission_options(params);
+    // A held run is refused what would give it more than it was started
+    // with, before anybody is asked: no answer to it exists.
+    if held.is_some_and(|cwd| permission::held_refuses(cwd, params)) {
+        client.respond(&id, permission::outcome(&options, false));
+        return Vec::new();
+    }
     if !is_user_question(&options) {
-        if access.is_full_access() {
+        if access.is_full_access() && held.is_none() {
             return handle_server_request(client, id, method, params);
         }
         if permission::allowed_without_asking(access, params) {
@@ -6249,6 +6271,8 @@ async fn run_session(session: Session) {
         turn_control.enable_generation_scoped_stop();
     }
     let request_input = std::sync::Arc::new(request_input);
+    // A held run's folder, which is all it writes in (`approval::HELD_ENV`).
+    let held: Option<String> = crate::approval::held(&request).then(|| request.cwd.clone());
     let rules = ConfigRules {
         harness,
         effort_in_model_id,
@@ -6956,6 +6980,7 @@ async fn run_session(session: Session) {
                                     &session_id,
                                     &mut questions,
                                     access,
+                                    held.as_deref(),
                                     agent_name,
                                 ) {
                                     if !send(&event_tx, ev).await {
@@ -7450,6 +7475,7 @@ async fn run_session(session: Session) {
                             &session_id,
                             &mut questions,
                             access,
+                            held.as_deref(),
                             agent_name,
                         ) {
                             if !send(&event_tx, ev).await {
@@ -7609,7 +7635,7 @@ async fn run_session(session: Session) {
                                         &params,
                                         &request_input,
                                 &session_id, &mut questions,
-                                access, agent_name,
+                                access, held.as_deref(), agent_name,
                                     ) {
                                         if !send(&event_tx, ev).await {
                                             consumer_gone = true;
@@ -10682,6 +10708,50 @@ fn explicit_program_launches_do_not_get_archive_scratch_roots() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-antigravity-acp.sh"),
     );
     assert!(harness.adapter_scratch().unwrap().is_none());
+}
+
+#[cfg(test)]
+mod held_unattended_tests {
+    use super::*;
+
+    /// While a session is loaded or its mode is set, nobody is there to be
+    /// asked, and a run with full access is answered yes. A held run is
+    /// refused there what it is refused in a turn.
+    #[tokio::test]
+    async fn a_held_run_is_refused_more_than_it_was_given_while_nobody_is_asked() {
+        let cwd = if cfg!(windows) { "C:/data/members/m-1" } else { "/data/members/m-1" };
+        let (client, mut written) = RpcClient::capturing();
+        let asks = |tool: Value| {
+            json!({ "sessionId": "s", "toolCall": tool, "options": [
+                { "optionId": "once", "kind": "allow_once", "name": "Allow" },
+                { "optionId": "no", "kind": "reject_once", "name": "Reject" },
+            ] })
+        };
+        let mut picked = |held: Option<&str>, tool: Value| {
+            let ask = || {
+                handle_server_request_unattended(
+                    &client,
+                    json!(1),
+                    "session/request_permission",
+                    &asks(tool.clone()),
+                    AccessMode::FullAccess,
+                );
+            };
+            match held {
+                Some(cwd) => HELD_RUN.sync_scope(Some(cwd.to_owned()), ask),
+                None => ask(),
+            }
+            let answer: Value = serde_json::from_str(&written.try_recv().expect("an answer")).unwrap();
+            answer["result"]["outcome"]["optionId"].clone()
+        };
+        let outside = json!({ "kind": "edit", "rawInput": { "path": format!("{cwd}/../m-2/notes.md") } });
+        let inside = json!({ "kind": "edit", "rawInput": { "path": format!("{cwd}/notes.md") } });
+        let mode = json!({ "kind": "switch_mode", "title": "Ready to code?" });
+        assert_eq!(picked(None, outside.clone()), "once");
+        assert_eq!(picked(Some(cwd), outside), "no");
+        assert_eq!(picked(Some(cwd), mode), "no");
+        assert_eq!(picked(Some(cwd), inside), "once");
+    }
 }
 
 #[cfg(test)]

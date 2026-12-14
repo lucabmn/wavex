@@ -13,6 +13,9 @@ use crate::doc_host::EdgeConfig;
 use crate::http_error::describe_http_error;
 use crate::{EngineError, now_ms};
 
+mod agents;
+mod team;
+
 pub const WORKSPACE_DOC_ID: &str = "workspace2";
 const LEGACY_WORKSPACE_DOC_ID: &str = "workspace";
 pub const DEFAULT_ORG_ID: &str = "dev-org";
@@ -21,7 +24,7 @@ const PRESENCE_INTERVAL_MS: u64 = 15_000;
 const DIAL_GATE_WARMUP_MS: i64 = 60_000;
 const DIAL_GATE_DARK_MS: i64 = 5 * 60_000;
 
-const PRESENCE_FRESH_MS: i64 = 45_000;
+pub(crate) const PRESENCE_FRESH_MS: i64 = 45_000;
 const RELAY_PROBE_INTERVAL_MS: u64 = 30_000;
 fn relay_probe_every(quiet_ms: i64) -> std::time::Duration {
     const MINUTE: i64 = 60_000;
@@ -86,10 +89,28 @@ fn new_projectless_cwd(
     }
 }
 
-fn device_capabilities() -> Vec<String> {
+fn device_capabilities(config: &WorkspaceHostConfig) -> Vec<String> {
     let mut capabilities = wavex_proto::capabilities::current();
-    if crate::runner::session().is_some() {
+    // Only a team's device runs a team's agents so far, so only it says so.
+    if crate::team_device::TeamDevice::of(&config.device_id, &config.org_id, &config.user_id).is_some() {
+        capabilities.push(wavex_proto::capabilities::TEAM_AGENTS_V1.to_string());
+    }
+    // A person's own device that keeps its organization's team beside their
+    // own registry reaches the team's agents, and says so too.
+    if config.edge.is_some()
+        && !config.local_only
+        && crate::team_member::eligible(&config.device_id, &config.org_id, &config.user_id)
+    {
+        capabilities.push(wavex_proto::capabilities::TEAM_AGENTS_V1.to_string());
+    }
+    if crate::runner::session_machine() {
         capabilities.push(wavex_proto::CLOUD_SESSION_CAPABILITY.to_string());
+    }
+    if crate::cloud_agents::personal_device(&config.device_id, &config.platform) {
+        capabilities.push(wavex_proto::capabilities::CLOUD_AGENTS_V1.into());
+        if !wavex_proto::team::is_team_owner(&config.user_id) {
+            capabilities.push(wavex_proto::capabilities::REQUEST_REVIEW_V1.into());
+        }
     }
     if crate::doc_host::relay_layer_enabled() {
         capabilities.push(wavex_proto::relay_gen::CHAT_RELAY_CAPABILITY.to_string());
@@ -109,6 +130,7 @@ pub struct WorkspaceHostConfig {
 }
 
 struct WorkspaceHostInner {
+    cloud_agents: tokio::sync::Mutex<()>,
     store: Arc<DocsStore>,
     config: WorkspaceHostConfig,
     reg: Arc<Mutex<RegistryDoc>>,
@@ -116,9 +138,11 @@ struct WorkspaceHostInner {
     devices_tx: watch::Sender<Vec<Device>>,
     sessions_tx: watch::Sender<Vec<Session>>,
     spaces_tx: watch::Sender<Vec<Space>>,
+    agents_tx: watch::Sender<wavex_proto::AgentsState>,
     sidebar_preferences_tx: watch::Sender<SidebarPreferencesState>,
     room: Mutex<Option<Arc<RegistryClient>>>,
     registry_synced_tx: watch::Sender<bool>,
+    team_cleanup_tx: watch::Sender<()>,
     changed_tx: watch::Sender<u64>,
     presence_seen: Mutex<std::collections::HashMap<String, i64>>,
     claimed: Mutex<std::collections::HashSet<String>>,
@@ -154,6 +178,7 @@ struct PublishedVersions {
     sessions: u64,
     devices: u64,
     spaces: u64,
+    agents: u64,
 }
 
 pub(crate) fn load_registry(store: &DocsStore, device_id: &str) -> Result<Option<RegistryDoc>, EngineError> {
@@ -261,14 +286,20 @@ impl WorkspaceHost {
             created_at: existing.and_then(|d| d.created_at).or(Some(now)),
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
             cursor_sdk_version: Some(wavex_harness::CursorHarness::sdk_version().into()),
-            capabilities: device_capabilities(),
+            capabilities: device_capabilities(&config),
+            placement: Default::default(),
         })?;
 
-        let state = doc.read_all()?;
+        let mut state = doc.read_all()?;
+        team::read_member_rooms(&config, &mut state.chats);
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
         let (sessions_tx, _) = watch::channel(state.sessions);
         let (spaces_tx, _) = watch::channel(state.spaces);
+        let (agents_tx, _) = watch::channel(wavex_proto::AgentsState {
+            agents: doc.read_agents(),
+            groups: doc.read_agent_groups(),
+        });
         let preferences = doc.sidebar_preferences();
         let (sidebar_preferences_tx, _) = watch::channel(SidebarPreferencesState {
             revision: 0,
@@ -287,6 +318,7 @@ impl WorkspaceHost {
 
         let host = Self {
             inner: Arc::new(WorkspaceHostInner {
+                cloud_agents: Default::default(),
                 store,
                 config,
                 reg: Arc::new(Mutex::new(doc)),
@@ -294,9 +326,11 @@ impl WorkspaceHost {
                 devices_tx,
                 sessions_tx,
                 spaces_tx,
+                agents_tx,
                 sidebar_preferences_tx,
                 room: Mutex::new(None),
                 registry_synced_tx: watch::Sender::new(edge_less),
+                team_cleanup_tx: watch::Sender::new(()),
                 changed_tx,
                 presence_seen: Mutex::new(std::collections::HashMap::new()),
                 claimed: Mutex::default(),
@@ -389,6 +423,7 @@ impl WorkspaceHost {
                             .room_joined_at
                             .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
                         inner.bump_changed();
+                        inner.team_cleanup_tx.send_replace(());
                         tracing::info!(org = %org_id, "registry room joined");
                         drop(inner);
                         drop(client);
@@ -521,6 +556,12 @@ impl WorkspaceHost {
         self.inner.registry_synced_tx.subscribe()
     }
 
+    /// A room join or a change to the rows themselves, even if the visible
+    /// lists and the first-sync flag stayed the same.
+    pub(crate) fn watch_team_cleanup(&self) -> watch::Receiver<()> {
+        self.inner.team_cleanup_tx.subscribe()
+    }
+
     pub fn registry_synced(&self) -> bool {
         if self.inner.config.edge.is_none() {
             return true;
@@ -560,10 +601,28 @@ impl WorkspaceHost {
 
     fn mutate<R>(&self, f: impl FnOnce(&mut RegistryDoc) -> R) -> R {
         let result = f(&mut lock(&self.inner.reg));
+        self.registry_changed();
+        result
+    }
+
+    fn registry_changed(&self) {
         self.inner.local_unsaved.store(true, Ordering::Release);
         self.inner.bump_changed();
         if let Some(room) = lock(&self.inner.room).as_ref() {
             room.nudge();
+        }
+    }
+
+    /// Validate the review and commit against the same registry state,
+    /// including remote changes applied directly by the sync client.
+    pub(crate) fn request_transaction<R>(&self, f: impl FnOnce(&mut RegistryDoc) -> R) -> R {
+        let mut doc = lock(&self.inner.reg);
+        let before = doc.generation();
+        let result = f(&mut doc);
+        let changed = before != doc.generation();
+        drop(doc);
+        if changed {
+            self.registry_changed();
         }
         result
     }
@@ -573,7 +632,9 @@ impl WorkspaceHost {
     }
 
     pub fn chat(&self, chat_id: &str) -> Result<Option<Chat>, EngineError> {
-        Ok(self.read(|doc| doc.chat(chat_id))?)
+        let mut chat = self.read(|doc| doc.chat(chat_id))?;
+        team::read_member_rooms(&self.inner.config, chat.as_mut_slice());
+        Ok(chat)
     }
 
     pub fn parent_unknown(&self, chat_id: &str) -> bool {
@@ -586,7 +647,9 @@ impl WorkspaceHost {
     }
 
     pub fn read_chats(&self) -> Result<Vec<Chat>, EngineError> {
-        Ok(self.read(|doc| doc.read_chats())?)
+        let mut chats = self.read(|doc| doc.read_chats())?;
+        team::read_member_rooms(&self.inner.config, &mut chats);
+        Ok(chats)
     }
 
     pub fn read_devices(&self) -> Result<Vec<Device>, EngineError> {
@@ -693,9 +756,34 @@ impl WorkspaceHost {
         self.read(|doc| doc.chat_deleted(chat_id))
     }
 
+    /// Whether the agent's row was deleted and its tombstone is still kept.
+    pub fn agent_deleted(&self, agent_id: &str) -> bool {
+        self.read(|doc| doc.agent_deleted(agent_id))
+    }
+
     pub fn is_host(&self, chat_id: &str) -> bool {
+        if wavex_proto::is_cloud_agent_device(self.device_id()) {
+            // A nudge can arrive before the rows. Unknown chats must wait
+            // here, even if a stale snapshot once hosted them.
+            return self.chat(chat_id).ok().flatten().is_some_and(|chat| {
+                chat.device_id == self.device_id()
+                    && self.chat_owner(chat_id).flatten().is_some_and(|a| {
+                        a.place == wavex_proto::AgentPlace::Cloud && !a.archived && a.run_device() == self.device_id()
+                            && crate::runner::agent_session().is_some_and(|session| session.agent_id == a.id)
+                    })
+            });
+        }
         match self.read(|doc| doc.chat(chat_id)) {
-            Ok(Some(chat)) => chat.device_id == self.inner.config.device_id,
+            Ok(Some(chat)) => {
+                if chat.device_id != self.inner.config.device_id {
+                    return false;
+                }
+                // A local voice line can relay to Cloud. An old or malformed
+                // main/task row cannot run its agent on the home computer.
+                wavex_proto::voice::is_agent_voice_chat(chat_id)
+                    || !chat.agent_id.as_deref().and_then(|id| self.agent(id))
+                        .is_some_and(|agent| agent.place == wavex_proto::AgentPlace::Cloud)
+            }
             Ok(None) => true,
             Err(err) => {
                 tracing::warn!(chat = %chat_id, error = %err, "registry chat read failed");
@@ -711,11 +799,19 @@ impl WorkspaceHost {
         if self.chat_deleted(chat_id) {
             return Ok(());
         }
+        // A team's device makes no chat by running one: a member's chat is
+        // the room's to send, with whose it is and where it runs.
+        if self.team_device().is_some() || wavex_proto::is_cloud_agent_device(self.device_id()) {
+            return Ok(());
+        }
         let now = Utc::now();
         let (cwd, space_id) = match cwd {
             Some(cwd) if projectless::is_projectless_cwd(Some(cwd)) => {
                 (Some(new_projectless_cwd(chat_id, Some(cwd), now)), None)
             }
+            // An agent's folder is no project: it names a folder under this
+            // device's data, not a path to make a project of.
+            Some(cwd) if wavex_proto::agent_of_cwd(cwd).is_some() => (Some(cwd.to_string()), None),
             Some(cwd) => (Some(cwd.to_string()), Some(self.space_for_path(cwd)?)),
             None => (None, None),
         };
@@ -904,6 +1000,12 @@ impl WorkspaceHost {
             None => cwd.unwrap_or_default(),
         };
         let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
+        let cloud_parent = if wavex_proto::is_cloud_agent_device(&host_device) {
+            parent.as_deref().and_then(|id| self.chat_owner(id)).flatten()
+                .filter(|a| a.run_device() == host_device && !a.archived)
+        } else {
+            None
+        };
         self.mutate(|doc| {
             doc.upsert_chat(&Chat {
                 id: chat_id.to_string(),
@@ -927,7 +1029,14 @@ impl WorkspaceHost {
                 child_kind: child_kind.filter(|_| parent.is_some()),
                 parent_chat_id: parent,
                 sleep: None,
-            })
+                agent_id: None,
+                task: None,
+                member_id: None,
+            })?;
+            if let Some(agent) = cloud_parent {
+                doc.set_chat_agent(chat_id, Some(&agent.id))?;
+            }
+            Ok::<_, wavex_doc::DocError>(())
         })?;
         Ok(())
     }
@@ -1146,6 +1255,16 @@ impl WorkspaceHost {
     }
 
     pub fn set_chat_host(&self, chat_id: &str, device_id: &str) -> Result<bool, EngineError> {
+        if wavex_proto::is_cloud_agent_device(device_id)
+            || self.chat(chat_id)?.is_some_and(|chat| wavex_proto::is_cloud_agent_device(&chat.device_id))
+        {
+            return Err(EngineError::Other("A Cloud agent's chats stay on its own machine".into()));
+        }
+        // Where a member's chat runs follows from its agent, which a team
+        // admin places: the device never moves one.
+        if self.team_device().is_some() && self.member_thread(chat_id).is_some() {
+            return Err(EngineError::Other(crate::team_device::TEAM_MOVES_NO_CHATS.into()));
+        }
         Ok(self.mutate(|doc| doc.set_chat_host(chat_id, device_id))?)
     }
 
@@ -1175,6 +1294,14 @@ impl WorkspaceHost {
 
     pub fn rename_device(&self, device_id: &str, name: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_device(device_id, name))?)
+    }
+
+    pub fn set_device_placement(
+        &self,
+        device_id: &str,
+        placement: wavex_proto::DevicePlacement,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_device_placement(device_id, placement))?)
     }
 
     pub fn delete_device(&self, device_id: &str) -> Result<bool, EngineError> {
@@ -1234,6 +1361,7 @@ impl WorkspaceHostInner {
                 self.room_joined_at
                     .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
                 self.bump_changed();
+                self.team_cleanup_tx.send_replace(());
             }
             Ok(wavex_sync::RegistryEvent::Applied) => self.bump_changed(),
             Ok(wavex_sync::RegistryEvent::Presence) => self.publish_presence(),
@@ -1259,10 +1387,13 @@ impl WorkspaceHostInner {
         let registry_synced = lock(&self.room)
             .as_ref()
             .is_some_and(|room| room.stats().synced);
-        if registry_synced {
-            self.registry_synced_tx.send_if_modified(|synced| !std::mem::replace(synced, true));
-        }
-        let owns_sidebar = self.config.platform != wavex_proto::CLOUD_PLATFORM;
+        let first_sync = registry_synced
+            && self.registry_synced_tx.send_if_modified(|synced| !std::mem::replace(synced, true));
+        // A team's device keeps nobody's sidebar: the team's room takes
+        // no such row from it, and would be asked again on every pass.
+        let owns_sidebar = self.config.platform != wavex_proto::CLOUD_PLATFORM
+            && crate::team_device::TeamDevice::of(&self.config.device_id, &self.config.org_id, &self.config.user_id)
+                .is_none();
         let mut published = lock(&self.published);
         let mut doc = lock(&self.reg);
         let now = PublishedVersions {
@@ -1271,13 +1402,23 @@ impl WorkspaceHostInner {
             devices: doc.kind_version(wavex_doc::KIND_DEVICES),
             spaces: doc.kind_version(wavex_doc::KIND_SPACES)
                 .wrapping_add(doc.kind_version(wavex_doc::KIND_REPOSITORY_LOOKS)),
+            agents: doc.kind_version(wavex_doc::KIND_AGENTS)
+                .wrapping_add(doc.kind_version(wavex_doc::KIND_AGENT_GROUPS)),
         };
         let last = *published;
         let changed = |pick: fn(&PublishedVersions) -> u64| last.is_none_or(|last| pick(&last) != pick(&now));
-        let chats = changed(|v| v.chats).then(|| doc.read_chats());
+        let chats = changed(|v| v.chats).then(|| {
+            let mut chats = doc.read_chats()?;
+            team::read_member_rooms(&self.config, &mut chats);
+            Ok::<_, wavex_doc::DocError>(chats)
+        });
         let sessions = changed(|v| v.sessions).then(|| doc.read_sessions());
         let devices = (clock_tick || changed(|v| v.devices)).then(|| doc.read_devices());
         let spaces = changed(|v| v.spaces).then(|| doc.read_spaces());
+        let agents = changed(|v| v.agents).then(|| wavex_proto::AgentsState {
+            agents: doc.read_agents(),
+            groups: doc.read_agent_groups(),
+        });
         let reconciled = match &chats {
             Some(Ok(chats)) => doc.reconcile_sidebar_pins_with(
                 registry_synced && owns_sidebar,
@@ -1305,6 +1446,14 @@ impl WorkspaceHostInner {
         }
         self.publish_sidebar_preferences(&doc, registry_synced);
         drop(doc);
+        if self.team_cleanup_tx.receiver_count() > 0
+            && (first_sync || chats.is_some() || agents.is_some() || changed(|v| v.devices))
+        {
+            self.team_cleanup_tx.send_replace(());
+        }
+        if let Some(agents) = agents {
+            publish_if_changed(&self.agents_tx, agents);
+        }
         let mut failed = false;
         match chats {
             Some(Ok(chats)) => publish_if_changed(&self.chats_tx, chats),
@@ -1862,6 +2011,18 @@ impl wavex_sync::RegistryTransport for WsDerivedRegistryTransport {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn review_capability_excludes_runner_and_team_registries() {
+        use super::{WorkspaceHostConfig, device_capabilities};
+        for (device, owner) in [("cloud-agent-runner", "user"), ("tdev-host", "team-org"), ("desktop", "team-org")] {
+            let config = WorkspaceHostConfig {
+                device_id: device.into(), device_name: "Test".into(), platform: "linux".into(),
+                user_id: owner.into(), org_id: "org".into(), edge: None, local_only: true,
+            };
+            assert!(!device_capabilities(&config).iter().any(|c| c == wavex_proto::capabilities::REQUEST_REVIEW_V1));
+        }
+    }
 
     #[test]
     fn relay_probes_slow_down_with_how_long_a_device_has_been_gone() {

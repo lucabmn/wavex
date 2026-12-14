@@ -428,6 +428,24 @@ async fn read_loop(
 }
 
 #[cfg(test)]
+impl RpcClient {
+    /// A client that talks to nobody: what it would write is handed back.
+    pub(crate) fn capturing() -> (Self, mpsc::UnboundedReceiver<String>) {
+        let (writer, written) = mpsc::unbounded_channel();
+        let client = RpcClient {
+            next_id: Arc::new(AtomicI64::new(0)),
+            pending: Arc::default(),
+            barriers: Arc::default(),
+            writer,
+            closed: Arc::new(AtomicBool::new(false)),
+            voice_router: Arc::default(),
+            close_stdin: Arc::default(),
+        };
+        (client, written)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

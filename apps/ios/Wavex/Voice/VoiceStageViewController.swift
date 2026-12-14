@@ -10,6 +10,9 @@ final class VoiceStageViewController: UIViewController {
     private let dot = UIView()
     private let clock = UILabel()
     private let host = UILabel()
+    private let avatar = AgentAvatarView(side: 20)
+    private let name = UILabel()
+    private lazy var who = UIStackView(arrangedSubviews: [avatar, name])
     private let status = UILabel()
     private let caption = UILabel()
     private let previousCaption = UILabel()
@@ -42,6 +45,7 @@ final class VoiceStageViewController: UIViewController {
         self?.dismiss(animated: true)
     }
     private var shownMuted: Bool?
+    private var retryOffered = true
 
     init(app: AppModel) {
         self.app = app
@@ -66,8 +70,18 @@ final class VoiceStageViewController: UIViewController {
         clock.textColor = Palette.secondary
         host.font = Fonts.ui(.sansMedium, 13)
         host.textColor = Palette.tertiary
-        let header = UIStackView(arrangedSubviews: [dot, clock, host])
-        header.spacing = 7
+        let line = UIStackView(arrangedSubviews: [dot, clock, host])
+        line.spacing = 7
+        line.alignment = .center
+        name.font = Fonts.ui(.sansMedium, 15)
+        name.textColor = Palette.text
+        name.accessibilityIdentifier = "voice-callee"
+        who.spacing = 6
+        who.alignment = .center
+        who.isHidden = true
+        let header = UIStackView(arrangedSubviews: [who, line])
+        header.axis = .vertical
+        header.spacing = 3
         header.alignment = .center
         header.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(header)
@@ -137,6 +151,8 @@ final class VoiceStageViewController: UIViewController {
             badge.trailingAnchor.constraint(equalTo: transcript.trailingAnchor, constant: -2),
             dot.widthAnchor.constraint(equalToConstant: 7),
             dot.heightAnchor.constraint(equalToConstant: 7),
+            avatar.widthAnchor.constraint(equalToConstant: 20),
+            avatar.heightAnchor.constraint(equalToConstant: 20),
             header.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
             header.centerYAnchor.constraint(equalTo: minimize.centerYAnchor),
             header.leadingAnchor.constraint(greaterThanOrEqualTo: minimize.trailingAnchor, constant: 12),
@@ -199,9 +215,15 @@ final class VoiceStageViewController: UIViewController {
         dot.backgroundColor = !voice.active ? Palette.tertiary : awaiting ? Palette.warning : voice.muted ? Palette.tertiary : Palette.success
         clock.text = voice.elapsedText ?? "–:––"
         host.text = voice.hostName
+        let callee = voice.callee
+        if let callee {
+            avatar.show(callee)
+            name.text = callee.name
+        }
+        who.isHidden = callee == nil
         transcript.isHidden = state?.chatId == nil
         badge.isHidden = transcript.isHidden || !awaiting
-        transcript.accessibilityLabel = awaiting ? "Answer Codex in the transcript" : "Open the voice transcript"
+        transcript.accessibilityLabel = awaiting ? "Answer \(voice.calleeName) in the transcript" : "Open the voice transcript"
 
         if let reason = voice.endReason, !voice.live {
             status.text = "Call ended"
@@ -212,6 +234,7 @@ final class VoiceStageViewController: UIViewController {
             caption.text = voice.message(for: reason)
             caption.textColor = Palette.secondary
             retry.configuration?.title = reason == .microphoneDenied ? "Open Settings" : "Call again"
+            retryOffered = RemoteVoiceController.remedy(for: reason) != nil
         } else {
             status.text = voice.statusText
             let source = (item: state?.captionItem, text: state?.caption ?? "", user: state?.captionSpeaker == .user)
@@ -223,7 +246,8 @@ final class VoiceStageViewController: UIViewController {
         }
         let ended = !voice.live
         for v in [mute, routeWell, end] { v.isHidden = ended }
-        for v in [retry, close] { v.isHidden = !ended }
+        retry.isHidden = !ended || !retryOffered
+        close.isHidden = !ended
         if shownMuted != voice.muted {
             shownMuted = voice.muted
             var config = mute.configuration
@@ -246,7 +270,7 @@ final class VoiceStageViewController: UIViewController {
             UIApplication.shared.open(url)
             return
         }
-        if !voice.start() { voice.dismissEndReason() }
+        if !voice.startAgain() { voice.dismissEndReason() }
     }
 
     private func paintCaption() {
@@ -343,6 +367,32 @@ extension UIViewController {
         }
     }
 
+    /// Calls `agent`, hanging up on whoever is on the line first.
+    func openVoice(app: AppModel, source: UIView?, agent: AgentView) {
+        let voice = app.voice
+        switch voice.line(for: agent) {
+        case let .host(device):
+            if voice.start(host: device, agent: agent.id) { presentVoiceStage(app: app, source: source) }
+        case let .choose(hosts):
+            let sheet = UIAlertController(
+                title: "Call \(agent.name) on…",
+                message: "Audio stays on this iPhone. The device you pick carries the call.",
+                preferredStyle: .actionSheet
+            )
+            for device in hosts {
+                sheet.addAction(UIAlertAction(title: device.name, style: .default) { [weak self] _ in
+                    guard let self, app.voice.start(host: device, agent: agent.id) else { return }
+                    self.presentVoiceStage(app: app, source: source)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            sheet.popoverPresentationController?.sourceView = source ?? view
+            (presentedViewController ?? self).present(sheet, animated: true)
+        case let .blocked(why):
+            Toast.show(why, in: view.window)
+        }
+    }
+
     func presentVoiceStage(app: AppModel, source: UIView?) {
         let host = presentedViewController ?? self
         guard !(host is VoiceStageViewController) else { return }
@@ -358,7 +408,7 @@ extension UIViewController {
         let message = hosts.isEmpty
             ? "No online device can host Codex voice. Start Wavex with remote voice enabled on your Mac or server."
             : "Audio stays on this iPhone. Codex and its tools run on the device you pick."
-        let sheet = UIAlertController(title: "Talk to Codex on…", message: message, preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "\(app.voice.entryTitle) on…", message: message, preferredStyle: .actionSheet)
         for device in hosts {
             sheet.addAction(UIAlertAction(title: device.name, style: .default) { [weak self] _ in
                 guard let self, app.voice.start(host: device) else { return }

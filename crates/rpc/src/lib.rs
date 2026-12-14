@@ -82,6 +82,128 @@ pub mod methods {
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
     pub const WATCH_SPACES: &str = "WatchSpaces";
+    /// Streams every agent and group of the workspace (`AgentsState`).
+    pub const WATCH_AGENTS: &str = "WatchAgents";
+    /// Streams the routines the answering device keeps (`[Routine]`): all of
+    /// them, or one agent's with `agentId`. A call that names an agent goes
+    /// to the device its runs happen on, which is the one that keeps them.
+    pub const WATCH_ROUTINES: &str = "WatchRoutines";
+    pub const LIST_ROUTINES: &str = "ListRoutines";
+    /// Keeps `routine`, new (no `id`) or changed; answers `{ routine }`.
+    pub const SAVE_ROUTINE: &str = "SaveRoutine";
+    pub const DELETE_ROUTINE: &str = "DeleteRoutine";
+    /// Fires a routine now, whatever its schedule says.
+    pub const RUN_ROUTINE: &str = "RunRoutine";
+    /// Archives an agent's main chat and starts a new one it carries on in
+    /// (`{ agentId }`); answers `{ agent, mainChatId, previousChatId }`. Done
+    /// on the agent's home device, asked from any of the person's own; never
+    /// an agent's or a machine's to call.
+    pub const ARCHIVE_AND_CONTINUE_MAIN_CHAT: &str = "ArchiveAndContinueMainChat";
+    /// An agent asks for a change to the person's agents (`{ change, reason? }`,
+    /// an `AgentChange`); answers `{ request }`. Nothing changes until the
+    /// person approves it.
+    pub const REQUEST_AGENT_CHANGE: &str = "RequestAgentChange";
+    /// Streams the requests the answering device holds (`AgentRequestsState`).
+    pub const WATCH_AGENT_REQUESTS: &str = "WatchAgentRequests";
+    pub const LIST_AGENT_REQUESTS: &str = "ListAgentRequests";
+    /// The person's answer to a request (`{ id, approve }`); answers
+    /// `{ request }`. Never an agent's or a machine's to call.
+    pub const RESOLVE_AGENT_REQUEST: &str = "ResolveAgentRequest";
+    pub const REVIEW_REQUEST: &str = "ReviewRequest";
+    pub const RESOLVE_REVIEWED_REQUEST: &str = "ResolveReviewedRequest";
+    /// Streams the sandbox machines the answering computer runs for its
+    /// agents (`SandboxesState`).
+    pub const WATCH_SANDBOXES: &str = "WatchSandboxes";
+    pub const LIST_SANDBOXES: &str = "ListSandboxes";
+    /// What the person asks of one machine (`{ deviceId, action }`: start,
+    /// stop or retry); answers `{ sandbox }`. Never an agent's or a
+    /// machine's to call.
+    pub const SANDBOX_ACTION: &str = "SandboxAction";
+    /// The person's own servers, as the edge keeps them; answers
+    /// `{ servers }` (`Server`). Asked of the edge by the device that is
+    /// asked, as the person signed in there, as the next two are.
+    pub const LIST_SERVERS: &str = "ListServers";
+    /// Lets a server in (`{ name? }`); answers an `AddedServer`, whose `code`
+    /// the person types on the server (`wavex login --code`). Never an
+    /// agent's or a machine's to call.
+    pub const ADD_SERVER: &str = "AddServer";
+    /// Sends a server away (`{ deviceId }`). Never an agent's or a machine's
+    /// to call.
+    pub const REMOVE_SERVER: &str = "RemoveServer";
+    /// The team of the organization the person is signed in to, as this
+    /// device keeps it beside their own registry (`TeamState`): whether the
+    /// team lets them in, what they are in it, its agents with what the
+    /// person may do with each, and their chats with them. A stream, like
+    /// the other `Watch*`. An engine that keeps no team says
+    /// `{ access: { state: "noTeam" } }`. This and every `*Team*` method is
+    /// the person's alone to call, never an agent's or a machine's, and is
+    /// answered by the engine asked, never passed on to another device.
+    pub const WATCH_TEAM: &str = "WatchTeam";
+    /// The same `TeamState`, once.
+    pub const GET_TEAM: &str = "GetTeam";
+    /// Asks the team again now instead of when it next would be.
+    pub const REFRESH_TEAM: &str = "RefreshTeam";
+    /// Starts a chat of the person's own with one of the team's agents
+    /// (`{ agentId, title? }`); answers `{ chatId }` once the team took it.
+    /// The chat runs on the team's device: no folder, model or session is
+    /// said. It is then read and written to like any chat (`WatchDocMessages`,
+    /// `WatchQueue`, `QueueMessage`), and renamed, put away, marked read and
+    /// removed with `Mutate`.
+    pub const START_TEAM_CHAT: &str = "StartTeamChat";
+    /// Makes a team's agent or changes it (`{ agentId, agent }`, `agent`
+    /// naming the fields to change as `saveAgent` does); answers `{ agent }`.
+    /// For an admin of the team, or who was given the agent to manage.
+    pub const SAVE_TEAM_AGENT: &str = "SaveTeamAgent";
+    /// `{ agentId, archived }`.
+    pub const SET_TEAM_AGENT_ARCHIVED: &str = "SetTeamAgentArchived";
+    /// `{ agentId }`.
+    pub const DELETE_TEAM_AGENT: &str = "DeleteTeamAgent";
+    /// `{ groupId, group }`; answers `{ group }`. An admin's.
+    pub const SAVE_TEAM_AGENT_GROUP: &str = "SaveTeamAgentGroup";
+    /// `{ groupId }`. Its agents stay, in no group. An admin's.
+    pub const DELETE_TEAM_AGENT_GROUP: &str = "DeleteTeamAgentGroup";
+    /// Says what a member may do with an agent (`{ agentId, memberId, level }`,
+    /// `level` one of `see`, `use`, `manage`, or `null` to take it back;
+    /// `memberId` a member's id or `everyone`).
+    pub const SET_TEAM_AGENT_GRANT: &str = "SetTeamAgentGrant";
+    /// Adds a device to the team (`{ name? }`); answers an `AddedTeamDevice`,
+    /// whose `enroll` line the device signs in with. An admin's.
+    pub const ADD_TEAM_DEVICE: &str = "AddTeamDevice";
+    /// `{ deviceId }`. An admin's.
+    pub const REMOVE_TEAM_DEVICE: &str = "RemoveTeamDevice";
+    /// Asks one of the team's devices what it says of itself
+    /// (`{ deviceId, method, params? }`, `method` one of `ListHarnesses`,
+    /// `ListModels`, `DeviceStats`, `UpdateStatus`); answers `{ result }`,
+    /// what the device answered that call. An admin's, or for the device
+    /// an agent lives on, who keeps that agent. Only the person asks.
+    pub const ASK_TEAM_DEVICE: &str = "AskTeamDevice";
+    /// The people of the organization (`{ members: TeamMemberInfo[] }`).
+    pub const LIST_TEAM_MEMBERS: &str = "ListTeamMembers";
+    /// Lets a team's agent read the person's connected accounts while they
+    /// write to it, or takes that back (`{ agentId, consent }`). What stands
+    /// is in `TeamState` (`consented`).
+    pub const SET_TEAM_CONSENT: &str = "SetTeamConsent";
+    /// What can be connected and what is (`IntegrationsState`). Asked by a
+    /// chat, `allowed` says per app whether that chat may use it.
+    pub const LIST_INTEGRATIONS: &str = "ListIntegrations";
+    /// Starts connecting an app (`{ app }`); answers `{ url, expiresAt? }`,
+    /// a page the person signs in on. Never an agent's or a machine's to call.
+    pub const CONNECT_INTEGRATION: &str = "ConnectIntegration";
+    /// Removes a connection (`{ id }`). Never an agent's or a machine's to call.
+    pub const DISCONNECT_INTEGRATION: &str = "DisconnectIntegration";
+    /// An app's tools (`{ app }`); answers `{ tools }` (`IntegrationTool`).
+    pub const INTEGRATION_TOOLS: &str = "IntegrationTools";
+    /// Runs a tool as the person (`{ app, tool, arguments, reason? }`). One
+    /// that only reads answers `{ result }`; one that changes something
+    /// answers `{ request }` and runs once the person approves it.
+    pub const INTEGRATION_CALL: &str = "IntegrationCall";
+    /// Streams the tool runs waiting for the person on the answering device
+    /// (`IntegrationRequestsState`).
+    pub const WATCH_INTEGRATION_REQUESTS: &str = "WatchIntegrationRequests";
+    pub const LIST_INTEGRATION_REQUESTS: &str = "ListIntegrationRequests";
+    /// The person's answer to one (`{ id, approve }`); answers `{ request }`.
+    /// Never an agent's or a machine's to call.
+    pub const RESOLVE_INTEGRATION_REQUEST: &str = "ResolveIntegrationRequest";
     pub const MUTATE: &str = "Mutate";
     pub const LOCAL_DEVICE: &str = "LocalDevice";
     pub const ENGINE_INFO: &str = "EngineInfo";
@@ -207,6 +329,8 @@ pub mod methods {
     pub const CLOUD_ENABLE: &str = "CloudEnable";
     pub const CLOUD_DELETE: &str = "CloudDelete";
     pub const CLOUD_SESSIONS: &str = "CloudSessions";
+    pub const LIST_CLOUD_AGENT_SESSIONS: &str = "ListCloudAgentSessions";
+    pub const CLOUD_AGENT_ACTION: &str = "CloudAgentAction";
     pub const CLOUD_SET_MACHINE: &str = "CloudSetMachine";
     pub const CLOUD_SET_REACH: &str = "CloudSetReach";
     pub const CLOUD_SESSION_SET_REACH: &str = "CloudSessionSetReach";
@@ -300,7 +424,15 @@ pub mod methods {
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
 }
 
+/// Creating an organization also selects it on this device.
+pub fn changes_sign_in(method: &str) -> bool {
+    matches!(method, methods::SIGN_OUT | methods::SELECT_ORG | methods::CREATE_ORG | methods::COMPLETE_SIGN_IN)
+}
+
 pub fn local_only(method: &str) -> bool {
+    if changes_sign_in(method) {
+        return true;
+    }
     matches!(
         method,
         methods::ACCESS_TOKEN
@@ -359,7 +491,6 @@ pub fn local_only(method: &str) -> bool {
             | methods::DISCONNECT_MCP_AUTH
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
-            | methods::RESOLVE_MCP_REQUEST
     )
 }
 
@@ -390,6 +521,16 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::WATCH_DEVICES
             | methods::DEVICE_STATS
             | methods::WATCH_SPACES
+            | methods::WATCH_AGENTS
+            | methods::LIST_ROUTINES
+            | methods::SAVE_ROUTINE
+            | methods::DELETE_ROUTINE
+            | methods::REQUEST_AGENT_CHANGE
+            | methods::LIST_AGENT_REQUESTS
+            | methods::LIST_INTEGRATIONS
+            | methods::INTEGRATION_TOOLS
+            | methods::INTEGRATION_CALL
+            | methods::LIST_INTEGRATION_REQUESTS
             | methods::WATCH_CHATS
             | methods::WATCH_SESSIONS
             | methods::WATCH_DOC_MESSAGES
@@ -644,8 +785,10 @@ mod tests {
             assert!(local_only(method), "{method}");
             assert!(agent_allowed(method), "{method}");
         }
-        assert!(local_only(methods::RESOLVE_MCP_REQUEST));
-        assert!(peer_refused(methods::RESOLVE_MCP_REQUEST, &serde_json::Value::Null));
+        // The person answers from any of their own devices: the engine that
+        // holds the request lets only them through (`peer_gate`).
+        assert!(!local_only(methods::RESOLVE_MCP_REQUEST));
+        assert!(!peer_refused(methods::RESOLVE_MCP_REQUEST, &serde_json::Value::Null));
         assert!(!agent_allowed(methods::RESOLVE_MCP_REQUEST));
     }
 

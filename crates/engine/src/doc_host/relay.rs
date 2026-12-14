@@ -261,7 +261,7 @@ impl ChatDocHandle {
             return false;
         }
         !(state.relaying()
-            && crate::runner::session().is_some()
+            && crate::runner::session_machine()
             && !state.checkpoint_covers(&self.doc.doc().oplog_vv()))
     }
 
@@ -374,13 +374,13 @@ impl DocHost {
                             last_commits = commits;
                             last_commit_at = now;
                         }
-                        if state.relaying() && crate::runner::session().is_some() {
+                        if state.relaying() && crate::runner::session_machine() {
                             host.cloud_checkpoint_due(&handle, &state, now, last_commit_at);
                         }
                         resting = room.is_some()
                             && state.caught_up()
                             && !state.heal_owed.load(Ordering::Acquire)
-                            && crate::runner::session().is_none()
+                            && !crate::runner::session_machine()
                             && last_commit_at < now
                             && state.settled();
                         next_tick = if resting {
@@ -399,7 +399,14 @@ impl DocHost {
             return;
         };
         let chat_id = &handle.chat_id;
-        let Ok(Some(chat)) = workspace.chat(chat_id) else {
+        // The person's own row, or the one of the rooms the chat is read in
+        // as a guest (never hosted here).
+        let guest_host_relays = match self.guesthood(chat_id) {
+            super::Guesthood::Own => None,
+            super::Guesthood::Open(guest) => Some(guest.host_relays),
+            super::Guesthood::Closed => return,
+        };
+        let Some(chat) = self.chat_row(chat_id) else {
             return;
         };
         let (answer, socketless, room_dirty) = lock(&handle.chat2).as_ref().map_or(
@@ -412,7 +419,7 @@ impl DocHost {
             state.room_offered.store(false, Ordering::Release);
         }
         let offered = state.room_offered.load(Ordering::Acquire);
-        let is_host = workspace.is_host(chat_id);
+        let is_host = guest_host_relays.is_none() && workspace.is_host(chat_id);
         let mut generation = chat.room_gen.unwrap_or(1);
         let size = handle_size(handle);
         let small_enough = size.is_none_or(|bytes| bytes <= relay_snapshot_limit());
@@ -470,9 +477,11 @@ impl DocHost {
             }
         }
 
-        let host_reads_queue = workspace.read_devices().is_ok_and(|devices| {
-            devices.iter().any(|device| {
-                device.id == chat.device_id && device.supports(wavex_proto::relay_gen::CHAT_RELAY_CAPABILITY)
+        let host_reads_queue = guest_host_relays.unwrap_or_else(|| {
+            workspace.read_devices().is_ok_and(|devices| {
+                devices.iter().any(|device| {
+                    device.id == chat.device_id && device.supports(wavex_proto::relay_gen::CHAT_RELAY_CAPABILITY)
+                })
             })
         });
         state
@@ -949,6 +958,7 @@ mod tests {
             version: None,
             cursor_sdk_version: None,
             capabilities: vec![wavex_proto::relay_gen::CHAT_RELAY_CAPABILITY.into()],
+            placement: Default::default(),
         });
         workspace.create_chat("chat", None, Some("host"), None, None).unwrap();
         let mut row = workspace.chat("chat").unwrap().unwrap();

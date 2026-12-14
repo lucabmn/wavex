@@ -1,8 +1,13 @@
 import { RUNNER_DEVICE_HEADER, RUNNER_EPOCH_HEADER } from "./env";
+import { isProjectDevice } from "./cloud/policy";
 
 export const RUNNER_DROP_PATH = "/drop-runner";
 
 export const REACH_REVOKED = 4403;
+
+// Project admissions used to count isolations from zero. Start a separate
+// range so an old dial cannot arrive in a room that has never seen a drop.
+export const PROJECT_EPOCH = 1_000_000_000_000;
 
 export interface RunnerDrop {
   readonly device: string;
@@ -28,7 +33,8 @@ export const parseDrop = (body: unknown): RunnerDrop | undefined => {
 };
 
 export const revoked = (admitted: RunnerDrop, dropped: string | undefined): boolean =>
-  dropped !== undefined && admitted.epoch < Number(dropped);
+  (isProjectDevice(admitted.device) && !(admitted.epoch >= PROJECT_EPOCH)) ||
+  (dropped !== undefined && !(admitted.epoch >= Number(dropped)));
 
 export const applyDrop = (
   drop: RunnerDrop,

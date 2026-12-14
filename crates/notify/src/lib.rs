@@ -11,6 +11,9 @@ pub const AGENT_UPDATES_TARGET: &str = "__wavex_agent_updates__";
 
 pub const LINK_PREFIX: &str = "wavex://notification/";
 
+/// The link of a notification that belongs to no chat: it brings Wavex forward as it is.
+pub const FRONT_LINK: &str = "wavex://open";
+
 pub fn link(target: &str) -> String {
     format!("{LINK_PREFIX}{target}")
 }
@@ -371,7 +374,284 @@ fn post_impl(title: &str, body: &str, _target: Option<&str>) {
     });
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn post_impl(title: &str, body: &str, target: Option<&str>) {
+    let xml = toast_xml(title, body, target);
+    // Off the caller: the first toast of a process loads the notification platform.
+    std::thread::spawn(move || {
+        if let Err(err) = windows_toast::show(windows_toast::APP_ID, &xml) {
+            tracing::debug!(error = %err, "couldn't show a toast");
+        }
+    });
+}
+
+/// A toast as Windows reads it: the title, the text under it, and the link a click opens. The
+/// click is a protocol launch, so it works from the notification centre too, after this process
+/// has gone, with no activator registered; it opens whatever app answers `wavex://` (the
+/// installer names Wavex). A toast that belongs to no chat opens `FRONT_LINK`: the app, as it is.
+pub fn toast_xml(title: &str, body: &str, target: Option<&str>) -> String {
+    let launch = match target {
+        Some(target) => link(target),
+        None => FRONT_LINK.to_owned(),
+    };
+    format!(
+        "<toast activationType=\"protocol\" launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        xml_escape(&launch),
+        xml_escape(title),
+        xml_escape(body),
+    )
+}
+
+/// Text made safe for XML, in an element or an attribute. What XML 1.0 forbids outright (the
+/// control characters) is dropped: one of them makes Windows refuse the whole toast.
+fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\n' | '\t' => out.push(c),
+            '\r' => {}
+            c if c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}') => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+mod windows_toast {
+    use std::sync::OnceLock;
+
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPEN_CREATE_OPTIONS,
+        REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegOpenKeyExW,
+        RegSetValueExW,
+    };
+    use windows::core::{HSTRING, PCWSTR, w};
+
+    /// Who the toasts are from. Windows shows a toast only for an identity it knows, and an app
+    /// that isn't packaged is known by this id: on a Start-menu shortcut, or under `REGISTERED`.
+    pub(super) const APP_ID: &str = "codes.wavex.app";
+
+    const NAME: &str = "Wavex";
+
+    /// Where an unpackaged app says who it is, per user. The installer writes it, with Wavex's
+    /// icon, and puts the same id on the Start-menu shortcut (dist/windows/wavex.iss); a build
+    /// that was never installed writes it here, with the name alone.
+    const REGISTERED: &str = "Software\\Classes\\AppUserModelId\\codes.wavex.app";
+
+    pub(super) fn show(app_id: &str, xml: &str) -> windows::core::Result<()> {
+        if app_id == APP_ID {
+            static KNOWN: OnceLock<()> = OnceLock::new();
+            KNOWN.get_or_init(|| {
+                register_at(REGISTERED, REG_OPTION_NON_VOLATILE);
+            });
+        }
+        let document = XmlDocument::new()?;
+        document.LoadXml(&HSTRING::from(xml))?;
+        let toast = ToastNotification::CreateToastNotification(&document)?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))?.Show(&toast)
+    }
+
+    /// Makes the id known with its name at `path`, unless something (the installer) already did:
+    /// what it wrote, an icon with it, stays as it is, whatever it says. True if this wrote it.
+    fn register_at(path: &str, options: REG_OPEN_CREATE_OPTIONS) -> bool {
+        let path = HSTRING::from(path);
+        let mut key = HKEY::default();
+        unsafe {
+            if RegOpenKeyExW(HKEY_CURRENT_USER, &path, None, KEY_READ, &mut key) == ERROR_SUCCESS {
+                let _ = RegCloseKey(key);
+                return false;
+            }
+            let made = RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                &path,
+                None,
+                PCWSTR::null(),
+                options,
+                KEY_WRITE,
+                None,
+                &mut key,
+                None,
+            );
+            if made != ERROR_SUCCESS {
+                tracing::debug!(error = made.0, "couldn't register the app for toasts");
+                return false;
+            }
+            let name: Vec<u8> = NAME
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            let _ = RegSetValueExW(key, w!("DisplayName"), None, REG_SZ, Some(&name));
+            let _ = RegCloseKey(key);
+        }
+        true
+    }
+
+    /// The registration, on a key of the test's own that is gone when it ends (and at sign-out,
+    /// had it died first): never the id Windows knows Wavex by.
+    #[cfg(test)]
+    mod registration {
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_OPTION_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+            RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegOpenKeyExW,
+            RegQueryValueExW, RegSetValueExW,
+        };
+        use windows::core::{HSTRING, PCWSTR};
+
+        use super::register_at;
+
+        struct Scratch(String);
+
+        impl Scratch {
+            fn new(test: &str) -> Self {
+                Self(format!(
+                    "Software\\WavexTests\\notify-{}-{test}",
+                    std::process::id()
+                ))
+            }
+
+            fn id(&self) -> String {
+                format!("{}\\AppUserModelId\\codes.wavex.app", self.0)
+            }
+
+            fn key(&self, create: bool) -> Option<HKEY> {
+                let (path, mut key) = (HSTRING::from(self.id()), HKEY::default());
+                let found = unsafe {
+                    if create {
+                        RegCreateKeyExW(
+                            HKEY_CURRENT_USER,
+                            &path,
+                            None,
+                            PCWSTR::null(),
+                            REG_OPTION_VOLATILE,
+                            KEY_ALL_ACCESS,
+                            None,
+                            &mut key,
+                            None,
+                        )
+                    } else {
+                        RegOpenKeyExW(HKEY_CURRENT_USER, &path, None, KEY_ALL_ACCESS, &mut key)
+                    }
+                };
+                (found == ERROR_SUCCESS).then_some(key)
+            }
+
+            fn put(&self, name: &str, text: &str) {
+                let key = self.key(true).expect("a test key");
+                let data: Vec<u8> = text
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                let set =
+                    unsafe { RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(&data)) };
+                unsafe {
+                    let _ = RegCloseKey(key);
+                }
+                assert_eq!(set, ERROR_SUCCESS);
+            }
+
+            fn get(&self, name: &str) -> Option<String> {
+                let key = self.key(false)?;
+                let mut bytes = vec![0u8; 1024];
+                let (mut size, mut kind) = (bytes.len() as u32, REG_VALUE_TYPE::default());
+                let read = unsafe {
+                    RegQueryValueExW(
+                        key,
+                        &HSTRING::from(name),
+                        None,
+                        Some(&mut kind),
+                        Some(bytes.as_mut_ptr()),
+                        Some(&mut size),
+                    )
+                };
+                unsafe {
+                    let _ = RegCloseKey(key);
+                }
+                (read == ERROR_SUCCESS && kind == REG_SZ).then(|| {
+                    let units: Vec<u16> = bytes[..size as usize]
+                        .chunks_exact(2)
+                        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                        .collect();
+                    String::from_utf16_lossy(&units)
+                        .trim_end_matches('\0')
+                        .to_owned()
+                })
+            }
+        }
+
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(self.0.as_str()));
+                    let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(self.0.as_str()));
+                    // The folder the tests share goes with the last of them: only an empty key is deleted.
+                    let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from("Software\\WavexTests"));
+                }
+            }
+        }
+
+        #[test]
+        fn a_build_that_was_never_installed_makes_itself_known_by_name() {
+            let scratch = Scratch::new("fallback");
+            assert!(register_at(&scratch.id(), REG_OPTION_VOLATILE));
+            assert_eq!(scratch.get("DisplayName").as_deref(), Some("Wavex"));
+            assert_eq!(scratch.get("IconUri"), None);
+            // Asked again, it is already known.
+            assert!(!register_at(&scratch.id(), REG_OPTION_VOLATILE));
+        }
+
+        #[test]
+        fn what_the_installer_wrote_is_left_as_it_is() {
+            let scratch = Scratch::new("installed");
+            scratch.put("DisplayName", "Wavex");
+            scratch.put("IconUri", "C:\\Program Files\\Wavex\\wavex.png");
+            assert!(!register_at(&scratch.id(), REG_OPTION_VOLATILE));
+            assert_eq!(scratch.get("DisplayName").as_deref(), Some("Wavex"));
+            assert_eq!(
+                scratch.get("IconUri").as_deref(),
+                Some("C:\\Program Files\\Wavex\\wavex.png")
+            );
+            // Even a key that says less than this would: it is the installer's to say.
+            let bare = Scratch::new("bare");
+            let key = bare.key(true).expect("a test key");
+            unsafe {
+                let _ = RegCloseKey(key);
+            }
+            assert!(!register_at(&bare.id(), REG_OPTION_VOLATILE));
+            assert_eq!(bare.get("DisplayName"), None);
+        }
+    }
+
+    /// One real toast, by hand: `WAVEX_TOAST_AS` names an identity Windows already knows, so the
+    /// run writes nothing to the registry.
+    #[cfg(test)]
+    #[test]
+    #[ignore = "shows a real notification"]
+    fn a_toast_shows() {
+        let as_id = std::env::var("WAVEX_TOAST_AS").unwrap_or_else(|_| APP_ID.to_owned());
+        let xml = super::toast_xml("Wavex", "A test notification from the build.", None);
+        show(&as_id, &xml).unwrap();
+        // The platform takes the toast over a moment after `Show` returns.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let kept = ToastNotificationManager::History()
+            .and_then(|history| history.GetHistoryWithId(&HSTRING::from(as_id.as_str())))
+            .and_then(|toasts| toasts.Size());
+        println!("toasts of `{as_id}` in the notification centre: {kept:?}");
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn post_impl(_title: &str, _body: &str, _target: Option<&str>) {}
 
 #[cfg(test)]
@@ -389,11 +669,42 @@ mod tests {
     }
 
     #[test]
+    fn a_toast_carries_its_words_and_the_link_a_click_opens() {
+        assert_eq!(
+            toast_xml("Scout", "Needs your answer", Some("chat-1")),
+            "<toast activationType=\"protocol\" launch=\"wavex://notification/chat-1\"><visual>\
+             <binding template=\"ToastGeneric\"><text>Scout</text><text>Needs your answer</text>\
+             </binding></visual></toast>"
+        );
+        // One that belongs to no chat still brings Wavex forward.
+        assert!(
+            toast_xml("Wavex", "Done", None)
+                .starts_with("<toast activationType=\"protocol\" launch=\"wavex://open\"><visual>")
+        );
+        assert!(
+            toast_xml("Wavex", "x", Some(AGENT_UPDATES_TARGET))
+                .contains("launch=\"wavex://notification/__wavex_agent_updates__\"")
+        );
+    }
+
+    #[test]
+    fn a_toast_escapes_what_a_chat_can_say() {
+        let xml = toast_xml("a <b> & \"c\"", "it's\r\ntwo\u{0}\u{1b}[0m", Some("x\"><y a=\""));
+        assert!(xml.contains("<text>a &lt;b&gt; &amp; &quot;c&quot;</text>"));
+        assert!(xml.contains("<text>it&apos;s\ntwo[0m</text>"));
+        assert!(xml.contains("launch=\"wavex://notification/x&quot;&gt;&lt;y a=&quot;\""));
+        assert_eq!(xml.matches("<text>").count(), 2);
+    }
+
+    #[test]
     fn links_round_trip_their_target() {
         assert_eq!(link("chat-1"), "wavex://notification/chat-1");
         assert_eq!(link_target(&link("chat-1")), Some("chat-1"));
         assert_eq!(link_target(LINK_PREFIX), None);
         assert_eq!(link_target("wavex://chat/x"), None);
+        // The link that goes nowhere names no chat, and isn't taken for a chat's copied link.
+        assert_eq!(link_target(FRONT_LINK), None);
+        assert!(links::parse_conversation_link(FRONT_LINK).is_err());
     }
 
     #[test]

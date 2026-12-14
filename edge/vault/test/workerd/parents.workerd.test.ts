@@ -92,6 +92,31 @@ describe("parent devices", () => {
     }
   });
 
+  it("a sandbox is a child of the computer that runs it", async () => {
+    const { userId, caller, device: laptop } = await setup();
+    value(await vault().putCredential(caller, "anthropic-key", { material: { key: KEY }, authorizedDevices: [laptop.deviceId] }));
+    const box = await makeDevice(`sbx-${crypto.randomUUID()}`);
+    expect(await vault().enrollDevice(caller, { deviceId: box.deviceId, kind: "sandbox", publicKey: box.publicKey })).toMatchObject({
+      ok: false,
+      error: "bad_request"
+    });
+    value(
+      await vault().enrollDevice(caller, { deviceId: box.deviceId, kind: "sandbox", publicKey: box.publicKey, parentId: laptop.deviceId })
+    );
+
+    const runner = runnerCaller(userId, box.deviceId);
+    expect(value(await vault().grant(runner, await signedGrant(box, userId, "anthropic-key"))).accessToken).toBe(KEY);
+    const status = value(await vault().status(caller));
+    expect(status.devices.find((d) => d.deviceId === box.deviceId)).toMatchObject({ kind: "sandbox", parentId: laptop.deviceId });
+
+    value(await vault().revokeDevice(caller, box.deviceId));
+    expect(await vault().grant(runner, await signedGrant(box, userId, "anthropic-key"))).toMatchObject({
+      ok: false,
+      error: "device_revoked"
+    });
+    expect(value(await vault().grant(caller, await signedGrant(laptop, userId, "anthropic-key"))).accessToken).toBe(KEY);
+  });
+
   it("parents are one level deep", async () => {
     const { caller, cloudId } = await connectedForCloud();
     const child = await enrollChild(caller, cloudId);

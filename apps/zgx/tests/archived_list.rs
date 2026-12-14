@@ -1,7 +1,11 @@
 use std::path::PathBuf;
 
 use zgx::scene::{NodeId, NodeKind, Rect};
-use zgx_script::{ScriptHost, Value, testing::TestApp};
+use zgx_script::{
+    ScriptHost, Value,
+    driver::{TreeOptions, tree_lines, tree_lines_text},
+    testing::TestApp,
+};
 
 fn ui_dir() -> PathBuf {
     std::env::var_os("WAVEX_ZGX_TEST_UI")
@@ -30,9 +34,17 @@ fn archived() -> TestApp {
     app
 }
 
+/// The whole tree of the settings page. `app.tree()` stops 200 lines into the window, so how many rows it still shows depends on everything listed before the page.
+fn page_tree(app: &mut TestApp) -> String {
+    let page = app.find("#settings-page").expect("the settings page");
+    let options = TreeOptions { budget: 100_000, ..Default::default() };
+    let (lines, hidden) = tree_lines(&app.ui, &app.handle, Some(page), &options);
+    tree_lines_text(&lines, hidden)
+}
+
 fn rows(app: &mut TestApp) -> Vec<(String, f32)> {
     let mut out = Vec::new();
-    for line in app.tree().lines() {
+    for line in page_tree(app).lines() {
         let line = line.trim_start();
         let Some(at) = line.find("\"Chat ") else {
             continue;

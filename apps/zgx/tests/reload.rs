@@ -43,6 +43,8 @@ const CALLS: &[&str] = &[
     "agents.switch",
     "agents.update",
     "agents.set_update_policy",
+    "autostart.read",
+    "autostart.set",
     "chat.configure",
     "chat.interrupt",
     "chat.queue",
@@ -61,6 +63,7 @@ const CALLS: &[&str] = &[
     "files.search",
     "files.watch",
     "files.write",
+    "integrations.list",
     "mcp.cancel_auth",
     "mcp.delete",
     "mcp.disconnect_auth",
@@ -158,6 +161,7 @@ const ANSWERS: &[(&str, &str)] = &[
     ("account.username", r#""ada""#),
     ("account.orgs", "[]"),
     ("account.onboarding", "[]"),
+    ("integrations.list", r#"{"available":false,"apps":[]}"#),
     (
         "account.card",
         r#"{"username":"ada","first_name":"Ada","number":7,"joined_on":"2026-10-30","badges":[],"scene":1,"holo":"aurora","sky":1}"#,
@@ -375,7 +379,22 @@ fn a_reload_keeps_the_project_editor_open() {
 #[test]
 fn a_reload_of_setup_moves_and_fetches_nothing() {
     let mut failed = Vec::new();
-    for step in ["signin", "appearance", "username", "card", "org", "invite", "github", "providers", "done"] {
+    for step in [
+        "signin",
+        "appearance",
+        "purpose",
+        "username",
+        "card",
+        "org",
+        "invite",
+        "github",
+        "providers",
+        "voice",
+        "integrations",
+        "agents",
+        "dock",
+        "done",
+    ] {
         if let Err(e) = std::panic::catch_unwind(|| reload_changes_nothing("onboarding", step)) {
             failed.push(e.downcast_ref::<String>().cloned().unwrap_or_default());
         }
@@ -420,11 +439,16 @@ const SESSIONS: &str = r#"{"state":"ready","here":"mac",
     "chats":[{"id":"c1","title":"Fix the build","project":"atlas","device":"mac","updated":1,"created":1,"agent":"claude"}],
     "archived":[],"places":{"pinned":[],"sections":[]},"places_ready":true}"#;
 
-fn first_under(app: &mut TestApp, under: &str, kind: &str) -> String {
+/// The whole tree under `under`. `app.tree()` stops 200 lines into the window, so what it still shows of a pane depends on everything listed before it.
+fn tree_under(app: &mut TestApp, under: &str) -> String {
     let root = app.find(under).unwrap_or_else(|| panic!("no {under}:\n{}", app.tree()));
     let options = zgx_script::driver::TreeOptions { budget: 100_000, ..Default::default() };
     let (lines, hidden) = zgx_script::driver::tree_lines(&app.ui, &app.handle, Some(root), &options);
-    let tree = zgx_script::driver::tree_lines_text(&lines, hidden);
+    zgx_script::driver::tree_lines_text(&lines, hidden)
+}
+
+fn first_under(app: &mut TestApp, under: &str, kind: &str) -> String {
+    let tree = tree_under(app, under);
     let mut inside: Option<usize> = None;
     for line in tree.lines() {
         let depth = line.len() - line.trim_start().len();
@@ -490,8 +514,7 @@ fn a_reload_keeps_the_panel_where_it_was_scrolled() {
     let tree = first_under(&mut app, "#files-pane", "tree");
     app.scroll(&tree, 1200.);
     app.frames(20);
-    let row = app
-        .tree()
+    let row = tree_under(&mut app, "#files-pane")
         .lines()
         .filter_map(|l| {
             let t = l.trim_start();

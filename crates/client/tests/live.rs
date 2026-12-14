@@ -43,6 +43,7 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
             .iter()
             .map(|c| (*c).to_owned())
             .collect(),
+        placement: Default::default(),
     };
     let space = Space {
         id: SPACE.into(),
@@ -94,6 +95,9 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
         parent_chat_id: None,
         child_kind: None,
         sleep: None,
+        agent_id: None,
+        task: None,
+        member_id: None,
     };
     (device, space, chat)
 }

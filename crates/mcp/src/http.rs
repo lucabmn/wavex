@@ -2148,7 +2148,7 @@ async fn handle_pool(
             {
                 return revoked_response("token revoked");
             }
-            match run_under_grant(&grant, async move { pool.list_servers().await }).await {
+            match run_under_grant(&grant, async move { pool.list_servers(&scope).await }).await {
                 Ok(servers) => json_response(StatusCode::OK, &json!({ "servers": servers })),
                 Err(resp) => resp,
             }
@@ -2508,13 +2508,14 @@ async fn handle(
                                 "supportedVersions": MODERN_VERSIONS,
                                 "capabilities": { "tools": { "listChanged": true } },
                                 "_meta": { META_SERVER_INFO: server_info() },
-                                "instructions": crate::jsonrpc::instructions_for_mode(
+                                "instructions": crate::jsonrpc::instructions_for_chat(
                                     tools.waits_on_background(),
                                     tools.side_chats_only(),
                                     tools.delegation(),
                                     &tools.external_server_names(),
                                     tools.is_compact_bridge(),
                                     tools.allows_external_pool_calls(),
+                                    tools.member_thread(),
                                 ),
                                 "ttlMs": TOOLS_TTL_MS,
                                 "cacheScope": "private",

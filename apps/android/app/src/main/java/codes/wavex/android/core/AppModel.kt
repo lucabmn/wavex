@@ -10,10 +10,15 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import codes.wavex.android.BuildConfig
 import kotlinx.coroutines.CompletableDeferred
 import codes.wavex.android.design.Appearance
 import codes.wavex.android.design.ThemeMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -27,6 +32,16 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import uniffi.wavex_core.AgentDraft
+import uniffi.wavex_core.AgentGroupDraft
+import uniffi.wavex_core.AgentHome
+import uniffi.wavex_core.AgentsException
+import uniffi.wavex_core.AgentsView
+import uniffi.wavex_core.HarnessInfo
+import uniffi.wavex_core.IntegrationsView
+import uniffi.wavex_core.McpServerInfo
+import uniffi.wavex_core.ModelInfo
+import uniffi.wavex_core.TaskLane
 import uniffi.wavex_core.AuthCallback
 import uniffi.wavex_core.AuthOrg
 import uniffi.wavex_core.ChatConfig
@@ -38,13 +53,21 @@ import uniffi.wavex_core.CoreConfig
 import uniffi.wavex_core.Credentials
 import uniffi.wavex_core.DemoFixture
 import uniffi.wavex_core.DemoOptions
+import uniffi.wavex_core.DevicePlacement
+import uniffi.wavex_core.DeviceTree
+import uniffi.wavex_core.NeedsYou
+import uniffi.wavex_core.NeedsYouKind
 import uniffi.wavex_core.NewSession
+import uniffi.wavex_core.RequestOutcome
+import uniffi.wavex_core.RequestView
 import uniffi.wavex_core.SandboxLevel
 import uniffi.wavex_core.SendRequest
 import uniffi.wavex_core.BusyPolicy
 import uniffi.wavex_core.SessionRow
 import uniffi.wavex_core.SessionTarget
 import uniffi.wavex_core.StreamSpeed
+import uniffi.wavex_core.TeamListener
+import uniffi.wavex_core.TeamView
 import uniffi.wavex_core.TranscriptScale
 import uniffi.wavex_core.WorkspaceSnapshot
 import uniffi.wavex_core.WorktreeSpec
@@ -75,20 +98,33 @@ data class LaunchOptions(
     val voiceStage: Boolean = false,
     val remoteVoice: Boolean = false,
     val voiceSelfTest: Boolean = false,
-    val dev: Pair<String, String>? = null,
-    val edge: String? = null,
     val noRelayLayer: Boolean = false,
     val sendOnOpen: String? = null,
 )
 
+/** In-flight reads and replies only ever update the client that started them. */
+internal class RequestActivity {
+    var refreshing = false
+    var askedAt = 0L
+    val problems = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    fun retainProblems(waiting: Set<String>) {
+        problems.value = problems.value.filterKeys { it in waiting }
+    }
+}
+
 class AppModel(private val app: Application) {
     private val scope = MainScope()
     private val main = Handler(Looper.getMainLooper())
+    private val loginTarget = LoginTarget.forBuild(
+        BuildConfig.DEBUG, app.packageName,
+        BuildConfig.TEST_EDGE, BuildConfig.TEST_WORKOS_CLIENT, authProductionEdgeUrl(),
+    )
     val credentials = CredentialStore(app)
     val wallpaper = WallpaperStore(app)
 
     val voice: codes.wavex.android.voice.VoiceController by lazy {
-        codes.wavex.android.voice.VoiceController(app, client, workspace)
+        codes.wavex.android.voice.VoiceController(app, client, workspace, agents)
     }
 
     private val _client = MutableStateFlow<CoreClient?>(null)
@@ -96,6 +132,23 @@ class AppModel(private val app: Application) {
 
     private val _workspace = MutableStateFlow<WorkspaceSnapshot?>(null)
     val workspace: StateFlow<WorkspaceSnapshot?> = _workspace.asStateFlow()
+
+    private val _agents = MutableStateFlow<AgentsView?>(null)
+    val agents: StateFlow<AgentsView?> = _agents.asStateFlow()
+
+    private val _needsYou = MutableStateFlow<NeedsYou?>(null)
+    val needsYou: StateFlow<NeedsYou?> = _needsYou.asStateFlow()
+
+    /**
+     * The teams the person is a member of. A team is beside their own account
+     * and never part of it: none of this is in the workspace, the agents or
+     * what needs the person.
+     */
+    private val _teams = MutableStateFlow<List<TeamView>>(emptyList())
+    val teams: StateFlow<List<TeamView>> = _teams.asStateFlow()
+
+    private val _deviceTree = MutableStateFlow<DeviceTree?>(null)
+    val deviceTree: StateFlow<DeviceTree?> = _deviceTree.asStateFlow()
 
     private val _connectivity = MutableStateFlow<Connectivity?>(null)
     val connectivity: StateFlow<Connectivity?> = _connectivity.asStateFlow()
@@ -184,6 +237,7 @@ class AppModel(private val app: Application) {
 
     val isDemo: Boolean get() = _client.value?.isDemo() == true
     private var refreshScheduled = false
+    private var signInJob: Job? = null
     private var authState: String?
         get() = settings.getString("authState", null)
         set(value) = settings.edit().putString("authState", value).apply()
@@ -194,11 +248,29 @@ class AppModel(private val app: Application) {
         }
     }
 
+    private var teamsScheduled = false
+
+    /** A team reads differently: several changes in a row are read once. */
+    private val teamListener = object : TeamListener {
+        override fun onTeamChanged(orgId: String, revision: ULong) {
+            main.post {
+                if (teamsScheduled) return@post
+                teamsScheduled = true
+                main.post {
+                    teamsScheduled = false
+                    reloadTeams()
+                }
+            }
+        }
+    }
+
     fun boot(options: LaunchOptions) {
-        launch = options
         if (_client.value != null) return
-        if (options.signedOut) credentials.clear()
-        if (options.demo) lastDraft = NewSessionDraft()
+        launch = options
+        if (options.signedOut && !options.demo) {
+            cancelSignIn()
+            credentials.clear()
+        }
         watchNetwork()
         options.wallpaper?.let { path ->
             if (path == "none") wallpaper.remove() else scope.launch { wallpaper.set(File(path)) }
@@ -209,10 +281,9 @@ class AppModel(private val app: Application) {
         if (options.remoteVoice) voice.forced = true
         if (options.voicePreview && voice.preview() && options.voiceStage) voice.requestStage()
         if (options.voiceSelfTest) voice.selfTest()
-        val stored = credentials.stored()
+        val stored = if (options.demo) null else credentials.stored()
         when {
-            options.dev != null -> start(Credentials.Dev(options.dev.first, options.dev.second))
-            options.demo || options.route != null && stored == null -> start(Credentials.Demo(demoOptions()))
+            options.demo || options.route != null && stored == null -> startDemo()
             stored != null -> start(stored)
         }
         scope.launch {
@@ -250,6 +321,7 @@ class AppModel(private val app: Application) {
 
     private fun start(credentials: Credentials): Boolean {
         val demo = credentials is Credentials.Demo
+        if (demo) cancelSignIn()
         val dir = if (demo) File(app.filesDir, "demo") else coreDir
         if (!demo) claimCoreDir(credentials)
         dir.mkdirs()
@@ -265,12 +337,18 @@ class AppModel(private val app: Application) {
         return try {
             val client = CoreClient(config, credentials, listener)
             if (credentials is Credentials.WorkOs) this.credentials.store(credentials)
+            requestActivity = RequestActivity()
             _client.value = client
+            client.setTeamListener(teamListener)
+            reloadTeams()
             client.setNetworkOnline(networkPath.online)
+            requestsPeeked = false
+            requestsLive = requestWatchers > 0
+            if (requestsLive) client.setRequestsLive(true)
             refreshWorkspace()
             client.preloadSessions()
             cloud.refresh()
-            backfillProfile()
+            if (!demo) backfillProfile()
             true
         } catch (e: Exception) {
             Log.e("Wavex", "core start failed", e)
@@ -279,10 +357,18 @@ class AppModel(private val app: Application) {
     }
 
     fun startDemo() {
+        if (_client.value != null) return
+        launch = launch.copy(demo = true)
         start(Credentials.Demo(demoOptions()))
+        // Setup can fail after publishing the client. Keep its drafts local while it exists.
+        if (_client.value == null) {
+            launch = LaunchOptions()
+        } else {
+            lastDraft = NewSessionDraft()
+        }
     }
 
-    val edgeUrl: String get() = launch.edge ?: authProductionEdgeUrl()
+    private val edgeUrl = loginTarget.edgeUrl
 
     private val deviceId: String
         get() {
@@ -296,13 +382,30 @@ class AppModel(private val app: Application) {
     private fun deviceName(): String =
         Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
 
-    fun beginSignIn(): String {
+    private fun cancelSignIn() {
+        authState = null
+        signInJob?.cancel()
+        signInJob = null
+        orgChoice.value = null
+        signInError.value = null
+    }
+
+    fun beginSignIn(): String? {
+        if (isDemo) return null
+        cancelSignIn()
         val state = UUID.randomUUID().toString()
+        val url = loginTarget.authorizeUrl(workosAuthorizeUrl(state))
+        if (url == null) {
+            authState = null
+            signInError.value = "Check the test sign-in configuration."
+            return null
+        }
         authState = state
-        return workosAuthorizeUrl(state)
+        return url
     }
 
     fun handleCallback(url: String) {
+        if (isDemo) return
         when (val cb = parseAuthCallback(url)) {
             is AuthCallback.Code -> {
                 if (authState == null || cb.state != authState) {
@@ -310,7 +413,7 @@ class AppModel(private val app: Application) {
                     return
                 }
                 authState = null
-                scope.launch { signIn(cb.code) }
+                signInJob = scope.launch { signIn(cb.code) }
             }
             is AuthCallback.Error -> signInError.value = cb.description ?: cb.error
             null -> Unit
@@ -320,7 +423,9 @@ class AppModel(private val app: Application) {
     private suspend fun signIn(code: String) {
         try {
             val exchange = authExchangeCode(edgeUrl, code)
+            currentCoroutineContext().ensureActive()
             val orgs = authListOrgs(edgeUrl, exchange.tokens.accessToken)
+            currentCoroutineContext().ensureActive()
             if (orgs.isEmpty()) {
                 signInError.value = "This account isn't in an organization yet."
                 return
@@ -331,24 +436,31 @@ class AppModel(private val app: Application) {
                 choice.await().also { orgChoice.value = null } ?: return
             }
             val tokens = authRefresh(edgeUrl, exchange.tokens.refreshToken, org.organizationId)
+            currentCoroutineContext().ensureActive()
             val user = exchange.user
             val name = listOfNotNull(user.firstName, user.lastName).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
             credentials.profile = CredentialStore.Profile(name.ifEmpty { null }, user.email, org.name)
             if (!start(Credentials.WorkOs(user.id, org.organizationId, tokens))) {
                 signInError.value = "Couldn't open your workspace. Try signing in again."
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             signInError.value = e.message ?: "Sign-in failed"
         }
     }
 
     private fun backfillProfile() {
+        val client = _client.value ?: return
         val stored = credentials.stored() as? Credentials.WorkOs ?: return
         if (credentials.profile.orgName != null) return
         scope.launch {
             val orgs = runCatching { authListOrgs(edgeUrl, stored.tokens.accessToken) }.getOrNull() ?: return@launch
             val org = orgs.firstOrNull { it.organizationId == stored.orgId } ?: return@launch
-            credentials.profile = credentials.profile.copy(orgName = org.name)
+            val profile = credentials.profile
+            if (!canBackfillProfile(client, _client.value, stored, credentials.stored(), profile.orgName)) return@launch
+            credentials.profile = profile.copy(orgName = org.name)
             refreshWorkspace()
         }
     }
@@ -356,23 +468,32 @@ class AppModel(private val app: Application) {
     fun signOut() = signOutLocally(forget = true)
 
     private fun signOutLocally(forget: Boolean) {
-        voice.stop()
+        voice.signOut()
         val wasDemo = isDemo
         endDeliveryHold()
         lastDeliveryActivity = 0L
         terminals.signOut()
         cloud.reset()
+        _client.value?.setTeamListener(null)
         _client.value?.shutdown()
         _client.value = null
+        _teams.value = emptyList()
         _workspace.value = null
+        _agents.value = null
+        _needsYou.value = null
+        _deviceTree.value = null
+        requestActivity = RequestActivity()
+        requestsPeeked = false
+        requestsLive = false
         _connectivity.value = null
         if (!wasDemo) {
             credentials.clear()
             if (forget) coreDir.deleteRecursively()
         }
-        lastDraft = NewSessionDraft()
+        lastDraft = if (wasDemo) storedDraft() else NewSessionDraft()
         newSessionText = ""
         newSessionImages = emptyList()
+        if (wasDemo) launch = LaunchOptions()
     }
 
     val accountName: String
@@ -409,8 +530,209 @@ class AppModel(private val app: Application) {
 
     fun refreshWorkspace() {
         val client = _client.value ?: return
-        _workspace.value = client.workspace()
+        val workspace = client.workspace()
+        _workspace.value = workspace
+        _agents.value = client.agents()
+        val needs = client.needsYou()
+        _needsYou.value = needs
+        if (requestActivity.problems.value.isNotEmpty()) requestActivity.retainProblems(needs.items.map { it.id }.toSet())
+        _deviceTree.value = client.deviceTree()
         sweepFreshSideChats()
+        peekRequests(workspace)
+    }
+
+    private var requestActivity = RequestActivity()
+    private var requestWatchers = 0
+    private var requestsLive = false
+    private var requestsPeeked = false
+
+    private val settleRequests = Runnable {
+        val live = requestWatchers > 0
+        if (live != requestsLive) {
+            requestsLive = live
+            _client.value?.setRequestsLive(live)
+            if (live) {
+                requestsPeeked = true
+                refreshRequests(force = true)
+            }
+        }
+    }
+
+    /**
+     * Follows the requests on the person's computers until [unwatchRequests]:
+     * the core's switch is one for the whole app, so the pages that show
+     * requests are counted here.
+     */
+    fun watchRequests() {
+        requestWatchers++
+        main.removeCallbacks(settleRequests)
+        settleRequests.run()
+    }
+
+    /**
+     * One page often hands over to the next, and Compose leaves the old one
+     * before or after it enters the new: following stops only once nobody
+     * took over.
+     */
+    fun unwatchRequests() {
+        requestWatchers = (requestWatchers - 1).coerceAtLeast(0)
+        main.removeCallbacks(settleRequests)
+        if (requestWatchers == 0) main.postDelayed(settleRequests, 500)
+    }
+
+    /**
+     * The Agents button counts what waits on the person's computers before
+     * its page was ever opened: one read each time the app comes forward,
+     * once a computer is there to ask. The page itself follows live.
+     */
+    private fun peekRequests(workspace: WorkspaceSnapshot) {
+        if (requestsPeeked || requestWatchers > 0 || !inForeground) return
+        if (workspace.devices.none { it.online && it.isExecutionHost && !it.isSelf }) return
+        requestsPeeked = refreshRequests(force = true)
+    }
+
+    /**
+     * One read of what the person's computers hold for them. Says whether it
+     * went out: a read just made, or one still under way, isn't repeated.
+     */
+    fun refreshRequests(force: Boolean = false): Boolean {
+        val client = _client.value ?: return false
+        val activity = requestActivity
+        if (activity.refreshing) return false
+        val now = SystemClock.elapsedRealtime()
+        if (activity.askedAt != 0L && now - activity.askedAt < (if (force) 2_000L else 20_000L)) return false
+        activity.refreshing = true
+        activity.askedAt = now
+        scope.launch {
+            try {
+                client.refreshRequests()
+                if (_client.value === client) refreshWorkspace()
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("Wavex", "refresh requests failed", e)
+            } finally {
+                activity.refreshing = false
+                activity.askedAt = SystemClock.elapsedRealtime()
+            }
+        }
+        return true
+    }
+
+    fun messageAgent(agentId: String, text: String) {
+        val client = _client.value ?: throw uniffi.wavex_core.CoreException.Closed()
+        client.messageAgent(agentId, SendRequest(text, emptyList(), null, BusyPolicy.QUEUE))
+        noteDeliveryActivity()
+        refreshWorkspace()
+    }
+
+    fun setDevicePlacement(deviceId: String, placement: DevicePlacement): Boolean {
+        val client = _client.value ?: return false
+        return try {
+            client.setDevicePlacement(deviceId, placement)
+            refreshWorkspace()
+            true
+        } catch (e: Exception) {
+            Log.w("Wavex", "device placement failed", e)
+            false
+        }
+    }
+
+    fun dismissNeeds(chatId: String) = attempt("dismiss needs") {
+        _client.value?.dismissNeeds(chatId)
+        refreshWorkspace()
+    }
+
+    suspend fun answerRequest(itemId: String, kind: NeedsYouKind, request: RequestView, approve: Boolean): RequestOutcome {
+        val client = _client.value ?: throw uniffi.wavex_core.CoreException.Closed()
+        val activity = requestActivity
+        val outcome = when (kind) {
+            NeedsYouKind.INTEGRATION_REQUEST -> client.answerIntegrationRequest(request.deviceId, request.id, approve)
+            // What a device's Wavex can't take over the relay yet comes back
+            // as a sentence; the request stays, with it beside it.
+            NeedsYouKind.MCP_REQUEST -> try {
+                client.answerMcpRequest(request.deviceId, request.id, approve).also { activity.problems.value = activity.problems.value - itemId }
+            } catch (e: AgentsException) {
+                if (_client.value === client && _needsYou.value?.items?.any { it.id == itemId } == true) {
+                    activity.problems.value = activity.problems.value + (itemId to codes.wavex.android.ui.agentsProblem(e))
+                }
+                throw e
+            }
+            NeedsYouKind.AGENT_REQUEST, NeedsYouKind.ASKS, NeedsYouKind.FAILED, NeedsYouKind.DONE ->
+                client.answerAgentRequest(request.deviceId, request.id, approve)
+        }
+        if (_client.value === client) refreshWorkspace()
+        return outcome
+    }
+
+    /** Why the last answer to a request couldn't be given, by its item, for as long as the request waits. */
+    val requestProblems: StateFlow<Map<String, String>> get() = requestActivity.problems
+
+    // Changing agents. Every write changes the workspace here at once; the
+    // page that made it reads it back straight away. Failures are thrown for
+    // the page to say (`agentsProblem`).
+
+    fun agentHomes(): List<AgentHome> = _client.value?.agentHomes().orEmpty()
+
+    fun integrations(): IntegrationsView? = _client.value?.integrations()
+
+    /** Asks the edge again which apps are connected; read `integrations()` once it is back. */
+    suspend fun refreshIntegrations() {
+        val client = _client.value ?: return
+        try {
+            client.refreshIntegrations()
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Wavex", "refresh integrations failed", e)
+        }
+    }
+
+    suspend fun listMcpServers(deviceId: String): List<McpServerInfo> {
+        val client = _client.value ?: throw AgentsException.Internal("Not signed in")
+        return client.listMcpServers(deviceId)
+    }
+
+    suspend fun harnesses(deviceId: String): List<HarnessInfo> {
+        val client = _client.value ?: return emptyList()
+        return client.listHarnesses(deviceId).filter { it.offered }
+    }
+
+    suspend fun models(deviceId: String, harness: String): List<ModelInfo> {
+        val client = _client.value ?: return emptyList()
+        return client.listModels(deviceId, harness)
+    }
+
+    private inline fun <T> written(body: (CoreClient) -> T): T {
+        val client = _client.value ?: throw AgentsException.Internal("Not signed in")
+        val value = body(client)
+        refreshWorkspace()
+        return value
+    }
+
+    fun saveAgent(id: String?, draft: AgentDraft): String = written { it.saveAgent(id, draft) }
+
+    fun setAgentArchived(id: String, archived: Boolean) = written { it.setAgentArchived(id, archived) }
+
+    fun deleteAgent(id: String) = written { it.deleteAgent(id) }
+
+    /** Archives the agent's main chat and starts a new one with a handover note, on its home device; returns the new one's id. */
+    suspend fun archiveAndContinueMainChat(id: String): String = written { it.archiveAndContinueMainChat(id).mainChatId }
+
+    fun saveAgentGroup(id: String?, draft: AgentGroupDraft): String = written { it.saveAgentGroup(id, draft) }
+
+    fun deleteAgentGroup(id: String) = written { it.deleteAgentGroup(id) }
+
+    fun createAgentTask(agentId: String, title: String?): String = written { it.createAgentTask(agentId, title) }
+
+    /**
+     * Puts the task at the end of [lane] on the board, as the desktop's board
+     * would: the ones there nobody placed take the places they show in first.
+     */
+    fun moveTask(chatId: String, lane: TaskLane) {
+        val all = _agents.value?.agents.orEmpty().flatMap { it.tasks }
+        val writes = codes.wavex.android.ui.moveToEnd(chatId, lane, all.filter { it.lane == lane })
+        written { client -> writes.forEach { client.setTaskLane(it.chatId, it.lane, it.rank) } }
     }
 
     private var inForeground = true
@@ -427,7 +749,103 @@ class AppModel(private val app: Application) {
         main.removeCallbacks(rest)
         endDeliveryHold()
         _client.value?.onForeground()
+        requestsPeeked = requestWatchers > 0
         refreshWorkspace()
+        reloadTeams()
+    }
+
+    fun reloadTeams() {
+        _teams.value = _client.value?.teams().orEmpty()
+    }
+
+    /** Asks the teams again now, for a page that just opened or was pulled. */
+    fun askTeams() {
+        val client = _client.value ?: return
+        client.refreshTeams()
+        reloadTeams()
+    }
+
+    /**
+     * After something was asked of a team: what the team has now, whether it
+     * was done or not.
+     */
+    private fun reloadTeam(client: CoreClient, orgId: String) {
+        if (_client.value !== client) return
+        val fresh = client.team(orgId)
+        val next = _teams.value.toMutableList()
+        val at = next.indexOfFirst { it.orgId == orgId }
+        when {
+            at >= 0 && fresh != null -> next[at] = fresh
+            at >= 0 -> next.removeAt(at)
+            fresh != null -> next += fresh
+        }
+        _teams.value = next
+    }
+
+    /** Starts a chat of the member's own with a team's agent; its chat id. */
+    suspend fun startTeamChat(orgId: String, agentId: String): String {
+        val client = _client.value ?: throw uniffi.wavex_core.CoreException.Closed()
+        try {
+            return client.startTeamChat(orgId, agentId, null)
+        } finally {
+            reloadTeam(client, orgId)
+        }
+    }
+
+    suspend fun renameTeamChat(orgId: String, chatId: String, title: String) {
+        val client = _client.value ?: throw uniffi.wavex_core.CoreException.Closed()
+        try {
+            client.renameTeamChat(orgId, chatId, title)
+        } finally {
+            reloadTeam(client, orgId)
+        }
+    }
+
+    suspend fun archiveTeamChat(orgId: String, chatId: String, archived: Boolean) {
+        val client = _client.value ?: throw uniffi.wavex_core.CoreException.Closed()
+        try {
+            client.archiveTeamChat(orgId, chatId, archived)
+        } finally {
+            reloadTeam(client, orgId)
+        }
+    }
+
+    suspend fun deleteTeamChat(orgId: String, chatId: String) {
+        val client = _client.value ?: throw uniffi.wavex_core.CoreException.Closed()
+        try {
+            client.deleteTeamChat(orgId, chatId)
+        } finally {
+            reloadTeam(client, orgId)
+        }
+    }
+
+    /** Whether a team's agent may read the member's connected accounts. */
+    suspend fun setTeamConsent(orgId: String, agentId: String, consent: Boolean) {
+        val client = _client.value ?: throw uniffi.wavex_core.CoreException.Closed()
+        try {
+            client.setTeamConsent(orgId, agentId, consent)
+        } finally {
+            reloadTeam(client, orgId)
+        }
+    }
+
+    /**
+     * The member's yes for exactly the apps the page showed them. A yes said
+     * again only adds to what it was for.
+     */
+    suspend fun consentToTeamApps(orgId: String, agentId: String, apps: List<String>) {
+        val client = _client.value ?: throw uniffi.wavex_core.CoreException.Closed()
+        try {
+            client.consentToTeamApps(orgId, agentId, apps)
+        } finally {
+            reloadTeam(client, orgId)
+        }
+    }
+
+    /** Not waited on: a refusal only shows in the chat staying unread. */
+    fun markTeamChatSeen(orgId: String, chatId: String) {
+        attempt("team seen") { _client.value?.markTeamChatSeen(orgId, chatId) }
+        reloadTeams()
     }
 
     private var lastDeliveryActivity = 0L

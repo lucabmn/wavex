@@ -31,9 +31,12 @@ pub fn complete_if_needed(argv: &[String]) -> Result<(), Failed> {
     let Some(directory) = windows::incomplete_install(&exe, APP_VERSION) else {
         return Ok(());
     };
-    let window = argv
-        .get(1)
-        .is_none_or(|arg| arg.starts_with("--") || arg.starts_with("wavex:"));
+    // A start at sign-in (src/autostart.rs) has nobody in front of it to ask: it leaves quietly, and the next start the
+    // person makes themselves asks.
+    let window = !crate::autostart::asked(argv.get(1..).unwrap_or_default())
+        && argv
+            .get(1)
+            .is_none_or(|arg| arg.starts_with("--") || arg.starts_with("wavex:"));
     loop {
         match complete(&directory) {
             Ok(Completion::Complete | Completion::Installed) => return Ok(()),

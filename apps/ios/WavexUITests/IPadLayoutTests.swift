@@ -36,7 +36,7 @@ final class IPadLayoutTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         sleep(1)
         snapshot(app, "ipad-session-portrait")
-        app.cells["session-chat-deploy"].tap()
+        app.sessionRow("chat-deploy").tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Wrangler deploy hygiene'")).firstMatch.waitForExistence(timeout: 5))
     }
 
@@ -44,7 +44,8 @@ final class IPadLayoutTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = launch(["-route", "chat:chat-deploy"])
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
-        let row = app.cells["session-chat-deploy"]
+        // A pinned row: it heads the sidebar however many chats the demo has.
+        let row = app.cells["session-chat-veil"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["sidebar-show"].exists, "nothing to bring back while the sidebar shows")
         app.buttons["sidebar-hide"].tap()

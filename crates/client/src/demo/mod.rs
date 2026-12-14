@@ -1,5 +1,8 @@
 mod fixtures;
+mod machines;
+pub(crate) mod member;
 mod png;
+mod team;
 mod terminal;
 mod transcripts;
 mod visuals;
@@ -15,7 +18,10 @@ use wavex_doc::{
     MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, SegmentWriter,
     SessionCommandPayload, SessionCommandStatus, SessionDoc,
 };
-use wavex_proto::{FolderEntry, FolderListing, RepoRef, Session, SessionStatus};
+use wavex_proto::{
+    AgentChange, AgentRequestStatus, Chat, FolderEntry, FolderListing, IntegrationRequestStatus,
+    RepoRef, Session, SessionStatus,
+};
 
 use crate::catalog::{self, HarnessInfo, ModelInfo};
 use crate::client::ClientInner;
@@ -23,6 +29,7 @@ use crate::config::{DemoOptions, StreamSpeed};
 use crate::error::{ClientError, Result};
 use crate::rpc::ProgressFn;
 use crate::session::SessionCore;
+use crate::workspace::HeldRequests;
 use crate::{lock, now_ms};
 
 use transcripts::Step;
@@ -67,6 +74,10 @@ pub(crate) struct DemoHost {
     cancel: Mutex<Option<CancellationToken>>,
     terminals: terminal::DemoTerminals,
     forks: Mutex<HashMap<String, String>>,
+    /// What each demo computer holds for the person to answer.
+    requests: Mutex<HeldRequests>,
+    /// The person's accounts, servers, sandboxes and MCP servers.
+    machines: machines::DemoMachines,
 }
 
 fn doc_err(err: wavex_doc::DocError) -> ClientError {
@@ -89,6 +100,8 @@ impl DemoHost {
             cancel: Mutex::new(None),
             terminals: terminal::DemoTerminals::default(),
             forks: Mutex::new(HashMap::new()),
+            requests: Mutex::new(HeldRequests::new()),
+            machines: machines::DemoMachines::new(now_ms()),
         })
     }
 
@@ -111,12 +124,57 @@ impl DemoHost {
         for status in seeded.change_requests {
             client.workspace.put_change_request(status);
         }
+        // Heard already, as after a first `refresh_requests`: what needs the
+        // person is there when the demo opens.
+        for (device, held) in &seeded.requests {
+            client
+                .workspace
+                .put_requests(device, Some(held.agent.clone()), Some(held.integration.clone()));
+            client.workspace.put_mcp_requests(device, Some(held.mcp.clone()));
+        }
+        *lock(&self.requests) = seeded.requests;
+        // The team the person is a member of, beside their own account:
+        // a registry of its own, never rows of the one above.
+        if self.options.fixture == crate::config::DemoFixture::Standard {
+            let team = member::team(&client.config.device_id, fixtures::host_capabilities(), now_ms())
+                .map_err(doc_err)?;
+            client.teams.add(team.clone());
+            // Its machine is there from the start: the view first read
+            // already says so.
+            team.store.set_presence(member::HOST, now_ms());
+            client.team_changed(&team);
+        }
         self.beat_presence(client);
         Ok(())
     }
 
+    /// What a chat's host says of it: into the person's own registry, or
+    /// for a team's chat into that team's room. A team's rows are never
+    /// written to the person's own registry.
+    fn host_write(
+        &self,
+        client: &Arc<ClientInner>,
+        chat_id: &str,
+        write: impl FnOnce(&mut wavex_doc::RegistryDoc) -> std::result::Result<(), wavex_doc::DocError>,
+    ) {
+        if client.workspace.chat(chat_id).is_none()
+            && let Some(team) = client.team_of_chat(chat_id)
+        {
+            let host = self.host_of(client, chat_id);
+            if let Err(err) = team.demo_host_write(&host, write) {
+                tracing::warn!(chat = chat_id, error = %err, "demo team write failed");
+            }
+            client.team_changed(&team);
+            return;
+        }
+        let _ = client.registry_write(write);
+    }
+
     fn beat_presence(&self, client: &ClientInner) {
         let now = now_ms();
+        for team in client.teams.all() {
+            team.store.set_presence(member::HOST, now);
+        }
         for device in fixtures::ONLINE {
             client.workspace.set_presence(device, now);
         }
@@ -159,6 +217,30 @@ impl DemoHost {
                 } else {
                     client.recompute_workspace();
                 }
+                // A team's machine keeps saying its turns are alive too,
+                // into the team's room.
+                for team in client.teams.all() {
+                    let live: Vec<Session> = team
+                        .store
+                        .state()
+                        .0
+                        .sessions
+                        .iter()
+                        .filter(|s| matches!(s.status, SessionStatus::Working | SessionStatus::AwaitingInput))
+                        .cloned()
+                        .collect();
+                    if live.is_empty() {
+                        continue;
+                    }
+                    let _ = team.demo_host_write(member::HOST, |doc| {
+                        for mut session in live {
+                            session.updated_at = Utc::now();
+                            doc.upsert_session(&session)?;
+                        }
+                        Ok(())
+                    });
+                    client.team_changed(&team);
+                }
             }
         });
     }
@@ -175,26 +257,24 @@ impl DemoHost {
 
     fn host_of(&self, client: &ClientInner, chat_id: &str) -> String {
         client
-            .workspace
-            .chat(chat_id)
+            .chat_row(chat_id)
             .map(|c| c.device_id)
             .unwrap_or_else(|| fixtures::MAC.to_owned())
     }
 
     fn host_online(&self, client: &ClientInner, device_id: &str) -> bool {
-        crate::workspace::device_online(
-            device_id,
-            &client.workspace.presence(),
-            &client.config.device_id,
-            now_ms(),
-        )
+        let mut presence = client.workspace.presence();
+        for team in client.teams.all() {
+            presence.extend(team.store.presence());
+        }
+        crate::workspace::device_online(device_id, &presence, &client.config.device_id, now_ms())
     }
 
     pub(crate) fn session_doc(&self, chat_id: &str) -> Result<SessionDoc> {
         let client = self.client()?;
         let doc = SessionDoc::init(chat_id).map_err(doc_err)?;
         let host = self.host_of(&client, chat_id);
-        let chat = client.workspace.chat(chat_id);
+        let chat = client.chat_row(chat_id);
         let last = chat
             .as_ref()
             .and_then(|c| c.last_message_at)
@@ -431,15 +511,16 @@ impl DemoHost {
     ) {
         let host = self.host_of(client, chat_id);
         let now = Utc::now();
-        let started = client
-            .workspace
-            .state()
-            .0
+        let state = match client.team_of_chat(chat_id) {
+            Some(team) if client.workspace.chat(chat_id).is_none() => team.store.state().0,
+            _ => client.workspace.state().0,
+        };
+        let started = state
             .sessions
             .iter()
             .find(|s| s.chat_id == chat_id)
             .and_then(|s| s.started_at);
-        let _ = client.registry_write(|doc| {
+        self.host_write(client, chat_id, |doc| {
             doc.upsert_session(&Session {
                 last_completed_turn: completed.map(str::to_owned),
                 last_turn_outcome: None,
@@ -550,15 +631,17 @@ impl DemoHost {
             }
             let preview = crate::attachments::parse_user_message(prompt).text;
             let untitled = client
-                .workspace
-                .chat(chat_id)
+                .chat_row(chat_id)
                 .is_some_and(|c| c.title.is_none());
-            let _ = client.registry_write(|doc| {
+            self.host_write(&client, chat_id, |doc| {
                 doc.set_chat_last_message(
                     chat_id,
                     &wavex_proto::view::single_line(&preview),
                     Utc::now(),
                 )?;
+                // What its agent needed the person for is answered by
+                // their writing there.
+                doc.set_chat_needs(chat_id, None)?;
                 if untitled {
                     let title: String = wavex_proto::view::single_line(&preview)
                         .chars()
@@ -717,7 +800,7 @@ impl DemoHost {
             })
             .unwrap_or_default();
         let viewing = core.snapshot().revision > 0 && self.is_viewing(&core);
-        let _ = client.registry_write(|doc| {
+        self.host_write(&client, chat_id, |doc| {
             if !preview.is_empty() {
                 doc.set_chat_last_message(chat_id, &preview, Utc::now())?;
             }
@@ -759,6 +842,15 @@ impl DemoHost {
         }
         tokio::time::sleep(Duration::from_millis(80)).await;
         if let Some(reply) = self.companion_rpc(&client, method, &params)? {
+            return Ok(reply);
+        }
+        if let Some(reply) = self.requests_rpc(&client, device_id, method, &params)? {
+            return Ok(reply);
+        }
+        if method == m::ARCHIVE_AND_CONTINUE_MAIN_CHAT {
+            return self.continue_main_chat(&client, device_id, &params);
+        }
+        if let Some(reply) = self.machines_rpc(device_id, method, &params)? {
             return Ok(reply);
         }
         let chat_id = params["chatId"].as_str().unwrap_or_default().to_owned();
@@ -982,6 +1074,244 @@ impl DemoHost {
         }))
     }
 
+    /// The requests a demo computer holds, listed and answered as a
+    /// computer does: a yes to a change of agents makes the change.
+    /// What an agent's home does when asked to archive its main chat and
+    /// start a new one (`crates/engine/src/rpc/main_chat.rs`): it refuses
+    /// while the main chat waits on the person, as the engine refuses a
+    /// busy one.
+    fn continue_main_chat(
+        &self,
+        client: &Arc<ClientInner>,
+        device_id: &str,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let method = wavex_rpc::methods::ARCHIVE_AND_CONTINUE_MAIN_CHAT;
+        let refused = |why: String| ClientError::HostError(format!("{method}: {why}"));
+        let agent_id = params["agentId"].as_str().unwrap_or_default();
+        let agent = client
+            .workspace
+            .roster()
+            .agents
+            .iter()
+            .find(|agent| agent.id == agent_id)
+            .cloned()
+            .ok_or_else(|| refused(format!("No agent {agent_id} here")))?;
+        if agent.home_device_id != device_id {
+            return Err(refused(format!(
+                "{}'s main chat is archived and started anew on its home device, which this isn't",
+                agent.name
+            )));
+        }
+        if agent.archived {
+            return Err(refused(format!("{} is archived: bring it back before it carries on in a new main chat", agent.name)));
+        }
+        let old = agent
+            .main_chat_id
+            .as_deref()
+            .and_then(|id| client.workspace.chat(id))
+            .ok_or_else(|| refused(format!("{} has no main chat yet", agent.name)))?;
+        let asks = client
+            .workspace
+            .snapshot()
+            .session(&old.id)
+            .is_some_and(|row| row.indicator == wavex_proto::ChatIndicator::AwaitingInput);
+        if asks {
+            return Err(refused(format!(
+                "{} is waiting for your answer in its main chat. Answer it or stop the turn, then archive the chat and start a new one",
+                agent.name
+            )));
+        }
+        let now = Utc::now();
+        let new = Chat {
+            id: crate::new_id(),
+            title: Some(agent.name.clone()),
+            archived: false,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            last_seen_at: None,
+            room_gen: Some(2),
+            parent_chat_id: None,
+            child_kind: None,
+            sleep: None,
+            task: None,
+            ..old.clone()
+        };
+        let mut moved = agent.clone();
+        moved.main_chat_id = Some(new.id.clone());
+        let saved = client.workspace.mutate(|doc| {
+            doc.upsert_chat(&new).map_err(|error| error.to_string())?;
+            doc.set_chat_agent(&new.id, Some(&agent.id)).map_err(|error| error.to_string())?;
+            let saved = doc.save_agent(moved).map_err(|error| error.to_string())?;
+            doc.set_chat_archived(&old.id, true).map_err(|error| error.to_string())?;
+            Ok::<_, String>(saved)
+        });
+        let saved = saved.map_err(refused)?;
+        client.after_registry_write();
+        Ok(serde_json::json!({ "agent": saved, "mainChatId": new.id, "previousChatId": old.id }))
+    }
+
+    fn requests_rpc(
+        &self,
+        client: &Arc<ClientInner>,
+        device_id: &str,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>> {
+        use wavex_rpc::methods as m;
+        let id = params["id"].as_str().unwrap_or_default();
+        let approve = params["approve"].as_bool().unwrap_or(false);
+        let gone = || ClientError::HostError(format!("{method}: no request `{id}` waits for an answer"));
+        Ok(Some(match method {
+            m::LIST_AGENT_REQUESTS => {
+                let held = lock(&self.requests).get(device_id).map(|held| held.agent.clone());
+                serde_json::json!({ "requests": held.unwrap_or_default() })
+            }
+            m::LIST_INTEGRATION_REQUESTS => {
+                let held = lock(&self.requests).get(device_id).map(|held| held.integration.clone());
+                serde_json::json!({ "requests": held.unwrap_or_default() })
+            }
+            m::RESOLVE_AGENT_REQUEST => {
+                let pending = lock(&self.requests)
+                    .get(device_id)
+                    .and_then(|held| held.agent.iter().find(|r| r.id == id && r.status == AgentRequestStatus::Pending))
+                    .cloned();
+                let mut request = pending.ok_or_else(gone)?;
+                request.at = now_ms();
+                if approve {
+                    match self.change_agents(client, device_id, &request.change) {
+                        Ok(agent_id) => {
+                            request.status = AgentRequestStatus::Approved;
+                            request.agent_id = Some(agent_id);
+                        }
+                        Err(error) => {
+                            request.status = AgentRequestStatus::Failed;
+                            request.error = Some(error);
+                        }
+                    }
+                } else {
+                    request.status = AgentRequestStatus::Declined;
+                }
+                if let Some(held) = lock(&self.requests).get_mut(device_id) {
+                    held.agent.retain(|known| known.id != request.id);
+                    held.agent.push(request.clone());
+                }
+                serde_json::json!({ "request": request })
+            }
+            m::RESOLVE_INTEGRATION_REQUEST => {
+                let mut requests = lock(&self.requests);
+                let request = requests
+                    .get_mut(device_id)
+                    .and_then(|held| {
+                        held.integration
+                            .iter_mut()
+                            .find(|r| r.id == id && r.status == IntegrationRequestStatus::Pending)
+                    })
+                    .ok_or_else(gone)?;
+                request.at = now_ms();
+                request.status =
+                    if approve { IntegrationRequestStatus::Approved } else { IntegrationRequestStatus::Declined };
+                serde_json::json!({ "request": &*request })
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Makes the change of agents a request asked for, on `device_id`, and
+    /// returns the agent it made or changed.
+    fn change_agents(
+        &self,
+        client: &Arc<ClientInner>,
+        device_id: &str,
+        change: &AgentChange,
+    ) -> std::result::Result<String, String> {
+        let roster = client.workspace.roster();
+        let current = match change.agent_id() {
+            Some(id) => Some(
+                roster
+                    .agents
+                    .iter()
+                    .find(|agent| agent.id == id)
+                    .ok_or_else(|| format!("No agent `{id}`"))?,
+            ),
+            None => None,
+        };
+        let now = Utc::now();
+        let patch = match change {
+            AgentChange::Create { patch } | AgentChange::Update { patch, .. } => patch,
+            AgentChange::Archive { .. } => {
+                let agent = current.ok_or("An archive names its agent")?;
+                let _ = client.registry_write(|doc| Ok(doc.set_agent_archived(&agent.id, true)));
+                return Ok(agent.id.clone());
+            }
+            AgentChange::Delete { .. } => {
+                let agent = current.ok_or("A deletion names its agent")?;
+                let _ = client.registry_write(|doc| Ok(doc.delete_agent(&agent.id)));
+                return Ok(agent.id.clone());
+            }
+            // One more app or server: the list it has, and the one asked for.
+            AgentChange::AllowIntegration { .. } | AgentChange::AllowMcpServer { .. } => {
+                let agent = current.ok_or("The request names its agent")?;
+                let (field, list) = wavex_proto::allowed_after(agent, change).ok_or("That asks for no app or server")?;
+                let mut patch = serde_json::Map::new();
+                patch.insert(field.to_owned(), serde_json::json!(list));
+                let changed = wavex_proto::patched_agent(Some(agent), &agent.id, &serde_json::Value::Object(patch), device_id, now)
+                    .map_err(|error| error.message().to_owned())?;
+                client.workspace.mutate(|doc| doc.save_agent(changed).map(drop).map_err(|error| error.to_string()))?;
+                client.after_registry_write();
+                return Ok(agent.id.clone());
+            }
+        };
+        let id = current.map_or_else(|| format!("agent-{}", &crate::new_id()[..8]), |agent| agent.id.clone());
+        let mut agent =
+            wavex_proto::patched_agent(current, &id, &serde_json::Value::Object(patch.clone()), device_id, now)
+                .map_err(|error| error.message().to_owned())?;
+        // A new agent's home makes its main chat, where it is written to.
+        let main = current.is_none().then(|| Chat {
+            id: crate::new_id(),
+            device_id: device_id.to_owned(),
+            title: Some(agent.name.clone()),
+            archived: false,
+            cwd: Some("~".into()),
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: Some(2),
+            parent_chat_id: None,
+            child_kind: None,
+            sleep: None,
+            agent_id: None,
+            task: None,
+            member_id: None,
+        });
+        if let Some(chat) = &main {
+            agent.main_chat_id = Some(chat.id.clone());
+        }
+        let saved = client.workspace.mutate(|doc| {
+            let saved = doc.save_agent(agent).map_err(|error| error.to_string())?;
+            if let Some(chat) = &main {
+                doc.upsert_chat(chat).map_err(|error| error.to_string())?;
+                doc.set_chat_agent(&chat.id, Some(&saved.id)).map_err(|error| error.to_string())?;
+            }
+            Ok::<_, String>(saved)
+        })?;
+        client.after_registry_write();
+        Ok(saved.id)
+    }
+
     pub(crate) async fn host_subscribe(
         self: &Arc<Self>,
         device_id: &str,
@@ -1058,6 +1388,12 @@ impl DemoHost {
             harness.supports_steering = Some(true);
             harness.steering_mode = Some("step-boundary".into());
             harness.enabled = Some(true);
+            // As the engine says them: Codex has no reviewer to approve for it.
+            let modes: &[&str] = match harness.id.as_str() {
+                "claude-code" => &["supervised", "auto-accept-edits", "auto", "full-access"],
+                _ => &["supervised", "auto-accept-edits", "full-access"],
+            };
+            harness.access_modes = modes.iter().map(|mode| (*mode).to_owned()).collect();
         }
         list.push(HarnessInfo {
             id: "opencode".into(),
@@ -1067,6 +1403,7 @@ impl DemoHost {
             reasoning_levels: Vec::new(),
             installed: true,
             enabled: Some(true),
+            access_modes: vec!["full-access".into()],
         });
         list
     }

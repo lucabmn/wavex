@@ -51,6 +51,10 @@ export interface PushPrefs {
   done: boolean;
   input: boolean;
   failed: boolean;
+  /** Whether the phone is told of a request that waits on the person
+   * (request-pushes.ts). Only a phone that says so is: an older app knows
+   * no such notification. */
+  requests?: true;
 }
 
 export const DEFAULT_PREFS: PushPrefs = { done: true, input: true, failed: true };
@@ -60,7 +64,8 @@ export const parsePrefs = (raw: unknown): PushPrefs => {
   return {
     done: p.done !== false,
     input: p.input !== false,
-    failed: p.failed !== false
+    failed: p.failed !== false,
+    ...(p.requests === true ? { requests: true as const } : {})
   };
 };
 

@@ -113,6 +113,7 @@ final class VoiceAccessoryView: UIView {
 
     func update(_ voice: RemoteVoiceController) {
         live = voice.live
+        startButton.accessibilityLabel = voice.entryTitle
         startButton.isHidden = live
         strip.isHidden = !live
         orb.isHidden = !live
@@ -120,7 +121,7 @@ final class VoiceAccessoryView: UIView {
         let state = voice.state
         orb.orb = voice.orb
         orb.setLevels(microphone: state?.microphone ?? 0, speaker: state?.speaker ?? 0)
-        title.text = state?.work == .awaitingInput ? "Codex needs you" : "Codex"
+        title.text = state?.work == .awaitingInput ? "\(voice.calleeName) needs you" : voice.calleeName
         title.textColor = state?.work == .awaitingInput ? Palette.warning : Palette.text
         detail.text = voice.active ? [voice.elapsedText, voice.muted ? "Muted" : nil].compactMap { $0 }.joined(separator: " · ") : "Connecting…"
         var config = mute.configuration
@@ -148,6 +149,7 @@ final class VoiceBarItem {
     private let orb = OrbView(preset: .avatar, orb: .connecting)
     private weak var host: UIViewController?
     private var token: AnyObject?
+    private var workspaceToken: AnyObject?
 
     init(app: AppModel, host: UIViewController) {
         self.app = app
@@ -177,6 +179,7 @@ final class VoiceBarItem {
             host.openVoice(app: app, source: self.button)
         }, for: .primaryActionTriggered)
         token = app.voice.observe { [weak self] in self?.refresh() }
+        workspaceToken = app.observeWorkspace { [weak self] in self?.refresh() }
         refresh()
     }
 
@@ -190,7 +193,7 @@ final class VoiceBarItem {
             orb.orb = voice.orb
             orb.setLevels(microphone: voice.state?.microphone ?? 0, speaker: voice.state?.speaker ?? 0)
         }
-        button.accessibilityLabel = voice.live ? "Voice call, \(voice.statusText)" : "Talk to Codex"
+        button.accessibilityLabel = voice.live ? "Voice call, \(voice.statusText)" : voice.entryTitle
         guard shownLive != voice.live else { return }
         shownLive = voice.live
         orb.isHidden = !voice.live

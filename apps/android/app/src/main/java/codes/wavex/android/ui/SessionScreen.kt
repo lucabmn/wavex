@@ -48,6 +48,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -115,28 +117,68 @@ fun SessionScreen(
 ) {
     val client by model.client.collectAsState()
     val core = client ?: return
-    val handle: SessionHandle = remember(chatId) { runCatching { core.openSession(chatId) }.getOrNull() } ?: run {
+    // A team's chat is none of the person's own: it has no row, and what is
+    // said about it comes from the team. It has no model or access to pick,
+    // no files, terminal or side chats to reach, and takes no attachments.
+    val teams by model.teams.collectAsState()
+    val workspace by model.workspace.collectAsState()
+    val team = teamChatOf(teams, chatId)
+    val row = remember(core, workspace, chatId) { model.row(chatId) }
+    // Whose the chat is is followed as the teams and the person's own chats
+    // come in, not fixed on opening: until it is known, the chat is given
+    // nothing that is only right for one of the person's own.
+    val settled = remember(core, chatId) { mutableStateOf<ChatOwner>(ChatOwner.Unknown) }
+    val owner = settleOwner(settled.value, own = row != null, teamOrg = team?.orgId)
+    SideEffect { settled.value = owner }
+    val teamOrg = (owner as? ChatOwner.Team)?.orgId
+    if (!teamTranscriptVisible(teamOrg, team?.orgId, team?.chat?.readOnlyReason)) {
+        CloudPage("Chat", null, onBack) {
+            item("gone") { TeamReadOnlyNote(TEAM_GONE_CHAT) }
+        }
+        return
+    }
+    val handle: SessionHandle = remember(core, chatId) { runCatching { core.openSession(chatId) }.getOrNull() } ?: run {
         LaunchedEffect(chatId) {
             model.toast("Couldn't open session. Try again.")
             onBack()
         }
         return
     }
-    val transcript = remember(chatId) { TranscriptState() }
+    val isTeam = teamOrg != null
+    val isOwn = owner == ChatOwner.Own
+    // A chat a team's agent started is read, nothing more; so is one whose
+    // agent was archived or has no device, and one the team no longer shows.
+    val canWrite = !isTeam || team?.chat?.readOnly == false
+    val ownerNow by rememberUpdatedState(owner)
+    fun seen() {
+        if (model.client.value !== core) return
+        // Marked read with the team, never as one of the person's own; not
+        // at all while it isn't known whose it is.
+        when (val o = ownerNow) {
+            is ChatOwner.Team -> {
+                val current = teamChatOf(model.teams.value, chatId)
+                if (teamTranscriptVisible(o.orgId, current?.orgId, current?.chat?.readOnlyReason)) model.markTeamChatSeen(o.orgId, chatId)
+            }
+            ChatOwner.Own -> model.markSeen(chatId)
+            ChatOwner.Unknown -> Unit
+        }
+    }
+    val transcript = remember(core, chatId) { TranscriptState() }
     val density = LocalDensity.current.density
-    DisposableEffect(chatId) {
+    // On opening, or as soon as it is known whose the chat is.
+    LaunchedEffect(chatId, owner) { seen() }
+    DisposableEffect(core, chatId) {
         transcript.engine.attach(core, chatId)
         model.row(chatId)?.deviceId?.let { transcript.setVisualSource(core, it, maxOf(2f, density)) }
         handle.setViewAttached(true)
-        model.markSeen(chatId)
         model.openChats.add(chatId)
         onDispose {
             model.openChats.remove(chatId)
             handle.setViewAttached(false)
             transcript.close()
-            model.markSeen(chatId)
+            seen()
             val unused = runCatching { handle.transcriptStatus().let { it.entryCount == 0u && it.pendingCount == 0u } && handle.composer().queue.isEmpty() }.getOrDefault(false)
-            if (model.isFreshSideChat(chatId) && unused && model.drafts.load(chatId).isEmpty() && model.row(chatId)?.preview == null) {
+            if (model.client.value === core && model.isFreshSideChat(chatId) && unused && model.drafts.load(chatId).isEmpty() && model.row(chatId)?.preview == null) {
                 model.forgetFreshSideChat(chatId)
                 model.delete(chatId)
             }
@@ -144,7 +186,6 @@ fun SessionScreen(
     }
 
     var composer by remember(chatId) { mutableStateOf(handle.composer()) }
-    val workspace by model.workspace.collectAsState()
     val connectivity by model.connectivity.collectAsState()
     LaunchedEffect(chatId) {
         composer = handle.composer()
@@ -157,7 +198,6 @@ fun SessionScreen(
         model.noteDeliveryActivity()
     }
     LaunchedEffect(composer.transferProgress) { transcript.uploadProgress = composer.transferProgress }
-    val row = remember(workspace, chatId) { model.row(chatId) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -209,6 +249,8 @@ fun SessionScreen(
     var companionsSheet by remember { mutableStateOf<CompanionSection?>(null) }
     var showCompanions by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var renamingTeamChat by remember { mutableStateOf(false) }
+    var teamRefused by remember { mutableStateOf<TeamProblem?>(null) }
     val view = androidx.compose.ui.platform.LocalView.current
     fun newSideChat() {
         val id = model.createSideChat(parentId ?: chatId) ?: return model.toast("Couldn't start a side chat")
@@ -245,8 +287,8 @@ fun SessionScreen(
 
     val project = row?.project?.name ?: "No project"
     val parentTitle = remember(workspace, parentId) { parentId?.let { model.row(it)?.title } }
-    val headerTitle = if (parentId != null) childHeading(row) else composer.title
-    val subtitle = parentTitle ?: composer.host.name?.let { "$project @ $it" } ?: project
+    val headerTitle = team?.chat?.takeIf { it.hasTitle }?.title ?: if (parentId != null) childHeading(row) else composer.title
+    val subtitle = team?.let { "${it.agent.name} · ${it.teamName}" } ?: parentTitle ?: composer.host.name?.let { "$project @ $it" } ?: project
     var overflow by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
 
@@ -270,11 +312,11 @@ fun SessionScreen(
                     Text(headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMediumEmphasized)
                     Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (codes.wavex.android.voice.rememberVoiceVisible(model.voice)) {
+                if (isOwn && codes.wavex.android.voice.rememberVoiceVisible(model.voice)) {
                     codes.wavex.android.voice.VoiceHeaderButton(model.voice, onOpenStage = onOpenVoice, onOpenSettings = onVoiceSettings)
                     androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
                 }
-                androidx.compose.material3.BadgedBox(
+                if (isOwn) androidx.compose.material3.BadgedBox(
                     badge = {
                         if (companions.askingAgents > 0) {
                             androidx.compose.material3.Badge(containerColor = warningColor(), contentColor = MaterialTheme.colorScheme.surface) { Text("${companions.askingAgents}") }
@@ -285,13 +327,34 @@ fun SessionScreen(
                 ) {
                     TonalCircleButton(ZIcons.Companions, "Agents, side chats and terminals", onClick = { onShowCompanions?.invoke(null) ?: run { showCompanions = true } }, container = MaterialTheme.colorScheme.surfaceContainerHighest)
                 }
-                androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                if (isOwn) androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
                 Box {
                     TonalCircleButton(ZIcons.More, "More", onClick = { overflow = true }, container = MaterialTheme.colorScheme.surfaceContainerHighest)
                     GroupedActionMenu(
                         overflow,
                         { overflow = false },
-                        listOf(
+                        // The member's own team chat can be renamed and put
+                        // away, through the team; one the agent started is
+                        // only read.
+                        if (teamOrg != null) listOf(
+                            listOfNotNull(
+                                if (canWrite) MenuAction("Rename", ZIcons.Rename) { renamingTeamChat = true } else null,
+                                MenuAction("Copy transcript", ZIcons.Copy) { transcript.frame?.let { clipboard.setText(AnnotatedString(it.plainText())) } },
+                                team?.chat?.takeIf { !it.readOnly }?.let { chat ->
+                                    MenuAction(if (chat.archived) "Unarchive" else "Archive", if (chat.archived) ZIcons.Unarchive else ZIcons.Archive) {
+                                        scope.launch {
+                                            askTeam({ teamRefused = it }) {
+                                                model.archiveTeamChat(teamOrg, chatId, !chat.archived)
+                                                if (!chat.archived) onBack()
+                                            }
+                                        }
+                                    }
+                                },
+                            ),
+                        ) else if (!isOwn) listOf(
+                            // Not yet known to be the person's own: only what is right for any chat.
+                            listOf(MenuAction("Copy transcript", ZIcons.Copy) { transcript.frame?.let { clipboard.setText(AnnotatedString(it.plainText())) } }),
+                        ) else listOf(
                             listOf(
                                 MenuAction("New side chat", ZIcons.SideChats) { newSideChat() },
                                 MenuAction("Fork into side chat", ZIcons.Fork) { fork() },
@@ -359,13 +422,15 @@ fun SessionScreen(
                 }
                 Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { Banner(composer, connectivity?.state, onRetry = { runCatching { handle.retryDelivery() } }, cloud = if (isCloud) model.cloud else null, chatId = chatId, deviceId = row?.deviceId) }
-                    CompanionStrip(companions, onTap = { section -> onShowCompanions?.invoke(section) ?: run { companionsSheet = section; showCompanions = true } }, modifier = if (companions.isEmpty) Modifier else Modifier.padding(vertical = 6.dp))
+                    if (isOwn) CompanionStrip(companions, onTap = { section -> onShowCompanions?.invoke(section) ?: run { companionsSheet = section; showCompanions = true } }, modifier = if (companions.isEmpty) Modifier else Modifier.padding(vertical = 6.dp))
                 }
                 val input = composer.openInput
-                if (input != null) {
+                if (!canWrite) {
+                    TeamReadOnlyNote(team?.let { teamReadOnly(it.chat.readOnlyReason, it.agent.name) } ?: TEAM_GONE_CHAT)
+                } else if (input != null) {
                     QuestionPanel(input) { answers -> runCatching { handle.respondInput(input.requestId, answers) } }
                 } else {
-                    Composer(model, core, handle, composer, row, transcript, draft, openModelPicker = openPicker, beforeSend = {
+                    Composer(model, core, handle, composer, row, transcript, draft, openModelPicker = openPicker && isOwn, team = team, own = isOwn, beforeSend = {
                         if (cloudOutOfCredits) nudges++
                         !cloudOutOfCredits
                     })
@@ -375,6 +440,22 @@ fun SessionScreen(
     }
 
     viewing?.let { ImageViewer(it) { viewing = null } }
+
+    if (renamingTeamChat && teamOrg != null) {
+        TextPromptDialog(
+            "Rename chat",
+            team?.chat?.takeIf { it.hasTitle }?.title ?: "",
+            "Rename",
+            ZIcons.Rename,
+            onDismiss = { renamingTeamChat = false },
+            onConfirm = { title ->
+                renamingTeamChat = false
+                val name = title.trim()
+                if (name.isNotEmpty()) scope.launch { askTeam({ teamRefused = it }) { model.renameTeamChat(teamOrg, chatId, name) } }
+            },
+        )
+    }
+    teamRefused?.let { TeamProblemDialog(it) { teamRefused = null } }
 
     if (showCompanions) {
         CompanionsSheet(

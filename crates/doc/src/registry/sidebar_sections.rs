@@ -55,7 +55,7 @@ impl RegistryDoc {
         self.sidebar_location(id, Some(pin)) == "pinned"
     }
 
-    pub(super) fn write_sidebar_location(&mut self, id: &str, location: &str) {
+    pub(super) fn write_sidebar_location(&mut self, id: &str, location: &str) -> Result<(), DocError> {
         self.observe_sidebar_row(LOCATIONS, id);
         self.observe_sidebar_row(KIND_SIDEBAR_PINS, id);
         self.write(
@@ -63,7 +63,7 @@ impl RegistryDoc {
             id,
             OpKind::Upsert,
             fields([("location", json!(location))]),
-        );
+        )
     }
 
     fn ordered_sidebar_sections(&self) -> Vec<(RegistryRow, Option<String>)> {
@@ -176,14 +176,14 @@ impl RegistryDoc {
                 let hlc = self.next_hlc();
                 let next = pin_order_key_between(lower.as_deref(), None, &hlc)
                     .map_err(|e| DocError::Schema(e.into()))?;
-                self.enqueue_ops(vec![RowOp {
+                self.enqueue_checked(vec![RowOp {
                     kind: kind.into(),
                     id: id.clone(),
                     op: OpKind::Upsert,
                     set: Some(fields([("orderKey", json!(next))])),
                     hlc,
                     clocks: None,
-                }]);
+                }])?;
                 *key = Some(next.clone());
                 lower = Some(next);
             }
@@ -211,7 +211,7 @@ impl RegistryDoc {
         self.observe_sidebar_row(LOCATIONS, session);
         self.observe_sidebar_row(KIND_SIDEBAR_PINS, session);
         let (key, hlc) = self.place_in_sidebar_section(section, session, after, before)?;
-        self.enqueue_ops(vec![RowOp {
+        self.enqueue_checked(vec![RowOp {
             kind: LOCATIONS.into(),
             id: session.into(),
             op: OpKind::Upsert,
@@ -221,7 +221,7 @@ impl RegistryDoc {
             ])),
             hlc,
             clocks: None,
-        }]);
+        }])?;
         Ok(())
     }
 
@@ -287,7 +287,7 @@ impl RegistryDoc {
             }
             _ => {}
         }
-        self.initialize_sidebar_pins();
+        self.initialize_sidebar_pins()?;
         match change {
             Create { id, name } => {
                 if self.overlay_row(SECTIONS, id).is_none() {
@@ -302,7 +302,7 @@ impl RegistryDoc {
                             ("deleted", json!(false)),
                             ("createdAt", json!(created)),
                         ]),
-                    );
+                    )?;
                 }
             }
             Rename { id, name } => {
@@ -313,7 +313,7 @@ impl RegistryDoc {
                         id,
                         OpKind::Upsert,
                         fields([("name", json!(name))]),
-                    );
+                    )?;
                 }
             }
             Collapse { id, collapsed } => {
@@ -324,7 +324,7 @@ impl RegistryDoc {
                         id,
                         OpKind::Upsert,
                         fields([("collapsed", json!(collapsed))]),
-                    );
+                    )?;
                 }
             }
             Delete { id } => {
@@ -334,7 +334,7 @@ impl RegistryDoc {
                     id,
                     OpKind::Upsert,
                     fields([("deleted", json!(true))]),
-                );
+                )?;
             }
             Assign {
                 session_id,
@@ -357,10 +357,10 @@ impl RegistryDoc {
                     session_id,
                     OpKind::Upsert,
                     fields([("pinned", json!(false))]),
-                );
+                )?;
                 match section_id {
                     Some(id) => self.write_sidebar_placement(session_id, id, after, before)?,
-                    None => self.write_sidebar_location(session_id, ""),
+                    None => self.write_sidebar_location(session_id, "")?,
                 }
                 if let Some(id) = section_id {
                     self.change_sidebar_section(&Collapse {
@@ -401,14 +401,14 @@ impl RegistryDoc {
                         .map(|(row, key)| (row.id, key))
                         .collect();
                     let (key, hlc) = self.place_among(SECTIONS, sections, id, after, before)?;
-                    self.enqueue_ops(vec![RowOp {
+                    self.enqueue_checked(vec![RowOp {
                         kind: SECTIONS.into(),
                         id: id.clone(),
                         op: OpKind::Upsert,
                         set: Some(fields([("orderKey", json!(key))])),
                         hlc,
                         clocks: None,
-                    }]);
+                    }])?;
                 }
             }
         }

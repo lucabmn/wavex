@@ -45,8 +45,12 @@ enum Command {
         about = "The desktop app's background engine (`wavex-engine` where it ships separately): started by the app, it keeps sessions running with the app closed."
     )]
     Engine,
-    #[command(about = "Sign in and enable sync on the next engine start.")]
-    Login,
+    #[command(about = "Sign in and enable sync on the next engine start. On a server with no browser: `wavex login --code ABCD-EFGH`, with the code Wavex shows under Agents, Devices.")]
+    Login {
+        /// The code shown in Wavex when you add this computer as a server.
+        #[arg(long, value_name = "CODE")]
+        code: Option<String>,
+    },
     #[command(about = "Remove the saved session and return to local-only on the next start.")]
     Logout,
     #[command(about = "Show workspace mode, optional auth, and engine status.")]
@@ -386,7 +390,8 @@ fn non_empty(text: &str) -> Result<String, String> {
 pub enum EngineCommand {
     Headless,
     Engine,
-    Login,
+    /// With a code: add this computer as the person's server.
+    Login(Option<String>),
     Logout,
     Status,
     Sync,
@@ -484,7 +489,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
     match cli.command {
         Some(Command::Headless) => engine(EngineCommand::Headless),
         Some(Command::Engine) => engine(EngineCommand::Engine),
-        Some(Command::Login) => engine(EngineCommand::Login),
+        Some(Command::Login { code }) => engine(EngineCommand::Login(code)),
         Some(Command::Logout) => engine(EngineCommand::Logout),
         Some(Command::Status) => engine(EngineCommand::Status),
         Some(Command::Sync) => engine(EngineCommand::Sync),
@@ -543,7 +548,7 @@ impl Command {
         match self {
             Self::Headless
             | Self::Engine
-            | Self::Login
+            | Self::Login { .. }
             | Self::Logout
             | Self::Status
             | Self::Sync
@@ -710,6 +715,24 @@ mod tests {
             Some(Command::Mcp { command }) => Ok(command),
             _ => panic!("not mcp"),
         }
+    }
+
+    #[test]
+    fn login_takes_the_code_a_server_is_added_with() {
+        let parse = |args: &[&str]| {
+            let argv = ["wavex", "login"].into_iter().chain(args.iter().copied());
+            command("0.0.0")
+                .try_get_matches_from(argv)
+                .map(|matches| Cli::from_arg_matches(&matches).unwrap().command.unwrap())
+        };
+        assert!(matches!(parse(&[]).unwrap(), Command::Login { code: None }));
+        match parse(&["--code", "ABCD-EFGH"]).unwrap() {
+            Command::Login { code } => assert_eq!(code.as_deref(), Some("ABCD-EFGH")),
+            _ => panic!("not login"),
+        }
+        assert!(parse(&["--code", "ABCD-EFGH"]).unwrap().runs_engine());
+        assert!(parse(&["--code"]).is_err());
+        assert!(parse(&["ABCD-EFGH"]).is_err());
     }
 
     #[test]

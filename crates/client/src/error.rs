@@ -20,6 +20,10 @@ pub enum ClientError {
     NotImplemented(String),
     #[error("client is shut down")]
     Closed,
+    /// A team's chat that is read and not written into from here: nothing
+    /// was written or sent. `why` names the reason, `reason` says it.
+    #[error("{reason}")]
+    ReadOnly { why: crate::team::TeamChatReadOnly, reason: String },
     #[error("{0}")]
     Internal(String),
 }

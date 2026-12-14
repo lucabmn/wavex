@@ -376,8 +376,9 @@ function M.Panel(props: Props): Node
 						grow = 1,
 						min_w = 0,
 						overflow = "hidden",
-						mr = function(): number
-							return if lit() and full() then key_room() else 0
+						max_w = function(): number?
+							local width = full()
+							return if lit() and width then math.max(0, width - key_room()) else nil
 						end,
 						fade_x = function(): { number }
 							return { 0, if lit() and full() then ((ui.theme.get("space.4") :: number?) or 16) else 0 }

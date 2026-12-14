@@ -19,6 +19,18 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+local agents = require("@app/screens/agents/model")
+
+-- Wavex's own pages lead the plugins' among the sidebar's top rows.
+local OWN = "::wavex"
+local plugin_pages = ui.shared("plugins.pages", {} :: { any })
+local pages = ui.computed(function(): { any }
+	local out: { any } = { { plugin = OWN, id = "agents", title = locale.s("shell.sidebar.agents"), icon = "users-group-rounded", count = agents.needing:get() } }
+	for _, p in plugin_pages:get() or {} do
+		table.insert(out, p)
+	end
+	return out
+end)
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -1516,9 +1528,13 @@ M.Sidebar = ui.component(function(props: Props): Node
 		on_unarchive = function(id: string)
 			sessions.unarchive(id)
 		end,
-		pages = ui.shared("plugins.pages", {} :: { any }),
+		pages = pages,
 		on_page = function(page: any)
-			route.plugin_page(page.plugin, page.id)
+			if page.plugin == OWN then
+				route.agents()
+			else
+				route.plugin_page(page.plugin, page.id)
+			end
 		end,
 		on_search = function()
 			view.palette:set(true)

@@ -1,3 +1,5 @@
+pub(crate) mod review;
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -373,24 +375,7 @@ pub fn install(host: &ScriptHost) {
         } }
     });
 
-    let m = mcp.clone();
-    host.async_action("mcp.resolve_request", move |args| {
-        let m = m.clone();
-        let id = args.field("id").map(|v| text(&v)).unwrap_or_default();
-        let approve = matches!(args.field("approve"), Some(Value::Bool(true)));
-        { let allowed = crate::plugins::preview::refuse("mcp.resolve_request"); async move {
-            allowed?;
-            let reply = engine::get()
-                .call("ResolveMcpRequest", json!({ "id": id, "approve": approve }))
-                .await?;
-            if let Ok(snapshot) = engine::get().call("ListMcpServers", json!({})).await
-                && snapshot.is_object()
-            {
-                m.take_snapshot(snapshot);
-            }
-            Ok(json_value(&reply))
-        } }
-    });
+    review::install(host);
 
     let m = mcp.clone();
     host.async_action("mcp.disconnect_auth", move |args| {

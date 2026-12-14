@@ -1782,6 +1782,7 @@ async fn reopening_a_stale_relayed_chat_brings_what_its_host_finished_meanwhile(
         version: None,
         cursor_sdk_version: None,
         capabilities: vec![wavex_proto::relay_gen::CHAT_RELAY_CAPABILITY.into()],
+        placement: Default::default(),
     });
     legacy_chat(&workspace, "chat", ROOM_HOST, Some(wavex_proto::relay_gen::RELAY_ROOM_GEN));
     viewer.set_workspace(workspace);

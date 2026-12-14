@@ -25,21 +25,16 @@ final class ActivityFlowTests: XCTestCase {
 
     private func open(_ app: XCUIApplication, shelf id: String) {
         let header = section(app, id)
+        XCTAssertTrue(app.collectionViews.firstMatch.waitForExistence(timeout: 10))
+        app.reach(header)
         XCTAssertTrue(header.waitForExistence(timeout: 10), "\(id) shelf")
-        if !header.isHittable { app.collectionViews.firstMatch.swipeUp() }
         if header.value as? String == "Collapsed" { header.tap() }
         XCTAssertEqual(header.value as? String, "Expanded")
     }
 
     @discardableResult
     private func row(_ app: XCUIApplication, _ id: String, down: Bool = true) -> XCUIElement {
-        let cell = app.cells["session-\(id)"]
-        let list = app.collectionViews.firstMatch
-        for step in 0..<14 where !(cell.exists && cell.isHittable) {
-            if (step < 5) == down { list.swipeUp(velocity: .slow) } else { list.swipeDown(velocity: .slow) }
-        }
-        XCTAssertTrue(cell.waitForExistence(timeout: 5), id)
-        return cell
+        app.sessionRow(id, down: down)
     }
 
     private func item(_ app: XCUIApplication, _ title: String) -> XCUIElement {
@@ -72,7 +67,7 @@ final class ActivityFlowTests: XCTestCase {
         XCTAssertTrue(section(app, "activity").waitForExistence(timeout: 5))
         for shelf in ["activity.working", "activity.asleep", "activity.archived"] {
             let header = section(app, shelf)
-            if !header.exists { app.collectionViews.firstMatch.swipeUp() }
+            app.reach(header)
             XCTAssertTrue(header.waitForExistence(timeout: 5), shelf)
             XCTAssertEqual(header.value as? String, "Collapsed", "\(shelf) starts folded")
         }
@@ -135,7 +130,7 @@ final class ActivityFlowTests: XCTestCase {
         let shelf = section(app, "activity.asleep")
         expectation(for: NSPredicate(format: "label == 'Asleep, 2'"), evaluatedWith: shelf)
         waitForExpectations(timeout: 5)
-        XCTAssertTrue(app.cells["session-chat-deploy"].exists)
+        row(app, "chat-deploy", down: false)
     }
 
     func testStopWaiting() {
@@ -153,8 +148,14 @@ final class ActivityFlowTests: XCTestCase {
         XCTAssertTrue(stop.waitForExistence(timeout: 5))
         snapshot(app, "activity-stop-waiting")
         stop.tap()
-        XCTAssertTrue(section(app, "activity.working").waitForNonExistence(timeout: 10))
-        let back = row(app, "chat-ios-keyboard", down: false)
+        // The shelf stays while another chat works (one of the demo's agents
+        // does), so the chat itself says it stopped.
+        var back = row(app, "chat-ios-keyboard", down: false)
+        let deadline = Date().addingTimeInterval(10)
+        while back.label.contains("Working"), Date() < deadline {
+            sleep(1)
+            back = row(app, "chat-ios-keyboard", down: false)
+        }
         XCTAssertFalse(back.label.contains("Working"), back.label)
     }
 

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use wavex_proto::CheckoutChangeRequestStatus;
+use wavex_proto::{AgentRequestsState, CheckoutChangeRequestStatus, IntegrationRequestsState};
 use wavex_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
 
 use super::{Bearer, b64};
@@ -43,8 +43,53 @@ fn map_rpc(device_id: &str, method: &str, err: RpcError) -> ClientError {
 pub(crate) struct Relay {
     links: Arc<LinkCache>,
     watches: Mutex<HashMap<WatchKey, CancellationToken>>,
+    /// One stream per computer and kind of request, while the app wants
+    /// them live.
+    request_watches: Mutex<HashMap<RequestWatchKey, CancellationToken>>,
     alive: tokio::sync::watch::Sender<u64>,
     unsupported: Mutex<HashSet<String>>,
+    /// Streams a device said it doesn't know, though its row lists them.
+    requests_unsupported: Mutex<HashSet<RequestWatchKey>>,
+}
+
+/// What a computer holds for the person to answer, by who asks for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RequestKind {
+    /// An agent asks to make, change or put away an agent.
+    Agent,
+    /// A tool would change something in another service.
+    Integration,
+    /// An agent asks to add, remove or switch one of the device's MCP
+    /// servers. Held beside its requests to change agents, so a device that
+    /// holds those streams these.
+    Mcp,
+}
+
+impl RequestKind {
+    pub(crate) const ALL: [RequestKind; 3] = [RequestKind::Agent, RequestKind::Integration, RequestKind::Mcp];
+
+    /// What a device lists when it holds these and streams them.
+    pub(crate) fn capability(self) -> &'static str {
+        match self {
+            RequestKind::Agent => wavex_proto::capabilities::AGENT_REQUESTS_V1,
+            RequestKind::Integration => wavex_proto::capabilities::INTEGRATIONS_V1,
+            RequestKind::Mcp => wavex_proto::capabilities::AGENT_REQUESTS_V1,
+        }
+    }
+
+    fn method(self) -> &'static str {
+        match self {
+            RequestKind::Agent => methods::WATCH_AGENT_REQUESTS,
+            RequestKind::Integration => methods::WATCH_INTEGRATION_REQUESTS,
+            RequestKind::Mcp => methods::WATCH_MCP_SERVERS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct RequestWatchKey {
+    pub device_id: String,
+    pub kind: RequestKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -102,8 +147,10 @@ impl Relay {
         Self {
             links,
             watches: Mutex::new(HashMap::new()),
+            request_watches: Mutex::new(HashMap::new()),
             alive: tokio::sync::watch::Sender::new(0),
             unsupported: Mutex::new(HashSet::new()),
+            requests_unsupported: Mutex::new(HashSet::new()),
         }
     }
 
@@ -114,9 +161,7 @@ impl Relay {
 
     pub(crate) fn shutdown(&self) {
         self.links.disconnect_all();
-        for (_, token) in lock(&self.watches).drain() {
-            token.cancel();
-        }
+        self.stop_watches();
     }
 
     pub(crate) fn peer_alive(&self, device_id: &str) {
@@ -303,6 +348,7 @@ impl Relay {
 
     pub(crate) fn clear_unsupported(&self) {
         lock(&self.unsupported).clear();
+        lock(&self.requests_unsupported).clear();
     }
 
     pub(crate) fn reconcile_watches(&self, inner: &Arc<ClientInner>, targets: HashSet<WatchKey>) {
@@ -327,6 +373,35 @@ impl Relay {
 
     pub(crate) fn stop_watches(&self) {
         for (_, token) in lock(&self.watches).drain() {
+            token.cancel();
+        }
+        self.stop_request_watches();
+    }
+
+    /// Keeps one stream per target and ends every other. A target whose
+    /// computer is away holds no connection: it waits for the computer.
+    pub(crate) fn reconcile_request_watches(&self, inner: &Arc<ClientInner>, targets: HashSet<RequestWatchKey>) {
+        let unsupported = lock(&self.requests_unsupported).clone();
+        let mut watches = lock(&self.request_watches);
+        watches.retain(|key, token| {
+            let keep = targets.contains(key) && !unsupported.contains(key);
+            if !keep {
+                token.cancel();
+            }
+            keep
+        });
+        for key in targets {
+            if watches.contains_key(&key) || unsupported.contains(&key) {
+                continue;
+            }
+            let token = CancellationToken::new();
+            watches.insert(key.clone(), token.clone());
+            spawn_request_watch(Arc::downgrade(inner), key, token);
+        }
+    }
+
+    pub(crate) fn stop_request_watches(&self) {
+        for (_, token) in lock(&self.request_watches).drain() {
             token.cancel();
         }
     }
@@ -400,6 +475,98 @@ fn spawn_watch(weak: Weak<ClientInner>, key: WatchKey, cancel: CancellationToken
                 }
                 Err(RpcError::Closed | RpcError::Transport(_)) => links.invalidate(&key.device_id),
                 Err(_) => {}
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep(backoff) => {}
+                _ = alive.changed() => backoff = WATCH_RETRY_MIN / 2,
+            }
+            backoff = next_watch_retry(backoff);
+        }
+    });
+}
+
+/// Follows what one computer holds of one kind of request, for as long as
+/// `cancel` lets it. The computer's first word is all it holds now, and
+/// every later one replaces it; when the stream ends or can't be had, what
+/// was last heard stays and the computer is asked again, ever more slowly.
+fn spawn_request_watch(weak: Weak<ClientInner>, key: RequestWatchKey, cancel: CancellationToken) {
+    crate::runtime::shared().spawn(async move {
+        let method = key.kind.method();
+        let mut backoff = WATCH_RETRY_MIN;
+        loop {
+            if cancel.is_cancelled() {
+                return;
+            }
+            let Some(inner) = weak.upgrade() else { return };
+            let Some(live) = inner.live() else { return };
+            let links = live.relay.links.clone();
+            let mut alive = live.relay.alive.subscribe();
+            let fresh = inner.presence_fresh(&key.device_id);
+            drop(inner);
+            // Nothing is dialed for a computer that is away, and a Cloud
+            // machine that sleeps isn't woken to be asked.
+            if !fresh {
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = alive.changed() => backoff = WATCH_RETRY_MIN,
+                }
+                continue;
+            }
+            let result = async {
+                let client = links.client(&key.device_id).await?;
+                client.subscribe_checked(method, json!({})).await
+            };
+            let subscription = tokio::select! {
+                _ = cancel.cancelled() => return,
+                result = result => result,
+            };
+            match subscription {
+                Ok(mut stream) => loop {
+                    let item = tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        item = stream.recv() => item,
+                    };
+                    let Some(item) = item else { break };
+                    let (agent, integration, mcp) = match key.kind {
+                        RequestKind::Agent => {
+                            let read = crate::agents::held_requests(item, |held: &mut AgentRequestsState| &mut held.requests);
+                            let Some(held) = read else { continue };
+                            (Some(held.requests), None, None)
+                        }
+                        RequestKind::Integration => {
+                            let read = crate::agents::held_requests(item, |held: &mut IntegrationRequestsState| &mut held.requests);
+                            let Some(held) = read else { continue };
+                            (None, Some(held.requests), None)
+                        }
+                        RequestKind::Mcp => {
+                            let read =
+                                crate::agents::held_requests(item, |held: &mut wavex_proto::McpServersSnapshot| &mut held.requests);
+                            let Some(held) = read else { continue };
+                            (None, None, Some(held.requests))
+                        }
+                    };
+                    backoff = WATCH_RETRY_MIN;
+                    let Some(inner) = weak.upgrade() else { return };
+                    if mcp.is_some() {
+                        inner.workspace.put_mcp_requests(&key.device_id, mcp);
+                    } else {
+                        inner.workspace.put_requests(&key.device_id, agent, integration);
+                    }
+                    inner.recompute_workspace();
+                },
+                Err(RpcError::UnknownMethod(_)) => {
+                    if let Some(inner) = weak.upgrade()
+                        && let Some(live) = inner.live()
+                    {
+                        lock(&live.relay.requests_unsupported).insert(key.clone());
+                    }
+                    return;
+                }
+                Err(RpcError::Closed | RpcError::Transport(_)) => links.invalidate(&key.device_id),
+                Err(err) => {
+                    tracing::debug!(device = %key.device_id, %method, error = %err, "requests not followed");
+                }
             }
             tokio::select! {
                 _ = cancel.cancelled() => return,

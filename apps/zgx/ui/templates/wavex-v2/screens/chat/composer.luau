@@ -11,6 +11,7 @@ local route = require("@app/screens/shell/route")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
+local team = require("@account/team")
 local cloud = require("@account/cloud")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local CloudTray = require("@app/screens/chat/cloud_tray")
@@ -31,6 +32,8 @@ local History = require("@app/screens/chat/history")
 local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 local Dock = require("@app/screens/chat/dock")
 local FOOT = Dock.GAP
+-- How long words sent to a team's agent are shown waiting before the chat shows them under their id.
+local TEAM_PENDING_MS = 20000
 
 local defaults = ui.persist("chat_new_defaults", {
 	model = nil :: string?,
@@ -133,7 +136,7 @@ local function Composer(): Node
 	local checkout = ui.state("chat_checkout", "worktree" :: string?)
 	local branch = ui.state("chat_branch", nil :: string?)
 	local project = ui.state("chat_project", nil :: string?)
-	local reach = ui.state("chat_reach", nil :: string?)
+	local reach, take_reach = Where.draft_reach(device, project)
 	local locals: { [string]: State<any> } =
 		{ model = model, effort = effort, fast = fast, options = options, access = access, plan = plan }
 
@@ -458,6 +461,42 @@ local function Composer(): Node
 		return s ~= nil and s.running == true
 	end)
 	local own_notice = ui.state("chat_own_notice", nil :: any)
+	-- A chat with one of the team's agents (account/team) runs on the team's device: it takes words alone, and nothing of the run (its model, its access, its files) is this computer's to say.
+	local function team_chat(): boolean
+		return route.team_chat(session_id:get()) ~= nil
+	end
+	-- Why nothing can be written in the team's chat on the page, in place of the composer: "" where the page itself says it (the team shows the chat no more), nothing where it can be written to.
+	local team_note = ui.computed(function(): string?
+		local id = session_id:get()
+		if route.team_chat(id) == nil then
+			return nil
+		end
+		local now = team.now:get()
+		if now.state ~= "ready" then
+			return nil
+		elseif now.access == "closed" then
+			return ui.t("agents.team.closed_title"):get()
+		end
+		local chat, agent = team.chat(id)
+		if not chat or not agent then
+			return if now.synced or now.access ~= "member" then "" else nil
+		elseif team.started_by_agent(chat) then
+			return ui.t("agents.team.chat.read_only", { name = agent.name }):get()
+		elseif agent.archived or chat.readOnlyReason == "agentArchived" then
+			return ui.t("agents.team.chat.agent_archived"):get()
+		elseif team.homeless(agent) then
+			return ui.t("agents.team.chat.no_device"):get()
+		elseif chat.readOnlyReason == "agentHomeless" then
+			-- The device this chat ran on is gone, while its agent lives on: the chat's own, not every chat's.
+			return ui.t("agents.team.chat.chat_device_gone", { name = agent.name }):get()
+		elseif not agent.canChat then
+			return ui.t("agents.team.detail.no_right"):get()
+		elseif chat.readOnly then
+			-- A reason this app doesn't know yet: the plain fact.
+			return ui.t("agents.team.chat.read_only_plain"):get()
+		end
+		return nil
+	end)
 	local asks = Asks.bind {
 		id = function(): string?
 			return session_id:peek()
@@ -530,6 +569,9 @@ local function Composer(): Node
 		local s = open()
 		return s and s.waiting
 	end)
+	-- Words sent to a team's agent that the chat doesn't show yet: `id` is the one they wait under, once the engine said it.
+	local team_pending = ui.state("chat_team_pending", {} :: { { key: number, chat: string, text: string, id: string?, failed_before: boolean?, moved: boolean? } })
+	local team_pending_made = ui.state("chat_team_pending_made", 0)
 	local removes_held = ui.state("chat_removes_held", nil :: { chat: string, can: boolean }?)
 	ui.effect(function()
 		local chat = session_id:get()
@@ -556,8 +598,68 @@ local function Composer(): Node
 		local known = removes_held:get()
 		return known ~= nil and known.chat == session_id:get() and known.can
 	end
+	-- Whether the chat on the page shows the message `id` already, waiting or taken.
+	local function team_shows(id: string): boolean
+		for _, q in queue:get() do
+			if q.id == id then
+				return true
+			end
+		end
+		for _, m in store.messages:get() do
+			if m.id == id then
+				return true
+			end
+		end
+		return false
+	end
+	-- Pending words for a team's chat leave once the chat shows them under their id, or once the chat shows that the run they started failed: one that failed before it was sent counts once it was at something else since.
+	ui.effect(function()
+		local list = team_pending:get()
+		if #list == 0 then
+			return
+		end
+		local here = session_id:get()
+		local keep: { any } = {}
+		local changed = false
+		for _, p in list do
+			local row = team.chat(p.chat)
+			local failed = row ~= nil and row.status == "failed"
+			if p.id and p.chat == here and team_shows(p.id) then
+				changed = true
+			elseif p.id and failed and not (p.failed_before and not p.moved) then
+				changed = true
+			elseif p.failed_before and not p.moved and not failed then
+				local next = table.clone(p)
+				next.moved = true
+				table.insert(keep, next)
+				changed = true
+			else
+				table.insert(keep, p)
+			end
+		end
+		if changed then
+			team_pending:set(keep)
+		end
+	end)
 	local shown_queue = ui.computed(function(): { any }
 		local out: { any } = {}
+		-- What waits in a team's chat is with the team's device: it is shown, and can't be changed or taken back from here.
+		if team_chat() then
+			local waits = ui.t("agents.team.chat.queued"):get()
+			local texts: { [string]: boolean } = {}
+			for _, q in queue:get() do
+				texts[q.text] = true
+				table.insert(out, { id = q.id, text = q.text, waiting = waits, removable = false })
+			end
+			-- Words just sent, from the click on, until the chat shows them: before the engine named their id, one the chat already shows by its words isn't shown twice.
+			local here = session_id:get()
+			for _, p in team_pending:get() do
+				if p.chat == here and not (if p.id then team_shows(p.id) else texts[p.text]) then
+					table.insert(out, { id = `team-pending-{p.key}`, text = p.text, waiting = waits, removable = false })
+				end
+			end
+			return out
+		end
 		local now = machine.now()
 		for _, q in queue:get() do
 			if q.at and now - q.at > CloudMachine.LONG_WAIT then
@@ -756,7 +858,60 @@ local function Composer(): Node
 		end)
 	end)
 
+	-- Words for a team's agent: left in the chat's room for the team's device, where they wait until it takes them. Nothing is attached and nothing of the run is said; what the team refuses is shown in its own words.
+	local function send_team(id: string, text: string)
+		local typed, carried, raw_draft, raw_atoms = shared.take()
+		History.record(raw_draft, raw_atoms)
+		local pack = Carried.pack(carried, typed, text)
+		local words = Carried.settle(if pack.typed ~= "" then pack.typed else text, carried)
+		local text_out = Carried.text(words, pack)
+		own_notice:set(nil)
+		-- Shown as waiting from the click on, until the chat shows it, and gone again if the team refuses it.
+		local key = team_pending_made:peek() + 1
+		team_pending_made:set(key)
+		local row = team.chat(id)
+		team_pending:push({ key = key, chat = id, text = text_out, failed_before = row ~= nil and row.status == "failed" })
+		local function settle(named: string?)
+			local next: { any } = {}
+			for _, p in team_pending:peek() do
+				if p.key ~= key then
+					table.insert(next, p)
+				elseif named then
+					local said = table.clone(p)
+					said.id = named
+					table.insert(next, said)
+				end
+			end
+			team_pending:set(next)
+		end
+		team.send(id, text_out, running:peek()):after(function(named: any)
+			if type(named) == "string" and named ~= "" then
+				settle(named)
+				-- Under its id the chat shows it moments later; should it never, it isn't shown waiting forever.
+				ui.after(TEAM_PENDING_MS, function()
+					settle(nil)
+				end)
+			else
+				-- An engine that names no id: the chat shows the words when it has them.
+				settle(nil)
+			end
+		end, function(e: any)
+			settle(nil)
+			local why = if type(e) == "string" then e elseif type(e) == "table" or type(e) == "userdata" then e.message else nil
+			local said = type(why) == "string" and string.find(why, " ", 1, true) ~= nil
+			own_notice:set { tone = "danger", text = if said then why else nil, key = if said then nil else "chat.composer.didnt_send", dismissable = true }
+			if session_id:peek() == id and shared.text:peek() == "" then
+				ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
+			end
+		end)
+	end
+
 	local function send(text: string, aside: boolean?)
+		local at = session_id:peek()
+		if at and route.team_chat(at) ~= nil then
+			send_team(at, text)
+			return
+		end
 		if editing:peek() then
 			end_edit("commit")
 			return
@@ -887,6 +1042,7 @@ local function Composer(): Node
 			end
 		end
 		if plan.cloud then
+			local grant = take_reach()
 			warm.stop()
 			local chat_id = store.new_id()
 			req.project = plan.project
@@ -907,13 +1063,10 @@ local function Composer(): Node
 				route.open_session(chat_id)
 			end
 			sessions
-				.create({ id = chat_id, project = plan.project, branch = plan.branch, cloud = true, reach = reach:peek() })
+				.create({ id = chat_id, project = plan.project, branch = plan.branch, cloud = true, reach = grant })
 				:after(function(made: any)
 					local cwd = if type(made) == "table" then made.cwd else nil
 					req.cwd = if type(cwd) == "string" and cwd ~= "" then cwd else nil
-					if not aside then
-						reach:set(nil)
-					end
 					store.created(chat_id)
 					store.send(req):after(function() end, if aside then aside_unsent else function(_e: any) end)
 				end, function(e: any)
@@ -1050,7 +1203,7 @@ local function Composer(): Node
 				on = d.name
 			end
 		end
-		local machine = if cloud.on_device((s :: any).device) then cloud.session_for(s.id, (s :: any).device) else nil
+		local machine = cloud.project_session(s.id, (s :: any).device)
 		return {
 			device = on,
 			name = name,
@@ -1067,7 +1220,7 @@ local function Composer(): Node
 	local dictation = Dictation.bind(shared.text, function(): string
 		return `{session_id:get() or ""}|{if editing:get() then editing:get().item else ""}|{route.current:get().name}`
 	end, function(): boolean
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.on_page()
 	end, "main")
 
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
@@ -1101,7 +1254,14 @@ local function Composer(): Node
 			end,
 			value = shared.text,
 			atoms = shared.atoms,
-			placeholder = ui.t("chat.composer.placeholder"),
+			-- A team's chat takes words alone: nothing in it is mentioned.
+			placeholder = ui.computed(function(): string
+				local _, of_team = team.chat(session_id:get())
+				if of_team and team_chat() then
+					return ui.t("agents.team.chat.placeholder", { name = of_team.name }):get()
+				end
+				return ui.t("chat.composer.placeholder"):get()
+			end) :: any,
 			expanded = shown_new,
 			snap = snap,
 			menus_below = shown_new,
@@ -1170,7 +1330,7 @@ local function Composer(): Node
 			branch_fixed = branch_fixed,
 			on_reach = function(r: string)
 				local s = open()
-				local machine = if s then cloud.session_for(s.id, (s :: any).device) else nil
+				local machine = if s then cloud.project_session(s.id, (s :: any).device) else nil
 				if machine then
 					cloud.set_session_reach(machine.chat, r)
 				end
@@ -1180,7 +1340,11 @@ local function Composer(): Node
 			cargo = shared.cargo,
 			on_remove_cargo = shared.remove_cargo,
 			cargo_chip = Carried.chip_spec,
+			plain = team_chat,
 			on_attach = function()
+				if team_chat() then
+					return
+				end
 				ui.open_files({ title = ui.t("chat.composer.attach_files"):get(), multiple = true }):after(function(files: any)
 					if files and #files > 0 then
 						shared.attach_files(files)
@@ -1189,9 +1353,14 @@ local function Composer(): Node
 			end,
 			on_files = function(files: { any })
 				shared.dropping:set({})
-				shared.drop_files(files)
+				if not team_chat() then
+					shared.drop_files(files)
+				end
 			end,
 			on_paste_image = function(): boolean
+				if team_chat() then
+					return true
+				end
 				store.paste_image():after(function(path: string?)
 					if type(path) == "string" and path ~= "" then
 						shared.attach_pasted_image(path)
@@ -1228,14 +1397,14 @@ local function Composer(): Node
 			queue = shown_queue,
 			can_steer = function(): boolean
 				local s = open()
-				return running:get() and s ~= nil and s.steers == true
+				return running:get() and s ~= nil and s.steers == true and not team_chat()
 			end,
 			turn_running = function(): boolean
 				return running:get()
 			end,
 			on_queue_send = function(row: string)
 				local held, chat = Held.id_of(row), session_id:peek()
-				if CloudMachine.outbox_id(row) then
+				if CloudMachine.outbox_id(row) or team_chat() then
 					return
 				elseif not held then
 					asks.on_queue_send(row)
@@ -1245,7 +1414,7 @@ local function Composer(): Node
 			end,
 			on_queue_edit = function(row: string)
 				local held, chat = Held.id_of(row), session_id:peek()
-				if CloudMachine.outbox_id(row) then
+				if CloudMachine.outbox_id(row) or team_chat() then
 					return
 				elseif not held then
 					edits.on_queue_edit(row)
@@ -1261,6 +1430,9 @@ local function Composer(): Node
 			on_queue_cancel = edits.on_queue_cancel,
 			on_queue_remove = function(row: string)
 				local held, chat = Held.id_of(row), session_id:peek()
+				if team_chat() then
+					return
+				end
 				if held then
 					if chat then
 						Held.remove(chat, held)
@@ -1286,7 +1458,7 @@ local function Composer(): Node
 			end,
 			on_queue_reorder = function(from: number, to: number)
 				local own = #queue:peek()
-				if from <= own and to <= own then
+				if from <= own and to <= own and not team_chat() then
 					asks.on_queue_reorder(from, to)
 				end
 			end,
@@ -1348,7 +1520,10 @@ local function Composer(): Node
 			focus = shared.focus,
 			mentions = completions.lists,
 			on_mention = completions.on_mention,
-			mention_enabled = completions.enabled,
+			-- Nothing of this computer is named to a team's agent: no file, no chat, no command of Wavex's.
+			mention_enabled = function(trigger: string): boolean
+				return not team_chat() and completions.enabled(trigger)
+			end,
 			mention_empty = completions.empty,
 			mention_sections = completions.sections,
 			draft_key = function(): any
@@ -1488,7 +1663,7 @@ local function Composer(): Node
 	return ui.overlay {
 		ref = page,
 		opacity = function(): number
-			return if route.current:get().name == "plugin" then 0 else 1
+			return if route.on_page() then 0 else 1
 		end,
 		on_resize = function(size: { w: number, h: number })
 			if size.h >= 1 and math.abs(page_h:peek() - size.h) >= 1 then
@@ -1548,8 +1723,28 @@ local function Composer(): Node
 				on_hover = composer_zone.on_hover,
 				on_drop = composer_zone.on_drop,
 				ui.show(function(): boolean
-					return not route.needs_project:get() and route.current:get().name ~= "plugin"
+					return not route.needs_project:get() and not route.on_page() and team_note:get() == nil
 				end, composer()),
+				-- A team's chat that is read and not written to says so where the composer would stand.
+				ui.show(
+					function(): boolean
+						local note = team_note:get()
+						return note ~= nil and note ~= "" and not route.on_page()
+					end,
+					ui.column {
+						id = "chat-team-note",
+						w_full = true,
+						-- As far off the foot as the composer's own footer line keeps it.
+						pb = "$space.6",
+						ds.Callout {
+							tone = "neutral",
+							icon = "eye",
+							title = function(): string
+								return team_note:get() or ""
+							end,
+						},
+					}
+				),
 			},
 		},
 		DropOverlay { shown = shared.carrying, id = "chat-drop" },

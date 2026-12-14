@@ -59,7 +59,12 @@ const relayed = async (bearer: string, target: string, query: string, h: Awaited
   expect(res.status).toBe(101);
   const ws = res.webSocket!;
   ws.accept();
-  ws.send(encodeDeviceFrame({ s: `s-${connId}`, k: "rpc", from: "someone-else", fromDevice: "forged" } as DeviceFrameHeader, new Uint8Array([1])));
+  ws.send(
+    encodeDeviceFrame(
+      { s: `s-${connId}`, k: "rpc", from: "someone-else", fromDevice: "forged", fromUser: "user_forged", fromKind: "runner" } as DeviceFrameHeader,
+      new Uint8Array([1])
+    )
+  );
   await expect.poll(() => h.seen.find((f) => f.s === `s-${connId}`)).toBeDefined();
   ws.close();
   return { header: h.seen.find((f) => f.s === `s-${connId}`)!, stamped: res.headers.get("x-wavex-caller-device") };
@@ -74,11 +79,11 @@ describe("relay device stamp", () => {
 
     const good = await relayed(owner, target, await proofQuery(laptop, "laptop-1", target, "c-good"), h, "c-good");
     expect(good.stamped).toBe("laptop-1");
-    expect(good.header).toEqual({ s: "s-c-good", k: "rpc", from: "c-good", fromDevice: "laptop-1" });
+    expect(good.header).toEqual({ s: "s-c-good", k: "rpc", from: "c-good", fromDevice: "laptop-1", fromUser: owner });
 
     const bare = await relayed(owner, target, "callerDevice=laptop-1", h, "c-bare");
     expect(bare.stamped).toBeNull();
-    expect(bare.header).toEqual({ s: "s-c-bare", k: "rpc", from: "c-bare" });
+    expect(bare.header).toEqual({ s: "s-c-bare", k: "rpc", from: "c-bare", fromUser: owner });
     h.ws.close();
   });
 

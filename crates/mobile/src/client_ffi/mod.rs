@@ -1,8 +1,12 @@
+mod agent_edit;
+mod agents;
 mod cloud;
 pub(crate) mod companions;
 mod providers;
 pub use providers::UsageWindowInfo;
 mod session;
+mod team;
+pub use team::*;
 mod voice;
 pub use voice::*;
 mod types;
@@ -20,11 +24,21 @@ pub trait ClientListener: Send + Sync {
     fn on_event(&self, event: ClientEvent);
 }
 
-struct ListenerBridge(Arc<dyn ClientListener>);
+struct ListenerBridge {
+    app: Arc<dyn ClientListener>,
+    teams: team::TeamEars,
+}
 
 impl zc::ClientListener for ListenerBridge {
     fn on_event(&self, event: zc::ClientEvent) {
-        self.0.on_event(event.into());
+        match event {
+            zc::ClientEvent::TeamChanged { org_id, revision } => self.teams.changed(org_id, revision),
+            event => {
+                if let Some(event) = ClientEvent::of(event) {
+                    self.app.on_event(event);
+                }
+            }
+        }
     }
 }
 
@@ -44,6 +58,8 @@ where
 #[derive(uniffi::Object)]
 pub struct CoreClient {
     pub(crate) client: zc::Client,
+    /// Who hears a team change (`set_team_listener`).
+    pub(crate) teams: team::TeamEars,
 }
 
 #[allow(dead_code)]
@@ -65,12 +81,16 @@ impl CoreClient {
         credentials: Credentials,
         listener: Arc<dyn ClientListener>,
     ) -> CoreResult<Arc<Self>> {
+        let teams = team::TeamEars::default();
         let client = zc::Client::new(
             config.into(),
             credentials.into(),
-            Arc::new(ListenerBridge(listener)),
+            Arc::new(ListenerBridge {
+                app: listener,
+                teams: teams.clone(),
+            }),
         )?;
-        Ok(Arc::new(Self { client }))
+        Ok(Arc::new(Self { client, teams }))
     }
 
     pub fn is_demo(&self) -> bool {
@@ -366,7 +386,7 @@ impl CoreClient {
                 .register_push_target(
                     &token,
                     &environment,
-                    zc::PushPrefs { done: prefs.done, input: prefs.input, failed: prefs.failed },
+                    prefs.into(),
                 )
                 .await
         })

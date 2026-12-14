@@ -7,11 +7,15 @@ mod acp_registry;
 mod agents;
 mod appshots;
 mod auth;
+mod autostart;
 mod carried_settings;
 mod chat;
 mod cloud;
 mod dev;
 mod dictation;
+mod dock;
+#[cfg(windows)]
+mod dock_win32;
 mod voice_call;
 mod completion;
 mod desktop_blur;
@@ -37,6 +41,9 @@ mod previews;
 mod projects;
 mod quit_prompt;
 mod relaunch;
+mod roster;
+mod team;
+mod integrations;
 mod session_home;
 mod sessions;
 mod settings;
@@ -46,6 +53,7 @@ mod terminal;
 mod tool_details;
 mod themes;
 mod transparency;
+mod tray;
 mod visuals;
 #[cfg(test)]
 mod audit_shots;
@@ -101,6 +109,8 @@ mod picker_settle_tests;
 mod fit_tests;
 #[cfg(test)]
 mod access_mode_tests;
+#[cfg(test)]
+mod onboarding_tests;
 #[cfg(all(test, unix))]
 mod slide_bench_tests;
 #[cfg(all(test, unix))]
@@ -117,6 +127,8 @@ mod long_thread_tests;
 mod editor_scroll_tests;
 #[cfg(test)]
 mod i18n_tests;
+#[cfg(test)]
+mod stage_tests;
 mod updates;
 #[cfg(test)]
 mod visuals_tests;
@@ -138,6 +150,8 @@ const ONBOARDING_SIZE: (f64, f64) = (800., 520.);
 enum Screen {
     Onboarding,
     Main,
+    /// The dock with no window of the app's beside it: a start at sign-in with the dock on.
+    Dock,
     Gallery,
     Fixture(String),
 }
@@ -173,6 +187,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         unsafe { std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1") };
     }
     let mut open_url = None;
+    // The start at sign-in (autostart.rs): it opens no window of the app's.
+    let background = autostart::asked(&argv[1..]);
+    if background && !autostart::can_start() {
+        return Err("--background requires an installed Wavex desktop app".into());
+    }
     wavex_update::set_app_version(about::APP_VERSION);
     #[cfg(feature = "beta")]
     wavex_update::set_app_follows_channels();
@@ -185,7 +204,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     }
-    if cfg!(feature = "beta") || !dev_launch(&argv[1..]) {
+    if background {
+        // What `wavex_cli::run` does ahead of a window, without its parser: the argument is this app's alone.
+        #[cfg(windows)]
+        wavex_update::windows::cleanup_previous_image();
+        wavex_cli::init_logging(true, "headed", false);
+        wavex_cli::long_running_setup();
+    } else if cfg!(feature = "beta") || !dev_launch(&argv[1..]) {
         match wavex_cli::run(about::APP_VERSION, wavex_cli::Engines::Helper) {
             wavex_cli::Launch::Done(result) => {
                 return result.map_err(Into::into);
@@ -205,7 +230,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut screen = Screen::Onboarding;
     let mut asked_for_setup = false;
     let mut inspect = false;
-    for arg in std::env::args().skip(1).filter(|_| !cfg!(feature = "beta") && open_url.is_none()) {
+    for arg in std::env::args().skip(1).filter(|_| !cfg!(feature = "beta") && open_url.is_none() && !background) {
         match arg.as_str() {
             "onboarding" => {
                 screen = Screen::Onboarding;
@@ -232,17 +257,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             unsafe { std::env::set_var("ZGX_LAYOUT_WARNINGS", "1") };
         }
     }
-    if matches!(screen, Screen::Onboarding) && !asked_for_setup {
+    if background {
+        match background_start(dock::kept_on(), onboarded()) {
+            Background::Dock => screen = Screen::Dock,
+            Background::EngineAlone => {
+                // An XDG session may terminate children when its launcher exits.
+                #[cfg(all(feature = "beta", target_os = "linux", not(test)))]
+                autostart::start_engine()?;
+                #[cfg(not(all(feature = "beta", target_os = "linux", not(test))))]
+                engine::start_before_leaving();
+                return Ok(());
+            }
+        }
+    } else if matches!(screen, Screen::Onboarding) && !asked_for_setup {
         let session = auth::session_exists();
-        match opening(session, session && finished_setup_before(), welcomed(), onboarded()) {
+        match opening(session, session && finished_setup_before(), welcomed(), onboarded(), saw_the_news()) {
             Opening::Welcome => WELCOME.store(true, std::sync::atomic::Ordering::Relaxed),
+            Opening::News => NEWS.store(true, std::sync::atomic::Ordering::Relaxed),
             Opening::Setup => {}
             Opening::Main => screen = Screen::Main,
         }
     }
 
-    compile_ahead(&screen);
-    if matches!(screen, Screen::Onboarding | Screen::Main) {
+    compile_ahead(&screen)?;
+    if matches!(screen, Screen::Onboarding | Screen::Main | Screen::Dock) {
         engine::start_ahead();
     }
 
@@ -253,24 +291,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(feature = "beta") {
         application = application
             .application_id("codes.wavex.app")?
-            .on_application_event(|event, _| {
-                if let zgx_desktop::ApplicationEvent::OpenUrls(urls) = event {
+            .on_application_event(|event, _| match event {
+                // A link from outside: a toast's click, a browser, a second launch with one.
+                zgx_desktop::ApplicationEvent::OpenUrls(urls) => {
                     for url in urls {
-                        links::open(&url);
+                        links::arrived(&url);
                     }
                 }
+                // Wavex was started again while it runs: its icon was clicked.
+                zgx_desktop::ApplicationEvent::Reopen => front(),
             });
     }
     links::take_banner_clicks();
     let options = match screen {
         Screen::Onboarding => onboarding_window(),
         Screen::Main => main_window(),
+        Screen::Dock => dock::options(),
+        // The dock's fixture is there for the dock it opens: its own window keeps no frame.
+        Screen::Fixture(ref entry) if entry == dock::FIXTURE => WindowOptions { frame_autosave: None, ..gallery_window() },
         Screen::Gallery | Screen::Fixture(_) => gallery_window(),
     };
     application.window(options).run(move |cx| {
         match &screen {
-            Screen::Onboarding => open(cx, "app.luau", inspect),
+            Screen::Onboarding => open_setup(cx, inspect),
             Screen::Main => open_main(cx, inspect),
+            Screen::Dock => dock::open_alone(cx),
             Screen::Gallery => open(cx, "gallery.luau", inspect),
             Screen::Fixture(entry) => open(cx, entry, inspect),
         }
@@ -288,6 +333,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// What a start at sign-in leaves running of the app itself. Neither is its main window.
+#[derive(Debug, PartialEq, Eq)]
+enum Background {
+    /// The dock and the tray's icon, as after the main window was closed behind them.
+    Dock,
+    /// Nothing: the engine is started and this process ends.
+    EngineAlone,
+}
+
+/// The dock is only ever alone once setup is done: before it, opening the app from the dock would open a main window
+/// setup hasn't led to.
+fn background_start(dock_on: bool, onboarded: bool) -> Background {
+    if dock_on && onboarded { Background::Dock } else { Background::EngineAlone }
+}
+
+thread_local! {
+    /// Setup's window while it is open: what a second launch brings forward, where the main window isn't open yet.
+    static SETUP: RefCell<Option<zgx_desktop::WindowHandle>> = const { RefCell::new(None) };
+}
+
+fn open_setup(cx: &mut WindowContext, inspect: bool) {
+    SETUP.with(|setup| *setup.borrow_mut() = Some(cx.window.clone()));
+    open(cx, "app.luau", inspect);
+}
+
+/// Brings Wavex to the person: setup while it is under way, else the main window, opened again if it was closed
+/// behind the dock.
+fn front() {
+    match SETUP.with(|setup| setup.borrow().clone()).filter(|window| !window.is_closed()) {
+        Some(window) => {
+            window.set_minimized(false);
+            window.request_focus();
+        }
+        None => dock::show_main(None),
+    }
+}
+
 fn dev_launch(args: &[String]) -> bool {
     args.iter().all(|arg| {
         matches!(arg.as_str(), "onboarding" | "main" | "gallery" | "--inspect" | "--wavex-template" | "--safe-mode")
@@ -295,8 +377,8 @@ fn dev_launch(args: &[String]) -> bool {
     })
 }
 
-fn compile_ahead(screen: &Screen) {
-    let ui = ui_dir();
+fn compile_ahead(screen: &Screen) -> Result<(), &'static str> {
+    let ui = find_ui()?;
     let ahead = |dir: &std::path::Path, entry: &str| {
         let ds = dir.join("ds");
         zgx_script::compile_ahead(&dir.join(entry), &[("ds", ds.as_path())]);
@@ -309,9 +391,11 @@ fn compile_ahead(screen: &Screen) {
                 .filter(|live| live.join("app.luau").is_file());
             ahead(live.as_deref().unwrap_or(&ui), "app.luau");
         }
+        Screen::Dock => ahead(&ui, dock::ENTRY),
         Screen::Gallery => ahead(&ui, "gallery.luau"),
         Screen::Fixture(entry) => ahead(&ui, entry),
     }
+    Ok(())
 }
 
 fn open(cx: &mut WindowContext, entry: &str, inspect: bool) {
@@ -335,6 +419,7 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     zgx::profile::mark("templates laid");
     let host = script_host_at(cx, live, "app.luau");
     host.shared("window", "main");
+    dock::main_opened(cx, &host);
     plugins::install(cx, &host);
     let chrome = plugins::host_bar::view(cx, host.shared("wavex.locale", "en").signal());
     let floor = host.shared("toast_floor", 16.);
@@ -362,6 +447,20 @@ fn welcomed() -> bool {
     welcomed_marker().is_some_and(|path| path.is_file())
 }
 
+/// Whether this window is setup's short pass through what 3.0 added, for
+/// someone who finished setup before it.
+static NEWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Kept once setup has shown what 3.0 added, in a first setup or in the
+/// short pass after it.
+fn news_marker() -> Option<PathBuf> {
+    zgx_script::app_data_dir(APP_ID).map(|dir| dir.join("news-3.0"))
+}
+
+fn saw_the_news() -> bool {
+    news_marker().is_some_and(|path| path.is_file())
+}
+
 fn finished_setup_before() -> bool {
     onboarded_marker().is_some_and(|path| path.is_file()) || finished_in_wavex_app()
 }
@@ -369,13 +468,17 @@ fn finished_setup_before() -> bool {
 #[derive(Debug, PartialEq, Eq)]
 enum Opening {
     Welcome,
+    News,
     Setup,
     Main,
 }
 
-fn opening(session: bool, finished_before: bool, welcomed: bool, onboarded: bool) -> Opening {
+fn opening(session: bool, finished_before: bool, welcomed: bool, onboarded: bool, saw_the_news: bool) -> Opening {
     if session && welcome_due(finished_before, welcomed) {
         Opening::Welcome
+    } else if onboarded && !saw_the_news {
+        // The welcome goes through what is new as well, so the two never follow each other.
+        Opening::News
     } else if onboarded {
         Opening::Main
     } else {
@@ -434,6 +537,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     if WELCOME.load(std::sync::atomic::Ordering::Relaxed) {
         host.shared("onboarding.welcome", true);
     }
+    if NEWS.load(std::sync::atomic::Ordering::Relaxed) {
+        host.shared("onboarding.news", true);
+    }
     if std::env::var_os("WAVEX_ZGX_REPLAY").is_some() {
         host.shared("onboarding.replay", true);
     }
@@ -454,6 +560,13 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
             return;
         }
         WELCOME.store(false, std::sync::atomic::Ordering::Relaxed);
+        NEWS.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(path) = news_marker() {
+            let _ = path.parent().map(std::fs::create_dir_all);
+            if let Err(error) = std::fs::write(&path, b"") {
+                eprintln!("wavex-zgx: what is new wasn't remembered as seen: {error}");
+            }
+        }
         if let Some(path) = onboarded_marker() {
             let _ = path.parent().map(std::fs::create_dir_all);
             if let Err(error) = std::fs::write(&path, b"") {
@@ -476,7 +589,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
             return;
         }
         WELCOME.store(false, std::sync::atomic::Ordering::Relaxed);
-        windows.open(onboarding_window(), move |cx| open(cx, "app.luau", false));
+        NEWS.store(false, std::sync::atomic::Ordering::Relaxed);
+        windows.open(onboarding_window(), move |cx| open_setup(cx, false));
         window.close();
     });
     host.action("open_url", |url| {
@@ -522,6 +636,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     auth::install(cx, &host);
     agents::install(&host);
     mcp::install(&host);
+    roster::install(&host);
+    team::install(&host);
+    integrations::install(&host);
     acp_registry::install(cx, &host);
     github::install(cx, &host);
     cloud::install(cx, &host);
@@ -543,7 +660,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     fonts::install(&host);
     about::install(cx, &host);
     links::install(&host);
+    autostart::install(&host);
     themes::install(cx, &host);
+    dock::install(cx, &host);
     host
 }
 
@@ -896,10 +1015,24 @@ fn gallery_window() -> WindowOptions {
 }
 
 fn ui_dir() -> PathBuf {
-    match dev::smoke_switch("WAVEX_ZGX_UI") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => bundled_ui().unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui")),
+    find_ui().expect("The UI was checked at startup")
+}
+
+fn find_ui() -> Result<PathBuf, &'static str> {
+    if let Some(dir) = dev::smoke_switch("WAVEX_ZGX_UI") {
+        return Ok(PathBuf::from(dir));
     }
+    #[cfg(any(test, not(feature = "beta")))]
+    let checkout = Some(env!("CARGO_MANIFEST_DIR"));
+    #[cfg(all(feature = "beta", not(test)))]
+    let checkout = None;
+    ui_from(bundled_ui(), checkout)
+}
+
+fn ui_from(bundle: Option<PathBuf>, checkout: Option<&str>) -> Result<PathBuf, &'static str> {
+    bundle
+        .or_else(|| checkout.map(|dir| PathBuf::from(dir).join("ui")))
+        .ok_or("Wavex could not find its bundled interface (ui/app.luau).")
 }
 
 fn bundled_ui() -> Option<PathBuf> {
@@ -947,12 +1080,63 @@ fn fonts() -> impl Iterator<Item = Result<FontData, Box<dyn std::error::Error>>>
 }
 
 #[cfg(test)]
+mod ui_path_tests {
+    use super::{PathBuf, ui_from};
+
+    #[test]
+    fn a_packaged_app_requires_its_own_ui() {
+        assert!(ui_from(None, None).is_err());
+        let bundle = PathBuf::from("bundle").join("ui");
+        assert_eq!(ui_from(Some(bundle.clone()), None).unwrap(), bundle);
+    }
+
+    #[test]
+    fn the_checkout_is_only_used_when_no_bundle_was_found() {
+        let bundle = PathBuf::from("bundle").join("ui");
+        assert_eq!(ui_from(Some(bundle.clone()), Some("checkout")).unwrap(), bundle);
+        assert_eq!(ui_from(None, Some("checkout")).unwrap(), PathBuf::from("checkout").join("ui"));
+    }
+}
+
+#[cfg(test)]
 mod glass_tests {
     #[test]
     fn the_window_s_glass_is_plain_everywhere() {
         let glass = super::wavex_glass();
         assert_eq!(glass.material, super::GlassMaterial::UnderWindowBackground);
         assert!(glass.plain);
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::{Background, background_start};
+
+    #[test]
+    fn a_start_at_sign_in_opens_no_main_window() {
+        // Every outcome there is: the dock alone, or nothing of the app's at all.
+        assert_eq!(background_start(false, true), Background::EngineAlone);
+        assert_eq!(background_start(false, false), Background::EngineAlone);
+        assert_eq!(background_start(true, true), Background::Dock);
+        // The dock turned on in a setup that was never finished: it waits for setup.
+        assert_eq!(background_start(true, false), Background::EngineAlone);
+    }
+
+    #[test]
+    fn the_dock_alone_is_the_docks_window_and_not_the_apps() {
+        let (dock, main) = (crate::dock::options(), super::main_window());
+        assert_eq!(dock.title, crate::dock::TITLE);
+        assert_ne!(dock.title, main.title);
+        assert!(!dock.visible && !dock.decorations, "nothing shows until there are agents to show");
+        assert!(main.frame_autosave.is_some() && dock.frame_autosave.is_none());
+    }
+
+    #[test]
+    fn the_command_line_knows_no_background_argument_of_its_own() {
+        // main.rs takes the argument before the command line's parser sees it. Should the parser learn one of that
+        // name, the two must be made one.
+        let parsed = wavex_cli::command("0.0.0").try_get_matches_from(["wavex", crate::autostart::FLAG]);
+        assert!(parsed.is_err(), "wavex_cli takes --background now: let it tell main.rs instead of main.rs asking first");
     }
 }
 
@@ -968,11 +1152,24 @@ mod welcome_tests {
     #[test]
     fn setup_finished_without_an_account_opens_the_main_window() {
         use super::{Opening, opening};
-        assert_eq!(opening(false, false, false, true), Opening::Main);
-        assert_eq!(opening(false, false, false, false), Opening::Setup);
-        assert_eq!(opening(true, false, false, true), Opening::Main);
-        assert_eq!(opening(true, false, false, false), Opening::Setup);
-        assert_eq!(opening(true, true, false, true), Opening::Welcome);
-        assert_eq!(opening(true, true, true, true), Opening::Main);
+        assert_eq!(opening(false, false, false, true, true), Opening::Main);
+        assert_eq!(opening(false, false, false, false, true), Opening::Setup);
+        assert_eq!(opening(true, false, false, true, true), Opening::Main);
+        assert_eq!(opening(true, false, false, false, true), Opening::Setup);
+        assert_eq!(opening(true, true, false, true, true), Opening::Welcome);
+        assert_eq!(opening(true, true, true, true, true), Opening::Main);
+    }
+
+    #[test]
+    fn what_3_0_added_is_shown_once_to_who_finished_setup_before_it() {
+        use super::{Opening, opening};
+        // Signed in or not: setup was finished, and its new steps weren't seen.
+        assert_eq!(opening(true, true, true, true, false), Opening::News);
+        assert_eq!(opening(false, false, false, true, false), Opening::News);
+        assert_eq!(opening(true, true, true, true, true), Opening::Main);
+        // A first setup has the new steps in it, and the welcome goes through them too.
+        assert_eq!(opening(true, false, false, false, false), Opening::Setup);
+        assert_eq!(opening(false, false, false, false, false), Opening::Setup);
+        assert_eq!(opening(true, true, false, true, false), Opening::Welcome);
     }
 }

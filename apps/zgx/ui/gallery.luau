@@ -11,6 +11,11 @@ local files_page = require("@demos/files")
 local code_editor_page = require("@demos/code_editor")
 local primitives_groups = require("@demos/primitives")
 local patterns_groups = require("@demos/patterns")
+local AgentCard = require("@ds/agent_card")
+local AgentSeat = require("@ds/agent_seat")
+local InboxCard = require("@ds/inbox_card")
+local Office = require("@ds/office")
+local TaskBoard = require("@ds/task_board")
 ds.setup()
 
 local dark = ui.persist("dark", true)
@@ -1549,7 +1554,7 @@ local GROUPS: { Group } = {
 				demo = function()
 					local started = os.time() - 47
 					local header: { Node } = {}
-					local HEADER_KINDS: { ds.StatusKind } = { "working", "waiting", "input", "approval", "failed", "limited", "done", "plan", "connecting" }
+					local HEADER_KINDS: { ds.StatusKind } = { "working", "waiting", "input", "approval", "failed", "limited", "done", "plan", "connecting", "idle", "asleep", "offline" }
 					for _, kind in HEADER_KINDS do
 						table.insert(header, ds.Status { kind = kind, since = if kind == "working" then started else nil })
 					end
@@ -1561,6 +1566,9 @@ local GROUPS: { Group } = {
 						{ kind = "waiting", title = "Wait for CI on the edge worker" },
 						{ kind = "plan", title = "Plan the composer rewrite" },
 						{ kind = "done", title = "Rename the presence room" },
+						{ kind = "idle", title = "Nothing to do" },
+						{ kind = "asleep", title = "Its machine is stopped until it is needed" },
+						{ kind = "offline", title = "Its computer can't be reached" },
 					}
 					local rows: { Node } = {}
 					for _, s in sessions do
@@ -1581,11 +1589,11 @@ local GROUPS: { Group } = {
 					end
 					local tags: { Node } = {}
 					local glyphs: { Node } = {}
-					local TAG_KINDS: { ds.StatusKind } = { "approval", "input", "working", "connecting", "waiting", "plan", "done", "failed", "limited" }
+					local TAG_KINDS: { ds.StatusKind } = { "approval", "input", "working", "connecting", "waiting", "plan", "done", "failed", "limited", "idle", "asleep", "offline" }
 					for _, kind in TAG_KINDS do
 						table.insert(tags, ds.StatusTag { kind = kind })
 					end
-					local GLYPH_KINDS: { ds.StatusKind } = { "working", "input", "approval", "failed", "done" }
+					local GLYPH_KINDS: { ds.StatusKind } = { "working", "input", "approval", "failed", "done", "asleep", "offline" }
 					for _, kind in GLYPH_KINDS do
 						table.insert(glyphs, ds.StatusIcon { kind = kind, size = 20 })
 					end
@@ -1596,6 +1604,442 @@ local GROUPS: { Group } = {
 						block("WITH THEIR NAMES", row(table.unpack(tags))),
 						block("GLYPHS", row(table.unpack(glyphs))),
 					}
+				end,
+			},
+		},
+	},
+	{
+		title = "Agents",
+		pages = {
+			{
+				id = "agent_seat",
+				title = "Seat",
+				about = "An agent at its place: its picture, its name, how it is doing, what waits for you, and the way to call it.",
+				demo = function()
+					local function seat(p: Office.Person): Node
+						return AgentSeat.Seat {
+							name = function()
+								return p.name
+							end,
+							hue = function()
+								return p.hue
+							end,
+							emoji = function()
+								return p.emoji
+							end,
+							chief = function()
+								return p.chief == true
+							end,
+							status = function()
+								return p.status
+							end,
+							line = function()
+								return p.line or ""
+							end,
+							task = function()
+								return p.task or ""
+							end,
+							progress = function()
+								return p.progress
+							end,
+							needs = function()
+								return p.needs or 0
+							end,
+							needs_words = function()
+								return "for you"
+							end,
+							call = function()
+								return p.call or "none"
+							end,
+							on_open = function() end,
+							on_call = function() end,
+						}
+					end
+					local statuses: { Node } = {}
+					local KINDS: { ds.StatusKind } = { "idle", "working", "input", "failed", "done", "asleep", "offline" }
+					for i, kind in KINDS do
+						table.insert(statuses, seat { id = kind, name = ({ "Ada", "Scout", "Otto", "Mira", "Nell", "Juno", "Pax" })[i], hue = ({ "violet", "sky", "teal", "amber", "rose", "indigo", "lime" })[i], status = kind })
+					end
+					return ui.column {
+						gap = "$space.6",
+						block("EVERY STATUS", row(table.unpack(statuses))),
+						block(
+							"WHAT A SEAT CARRIES",
+							row(
+								seat { id = "chief", name = "Juno", hue = "indigo", chief = true, status = "idle", line = "Chief of staff", task = "Nothing right now" },
+								seat { id = "needs", name = "Scout", hue = "sky", status = "input", line = "Research", task = "Read the Q3 report", needs = 3, progress = 0.4 },
+								seat { id = "call", name = "Otto", hue = "teal", status = "idle", line = "Releases", call = "ready" },
+								seat { id = "live", name = "Mira", hue = "amber", status = "working", line = "Support", task = "Reply to the refund request", call = "live", progress = 0.7 },
+								seat { id = "emoji", name = "Nell", emoji = "📚", status = "done" },
+								seat { id = "long", name = "Bartholomew Featherstonehaugh", hue = "rose", status = "idle", line = "Correspondence and archives" }
+							)
+						),
+					}
+				end,
+			},
+			{
+				id = "office",
+				title = "Office",
+				about = "Everyone on one floor: a part per group, the chief at its head. Drag the floor to move it, scroll to zoom where you point; the arrow keys, plus, minus and zero do the same.",
+				demo = function()
+					local shown = ui.state("office_demo_state", "team")
+					local signals = ui.state("office_demo_signals", { seq = 0, list = {} } :: Office.Signals)
+					local opened = ui.state("office_demo_opened", "")
+					local GROUPS_SHOWN: { Office.Group } = {
+						{ id = "research", name = "Research", hue = "violet" },
+						{ id = "ops", name = "Operations", hue = "teal" },
+						{ id = "writing", name = "Correspondence, archives and everything else", hue = "amber" },
+					}
+					local TEAM: { Office.Person } = {
+						{ id = "juno", name = "Juno", chief = true, hue = "indigo", status = "working", call = "ready", line = "Chief of staff", task = "Plan the week", progress = 0.5 },
+						{ id = "scout", name = "Scout", group = "research", hue = "violet", status = "input", needs = 2, call = "ready", line = "Research", task = "Read the Q3 report", progress = 0.25 },
+						{ id = "ada", name = "Ada", group = "research", emoji = "📚", status = "idle", line = "Reads papers" },
+						{ id = "otto", name = "Otto", group = "ops", hue = "teal", status = "failed", line = "Releases", task = "Cut the release" },
+						{ id = "mira", name = "Mira", group = "ops", hue = "emerald", status = "done", call = "live", line = "Support", task = "Answer the FAQ", progress = 1 },
+						{ id = "bart", name = "Bartholomew Featherstonehaugh", group = "writing", hue = "amber", status = "asleep" },
+						{ id = "nell", name = "Nell", hue = "rose", status = "offline" },
+					}
+					local NAMES = { "Pax", "Iris", "Hugo", "Lena", "Odin", "Vera", "Milo", "Zoe" }
+					local HUES = { "violet", "sky", "teal", "emerald", "amber", "orange", "rose", "pink" }
+					local KINDS: { ds.StatusKind } = { "idle", "working", "idle", "input", "done", "idle", "asleep", "failed", "offline" }
+					local function people(): { Office.Person }
+						local kind = shown:get()
+						if kind == "empty" then
+							return {}
+						elseif kind == "one" then
+							return { TEAM[1] }
+						elseif kind == "team" then
+							return TEAM
+						end
+						local many = table.clone(TEAM)
+						for n = 1, 57 do
+							local group = ({ "research", "ops", "writing" })[n % 4]
+							table.insert(many, {
+								id = `a{n}`,
+								name = `{NAMES[n % #NAMES + 1]} {n}`,
+								group = group,
+								hue = HUES[n % #HUES + 1],
+								status = KINDS[n % #KINDS + 1],
+								needs = if KINDS[n % #KINDS + 1] == "input" then 1 else 0,
+							})
+						end
+						return many
+					end
+					local function say(signal: Office.Signal)
+						signals:set({ seq = signals:peek().seq + 1, list = { signal } })
+					end
+					return ui.column {
+						gap = "$space.4",
+						w_full = true,
+						ui.row {
+							gap = "$space.3",
+							items = "center",
+							flex_wrap = true,
+							ds.Segmented {
+								value = shown,
+								label = "State",
+								options = {
+									{ value = "empty", label = "Empty" },
+									{ value = "one", label = "One" },
+									{ value = "team", label = "Team" },
+									{ value = "many", label = "Many" },
+								},
+								segment = 64,
+							},
+							ds.Button {
+								"You hand over",
+								tone = "secondary",
+								size = "sm",
+								on_click = function()
+									say { kind = "handoff", to = "scout" }
+								end,
+							},
+							ds.Button {
+								"The chief hands over",
+								tone = "secondary",
+								size = "sm",
+								on_click = function()
+									say { kind = "handoff", to = "otto", from = "juno" }
+								end,
+							},
+							ds.Button {
+								"Needs you",
+								tone = "secondary",
+								size = "sm",
+								on_click = function()
+									say { kind = "needs", to = "scout" }
+								end,
+							},
+							ds.Button {
+								"Finished",
+								tone = "secondary",
+								size = "sm",
+								on_click = function()
+									say { kind = "done", to = "mira" }
+								end,
+							},
+							ds.Text {
+								function()
+									return if opened:get() ~= "" then `Opened {opened:get()}` else ""
+								end,
+								style = "caption",
+								tone = "tertiary",
+							},
+						},
+						Office.Office {
+							id = "office-demo",
+							h = 560,
+							people = people,
+							groups = function()
+								return GROUPS_SHOWN
+							end,
+							signals = signals,
+							on_open = function(id: string)
+								opened:set(id)
+							end,
+							on_call = function() end,
+							needs_words = function()
+								return "for you"
+							end,
+						},
+					}
+				end,
+			},
+			{
+				id = "agent_card",
+				title = "Agent card",
+				about = "An agent in a line, wherever agents are listed: its picture with how it is doing, its name, and a line under it.",
+				demo = function()
+					local function card(name: string, line: string?, more: { [string]: any }?): Node
+						local props: { [string]: any } = {
+							w = 280,
+							name = function()
+								return name
+							end,
+							line = if line
+								then function()
+									return line
+								end
+								else nil,
+							hue = function()
+								return "violet"
+							end,
+						}
+						for k, v in more or {} do
+							props[k] = v
+						end
+						return AgentCard.AgentCard(props :: any)
+					end
+					local function status(kind: ds.StatusKind): () -> ds.StatusKind
+						return function()
+							return kind
+						end
+					end
+					return ui.column {
+						gap = "$space.6",
+						block(
+							"IN A LIST",
+							ui.column {
+								gap = "$space.1",
+								card("Ada", "MacBook Pro · This computer", { on_click = function() end }),
+								card("Scout", "MacBook Pro · Sandbox", { on_click = function() end, status = status("working") }),
+								card("Otto", "devbox · This computer", { on_click = function() end, status = status("offline") }),
+								card("Bartholomew Featherstonehaugh", "A line that is far too long to fit beside the picture", { on_click = function() end }),
+							}
+						),
+						block(
+							"WHAT IT CAN SAY",
+							row(
+								card("Juno", "Chief of staff", {
+									kind = "raised",
+									size = "lg",
+									chief = function()
+										return true
+									end,
+									status = status("input"),
+									named = true,
+									needs = function()
+										return 2
+									end,
+								}),
+								card("Mira", "Research", { kind = "raised", size = "md", status = status("asleep"), named = true })
+							)
+						),
+					}
+				end,
+			},
+			{
+				id = "task_board",
+				title = "Task board",
+				about = "What was handed to agents, a lane per state. A card opens its task; carried to another lane, it is put there, and dropped on a card, before it. Alt with the left or right arrow moves the card in focus to the lane beside it.",
+				demo = function()
+					type Task = { id: string, title: string, lane: string, note: string, status: string }
+					local tasks = ui.state("task_board_demo", {
+						{ id = "t1", title = "Read the Q3 report", lane = "todo", note = "Scout · from Juno", status = "" },
+						{ id = "t2", title = "Draft the summary for the board, with the numbers from the last two quarters side by side", lane = "todo", note = "Ada", status = "" },
+						{ id = "t3", title = "Cut the release", lane = "doing", note = "Otto", status = "working" },
+						{ id = "t4", title = "Which branch should this rebase onto?", lane = "waiting", note = "Scout · from Juno", status = "input" },
+						{ id = "t5", title = "Tag the build", lane = "done", note = "Otto", status = "done" },
+					} :: { Task })
+					local LANES = { { "todo", "To do" }, { "doing", "In progress" }, { "waiting", "Waiting for you" }, { "blocked", "Blocked" }, { "done", "Done" } }
+					-- Puts a task in a lane, before the task `before` or at the lane's end.
+					local function put(task: string, lane: string, before: string?)
+						local moved: { Task } = {}
+						local carried: Task? = nil
+						for _, t in tasks:peek() do
+							if t.id == task then
+								carried = table.clone(t)
+							else
+								table.insert(moved, t)
+							end
+						end
+						if not carried then
+							return
+						end
+						carried.lane = lane
+						local at = #moved + 1
+						for i, t in moved do
+							if t.id == before then
+								at = i
+							end
+						end
+						table.insert(moved, at, carried)
+						tasks:set(moved)
+					end
+					local lanes: { Node } = {}
+					for _, lane in LANES do
+						local id, title = lane[1], lane[2]
+						local here = ui.computed(function(): { Task }
+							local out: { Task } = {}
+							for _, t in tasks:get() do
+								if t.lane == id then
+									table.insert(out, t)
+								end
+							end
+							return out
+						end)
+						table.insert(
+							lanes,
+							TaskBoard.Lane {
+								id = `task-board-demo-{id}`,
+								title = title,
+								count = function()
+									return #here:get()
+								end,
+								accepts = function(payload: any)
+									return type(payload) == "table" and payload.task ~= nil and payload.lane ~= id
+								end,
+								on_drop = function(payload: any)
+									put(payload.task, id)
+								end,
+								ui.each(here :: any, function(_t: Task, _i: number, now: State<Task>): Node
+									local task = now:peek().id
+									return TaskBoard.TaskCard {
+										title = function()
+											return now:get().title
+										end,
+										note = function()
+											return now:get().note
+										end,
+										status = function()
+											return now:get().status
+										end,
+										face = AgentCard.Face {
+											size = 18,
+											name = function()
+												return now:get().note
+											end,
+											hue = function()
+												return "teal"
+											end,
+										},
+										on_open = function() end,
+										drag = function()
+											return { task = task, lane = id }
+										end,
+										accepts = function(payload: any)
+											return type(payload) == "table" and payload.task ~= nil and payload.task ~= task
+										end,
+										on_drop = function(payload: any)
+											put(payload.task, id, task)
+										end,
+										on_key = function(e: KeyEvent): boolean?
+											local by = if e.key == "ArrowLeft" then -1 elseif e.key == "ArrowRight" then 1 else 0
+											if not e.alt or by == 0 then
+												return nil
+											end
+											for i, lane in LANES do
+												if lane[1] == id and LANES[i + by] then
+													put(task, LANES[i + by][1])
+												end
+											end
+											return true
+										end,
+									}
+								end, {
+									key = function(t: Task)
+										return t.id
+									end,
+									w_full = true,
+									gap = "$space.2",
+								}),
+							}
+						)
+					end
+					return ui.column { w_full = true, h = 420, TaskBoard.Board { id = "task-board-demo", table.unpack(lanes) } }
+				end,
+			},
+			{
+				id = "inbox_card",
+				title = "Inbox card",
+				about = "One thing that waits for you: whose it is, what its agent said it needs, and how it stands.",
+				demo = function()
+					local function card(title: string, from: string, status: string, note: string?): Node
+						return InboxCard.InboxCard {
+							max_w = 760,
+							title = function()
+								return title
+							end,
+							from = function()
+								return from
+							end,
+							status = function()
+								return status
+							end,
+							note = if note
+								then function()
+									return note
+								end
+								else nil,
+							face = AgentCard.Face {
+								size = 32,
+								name = function()
+									return from
+								end,
+								hue = function()
+									return "sky"
+								end,
+							},
+							on_open = function() end,
+							action = { label = "Put away", on_click = function() end },
+						}
+					end
+					return block(
+						"WHAT WAITS",
+						ui.column {
+							gap = "$space.2",
+							w_full = true,
+							card("Read the Q3 report", "Scout", "input", "Pick a date for the launch: the 3rd or the 5th?"),
+							card("Cut the release", "Otto", "failed"),
+							card("Tag the build", "Otto · Main chat", "done"),
+							card(
+								"A task whose name runs on well past the room there is for it, so it ends in an ellipsis and not on a second line",
+								"Bartholomew Featherstonehaugh",
+								"input",
+								string.rep("It goes on to say a great deal about what it needs, more than three lines hold. ", 6)
+							),
+						}
+					)
 				end,
 			},
 		},

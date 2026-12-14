@@ -56,6 +56,7 @@ import codes.wavex.android.ui.MenuChoice
 import codes.wavex.android.ui.MenuSection
 import codes.wavex.android.ui.cardColor
 import codes.wavex.android.ui.segmentedShapes
+import uniffi.wavex_core.AgentView
 import uniffi.wavex_core.DeviceView
 import uniffi.wavex_core.OrbPreset
 
@@ -97,6 +98,8 @@ fun VoiceStartButton(
     val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(false) }
+    val callee by controller.defaultCallee.collectAsState()
+    val label = VoiceController.entryTitle(callee)
     Box(modifier) {
         Box(
             Modifier
@@ -105,7 +108,7 @@ fun VoiceStartButton(
                 .background(container)
                 .combinedClickable(
                     role = Role.Button,
-                    onClickLabel = "Talk to Codex",
+                    onClickLabel = label,
                     onLongClickLabel = "Choose the device and voice",
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -116,7 +119,7 @@ fun VoiceStartButton(
                         if (controller.open()) onOpenStage() else picker = true
                     },
                 )
-                .semantics { contentDescription = "Talk to Codex" },
+                .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) { ZIcon(R.drawable.zi_microphone, null, Modifier.size(size * 0.46f), tint = content) }
         VoiceMenu(controller, menu, { menu = false }, onOpenSettings)
@@ -148,7 +151,7 @@ fun VoiceCallStrip(controller: VoiceController, onOpenStage: () -> Unit, modifie
         Column(Modifier.weight(1f)) {
             if (showTitle) {
                 Text(
-                    if (s.awaitingInput) "Codex needs you" else "Codex",
+                    if (s.awaitingInput) "${s.calleeName} needs you" else s.calleeName,
                     style = MaterialTheme.typography.titleSmallEmphasized,
                     color = if (s.awaitingInput) warningColor() else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -238,15 +241,30 @@ fun VoiceMenu(controller: VoiceController, expanded: Boolean, onDismiss: () -> U
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun VoiceHostPicker(controller: VoiceController, onDismiss: () -> Unit, onStarted: () -> Unit, onOpenSettings: () -> Unit) {
-    val hosts = remember { controller.hosts() }
+fun VoiceHostPicker(
+    controller: VoiceController,
+    onDismiss: () -> Unit,
+    onStarted: () -> Unit,
+    onOpenSettings: () -> Unit,
+    /** The agent to call, and the devices that can carry a call to one; none is the default call. */
+    agent: AgentView? = null,
+    among: List<DeviceView>? = null,
+) {
+    val hosts = remember { among ?: controller.hosts() }
+    val callee by controller.defaultCallee.collectAsState()
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
-            Text("Talk to Codex on…", style = MaterialTheme.typography.titleLargeEmphasized, modifier = Modifier.padding(horizontal = 24.dp))
+            Text(
+                agent?.let { "Call ${it.name} on…" } ?: "${VoiceController.entryTitle(callee)} on…",
+                style = MaterialTheme.typography.titleLargeEmphasized,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            )
             Spacer(Modifier.size(4.dp))
             Text(
                 if (hosts.isEmpty()) {
                     "No online device can host Codex voice. Start Wavex with remote voice enabled on your Mac or server."
+                } else if (agent != null) {
+                    "Audio stays on this phone. The device you pick carries the call."
                 } else {
                     "Audio stays on this phone. Codex and its tools run on the device you pick."
                 },
@@ -261,7 +279,7 @@ fun VoiceHostPicker(controller: VoiceController, onDismiss: () -> Unit, onStarte
                     SegmentedListItem(
                         onClick = {
                             onDismiss()
-                            if (controller.start(device)) onStarted()
+                            if (controller.start(device, agent?.id)) onStarted()
                         },
                         shapes = segmentedShapes(i, rows),
                         colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),

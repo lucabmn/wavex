@@ -1,5 +1,16 @@
 import type { Verified } from "./auth";
-import { AUTH_USER_HEADER, CALLER_DEVICE_HEADER, ROOM_KIND_HEADER, RUNNER_ACCOUNT_HEADER, RUNNER_DEVICE_HEADER, RUNNER_EPOCH_HEADER } from "./env";
+import {
+  AUTH_USER_HEADER,
+  CALLER_DEVICE_HEADER,
+  MEMBER_HEADER,
+  MEMBER_NAME_HEADER,
+  MEMBER_READS_HEADER,
+  MEMBER_ROLE_HEADER,
+  ROOM_KIND_HEADER,
+  RUNNER_ACCOUNT_HEADER,
+  RUNNER_DEVICE_HEADER,
+  RUNNER_EPOCH_HEADER
+} from "./env";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -24,6 +35,10 @@ export const forward = (
   headers.delete(RUNNER_ACCOUNT_HEADER);
   headers.delete(RUNNER_EPOCH_HEADER);
   headers.delete(CALLER_DEVICE_HEADER);
+  headers.delete(MEMBER_HEADER);
+  headers.delete(MEMBER_ROLE_HEADER);
+  headers.delete(MEMBER_NAME_HEADER);
+  headers.delete(MEMBER_READS_HEADER);
   headers.set(AUTH_USER_HEADER, auth.userId);
   if (callerDevice) headers.set(CALLER_DEVICE_HEADER, callerDevice);
   if (roomKind) headers.set(ROOM_KIND_HEADER, roomKind);

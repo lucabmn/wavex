@@ -1,5 +1,8 @@
 #![allow(clippy::result_large_err)]
 
+#[path = "cloud_rpc/routing.rs"]
+mod cloud_agent_routing;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -116,6 +119,7 @@ async fn fake_device_room_recording(
                     } else if let Some(host) = &st.host {
                         let mut routed = DeviceFrameHeader::new(header.s, header.k);
                         routed.from = Some(conn_id.clone());
+                        routed.from_user = Some("dev-user".into());
                         let _ = host.send(encode_device_frame(&routed, &payload).expect("encode"));
                     }
                 }
@@ -2617,6 +2621,7 @@ fn device_row(id: &str, version: &str, seen_hours_ago: i64) -> wavex_proto::Devi
         version: Some(version.into()),
         cursor_sdk_version: None,
         capabilities: Vec::new(),
+        placement: Default::default(),
     }
 }
 

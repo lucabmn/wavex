@@ -36,6 +36,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,7 +51,12 @@ import codes.wavex.android.core.AppModel
 import codes.wavex.android.design.ThemeMode
 import codes.wavex.android.design.ZIcon
 import codes.wavex.android.design.ZIcons
+import uniffi.wavex_core.DeviceKind
+import uniffi.wavex_core.DeviceNode
+import uniffi.wavex_core.DevicePlacement
+import uniffi.wavex_core.DeviceTree
 import uniffi.wavex_core.coreVersion
+import uniffi.wavex_core.relativeTimeLabel
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -62,12 +69,21 @@ fun SettingsScreen(
     onOpenProviders: () -> Unit = {},
     onOpenCloud: () -> Unit = {},
     onOpenBilling: () -> Unit = {},
+    onOpenIntegrations: () -> Unit = {},
 ) {
     val appearance by model.appearance.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
     var confirmSignOut by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val workspace by model.workspace.collectAsState()
-    val devices = workspace?.devices.orEmpty()
+    val owner by model.client.collectAsState()
+    val deviceTree by model.deviceTree.collectAsState()
+    val agents by model.agents.collectAsState()
+    val privateAgents = agents?.agents.orEmpty().filter { it.place == uniffi.wavex_core.AgentPlace.CLOUD }
+    val devices = remember(deviceTree, privateAgents) {
+        val assigned = privateAgents.map { it.runDeviceId }.toSet()
+        deviceTree?.let(::deviceRows).orEmpty().filterNot { it.first.kind == DeviceKind.CLOUD && it.first.id in assigned }
+    }
+    val agentNames = remember(agents) { agents?.agents.orEmpty().filterNot { it.place == uniffi.wavex_core.AgentPlace.CLOUD }.associate { it.id to it.name } }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     Box(Modifier.fillMaxSize()) {
     LazyColumn(
@@ -109,7 +125,7 @@ fun SettingsScreen(
             val cloud = model.cloud
             LaunchedEffect(Unit) { cloud.refresh() }
             val offered = model.cloudOffered
-            val count = if (offered) 3 else 1
+            val count = if (offered) 4 else 2
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                 CloudRow(0, count, "Providers", "Agents and their accounts on each device", leading = { IconTile(ZIcons.Bot) }, onClick = onOpenProviders)
                 if (offered) {
@@ -118,6 +134,8 @@ fun SettingsScreen(
                     val plan = cloud.billing?.plan?.let { "${it.name} plan" }
                     CloudRow(2, count, "Billing", listOfNotNull(plan, credits).joinToString(" · ").ifEmpty { "Plans and credits" }, leading = { IconTile(ZIcons.Wallet) }, onClick = onOpenBilling)
                 }
+                val apps = remember(workspace) { model.integrations()?.takeIf { it.known && it.available }?.apps }
+                CloudRow(count - 1, count, "Integrations", IntegrationText.summary(apps), leading = { IconTile(ZIcons.Link) }, onClick = onOpenIntegrations)
             }
         }
         section("Appearance")
@@ -208,42 +226,34 @@ fun SettingsScreen(
                 }
             }
         }
-        if (devices.isNotEmpty()) {
+        if (devices.isNotEmpty() || privateAgents.isNotEmpty()) {
             section("Devices")
             item {
+                val now = remember(deviceTree) { System.currentTimeMillis() }
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                    devices.forEachIndexed { i, device ->
-                        SegmentedListItem(
-                            onClick = {},
-                            shapes = segmentedShapes(i, devices.size),
-                            colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                            leadingContent = {
-                                IconTile(
-                                    when {
-                                        !device.isExecutionHost -> ZIcons.Phone
-                                        device.platform == "linux" -> ZIcons.Server
-                                        else -> ZIcons.Laptop
-                                    },
-                                )
-                            },
-                            supportingContent = {
-                                Text(
-                                    listOfNotNull(
-                                        if (device.isSelf) "This device" else if (device.online) "Online" else "Offline",
-                                        device.version?.let { "v$it" },
-                                        if (device.sessionCount > 0u) "${device.sessionCount} sessions" else null,
-                                    ).joinToString(" · "),
-                                )
-                            },
-                            trailingContent = {
-                                Box(
-                                    Modifier.size(10.dp).clip(CircleShape).background(
-                                        if (device.online || device.isSelf) successColor() else MaterialTheme.colorScheme.outlineVariant,
-                                    ),
-                                )
-                            },
-                        ) { Text(device.name) }
+                    devices.forEachIndexed { i, (device, nested) ->
+                        androidx.compose.runtime.key(owner, deviceActionKey(device)) {
+                            DeviceRow(model, device, nested, i, devices.size, device.agentIds.mapNotNull { agentNames[it] }, now)
+                        }
                     }
+                }
+            }
+            if (privateAgents.isNotEmpty()) item("private-cloud-machines") { PrivateCloudRows(model, privateAgents, controls = false) }
+            item("add-server") {
+                var adding by remember(owner) { mutableStateOf(false) }
+                Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
+                    CloudRow(0, 1, "Add a server", DeviceActionText.ADD_BODY, leading = { IconTile(ZIcons.Plus) }, onClick = { adding = true })
+                }
+                if (adding) AddServerFlow(model, onDone = { adding = false })
+            }
+            if (deviceTree?.allManual == true) {
+                item {
+                    Text(
+                        "Every computer is set to “Only by hand”, so a new agent nobody places has nowhere to go.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 8.dp),
+                    )
                 }
             }
         }
@@ -282,6 +292,115 @@ fun SettingsScreen(
             },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )
+    }
+}
+
+// A confirmation belongs to the machine and its keeper, even when the list reorders.
+internal fun deviceActionKey(device: DeviceNode) = Triple(device.id, device.kind, device.parentDeviceId)
+
+internal fun deviceRows(tree: DeviceTree): List<Pair<DeviceNode, Boolean>> = buildList {
+    for (computer in tree.computers) {
+        add(computer.device to false)
+        computer.sandboxes.forEach { add(it to true) }
+    }
+    tree.cloud.forEach { add(it to false) }
+    tree.phones.forEach { add(it to false) }
+    tree.straySandboxes.forEach { add(it to false) }
+}
+
+internal fun placementLabel(placement: DevicePlacement): String = when (placement) {
+    DevicePlacement.PREFERRED -> "Preferred"
+    DevicePlacement.NORMAL -> "Normal"
+    DevicePlacement.RARE -> "Rarely"
+    DevicePlacement.MANUAL -> "Only by hand"
+}
+
+private fun deviceStatusLine(device: DeviceNode, nowMs: Long): String = listOfNotNull(
+    when (device.kind) {
+        DeviceKind.SERVER -> "Server"
+        DeviceKind.SANDBOX -> "Sandbox"
+        DeviceKind.CLOUD -> "Cloud"
+        DeviceKind.COMPUTER, DeviceKind.PHONE -> null
+    },
+    when {
+        device.isSelf -> "This device"
+        device.online -> "Online"
+        else -> device.lastSeenMs?.let { seen ->
+            val label = relativeTimeLabel(seen, nowMs)
+            if (label == "now") "Last seen just now" else "Last seen $label ago"
+        } ?: "Offline"
+    },
+    device.version?.let { "v$it" },
+).joinToString(" · ")
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun DeviceRow(model: AppModel, device: DeviceNode, nested: Boolean, index: Int, count: Int, agentNames: List<String>, nowMs: Long) {
+    var choosing by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
+    // A sandbox is started and stopped by the computer that keeps it; a
+    // server of the person's can be sent away.
+    val keeper = device.parentDeviceId.takeIf { device.kind == DeviceKind.SANDBOX }
+    val server = device.kind == DeviceKind.SERVER && !device.isSelf
+    Box {
+        SegmentedListItem(
+            onClick = { if (device.canPlace || keeper != null || server) choosing = true },
+            shapes = segmentedShapes(index, count),
+            colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+            leadingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (nested) Spacer(Modifier.width(24.dp))
+                    IconTile(
+                        when (device.kind) {
+                            DeviceKind.COMPUTER -> ZIcons.Laptop
+                            DeviceKind.SERVER -> ZIcons.Server
+                            DeviceKind.SANDBOX -> ZIcons.Companions
+                            DeviceKind.CLOUD -> ZIcons.Cloud
+                            DeviceKind.PHONE -> ZIcons.Phone
+                        },
+                    )
+                }
+            },
+            supportingContent = {
+                Column {
+                    Text(deviceStatusLine(device, nowMs))
+                    if (agentNames.isNotEmpty()) Text("Agents: ${agentNames.joinToString(", ")}")
+                    if (device.canPlace) Text("New agents: ${placementLabel(device.placement)}")
+                }
+            },
+            trailingContent = {
+                Box(
+                    Modifier.size(10.dp).clip(CircleShape).background(
+                        if (device.online || device.isSelf) successColor() else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                )
+            },
+        ) { Text(device.name) }
+        if (keeper != null) {
+            val keeperName = model.deviceTree.value?.computers?.firstOrNull { it.device.id == keeper }?.device?.name ?: keeper
+            SandboxMenu(model, keeper, keeperName, device.id, choosing, onDismiss = { choosing = false })
+        } else if (device.canPlace || server) {
+            ChoiceMenu(
+                choosing,
+                { choosing = false },
+                listOfNotNull(
+                    MenuSection(
+                        "New agents on ${device.name}",
+                        DevicePlacement.entries.map { placement ->
+                            MenuChoice(placementLabel(placement), placement == device.placement) {
+                                if (placement != device.placement && !model.setDevicePlacement(device.id, placement)) {
+                                    model.toast("Couldn't change where new agents go.")
+                                }
+                            }
+                        },
+                    ).takeIf { device.canPlace },
+                    MenuSection(null, listOf(MenuChoice("Remove ${device.name}") { removing = true })).takeIf { server },
+                ),
+            )
+        }
+    }
+    if (removing && server) {
+        RemoveServerDialog(model, device.id, device.name, onDone = { removing = false })
     }
 }
 

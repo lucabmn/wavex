@@ -16,6 +16,25 @@ export type WorkflowKind = "provision" | "wake" | "sleep" | "delete";
 export const cloudAccountName = (orgId: string, userId: string): string => `cloud1/${orgId}/${userId}`;
 
 export const CLOUD_DEVICE_PREFIX = "cloud-";
+export const CLOUD_AGENT_PREFIX = "cloud-agent-";
+export const isCloudAgentDevice = (device: string): boolean => device.startsWith(CLOUD_AGENT_PREFIX);
+export const isProjectDevice = (device: string): boolean => device.startsWith(CLOUD_DEVICE_PREFIX) && !isCloudAgentDevice(device);
+export const validAgentDeviceId = (device: unknown): device is string =>
+  typeof device === "string" && /^cloud-agent-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(device);
+
+// Keep in sync with valid_agent_id in the protocol.
+export const validAgentId = (id: unknown): id is string =>
+  typeof id === "string" && /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(id);
+
+export const agentSessionKey = (agentId: string): string => `agent:${agentId}`;
+
+// A failed or incomplete read must never authorize destruction of a disk.
+export const agentOrphaned = (reply: unknown, device: string): boolean => {
+  if (!reply || typeof reply !== "object" || !("deviceId" in reply) || Object.keys(reply).length !== 1) return false;
+  const host = reply.deviceId;
+  if (typeof host === "string" && isCloudAgentDevice(host) && !validAgentDeviceId(host)) return false;
+  return host === null || (typeof host === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(host) && host !== device);
+};
 
 export const newCloudDeviceId = (): string => `${CLOUD_DEVICE_PREFIX}${crypto.randomUUID()}`;
 

@@ -113,6 +113,8 @@ export type Props = {
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
+	-- Words only, while it says so: nothing is attached, pasted in or dropped on it, and nothing of the run is chosen. The add button, the access and branch chips and the model picker stay away. For a chat that runs where none of them is this computer's to say (one with a team's agent).
+	plain: (() -> boolean)?,
 	menus_below: (boolean | () -> boolean)?,
 	project: State<string?>?,
 	projects: ({ Project } | State<{ Project }> | () -> { Project })?,
@@ -287,7 +289,7 @@ local function REACHES(): { Choice }
 	return {
 	worded({ value = "devices", icon = "monitor" }, {
 		label = "ds.composer.reach.devices",
-		description = "ds.composer.reach.devices_hint",
+		description = "ds.composer.reach.devices_permission",
 	}),
 	worded({ value = "isolated", icon = "shield-check" }, {
 		label = "ds.composer.reach.isolated",
@@ -399,7 +401,7 @@ local function submenu(
 		search = search or false,
 		width = 260,
 		submenu = true,
-		placement = { side = "right", align = "start", offset = 7 },
+		placement = { side = "right", align = "start", offset = 3 },
 		trigger = function(menu: Dropdown.Menu): Node
 			return ui.menu_item(Menu.look {
 				label = label,
@@ -560,9 +562,7 @@ local function work_in(
 			rows,
 			ui.show(function(): boolean
 				return on_cloud(device, devices) and reach_default() ~= nil
-			end, submenu(corridor, locale.t("ds.composer.reach.label"), reach, REACHES, function(): number
-				return if reach_default() == "isolated" then 2 else 1
-			end))
+			end, submenu(corridor, locale.t("ds.composer.reach.label"), reach, REACHES, 2))
 		)
 	end
 	return ui.column { w_full = true, gap = "$wavex.list.gap", table.unpack(rows) }
@@ -606,7 +606,7 @@ local function fixed_work_in(corridor: Menu.Corridor, fixed: () -> Fixed?, on_re
 			rows,
 			ui.show(function(): boolean
 				return f().cloud == true and f().reach ~= nil
-			end, submenu(corridor, locale.t("ds.composer.reach.label"), reach, REACHES, 1, nil, nil, nil, on_reach))
+			end, submenu(corridor, locale.t("ds.composer.reach.label"), reach, REACHES, 2, nil, nil, nil, on_reach))
 		)
 	end
 	return ui.column { w_full = true, gap = "$wavex.list.gap", table.unpack(rows) }
@@ -891,8 +891,12 @@ return ui.component(function(props: Props): Node
 	local function disabled(): boolean
 		return read(props.disabled) == true
 	end
+	local function plain(): boolean
+		return props.plain ~= nil and props.plain()
+	end
 	local function access_blocked(): boolean
-		return props.access ~= nil
+		return not plain()
+			and props.access ~= nil
 			and props.access_auto ~= nil
 			and props.access:get() == "auto"
 			and not props.access_auto()
@@ -1034,6 +1038,8 @@ return ui.component(function(props: Props): Node
 			asking = asking(),
 			dictating = dictating(),
 			multiline = Draft.multiline(value),
+			-- A plain composer has no attach button at the start of the line: its text takes the place.
+			leading = not plain(),
 		}
 	end
 	local target_geometry = ui.use_state(Layout.calculate(layout_input(), previous_text_expanded:peek()))
@@ -1683,7 +1689,7 @@ return ui.component(function(props: Props): Node
 		on_file_drop = if props.on_files or props.drop_overlay ~= false
 			then function(files: { any })
 				dropping:set(false)
-				if props.on_files then
+				if props.on_files and not plain() then
 					props.on_files(files)
 				end
 			end
@@ -1826,6 +1832,10 @@ return ui.component(function(props: Props): Node
 				end,
 				on_key_up = if spoken then spoken.on_key_up else nil,
 				on_paste = function(e)
+					-- Words only: a file or a picture on the clipboard is left there.
+					if plain() and (e.text == nil or (e.files and #e.files > 0)) then
+						return e.text == nil
+					end
 					if e.files and #e.files > 0 and props.on_files then
 						props.on_files(e.files)
 						return true
@@ -1936,7 +1946,7 @@ return ui.component(function(props: Props): Node
 			left = presented(function(g) return g.controls.leading.left end),
 			bottom = presented(function(g) return g.controls.leading.bottom end),
 			ui.show(function()
-				return not asking()
+				return not asking() and not plain()
 			end, attach),
 		},
 		voice_track(),
@@ -1980,7 +1990,7 @@ return ui.component(function(props: Props): Node
 		end
 		footer_on_tray = on_tray
 		if access then
-			table.insert(left, ui.div { on_resize = measure(access_w, "w"), shrink = 0, hook = false, access })
+			table.insert(left, ui.div { on_resize = measure(access_w, "w"), shrink = 0, hook = false, hidden = plain, access })
 		end
 		if props.branch then
 			local checkout = props.checkout
@@ -2149,6 +2159,7 @@ return ui.component(function(props: Props): Node
 				ui.row {
 					on_resize = measure(where_w, "w"),
 					min_w = 0,
+					hidden = plain,
 					if static
 						then ui.show(function(): boolean
 							return (fixed :: any)() ~= nil
@@ -2198,7 +2209,7 @@ return ui.component(function(props: Props): Node
 				on_resize = measure(right_w, "w"),
 				items = "center",
 				shrink = 0,
-				ui.row { on_resize = measure(model_w, "w"), items = "center", shrink = 0, model },
+				ui.row { on_resize = measure(model_w, "w"), items = "center", shrink = 0, hidden = plain, model },
 				if props.usage
 					then ui.show(function(): boolean
 						local u = (props.usage :: () -> Usage?)()

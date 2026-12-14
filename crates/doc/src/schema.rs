@@ -16,6 +16,10 @@ pub enum DocError {
     Schema(String),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
+    /// A member's view of a team's registry was asked for a write that is
+    /// not a member's to make (`registry/guest.rs`).
+    #[error("{0}")]
+    Guest(#[from] crate::registry::GuestRefusal),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

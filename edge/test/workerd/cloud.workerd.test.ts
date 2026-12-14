@@ -49,7 +49,10 @@ const registryRows = async (u: TestUser) =>
 describe("account", () => {
   it("reports off + available for a new user and refuses another org", async () => {
     const u = newUser();
-    expect(await status(u)).toEqual({ state: "off", awakeSessions: 0, maxAwakeSessions: 2, available: true, credits: 0, machines: MACHINES, machine: "default", reach: "devices" });
+    expect(await status(u)).toEqual({
+      state: "off", awakeSessions: 0, maxAwakeSessions: 2, available: true, agentSessions: true,
+      credits: 0, machines: MACHINES, machine: "default", reach: "isolated"
+    });
     expect((await call("GET", "/cloud/other-org", userBearer(u))).status).toBe(403);
     expect((await call("GET", "/cloud/org1")).status).toBe(401);
   });
@@ -474,7 +477,7 @@ describe("runner tokens", () => {
     const { accessToken, expiresAt } = (await good.json()) as { accessToken: string; expiresAt: number };
     expect(expiresAt - ts).toBeGreaterThan(3_500_000);
     const verified = await authenticate(env as unknown as Env, new Request("https://edge.test/x", { headers: { authorization: `Bearer ${accessToken}` } }));
-    expect(verified).toEqual({ userId: u.userId, orgId: "org1", deviceId, accountDeviceId, kind: "runner" });
+    expect(verified).toEqual({ userId: u.userId, orgId: "org1", deviceId, accountDeviceId, enrolledAt: expect.any(Number), kind: "runner" });
 
     const replay = await requestToken(u, deviceId, key, ts);
     expect(replay.status).toBe(401);
@@ -492,7 +495,7 @@ describe("runner tokens", () => {
 
   it("is refused on /cloud and vault admin, but grants for itself and reads the person's projects", async () => {
     const u = newUser();
-    const { deviceId, spaceId, accountDeviceId, key } = await readySession(u);
+    const { deviceId, spaceId, accountDeviceId, key } = await readySession(u, undefined, undefined, "devices");
     const bearer = `Bearer ${await runnerToken(u, deviceId, key)}`;
 
     expect((await call("GET", "/cloud/org1", bearer)).status).toBe(403);

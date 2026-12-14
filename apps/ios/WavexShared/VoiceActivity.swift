@@ -7,6 +7,9 @@ struct VoiceActivityAttributes: ActivityAttributes {
         var orb: VoiceActivityOrb
         var muted: Bool
         var since: Date?
+        /// The agent on the line; none is the voice session. Set by the app
+        /// itself: the activity is local and takes no pushes.
+        var callee: String? = nil
     }
 
     var host: String
@@ -15,13 +18,13 @@ struct VoiceActivityAttributes: ActivityAttributes {
 enum VoiceActivityOrb: String, Codable, Hashable {
     case connecting, listening, speaking, working, awaiting, muted
 
-    var status: String {
+    func status(callee: String?) -> String {
         switch self {
         case .connecting: "Connecting…"
         case .listening: "Listening"
         case .speaking: "Speaking"
         case .working: "Working on it…"
-        case .awaiting: "Codex needs your answer"
+        case .awaiting: "\(callee ?? "Codex") needs your answer"
         case .muted: "Muted"
         }
     }

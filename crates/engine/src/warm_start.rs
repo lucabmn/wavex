@@ -124,6 +124,11 @@ impl SessionsEngine {
         {
             return Ok(WarmOutcome::Unsupported);
         }
+        // A team's device starts a run when a member's message arrives, held
+        // to their thread, and never ahead of one.
+        if self.inner.workspace().is_some_and(|workspace| workspace.team_device().is_some()) {
+            return Ok(WarmOutcome::Unsupported);
+        }
         if self.inner.chat_known(chat_id) || request.worktree.is_some() {
             self.warm_stop(chat_id).await;
             return Ok(WarmOutcome::Unsupported);

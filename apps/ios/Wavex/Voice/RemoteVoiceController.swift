@@ -1,9 +1,25 @@
 import AudioToolbox
 import UIKit
 
+/// A named call may have used a different computer from the default.
+struct VoiceRetry {
+    weak var owner: AnyObject?
+    let host: String
+    let agent: String?
+
+    func matches(owner: AnyObject?, host: String, takesTargets: Bool) -> Bool {
+        guard let owner else { return false }
+        return self.owner === owner && self.host == host && (agent == nil || takesTargets)
+    }
+}
+
 @MainActor
 final class RemoteVoiceController {
     static let capability = voiceHostCapability()
+    static let targetCapability = voiceTargetCapability()
+    /// How often a call that takes over another's line asks again while
+    /// the host still holds it for the one just hung up, as the desktop does.
+    private static let redialTries = 8
     static var forced: Bool {
         ProcessInfo.processInfo.arguments.contains("-remote-voice") || ProcessInfo.processInfo.environment["WAVEX_REMOTE_VOICE"] == "1"
     }
@@ -11,13 +27,20 @@ final class RemoteVoiceController {
     private weak var app: AppModel?
     private var call: VoiceCall?
     private var media: NativeVoiceMedia?
+    private var device: DeviceView?
+    private var redials = 0
+    private var redial: Task<Void, Never>?
     private var generation: UInt64 = 0
     private var observers: [UUID: () -> Void] = [:]
     private var proximity: NSObjectProtocol?
     private let liveActivity = VoiceActivityController()
 
     private(set) var state: VoiceCallState?
-    private(set) var endReason: VoiceEndReason?
+    private(set) var endReason: VoiceCallEnd?
+    /// The agent this call asked for; none is whoever answers by default.
+    private var retry: VoiceRetry?
+    var target: String? { retry?.agent }
+    private(set) var answer: VoiceAnswer?
     private(set) var muted = false
     private(set) var hostName = ""
     private(set) var activeSince: Date?
@@ -25,9 +48,9 @@ final class RemoteVoiceController {
 
     var live: Bool {
         #if DEBUG
-        return call != nil || previewing
+        return call != nil || redial != nil || previewing
         #else
-        return call != nil
+        return call != nil || redial != nil
         #endif
     }
     var active: Bool { state?.phase == .active }
@@ -40,6 +63,10 @@ final class RemoteVoiceController {
 
     static func compatible(_ device: DeviceView) -> Bool {
         device.isExecutionHost && device.capabilities.contains(capability)
+    }
+
+    static func takesTargets(_ device: DeviceView) -> Bool {
+        device.capabilities.contains(targetCapability)
     }
 
     var hosts: [DeviceView] { app?.client?.devices().filter { $0.online && Self.compatible($0) } ?? [] }
@@ -66,6 +93,51 @@ final class RemoteVoiceController {
         return hosts.count == 1 ? hosts.first : nil
     }
 
+    /// Who answers a call that names nobody: the chief where there is one
+    /// and the voice device knows agents, else the voice session.
+    var defaultCallee: AgentView? {
+        guard let agents = app?.agents, let id = agents.chiefId else { return nil }
+        if let host = live ? device : startHost, !Self.takesTargets(host) { return nil }
+        return agents.agents.first { $0.id == id }
+    }
+
+    /// Who is, or is about to be, on the line; nobody is the voice session.
+    var callee: AgentView? {
+        if let answer { return answer.agentId.flatMap { app?.agent($0) } }
+        if let target { return app?.agent(target) }
+        return defaultCallee
+    }
+
+    var calleeName: String { callee?.name ?? "Codex" }
+
+    /// What the voice entry says it does before any call runs.
+    var entryTitle: String { "Talk to \(defaultCallee?.name ?? "Codex")" }
+
+    /// Where a call to an agent would go, or why it can't be placed yet.
+    enum AgentLine {
+        case host(DeviceView)
+        case choose([DeviceView])
+        case blocked(String)
+    }
+
+    func line(for agent: AgentView) -> AgentLine {
+        if live, let device {
+            return Self.takesTargets(device) ? .host(device) : .blocked(Self.message(for: .updateHost, host: device.name))
+        }
+        let hosts = self.hosts
+        guard !hosts.isEmpty else {
+            return .blocked(available
+                ? "Your voice device is offline. You can call \(agent.name) once it is back."
+                : "No device can host voice yet. Start Wavex with remote voice enabled on your Mac or server.")
+        }
+        let ready = hosts.filter(Self.takesTargets)
+        guard !ready.isEmpty else {
+            return .blocked(Self.message(for: .updateHost, host: (startHost ?? hosts[0]).name))
+        }
+        if let chosen = startHost, Self.takesTargets(chosen) { return .host(chosen) }
+        return ready.count == 1 ? .host(ready[0]) : .choose(ready)
+    }
+
     func observe(_ callback: @escaping () -> Void) -> AnyObject {
         let id = UUID()
         observers[id] = callback
@@ -73,12 +145,40 @@ final class RemoteVoiceController {
     }
     private func changed() { for callback in observers.values { callback() } }
 
+    /// Places a call, to `agent` or to whoever answers by default. There is
+    /// one call at a time: asking for someone else while one runs hangs up
+    /// and dials again, and asking for who is already on the line keeps it.
     @discardableResult
-    func start(host: DeviceView? = nil) -> Bool {
-        guard !live, let client = app?.client, let device = host ?? startHost else { return false }
-        if host != nil { selectedHost = device.id }
+    func start(host: DeviceView? = nil, agent: String? = nil) -> Bool {
+        let switching = live
+        if switching, agent == nil || agent == target || agent == answer?.agentId { return true }
+        guard let client = app?.client, let device = host ?? (switching ? self.device : nil) ?? startHost else { return false }
+        if switching { release() }
+        if host != nil, agent == nil { selectedHost = device.id }
+        retry = VoiceRetry(owner: client, host: device.id, agent: agent)
+        redials = switching ? Self.redialTries : 0
+        dial(client, device)
+        UIApplication.shared.isIdleTimerDisabled = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if !switching { CallSound.start.play() }
+        changed()
+        return true
+    }
+
+    /// Calls whoever the last call was for again.
+    @discardableResult
+    func startAgain() -> Bool {
+        guard !live else { return true }
+        guard let retry, let host = hosts.first(where: {
+            retry.matches(owner: app?.client, host: $0.id, takesTargets: Self.takesTargets($0))
+        }) else { return false }
+        return start(host: host, agent: retry.agent)
+    }
+
+    private func dial(_ client: CoreClient, _ device: DeviceView) {
         generation &+= 1
-        state = nil; endReason = nil; muted = false; activeSince = nil
+        state = nil; endReason = nil; answer = nil; muted = false; activeSince = nil
+        self.device = device
         hostName = device.name
         let media = NativeVoiceMedia()
         self.media = media
@@ -88,14 +188,30 @@ final class RemoteVoiceController {
             self.finish(reason: .audioUnavailable)
         }
         let listener = VoiceListenerBridge(controller: self, generation: generation)
-        let call = client.startVoice(hostDeviceId: device.id, voice: selectedStyle, media: media, listener: listener)
+        let call = client.startVoiceCall(
+            hostDeviceId: device.id,
+            target: target.map { VoiceCallTarget.agent(agentId: $0) },
+            voice: selectedStyle,
+            media: media,
+            listener: listener
+        )
         self.call = call
         media.call = call
-        UIApplication.shared.isIdleTimerDisabled = true
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        CallSound.start.play()
-        changed()
-        return true
+    }
+
+    /// Lets go of the line without ending what the person sees as the call.
+    private func release() {
+        #if DEBUG
+        previewing = false
+        previewTimer?.invalidate()
+        #endif
+        generation &+= 1
+        redial?.cancel()
+        redial = nil
+        media?.close()
+        call?.stop()
+        call = nil; media = nil; state = nil; answer = nil; activeSince = nil
+        setProximityMonitoring(false)
     }
 
     func toggleMute() {
@@ -113,40 +229,55 @@ final class RemoteVoiceController {
         finish(reason: nil)
     }
 
+    func signOut() {
+        stop()
+        retry = nil
+        hostName = ""
+        endReason = nil
+        muted = false
+        styles = defaultVoiceStyles()
+        changed()
+    }
+
     func dismissEndReason() {
         guard endReason != nil else { return }
         endReason = nil
         changed()
     }
 
-    private func finish(reason: VoiceEndReason?) {
-        #if DEBUG
-        previewing = false
-        previewTimer?.invalidate()
-        #endif
-        generation &+= 1
-        let sounds = call != nil && (activeSince != nil || reason == nil)
-        media?.close()
-        call?.stop()
+    private func finish(reason: VoiceCallEnd?) {
+        let sounds = (call != nil || redial != nil) && (activeSince != nil || reason == nil)
+        release()
         if sounds { CallSound.end.play() }
-        call = nil; media = nil; state = nil; activeSince = nil
+        redials = 0
+        device = nil
         endReason = reason
-        setProximityMonitoring(false)
         UIApplication.shared.isIdleTimerDisabled = false
         if let reason {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             if let window = Self.keyWindow, !(Self.top(window.rootViewController) is VoiceStageViewController) {
                 endReason = nil
-                Toast.show(message(for: reason), action: reason == .microphoneDenied ? "Settings" : "Retry", in: window) { [weak self] in
+                Toast.show(message(for: reason), action: Self.remedy(for: reason), in: window) { [weak self] in
                     if reason == .microphoneDenied, let url = URL(string: UIApplication.openSettingsURLString) {
                         UIApplication.shared.open(url)
-                    } else if let self, let app = self.app, self.start() {
+                    } else if let self, let app = self.app, self.startAgain() {
                         Self.top(window.rootViewController)?.presentVoiceStage(app: app, source: nil)
                     }
                 }
             }
         }
         changed()
+    }
+
+    /// What the person can do about a call that ended, if calling again or
+    /// a trip to Settings could help. Nothing here helps a device that has
+    /// to be updated first.
+    static func remedy(for reason: VoiceCallEnd) -> String? {
+        switch reason {
+        case .microphoneDenied: return "Settings"
+        case .updateHost, .hostIncompatible, .runtimeMissing: return nil
+        default: return "Retry"
+        }
     }
 
     private static var keyWindow: UIWindow? {
@@ -172,8 +303,30 @@ final class RemoteVoiceController {
         changed()
     }
 
-    fileprivate func closed(_ reason: VoiceEndReason?, generation: UInt64) {
+    fileprivate func answered(_ answer: VoiceAnswer, generation: UInt64) {
         guard generation == self.generation, live else { return }
+        self.answer = answer
+        changed()
+    }
+
+    fileprivate func closed(_ reason: VoiceCallEnd?, generation: UInt64) {
+        guard generation == self.generation, live else { return }
+        // The host has one line, and the call this one replaced may not have
+        // let go of it yet.
+        if reason == .busy, redials > 0, let client = app?.client, let device {
+            redials -= 1
+            release()
+            let generation = self.generation
+            redial = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard let self, !Task.isCancelled, self.generation == generation else { return }
+                self.redial = nil
+                self.dial(client, device)
+                self.changed()
+            }
+            changed()
+            return
+        }
         finish(reason: reason)
     }
 
@@ -197,32 +350,39 @@ final class RemoteVoiceController {
     }
 
     var statusText: String {
-        guard let state else { return live ? "Calling \(hostName)…" : "Codex voice" }
+        guard let state else {
+            guard live else { return "Codex voice" }
+            return "Calling \(callee?.name ?? hostName)…"
+        }
         if state.phase == .connecting { return "Connecting to \(hostName)…" }
         if state.phase == .ending { return "Ending…" }
         switch state.orb {
         case .speaking: return "Speaking"
-        case .awaitingInput: return "Codex needs your answer"
+        case .awaitingInput: return "\(calleeName) needs your answer"
         case .working: return "Working on it…"
         case .muted: return "Muted"
         default: return "Listening"
         }
     }
 
-    func message(for reason: VoiceEndReason) -> String {
-        Self.message(for: reason, host: hostName.isEmpty ? "the selected device" : hostName)
+    func message(for reason: VoiceCallEnd) -> String {
+        Self.message(for: reason, host: hostName.isEmpty ? "the selected device" : hostName, callee: callee?.name)
     }
 
-    static func message(for reason: VoiceEndReason, host: String) -> String {
+    static func message(for reason: VoiceCallEnd, host: String, callee: String? = nil) -> String {
         switch reason {
-        case .microphoneDenied: return "Wavex needs microphone access to talk with Codex."
+        case .microphoneDenied: return "Wavex needs microphone access to talk with \(callee ?? "Codex")."
         case .audioUnavailable: return "The audio connection closed. Start a new call to reconnect."
+        case .runtimeMissing: return "Voice needs the audio helper of Codex's own installer on \(host). Install or update Codex there, then try again."
         case .signInRequired: return "Sign in to Codex with ChatGPT on \(host)."
         case .usageUnavailable: return "Codex usage is currently unavailable on \(host)."
         case .busy: return "\(host) is already on a voice call."
         case .hostUnavailable: return "\(host) isn't reachable right now."
         case .hostIncompatible: return "Update Wavex on \(host) and enable remote voice there."
         case .connectionLost: return "The call dropped. Start a new one to reconnect."
+        case .updateHost: return "Calling an agent needs a newer Wavex on \(host). \(voiceUpdateHostHint())."
+        case .calleeUnavailable: return "\(callee ?? "That agent") can't be called right now."
+        case .other: return "The call ended unexpectedly. Start a new one to try again."
         }
     }
 
@@ -280,7 +440,7 @@ private enum CallSound: String {
     }
 }
 
-private final class VoiceListenerBridge: VoiceSessionListener, @unchecked Sendable {
+private final class VoiceListenerBridge: VoiceCallListener, @unchecked Sendable {
     private weak var controller: RemoteVoiceController?
     private let generation: UInt64
     init(controller: RemoteVoiceController, generation: UInt64) { self.controller = controller; self.generation = generation }
@@ -288,7 +448,11 @@ private final class VoiceListenerBridge: VoiceSessionListener, @unchecked Sendab
         let controller = controller; let generation = generation
         Task { @MainActor [weak controller] in controller?.receive(state, generation: generation) }
     }
-    func onVoiceClosed(reason: VoiceEndReason?) {
+    func onVoiceAnswered(answer: VoiceAnswer) {
+        let controller = controller; let generation = generation
+        Task { @MainActor [weak controller] in controller?.answered(answer, generation: generation) }
+    }
+    func onVoiceClosed(reason: VoiceCallEnd?) {
         let controller = controller; let generation = generation
         Task { @MainActor [weak controller] in controller?.closed(reason, generation: generation) }
     }

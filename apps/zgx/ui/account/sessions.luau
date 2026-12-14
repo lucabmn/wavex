@@ -23,6 +23,13 @@ export type Chat = {
 	woke: number?,
 	turn: string?,
 	turn_fresh: boolean?,
+	-- The persistent agent this chat belongs to, and what makes it a task on that agent's board.
+	agent_id: string?,
+	task_lane: string?,
+	task_rank: string?,
+	assigned_by: string?,
+	-- What its agent said it needs the person for, until they write there or put it away.
+	task_needs: string?,
 }
 export type WaitingOn = { id: string, kind: string, label: string, chat: string?, device: string?, harness_name: string?, since: number? }
 export type Child = {
@@ -42,7 +49,8 @@ export type Child = {
 }
 export type ProjectIcon = { emoji: string?, image: string?, hue: string? }
 export type Project = { id: string, name: string, device: string, path: string, git: boolean, github: string?, repository: string?, created: number?, icon: ProjectIcon? }
-export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean? }
+-- `agents` and `sandboxes` are what a device's Wavex says it does for agents: run them at all, and run sandboxes for the ones at home on it.
+export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean?, sandbox: boolean?, placement: string?, agents: boolean?, cloud_agents: boolean?, sandboxes: boolean?, routines: boolean? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
 export type Places = { pinned: { string }, sections: { Section } }
 export type Now = {
@@ -204,11 +212,44 @@ function M.place(places: Places)
 	ui.invoke("sessions.places", places)
 end
 
+-- How readily a computer is given a new agent nobody placed: lower is sooner, and one the person places on by hand has no rank.
+M.PLACEMENTS = { "preferred", "normal", "rare", "manual" }
+local RANK: { [string]: number } = { preferred = 0, normal = 1, rare = 2 }
+
+function M.set_device_placement(id: string, placement: string): any
+	return ui.call("sessions.set_device_placement", { id = id, placement = placement })
+end
+
+-- Where a new agent starts out: the computer the person prefers among those that are on, this one between equals. Nothing when every one of them is the person's to pick.
+function M.home_for_new(devices: { Device }?): string?
+	local best: Device? = nil
+	local best_rank = math.huge
+	for _, d in M.computers(devices, true) do
+		local rank = RANK[d.placement or "normal"]
+		if rank and (d.here or (d.online and d.agents ~= false)) and (rank < best_rank or (rank == best_rank and d.here)) then
+			best, best_rank = d, rank
+		end
+	end
+	return if best then best.id else nil
+end
+
+-- Whether a device's Wavex runs sandboxes for the agents at home on it. Nothing while that isn't known: before the engine has listed the devices. One the list doesn't hold runs none.
+function M.runs_sandboxes(id: string): boolean?
+	local devices = M.devices:get()
+	for _, d in devices do
+		if d.id == id then
+			return d.sandboxes
+		end
+	end
+	return if #devices == 0 then nil else false
+end
+
 function M.computers(devices: { Device }?, computers_only: boolean?): { Device }
 	local out: { Device } = {}
 	for _, d in devices or {} do
 		local phone = d.platform == "ios" or d.platform == "android"
-		if not d.cloud and d.platform ~= "cloud" and not (computers_only and phone) then
+		-- A sandbox is its agent's machine on one of these, and never one of them.
+		if not d.cloud and not d.sandbox and d.platform ~= "cloud" and not (computers_only and phone) then
 			table.insert(out, if d.here then 1 else #out + 1, d)
 		end
 	end

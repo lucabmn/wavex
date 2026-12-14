@@ -77,10 +77,25 @@ fn hex(s: &str) -> [u8; 3] {
 
 fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, String> {
     let script = shot.script.clone();
+    let agents_page = script == ui_dir().join("agents_page_fixture.luau");
     let app = TestApp::try_new(|runtime| {
         let host = crate::plugins::lend_design_system(ScriptHost::new(runtime, script.clone()), &script);
         host.action("appearance", |_| {});
         host.action("close", |_| {});
+        if agents_page {
+            host.async_action("roster.device_stats", |_| {
+                let reply = crate::plugins::json_value(&serde_json::json!({}));
+                async move { Ok(reply) }
+            });
+            host.async_action("roster.servers", |_| {
+                let reply = crate::plugins::json_value(&serde_json::json!([]));
+                async move { Ok(reply) }
+            });
+            host.async_action("integrations.list", |_| {
+                let reply = crate::plugins::json_value(&serde_json::json!({ "available": false, "apps": [] }));
+                async move { Ok(reply) }
+            });
+        }
         zgx_run::install_fetcher(&host);
         crate::plugins::dev_plugins(&host);
         crate::visuals::register(&host);
@@ -150,8 +165,32 @@ fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, Stri
     app.frames(90);
     wait(&mut app);
     if let Some(error) = app.error() {
+        if agents_page {
+            return Err(format!("{}: script error: {error}", shot.name));
+        }
         eprintln!("audit_shots: {}: script error: {error}", shot.name);
     }
+    let path = out.join(format!("{}.png", shot.name));
+    draw(&mut app, &mut gpu, (w, h), scale, dark, shot.crop.as_deref(), &path)?;
+    Ok(path)
+}
+
+/// Draws what a test's `app` shows now, `w`×`h` at `scale`, to the PNG at `path` (cut to `crop`'s node, if named): for pictures of a state a test builds with its own stubs, which a fixture alone can't reach.
+pub(crate) fn picture(app: &mut TestApp, size: (f32, f32), scale: f32, dark: bool, crop: Option<&str>, path: &Path) -> Result<(), String> {
+    let (w, h) = size;
+    app.ui.scene.borrow_mut().resize(w, h);
+    let mut gpu = GpuRenderer::new((w * scale).round() as u32, (h * scale).round() as u32).map_err(|e| format!("GPU: {e:?}"))?;
+    gpu.set_scale_factor(scale);
+    for font in crate::fonts() {
+        font.map_err(|e| e.to_string())?.install(&mut gpu.text_system().borrow_mut());
+    }
+    gpu.install_text(&mut app.ui.scene.borrow_mut());
+    app.ui.refresh_text_geometry();
+    app.frames(90);
+    draw(app, &mut gpu, size, scale, dark, crop, path)
+}
+
+fn draw(app: &mut TestApp, gpu: &mut GpuRenderer, (w, h): (f32, f32), scale: f32, dark: bool, crop: Option<&str>, path: &Path) -> Result<(), String> {
     app.ui.prepare_frame();
     let report = app.ui.scene.borrow_mut().flush();
     let _ = report;
@@ -170,8 +209,8 @@ fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, Stri
     }
 
     let (mut x0, mut y0, mut cw, mut ch) = (0u32, 0u32, pw, ph);
-    if let Some(target) = &shot.crop {
-        let node = app.target(target).map_err(|e| format!("{}: crop {target}: {e}", shot.name))?;
+    if let Some(target) = crop {
+        let node = app.target(target).map_err(|e| format!("{}: crop {target}: {e}", path.display()))?;
         let b = app.ui.scene.borrow().bounds(node);
         x0 = ((b.x * scale).max(0.)) as u32;
         y0 = ((b.y * scale).max(0.)) as u32;
@@ -183,14 +222,13 @@ fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, Stri
         let start = ((row * pw + x0) * 4) as usize;
         cropped.extend_from_slice(&rgba[start..start + (cw * 4) as usize]);
     }
-    let path = out.join(format!("{}.png", shot.name));
-    let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), cw, ch);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
     writer.write_image_data(&cropped).map_err(|e| e.to_string())?;
-    Ok(path)
+    Ok(())
 }
 
 #[test]

@@ -248,7 +248,10 @@ mod tests {
     }
 
     fn link(routes: &CallbackRoutes, peer: &str, stop: &CancellationToken) -> Mux {
+        #[cfg(unix)]
         let (a, b) = tokio::net::UnixStream::pair().unwrap();
+        #[cfg(not(unix))]
+        let (a, b) = tokio::io::duplex(65_536); // Same window as mux::local.
         let (ar, aw) = tokio::io::split(a);
         let (br, bw) = tokio::io::split(b);
         let connector: Arc<dyn Connector> = Arc::new(Routes(routes.clone()));

@@ -1,6 +1,7 @@
 -- Settings → MCP: the MCP servers every agent gets in every chat, on any provider (the engine's gateway hands them to each harness).
 
 local ds = require("@ds")
+local review = require("@app/screens/settings/request_review")
 local ds_select = require("@ds/select")
 local material = require("@ds/material")
 local Menu = require("@ds/menu")
@@ -8,6 +9,7 @@ local progress = require("@ds/progress")
 local toast = require("@ds/toast")
 local mcp = require("@account/mcp")
 local host = require("@app/screens/settings/host")
+local request = require("@app/screens/settings/mcp_request")
 local search = require("@app/screens/settings/search")
 local sessions = require("@account/sessions")
 local visits = require("@app/screens/settings/visits")
@@ -1811,11 +1813,11 @@ end
 
 local function request_title(r: mcp.Request): string
 	if r.action == "remove" then
-		return ui.t("settings.mcp.requests.remove", { name = r.title }):get()
+		return ui.t("settings.mcp.requests.remove", { name = request.shown(r.title) }):get()
 	elseif r.action == "setEnabled" then
-		return ui.t(if r.enabled then "settings.mcp.requests.enable" else "settings.mcp.requests.disable", { name = r.title }):get()
+		return ui.t(if r.enabled then "settings.mcp.requests.enable" else "settings.mcp.requests.disable", { name = request.shown(r.title) }):get()
 	end
-	return ui.t("settings.mcp.requests.add", { name = r.title }):get()
+	return ui.t("settings.mcp.requests.add", { name = request.shown(r.title) }):get()
 end
 
 local function request_line(r: mcp.Request): string
@@ -1826,37 +1828,21 @@ local function request_line(r: mcp.Request): string
 		end
 	end
 	local who = if chat
-		then ui.t("settings.mcp.requests.from_chat", { agent = chat.agent or ui.t("settings.mcp.requests.an_agent"):get(), chat = chat.title }):get()
+		then ui.t("settings.mcp.requests.from_chat", { agent = if chat.agent then request.shown(chat.agent) else ui.t("settings.mcp.requests.an_agent"):get(), chat = request.shown(chat.title) }):get()
 		else ui.t("settings.mcp.requests.from_agent"):get()
-	local reason = r.reason
+	-- The agent's words, with what would hide or turn them written out.
+	local reason = r.reason and request.shown(r.reason)
 	return if reason and reason ~= "" then ui.t("settings.mcp.requests.because", { who = who, reason = reason }):get() else who
 end
 
-local function request_detail(r: mcp.Request): string?
-	if r.action ~= "add" then
-		return nil
-	end
-	if r.command then
-		return ui.t("settings.mcp.requests.runs", { command = `{r.command} {format_args(r.args)}` }):get()
-	elseif r.url then
-		return r.url
-	end
-	return nil
-end
-
-local function answer(r: mcp.Request, approve: boolean, busy: State<boolean>)
-	if busy:peek() then
-		return
-	end
-	busy:set(true)
-	mcp.resolve_request(r.id, approve):after(function(view: any)
-		busy:set(false)
+local function answer(r: mcp.Request, approve: boolean, decision: any)
+	decision.start(approve, function(view: any)
 		if not approve then
 			return
 		end
 		if type(view) ~= "table" or view.status == "failed" then
 			toast.show {
-				title = ui.t("settings.mcp.requests.couldnt", { name = r.title }),
+				title = ui.t("settings.mcp.requests.couldnt", { name = request.shown(r.title) }),
 				body = friendly(if type(view) == "table" then view.error else nil),
 				tone = "danger",
 			}
@@ -1866,28 +1852,23 @@ local function answer(r: mcp.Request, approve: boolean, busy: State<boolean>)
 		if s and s.authKind == "oauth" and s.status ~= "connected" and s.enabled then
 			sign_in(s.id, nil, #accounts_of(s) > 1)
 		else
-			toast.show { title = ui.t("settings.mcp.requests.done", { name = r.title }), tone = "success" }
+			toast.show { title = ui.t("settings.mcp.requests.done", { name = request.shown(r.title) }), tone = "success" }
 		end
-	end, function(err: any)
-		busy:set(false)
-		toast.show { title = ui.t("settings.mcp.requests.couldnt", { name = r.title }), body = friendly(message_of(err)), tone = "danger" }
 	end)
 end
 
 local RequestRow = ui.component(function(props: { now: State<mcp.Request> }): Node
 	local now = props.now
-	local busy = ui.use_state(false)
+	local decision = review.new("mcp", now)
+	local busy = decision.busy
 	local first = now:peek()
 	local preset = preset_by_id(first.preset)
-	return ds.Settings.Row {
+	local row = ds.Settings.Row {
 		label = function(): string
 			return request_title(now:get())
 		end,
 		description = function(): string
 			return request_line(now:get())
-		end,
-		detail = function(): string?
-			return request_detail(now:get())
 		end,
 		lead = if preset
 			then Logo(preset.icon, preset.name, 32)
@@ -1901,7 +1882,7 @@ local RequestRow = ui.component(function(props: { now: State<mcp.Request> }): No
 				size = "sm",
 				disabled = busy,
 				on_click = function()
-					answer(now:peek(), false, busy)
+					answer(now:peek(), false, decision)
 				end,
 			},
 			ds.Button {
@@ -1910,11 +1891,17 @@ local RequestRow = ui.component(function(props: { now: State<mcp.Request> }): No
 				size = "sm",
 				busy = busy,
 				on_click = function()
-					answer(now:peek(), true, busy)
+					answer(now:peek(), true, decision)
 				end,
 			},
 		},
 	}
+	-- All it would do, before it is allowed, as the agents' "Needs you" shows it.
+	return decision.wrap(ui.column {
+		w_full = true,
+		row,
+		ui.div { w_full = true, px = "$space.4", pb = "$space.3", request.Facts { now = now } },
+	})
 end)
 
 local function services(): { Service }
@@ -1986,9 +1973,7 @@ function M.view(): Node
 				ds.Settings.Each(requests, function(_r: mcp.Request, _i: number, row: State<mcp.Request>): Node
 					return RequestRow { now = row }
 				end, {
-					key = function(r: mcp.Request): string
-						return r.id
-					end,
+					key = review.key(),
 				}),
 			}
 		)

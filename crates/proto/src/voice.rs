@@ -15,6 +15,23 @@ pub fn is_orchestrator_chat(chat_id: &str) -> bool {
     chat_id.starts_with(ORCHESTRATOR_CHAT_PREFIX)
 }
 
+/// The hidden chat a call with one agent speaks through. It keeps the
+/// orchestrator's prefix, so every build hides it and no agent mints one,
+/// but it is that agent's chat: what it may do goes by the agent, never by
+/// the prefix. A voice session's id is a UUID after the prefix, which never
+/// starts like this.
+pub const AGENT_VOICE_CHAT_PREFIX: &str = "voice-orchestrator-agent-";
+
+pub fn is_agent_voice_chat(chat_id: &str) -> bool {
+    chat_id.starts_with(AGENT_VOICE_CHAT_PREFIX)
+}
+
+/// The host's own voice session, which acts for the person across chats: an
+/// orchestrator chat that is no agent's.
+pub fn is_voice_session_chat(chat_id: &str) -> bool {
+    is_orchestrator_chat(chat_id) && !is_agent_voice_chat(chat_id)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum VoiceRejection {
@@ -246,5 +263,19 @@ mod tests {
         assert!(chat.is_top_level());
         chat.parent_chat_id = Some("parent".into());
         assert!(!chat.is_top_level());
+    }
+
+    #[test]
+    fn an_agents_voice_chat_is_hidden_like_the_voice_session_but_is_not_one() {
+        let agents = format!("{AGENT_VOICE_CHAT_PREFIX}{}", uuid::Uuid::new_v4());
+        assert!(is_orchestrator_chat(&agents) && is_agent_voice_chat(&agents));
+        assert!(!is_voice_session_chat(&agents));
+        // No voice session is ever mistaken for an agent's chat: its id is
+        // the prefix and a UUID, and "agent-" is no start of one.
+        for _ in 0..64 {
+            let session = format!("{ORCHESTRATOR_CHAT_PREFIX}{}", uuid::Uuid::new_v4());
+            assert!(is_voice_session_chat(&session) && !is_agent_voice_chat(&session));
+        }
+        assert!(!is_voice_session_chat("ordinary") && !is_agent_voice_chat("ordinary"));
     }
 }

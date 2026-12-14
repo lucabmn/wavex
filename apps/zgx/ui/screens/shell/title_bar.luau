@@ -57,6 +57,14 @@ return function(props: Props): Node
 		local l = lanes()
 		return if l and l.badge then (l.badge :: any)() else 0
 	end
+	local function voice(): any
+		return boundary.load("@app/screens/shell/voice")
+	end
+	-- The agent whose main chat is open, whom the head can call.
+	local function callee(): any
+		local v = voice()
+		return if v and v.here then (v.here :: any)() else nil
+	end
 	local actions = ui.row {
 		id = "titlebar-actions",
 		items = "center",
@@ -123,7 +131,33 @@ return function(props: Props): Node
 		),
 		ui.show(
 			function(): boolean
+				return callee() ~= nil
+			end,
+			ds.IconButton {
+				id = "titlebar-call",
+				label = function(): string
+					local a = callee()
+					return locale.s("agents.call.tooltip", { name = if a then a.name else "" })
+				end,
+				icon = "waveform",
+				tooltip_side = "bottom",
+				w = size,
+				h = size,
+				tone = "bar",
+				on_click = function()
+					local v, a = voice(), callee()
+					if v and a then
+						v.call({ agent = a.id })
+					end
+				end,
+			}
+		),
+		ui.show(
+			function(): boolean
 				local name = if props.panel_on_home == true then route.chat:get().name else route.current:get().name
+				if name == "session" and route.in_team_chat() then
+					return false
+				end
 				return name == "session" or name == "plugin" or (props.panel_on_home == true and name == "home")
 			end,
 			ds.IconButton {

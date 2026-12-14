@@ -1170,10 +1170,10 @@ async fn grant_revocation_closes_observer_queue_atomically_for_mid_body_pool_cal
     }
 
     impl ExternalMcpPool for CountingPool {
-        fn list_servers(&self) -> PoolFuture<Vec<PooledServerInfo>> {
+        fn list_servers(&self, _scope: &SessionScope) -> PoolFuture<Vec<PooledServerInfo>> {
             Box::pin(async { Vec::new() })
         }
-        fn ready_server_names(&self) -> Vec<String> {
+        fn ready_server_names(&self, _scope: &SessionScope) -> Vec<String> {
             vec!["linear".into()]
         }
         fn list_tools(

@@ -11,6 +11,11 @@ local org = require("@self/org")
 local invite = require("@self/invite")
 local github = require("@self/github")
 local providers = require("@self/providers")
+local purpose = require("@self/purpose")
+local voice = require("@self/voice")
+local integrations = require("@self/integrations")
+local agents = require("@self/agents")
+local dock = require("@self/dock")
 local done = require("@self/done")
 local route = require("@self/route")
 
@@ -19,6 +24,8 @@ local function nav(_step: state.Step): { [string]: any }
 end
 
 local signin_seen = ui.state("signin_seen", false)
+-- Someone here for what is new came to no sign-in: until they are sent on, it stays out of sight.
+local arriving = ui.state("news_arriving", state.news)
 
 local STEPS: { [state.Step]: () -> Node } = {
 	signin = function()
@@ -30,6 +37,9 @@ local STEPS: { [state.Step]: () -> Node } = {
 		end)
 		local hidden = ui.computed(function(): boolean
 			local s = auth.state:get()
+			if arriving:get() and s ~= "waiting" then
+				return true
+			end
 			local shown_once = signin_seen:get() or s == "signed_out" or s == "waiting"
 			return not shown_once and (s == "restoring" or s == "signed_in")
 		end)
@@ -52,6 +62,9 @@ local STEPS: { [state.Step]: () -> Node } = {
 	end,
 	appearance = function()
 		return appearance(nav("appearance") :: any)
+	end,
+	purpose = function()
+		return purpose(nav("purpose") :: any)
 	end,
 	username = function()
 		return username {
@@ -77,6 +90,18 @@ local STEPS: { [state.Step]: () -> Node } = {
 	providers = function()
 		return providers(nav("providers") :: any)
 	end,
+	voice = function()
+		return voice(nav("voice") :: any)
+	end,
+	integrations = function()
+		return integrations(nav("integrations") :: any)
+	end,
+	agents = function()
+		return agents(nav("agents") :: any)
+	end,
+	dock = function()
+		return dock(nav("dock") :: any)
+	end,
 	done = function()
 		return done(nav("done") :: any)
 	end,
@@ -98,6 +123,23 @@ return function(): Node
 				actions.signed_in()
 			end
 		end)
+	end)
+	-- Signed out and here only for what is new: straight to it, as if they had passed on signing in again. Back still reaches Sign in.
+	ui.effect(function()
+		if not arriving:get() then
+			return
+		end
+		local s = auth.state:get()
+		if s == "signed_in" then
+			arriving:set(false)
+		elseif s == "signed_out" then
+			ui.after(0, function()
+				if arriving:peek() and state.step:peek() == "signin" and state.signin:peek() == "ready" then
+					actions.skip_sign_in()
+				end
+				arriving:set(false)
+			end)
+		end
 	end)
 	ui.effect(function()
 		actions.apply_scheme(state.appearance:get())

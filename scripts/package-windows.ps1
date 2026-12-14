@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory)][string]$ReleasesUrl,
     [string]$ZgxVersion,
-    [string]$ZgxEngine
+    [string]$ZgxEngine,
+    [string]$SigningCertificateThumbprint,
+    [string]$TimestampUrl
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTTPS' }
@@ -11,6 +13,27 @@ if ($ZgxVersion -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
 $beta = $ZgxVersion -match '-beta\.\d+$'
 
 $root = Split-Path $PSScriptRoot -Parent
+
+# Only staged copies are signed. Select an existing certificate in the current user's
+# store explicitly. /sha1 selects the certificate, /fd selects the file digest.
+function Invoke-WavexSignature([string]$Path, [string]$Thumbprint, [string]$Timestamp, [string]$Tool = 'signtool.exe') {
+    if (-not $Thumbprint) {
+        if ($Timestamp) { throw 'A timestamp requires -SigningCertificateThumbprint' }
+        return
+    }
+    if ($Thumbprint -notmatch '\A[0-9a-fA-F]{40}\z') { throw 'Expected a 40-digit certificate thumbprint' }
+    $options = @('sign', '/sha1', $Thumbprint, '/fd', 'SHA256')
+    if ($Timestamp) {
+        if ($Timestamp -notmatch '^https?://' -or -not [Uri]::IsWellFormedUriString($Timestamp, [UriKind]::Absolute)) {
+            throw 'Expected an HTTP or HTTPS timestamp URL'
+        }
+        $options += @('/tr', $Timestamp, '/td', 'SHA256')
+    }
+    & $Tool @options $Path
+    if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed for $Path" }
+    & $Tool verify /pa $Path
+    if ($LASTEXITCODE -ne 0) { throw "Authenticode verification failed for $Path" }
+}
 
 function Find-InnoSetupCompiler {
     $command = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue
@@ -113,7 +136,9 @@ try {
     $stage = Join-Path $out "wavex-$version-windows-$arch"
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
-    Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'wavex.exe')
+    $stagedApp = Join-Path $stage 'wavex.exe'
+    Copy-Item -LiteralPath $built -Destination $stagedApp
+    Invoke-WavexSignature $stagedApp $SigningCertificateThumbprint $TimestampUrl
     @{ releases_url = $ReleasesUrl } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $stage 'wavex-update.json')
     Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $stage
     $licenses = Join-Path $stage 'licenses/fonts'
@@ -129,12 +154,14 @@ try {
             Copy-Item -LiteralPath 'apps/zgx/plugins-sdk/wavex.luau' -Destination (Join-Path $dir.FullName 'wavex.luau') -Force
         }
         New-Item -ItemType Directory -Force -Path (Join-Path $files 'engine') | Out-Null
-        Copy-Item -LiteralPath $ZgxEngine -Destination (Join-Path $files 'engine/wavex.exe')
+        $stagedEngine = Join-Path $files 'engine/wavex.exe'
+        Copy-Item -LiteralPath $ZgxEngine -Destination $stagedEngine
+        Invoke-WavexSignature $stagedEngine $SigningCertificateThumbprint $TimestampUrl
         Copy-Item -Path 'apps/zgx/fonts/*-OFL.txt' -Destination $licenses
     }
     Compress-Archive -Path "$stage/*" -DestinationPath "$stage.zip" -Force
     if (-not $beta) {
-        Copy-Item -LiteralPath $built -Destination "$stage.exe"
+        Copy-Item -LiteralPath $stagedApp -Destination "$stage.exe"
     }
     $iscc = Find-InnoSetupCompiler
     $zgxDefines = if ($ZgxVersion) { @('/DZgx=1', "/DFileVersion=$(($version -split '-')[0])") } else { @() }
@@ -145,10 +172,19 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
     $setup = Join-Path $out "wavex-$version-windows-$arch-setup.exe"
     if (-not (Test-Path -LiteralPath $setup)) { throw "Installer not produced: $setup" }
+    Invoke-WavexSignature $setup $SigningCertificateThumbprint $TimestampUrl
     if (-not $beta) {
         $file = Split-Path "$stage.exe" -Leaf
         $hash = (Get-FileHash -LiteralPath "$stage.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-        @{ version = $version; files = @{ $file = @{ sha256 = $hash } } } |
+        # Legacy updaters fetch the standalone exe. The desktop app needs
+        # the versioned zip, including when completing a legacy upgrade.
+        $artifacts = @{ $file = @{ sha256 = $hash } }
+        foreach ($artifact in @("$stage.zip", $setup)) {
+            $artifacts[(Split-Path $artifact -Leaf)] = @{
+                sha256 = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+        }
+        @{ version = $version; files = $artifacts } |
             ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $out 'manifest.json')
     }
     Write-Host "Packaged $stage.zip and $setup"

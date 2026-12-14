@@ -2246,6 +2246,7 @@ async fn idle_voice_runtime_has_no_initial_turn_and_preserves_mcp() {
         .commands
         .send(wavex_harness::codex::realtime::VoiceCommand::Start {
             voice: None,
+            instructions: None,
             session_id: "fixture-voice".into(),
             generation: 1,
             reply,
@@ -2523,6 +2524,7 @@ async fn external_voice_keeps_canonical_events_without_any_local_helper() {
         .commands
         .send(VoiceCommand::External {
             voice: None,
+            instructions: None,
             session_id: "external-session".into(),
             generation: 1,
             offer: Sdp::new("fixture-offer".into()).unwrap(),

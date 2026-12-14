@@ -1700,13 +1700,20 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				end
 				return row {
 					name = title,
-					class = "plugin-page-row",
+					-- A page of the app's own names its owner `::…`; only a plugin's row is a plugin's.
+					class = if string.sub(now:peek().plugin or "", 1, 2) == "::" then "app-page-row" else "plugin-page-row",
 					lead = ui.presence(function(): string
 						return now:get().icon or "widget"
 					end, function(icon: string): Node
 						return Icon { name = icon :: any, size = 16 }
 					end),
-					words = line(label(title)),
+					words = line(label(title), ui.show(function(): boolean
+						return (tonumber(now:get().count) or 0) > 0
+					end, function(): Node
+						return hint(function(): string
+							return tostring(now:get().count)
+						end)
+					end)),
 					on_click = function()
 						if props.on_page then
 							props.on_page(now:peek())

@@ -733,18 +733,30 @@ local function zone_props(
 			landed()
 		end
 	end
+	-- A chat with a team's agent takes words alone: nothing dropped on the page lands in it.
+	local function words_only(): boolean
+		return key == nil and route.in_team_chat()
+	end
 	return {
 		on_file_hover = function(inside: boolean)
-			over_in(map, zone, inside)
+			over_in(map, zone, inside and not words_only())
 		end,
 		on_file_drop = function(files: { any })
-			M.drop_files(files, key, target)
+			if not words_only() then
+				M.drop_files(files, key, target)
+			end
 			land()
 		end,
 		drop_when = function(payload: any): boolean
+			if words_only() then
+				return false
+			end
 			return workspace_paths(payload) ~= nil or (type(payload) == "table" and type(payload.session) == "string")
 		end,
 		on_drag_over = function(payload: any)
+			if words_only() then
+				return
+			end
 			over_in(map, zone, true, if type(payload) == "table" and type(payload.session) == "string" then "session" else nil)
 		end,
 		on_drag_leave = function()

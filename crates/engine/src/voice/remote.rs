@@ -2,9 +2,9 @@ use super::*;
 use tokio::sync::watch;
 use wavex_proto::voice::remote as wire;
 
-type PreparedResult = Option<Result<wire::Prepared, VoiceRejection>>;
+type PreparedResult = Option<Result<wire::TargetPrepared, VoiceRejection>>;
 pub(crate) struct Attempt {
-    request: Option<wire::Prepare>,
+    request: Option<wire::PrepareTarget>,
     created: Instant,
     pub cancel: CancellationToken,
     result: watch::Sender<PreparedResult>,
@@ -22,12 +22,26 @@ pub(super) struct RemoteSlot {
     negotiation: Option<Negotiation>,
     confirmed: bool,
     attempted: Arc<std::sync::atomic::AtomicBool>,
+    /// Who the session is told it is; `None` is the orchestrator.
+    instructions: Option<String>,
+}
+
+/// What a call is connected as.
+pub(crate) struct Answer {
+    pub chat: String,
+    /// The voice asked for, already checked against the host's.
+    pub voice: Option<String>,
+    pub instructions: Option<String>,
+    pub agent_id: Option<String>,
+    /// The call speaks in a conversation of the person's or of an agent,
+    /// not in a chat of its own: that chat is never taken down with the call.
+    pub direct: bool,
 }
 
 impl VoiceManager {
     pub(crate) fn begin_attempt(
         &self,
-        request: &wire::Prepare,
+        request: &wire::PrepareTarget,
     ) -> Result<(watch::Receiver<PreparedResult>, Option<CancellationToken>), VoiceRejection> {
         let mut attempts = self.inner.attempts.lock().unwrap();
         attempts.retain(|_, a| {
@@ -41,7 +55,9 @@ impl VoiceManager {
             }
             if a.request
                 .as_ref()
-                .is_none_or(|p| p.config != request.config || p.voice != request.voice)
+                .is_none_or(|p| {
+                    p.config != request.config || p.voice != request.voice || p.target != request.target
+                })
             {
                 return Err(VoiceRejection::Protocol);
             }
@@ -66,7 +82,7 @@ impl VoiceManager {
     pub(crate) fn complete_attempt(
         &self,
         key: &wire::AttemptKey,
-        result: Result<wire::Prepared, VoiceRejection>,
+        result: Result<wire::TargetPrepared, VoiceRejection>,
     ) {
         let mut attempts = self.inner.attempts.lock().unwrap();
         if let Some(a) = attempts.get_mut(key) {
@@ -236,6 +252,7 @@ impl VoiceManager {
                     result: result.clone(),
                 });
                 r.attempted.store(true, Ordering::Release);
+                let instructions = r.instructions.clone();
                 let bridge = s.provider.clone().ok_or(VoiceRejection::Protocol)?;
                 let voice = s.snapshot.voice.clone();
                 let cancel = s.cancel.clone();
@@ -248,6 +265,7 @@ impl VoiceManager {
                             .commands
                             .send(VoiceCommand::External {
                                 voice,
+                                instructions,
                                 session_id: p.lease.voice.session_id.clone(),
                                 generation: p.lease.voice.generation,
                                 offer: p.offer,
@@ -295,8 +313,7 @@ impl VoiceManager {
     pub(crate) async fn connect_remote(
         &self,
         host: String,
-        chat: String,
-        voice: Option<String>,
+        answer: Answer,
         voices: Vec<String>,
         bridge: RealtimeHandle,
         mut events: tokio::sync::broadcast::Receiver<VoiceEvent>,
@@ -307,7 +324,8 @@ impl VoiceManager {
         expected: wavex_proto::Chat,
         epoch: u64,
         attempt: CancellationToken,
-    ) -> Result<wire::Prepared, VoiceRejection> {
+    ) -> Result<wire::TargetPrepared, VoiceRejection> {
+        let Answer { chat, voice, instructions, agent_id, direct } = answer;
         let lifecycle = self.inner.native_lifecycle.clone().lock_owned().await;
         if attempt.is_cancelled() {
             return Err(VoiceRejection::InvalidLease);
@@ -328,13 +346,14 @@ impl VoiceManager {
                 negotiation: None,
                 confirmed: false,
                 attempted: attempted.clone(),
+                instructions,
             });
             s.provider = Some(bridge.clone());
             s.snapshot.voice = voice;
             s.snapshot.voices = voices.clone();
             s.cancel.clone()
         };
-        let prepared = wire::Prepared {
+        let prepared = wire::TargetPrepared {
             lease: wire::Lease {
                 host_device_id: host,
                 voice: lease.clone(),
@@ -343,6 +362,8 @@ impl VoiceManager {
             voices,
             heartbeat_seconds: wire::HEARTBEAT_SECS,
             lease_seconds: wire::LEASE_SECS,
+            agent_id,
+            direct,
         };
         let manager = self.clone();
         let call = active.call();
@@ -387,7 +408,9 @@ impl VoiceManager {
             let _ = manager.finish(&lease, result.err());
             attempt.cancel();
             let empty = doc.watch_messages().borrow().entries.is_empty();
-            if !attempted.load(Ordering::Acquire) && empty {
+            // A call's own chat that nothing was said in goes with the call.
+            // A conversation the call was held in stays, said in or not.
+            if !direct && !attempted.load(Ordering::Acquire) && empty {
                 let _ = sessions.interrupt(&chat).await;
                 let _ = workspace.delete_chat(&chat);
             }
@@ -399,15 +422,28 @@ impl VoiceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn request() -> wire::Prepare {
-        wire::Prepare {
+    fn request() -> wire::PrepareTarget {
+        wire::PrepareTarget {
             attempt_key: wire::AttemptKey::new(),
             config: serde_json::from_value(
                 serde_json::json!({"harness":"codex","sandbox":"danger-full-access"}),
             )
             .unwrap(),
             voice: None,
+            target: None,
         }
+    }
+    #[tokio::test]
+    async fn the_same_attempt_for_somebody_else_is_refused() {
+        let m = VoiceManager::default();
+        let mut p = request();
+        p.target = Some(wire::Target::AgentId("ada".into()));
+        assert!(m.begin_attempt(&p).unwrap().1.is_some());
+        assert!(m.begin_attempt(&p).unwrap().1.is_none());
+        p.target = Some(wire::Target::AgentId("bo".into()));
+        assert!(matches!(m.begin_attempt(&p), Err(VoiceRejection::Protocol)));
+        p.target = None;
+        assert!(matches!(m.begin_attempt(&p), Err(VoiceRejection::Protocol)));
     }
     #[tokio::test]
     async fn cancel_before_prepare_and_duplicate_payloads_are_terminal() {
@@ -451,6 +487,7 @@ mod tests {
                 negotiation: None,
                 confirmed: false,
                 attempted: Arc::default(),
+                instructions: None,
             });
         }
         let lease = wire::Lease {

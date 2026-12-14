@@ -46,13 +46,21 @@ if [[ "$PROFILE" == "mobile-dist" ]] && LC_ALL=C grep -aqE 'VM[\\/]src[\\/]l[a-z
   echo "error: $LIB was built with Luau's asserts: build it with LUAU_CXXFLAGS=-DNDEBUG" >&2
   exit 1
 fi
-cp -p "$LIB" "$OUT/libwavex_mobile.a"
 
-GEN="$OUT/gen"
-"$ROOT/target/mobile/uniffi-bindgen" generate --library "$LIB" --language swift --out-dir "$GEN" >/dev/null
+# A partial generation must never pick up a file from a previous build.
+GEN="$(mktemp -d "$OUT/gen.XXXXXX")"
+trap 'rm -rf "$GEN"' EXIT
+"$ROOT/target/mobile/uniffi-bindgen" generate --library "$LIB" --language swift --out-dir "$GEN" --no-format >/dev/null
+for file in wavex_core.swift wavex_coreFFI.h wavex_coreFFI.modulemap; do
+  if [[ ! -s "$GEN/$file" ]]; then
+    echo "error: UniFFI did not generate a non-empty $file" >&2
+    exit 1
+  fi
+done
 cp "$GEN/wavex_coreFFI.h" "$OUT/include/wavex_coreFFI.h"
 cp "$GEN/wavex_coreFFI.modulemap" "$OUT/include/module.modulemap"
 refresh() { mkdir -p "$(dirname "$2")"; cmp -s "$1" "$2" || cp "$1" "$2"; }
 refresh "$GEN/wavex_core.swift" "$ROOT/apps/ios/Wavex/Core/Generated/wavex_core.swift"
 refresh "$GEN/wavex_coreFFI.h" "$ROOT/apps/ios/CoreFFI/wavex_coreFFI.h"
 refresh "$GEN/wavex_coreFFI.modulemap" "$ROOT/apps/ios/CoreFFI/module.modulemap"
+cp -p "$LIB" "$OUT/libwavex_mobile.a"

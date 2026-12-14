@@ -22,8 +22,11 @@ import {
   decodeVersion, drainQueueIntoRows, enqueueRow, ensureRelayQueue, hasRelayQueue, markDelivered,
   markDeliveredByOthers, queueHolds, queueLength, queueRows, versionIncludes
 } from "./chat-relay";
-import { AUTH_ORG_HEADER, AUTH_USER_HEADER, type Env } from "./env";
-import { RUNNER_DROP_PATH, admittedRunner, applyDrop, parseDrop, revoked, runnerDroppedKey, type RunnerDrop } from "./runner-revocation";
+import { MEMBER_ASKED_PATH, forgetMemberRows, headerMarksMessage, memberLastAsked, noteMemberRow, queryMarksMessage } from "./chat-authors";
+import { AUTH_ORG_HEADER, AUTH_USER_HEADER, MEMBER_HEADER, MEMBER_READS_HEADER, type Env } from "./env";
+import { MAX_UNFLUSHED_OUTCOMES, capMemberOutcomes, memberDevice, outcomeKey, type PushOutcome } from "./push-outcomes";
+import { REACH_REVOKED, RUNNER_DROP_PATH, admittedRunner, applyDrop, parseDrop, revoked, runnerDroppedKey, type RunnerDrop } from "./runner-revocation";
+import { isTeamOwner } from "./team";
 import {
   ensureChatWakes, finishChatWake, MAX_WAKE_ATTEMPTS, PERMANENT_WAKE_REJECTIONS,
   pendingChatWake, queueChatWake, retryChatWake, validWakeRoute
@@ -49,7 +52,20 @@ const MAX_DELIVERED_IDS = 100;
 const HOST_WAKE_MIN_MS = 60_000;
 const RELAY_DIRTY = "relayDirty";
 
+/** What a member is told who writes where they only read: a chat the agent
+ * started from theirs (member-access.ts says the same over HTTPS). */
+const READ_ONLY = {
+  code: "read_only_chat",
+  message: "This chat was started by the agent: you can read it, and nothing of yours is written to it."
+};
+
+/** What a peer is told that asked one who only reads for what they hold:
+ * that there is nothing for it, in the words a client says so itself
+ * (crates/sync/src/chat_relay.rs). */
+const NOTHING_TO_GIVE = { xfer: "", offset: 0, total: 0, gone: true, noDoc: true };
+
 interface SocketState {
+  scoped?: true;
   userId: string;
   device: string;
   ready?: boolean;
@@ -58,12 +74,12 @@ interface SocketState {
   relay?: boolean;
   orgId?: string;
   runner?: RunnerDrop;
-}
-
-interface PushOutcome {
-  ok: number;
-  rejected: number;
-  lastOkAt: number;
+  /** The member of the team whose chat this is, for a socket that is one's:
+   * who they are by their login, as the worker said when it opened. */
+  member?: string;
+  /** Whether that member only reads here: the room hears what they ask for
+   * and takes nothing they send as the chat's. */
+  reads?: true;
 }
 
 interface QuotaWindow {
@@ -96,6 +112,17 @@ export class ChatRoom implements DurableObject {
     ensureChatWakes(ctx.storage.sql);
     this.blobs = createBlobStore(ctx.storage.sql);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    // A legacy own/delegate socket carried no indication it was a runner.
+    // Have those personal-room peers reconnect through the current gate.
+    for (const ws of ctx.getWebSockets()) {
+      const state = ws.deserializeAttachment() as SocketState | null;
+      if (state && this.stale(state)) ws.close(REACH_REVOKED, "this Cloud chat no longer reaches here");
+    }
+  }
+
+  private stale(state: SocketState): boolean {
+    return (!state.scoped && !isTeamOwner(state.userId)) ||
+      (!!state.runner && revoked(state.runner, getMeta(this.ctx.storage.sql, runnerDroppedKey(state.runner.device))));
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -105,19 +132,44 @@ export class ChatRoom implements DurableObject {
 
     const sql = this.ctx.storage.sql;
     const owner = getMeta(sql, "owner");
+    // A machine closed out of this room is out of all of it, not only of
+    // its socket: an admission may be a few minutes old when it gets here.
+    const runner = admittedRunner(request);
+    if (runner && revoked(runner, getMeta(sql, runnerDroppedKey(runner.device)))) return json({ error: "forbidden" }, 403);
+    // Set by the worker's team routes alone, from the member's login; a
+    // row they write is noted as theirs (chat-authors.ts).
+    const member = request.headers.get(MEMBER_HEADER) || undefined;
+    // A chat the agent started from theirs: the member reads it and the
+    // room takes nothing from them, whatever the worker let through.
+    const reads = member !== undefined && request.headers.get(MEMBER_READS_HEADER) === "1";
+    if (reads && request.method !== "GET" && request.method !== "HEAD") {
+      return json({ error: READ_ONLY.code, message: READ_ONLY.message }, 403);
+    }
+
+    if (url.pathname === MEMBER_ASKED_PATH && request.method === "GET") {
+      if (runner || member || (owner && owner !== userId)) return json({ error: "forbidden" }, 403);
+      return json({ at: memberLastAsked(sql, url.searchParams.get("member") ?? "") ?? null });
+    }
 
     if (url.pathname === "/ws") {
       if (!owner) setMeta(sql, "owner", userId);
       else if (owner !== userId) return json({ error: "forbidden" }, 403);
-      const runner = admittedRunner(request);
-      if (runner && revoked(runner, getMeta(sql, runnerDroppedKey(runner.device)))) return json({ error: "forbidden" }, 403);
       const device = url.searchParams.get("device") ?? "";
       const chatId = url.searchParams.get("chatId") ?? "";
       const hint = url.searchParams.get("hostDevice") ?? "";
       const hostDevice = hint && validWakeRoute(chatId, hint) ? hint : "";
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
-      const state: SocketState = { userId, device, chatId, hostDevice, ...(runner ? { runner } : {}) };
+      const state: SocketState = {
+        scoped: true,
+        userId,
+        device: member === undefined ? device : memberDevice(device),
+        chatId,
+        hostDevice,
+        ...(runner ? { runner } : {}),
+        ...(member ? { member } : {}),
+        ...(reads ? { reads: true as const } : {})
+      };
       const orgId = request.headers.get(AUTH_ORG_HEADER);
       if (orgId) state.orgId = orgId;
       pair[1].serializeAttachment(state);
@@ -284,25 +336,28 @@ export class ChatRoom implements DurableObject {
       const hint = url.searchParams.get("hostDevice") ?? "";
       const hostDevice = hint && validWakeRoute(chatId, hint) ? hint : "";
       if (batchId === "" || batchId.length > 128) {
-        this.recordPush(device, false);
+        this.recordPush(device, false, member);
         return json({ error: "bad_push" }, 400);
       }
       const declared = Number(request.headers.get("content-length") ?? "0");
       if (declared > MAX_ROW_BYTES + 4096) {
-        this.recordPush(device, false);
+        this.recordPush(device, false, member);
         return json({ error: "too_large" }, 413);
       }
       const payload = new Uint8Array(await request.arrayBuffer());
       if (!this.admitQuota(device, payload.byteLength)) {
-        this.recordPush(device, false);
+        this.recordPush(device, false, member);
         return json({ error: "quota" }, 429);
       }
-      const outcome = await this.acceptRow(device, batchId, payload, userId, chatId, hostDevice);
+      // A message is one only by the word of the member's own client: who
+      // they are came with their login, so no one else's row says it.
+      const message = member !== undefined && queryMarksMessage(url.searchParams);
+      const outcome = await this.acceptRow(device, batchId, payload, userId, chatId, hostDevice, member, message);
       if (!outcome.ok) {
-        this.recordPush(device, false);
+        this.recordPush(device, false, member);
         return json({ error: outcome.error }, outcome.error === "too_large" ? 413 : 400);
       }
-      this.recordPush(device, true);
+      this.recordPush(device, true, member);
       if (!outcome.dup) {
         for (const socket of this.ctx.getWebSockets()) {
           const socketState = socket.deserializeAttachment() as SocketState | null;
@@ -354,6 +409,7 @@ export class ChatRoom implements DurableObject {
       sql.exec("DELETE FROM blobs");
       sql.exec("DELETE FROM chat_wake");
       sql.exec("DROP TABLE IF EXISTS relay_queue");
+      forgetMemberRows(sql);
       this.relayQueueReady = false;
       this.unflushedOutcomes.clear();
       this.flushAt = undefined;
@@ -380,6 +436,10 @@ export class ChatRoom implements DurableObject {
     }
     const frame = decodeFrame(new Uint8Array(message));
     const state = ws.deserializeAttachment() as SocketState;
+    if (this.stale(state)) {
+      ws.close(REACH_REVOKED, "this Cloud chat no longer reaches here");
+      return;
+    }
     if (frame && state.relay && !this.relayEnabled()) {
       ws.close(1012, "relay layer off");
       return;
@@ -387,6 +447,25 @@ export class ChatRoom implements DurableObject {
     if (!frame || (RELAY_FRAME_TYPES.has(frame.type) && !this.relayEnabled())) {
       send(ws, FRAME.error, { code: "bad_frame", message: "malformed frame" });
       return;
+    }
+    if (state.reads) {
+      // One who only reads says who they are, asks for rows and for what
+      // waits in the queue, and takes part in the relay as far as reading
+      // needs (`handleRelayFrame`). A row of theirs is refused by name, so
+      // their client stops sending it; that they are there, and what a host
+      // alone confirms, is told to no one.
+      switch (frame.type) {
+        case FRAME.push:
+        case FRAME.enqueue: {
+          const batchId = typeof frame.header.batchId === "string" ? frame.header.batchId.slice(0, 128) : "";
+          this.recordPush(state.device, false, state.member);
+          send(ws, FRAME.error, { ...READ_ONLY, batchId });
+          return;
+        }
+        case FRAME.presence:
+        case FRAME.delivered:
+          return;
+      }
     }
     switch (frame.type) {
       case FRAME.hello:
@@ -431,15 +510,17 @@ export class ChatRoom implements DurableObject {
   }
 
   private handleHello(ws: WebSocket, state: SocketState, header: Record<string, unknown>): void {
-    if (typeof header.device === "string" && header.device.length > 0) {
-      state.device = header.device;
+    // What a member calls their device is kept only where it is a device's id.
+    const named = state.member === undefined ? header.device : memberDevice(header.device);
+    if (typeof named === "string" && named.length > 0) {
+      state.device = named;
     }
     state.ready = true;
     const layer = this.relayEnabled();
     state.relay = layer && header.relay === 1;
     if (!state.relay) delete state.relay;
     ws.serializeAttachment(state);
-    if (state.relay && header.relaying === 1) this.markRelayDirty();
+    if (state.relay && header.relaying === 1 && !state.reads) this.markRelayDirty();
     if (layer && !state.relay) {
       this.drainQueueForLegacy();
       this.signalLegacyPeer(state.device);
@@ -661,15 +742,21 @@ export class ChatRoom implements DurableObject {
       return;
     }
     if (!this.admitRelay(state.device, payload.byteLength)) return;
+    // One who only reads says what they hold (`announce`) and asks a peer
+    // for what they lack (`syncReq`): a chat is read that way here. What
+    // they send as the chat's own is passed to no one, and a peer that asked
+    // them for what they hold is told they have nothing for it.
+    if (state.reads && type === FRAME.relay) return;
+    const gives = !state.reads || type !== FRAME.syncData;
     if (type === FRAME.relay) this.markRelayDirty();
-    const { to, ...rest } = header;
+    const { to, ...rest } = gives ? header : { to: header.to, ...NOTHING_TO_GIVE };
     const forwarded = { ...rest, device: state.device };
     if (type === FRAME.syncReq || type === FRAME.syncData) {
       if (typeof to !== "string") return;
       let delivered = false;
       for (const peer of this.relaySockets(ws)) {
         if (peer.device === to) {
-          send(peer.socket, type, forwarded, payload);
+          send(peer.socket, type, forwarded, gives ? payload : new Uint8Array(0));
           delivered = true;
         }
       }
@@ -702,12 +789,12 @@ export class ChatRoom implements DurableObject {
   ): Promise<void> {
     const batchId = typeof header.batchId === "string" ? header.batchId : "";
     if (!state.ready || !state.relay || batchId === "" || batchId.length > 128) {
-      this.recordPush(state.device, false);
+      this.recordPush(state.device, false, state.member);
       send(ws, FRAME.error, { code: "bad_push", message: "relay hello first / malformed enqueue", batchId });
       return;
     }
     if (!this.admitQuota(state.device, payload.byteLength)) {
-      this.recordPush(state.device, false);
+      this.recordPush(state.device, false, state.member);
       send(ws, FRAME.error, { code: "quota", message: "per-device push quota exceeded", batchId });
       return;
     }
@@ -725,20 +812,22 @@ export class ChatRoom implements DurableObject {
     const host = state.hostDevice ?? "";
     const chat = state.chatId ?? "";
     const outcome = await this.ctx.storage.transaction(async () => {
-      const result = enqueueRow(sql, state.device, batchId, payload, Date.now());
+      const now = Date.now();
+      const result = enqueueRow(sql, state.device, batchId, payload, now);
       if (!result.ok) return result;
+      if (state.member && !result.dup) noteMemberRow(sql, state.member, batchId, now, headerMarksMessage(header));
       if (host && host !== state.device) queueChatWake(sql, chat, host, state.userId);
       this.flushAt ??= Date.now() + BOOKKEEPING_FLUSH_MS;
       await this.scheduleAlarm();
       return result;
     });
     if (!outcome.ok) {
-      this.recordPush(state.device, false);
+      this.recordPush(state.device, false, state.member);
       send(ws, FRAME.error, { code: outcome.error, message: `push rejected: ${outcome.error}`, batchId });
       return;
     }
     if (host && host !== state.device) this.ctx.waitUntil(this.flushWake());
-    this.recordPush(state.device, true);
+    this.recordPush(state.device, true, state.member);
     if (!outcome.dup) {
       if (!early) {
         for (const peer of this.relaySockets(ws)) {
@@ -829,18 +918,19 @@ export class ChatRoom implements DurableObject {
   ): Promise<void> {
     const batchId = typeof header.batchId === "string" ? header.batchId : "";
     if (!state.ready || batchId === "" || batchId.length > 128) {
-      this.recordPush(state.device, false);
+      this.recordPush(state.device, false, state.member);
       send(ws, FRAME.error, { code: "bad_push", message: "hello first / malformed push", batchId });
       return;
     }
     if (!this.admitQuota(state.device, payload.byteLength)) {
-      this.recordPush(state.device, false);
+      this.recordPush(state.device, false, state.member);
       send(ws, FRAME.error, { code: "quota", message: "per-device push quota exceeded", batchId });
       return;
     }
-    const outcome = await this.acceptRow(state.device, batchId, payload, state.userId, state.chatId ?? "", state.hostDevice ?? "");
+    const message = state.member !== undefined && headerMarksMessage(header);
+    const outcome = await this.acceptRow(state.device, batchId, payload, state.userId, state.chatId ?? "", state.hostDevice ?? "", state.member, message);
     if (!outcome.ok) {
-      this.recordPush(state.device, false);
+      this.recordPush(state.device, false, state.member);
       send(ws, FRAME.error, {
         code: outcome.error,
         message: `push rejected: ${outcome.error}`,
@@ -848,7 +938,7 @@ export class ChatRoom implements DurableObject {
       });
       return;
     }
-    this.recordPush(state.device, true);
+    this.recordPush(state.device, true, state.member);
     if (!outcome.dup) {
       for (const socket of this.ctx.getWebSockets()) {
         if (socket === ws) continue;
@@ -903,8 +993,15 @@ export class ChatRoom implements DurableObject {
     return window.pushes <= QUOTA_MAX_PUSHES && window.bytes <= QUOTA_MAX_BYTES;
   }
 
-  private recordPush(device: string, ok: boolean): void {
-    const key = device === "" ? "(unknown)" : device;
+  /** Notes a push by `device`, and for a team's member under who they
+   * are, with only so many devices each (push-outcomes.ts). */
+  private recordPush(device: string, ok: boolean, member?: string): void {
+    const key = outcomeKey(device, member);
+    // Names that are new with every push are written down before they pile up.
+    if (!this.unflushedOutcomes.has(key) && this.unflushedOutcomes.size >= MAX_UNFLUSHED_OUTCOMES) {
+      setMeta(this.ctx.storage.sql, "pushOutcomes", JSON.stringify(this.mergedOutcomes()));
+      this.unflushedOutcomes.clear();
+    }
     const entry = this.unflushedOutcomes.get(key) ?? { ok: 0, rejected: 0, lastOkAt: 0 };
     if (ok) {
       entry.ok += 1;
@@ -931,7 +1028,7 @@ export class ChatRoom implements DurableObject {
       entry.lastOkAt = Math.max(entry.lastOkAt, delta.lastOkAt);
       outcomes[key] = entry;
     }
-    return outcomes;
+    return capMemberOutcomes(outcomes);
   }
 
   private flushBookkeeping(): void {
@@ -944,12 +1041,18 @@ export class ChatRoom implements DurableObject {
     this.flushAt = undefined;
   }
 
-  private async acceptRow(device: string, batch: string, payload: Uint8Array, user: string, chat: string, host: string) {
+  /** Takes a row into the log. For a team's member it is noted as theirs,
+   * and with `message` as a message they sent the chat's agent
+   * (chat-authors.ts): only a row the room takes as new is noted, so one
+   * sent again is the row it was. */
+  private async acceptRow(device: string, batch: string, payload: Uint8Array, user: string, chat: string, host: string, member?: string, message = false) {
     const sql = this.ctx.storage.sql;
     const outcome = await this.ctx.storage.transaction(async () => {
-      const result = appendRow(sql, device, batch, payload, Date.now());
+      const now = Date.now();
+      const result = appendRow(sql, device, batch, payload, now);
       if (!result.ok) return result;
       if (!result.dup) {
+        if (member) noteMemberRow(sql, member, batch, now, message);
         this.backupDirty();
         if (this.env.CHAT_ROOM_WRITE_THROUGH === "1") flushHeadSeq(sql);
         this.flushAt ??= Date.now() + BOOKKEEPING_FLUSH_MS;

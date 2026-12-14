@@ -24,7 +24,8 @@ pub fn store_path_for(profile: &EngineProfile, data_dir: &Path) -> PathBuf {
         WorkspaceScope::Synced | WorkspaceScope::Development => {
             let path = profile.store_root().join("mcp-local-servers.json");
             let shared = data_dir.join("mcp-local-servers.json");
-            if !path.exists() && shared.exists() {
+            // Never to a team: what a person connected here stays theirs.
+            if !path.exists() && shared.exists() && !wavex_proto::team::is_team_owner(profile.user_id()) {
                 let _ = std::fs::create_dir_all(profile.store_root());
                 if let Err(error) = std::fs::rename(&shared, &path) {
                     tracing::warn!(%error, "mcp: the device's servers weren't moved to this account");
@@ -370,6 +371,32 @@ impl LocalStore {
             .iter()
             .map(LocalMcpServer::to_view)
             .collect()
+    }
+
+    /// Keep alias resolution, revision check and the write under the same
+    /// lock as ordinary edits and token replacement. Persist before exposing
+    /// a changed row to readers.
+    pub(super) fn reviewed<R>(
+        &self,
+        check: impl FnOnce(&[LocalMcpServer]) -> Result<(R, Option<(String, Option<LocalMcpServer>)>), String>,
+    ) -> Result<R, String> {
+        let mut servers = lock(&self.servers);
+        let (result, change) = check(&servers)?;
+        if let Some((id, replacement)) = change {
+            let mut next = servers.clone();
+            next.retain(|s| s.id != id);
+            if let Some(mut record) = replacement {
+                record.updated_at = now_ms();
+                record.config_revision = self.bump_revision();
+                next.push(record);
+            }
+            self.persist_locked(&next)?;
+            *servers = next;
+            if !servers.iter().any(|s| s.id == id) {
+                lock(&self.refresh_locks).remove(&id);
+            }
+        }
+        Ok(result)
     }
 
     pub fn upsert(&self, mut server: LocalMcpServer) -> Result<McpServerView, String> {

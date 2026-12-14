@@ -233,6 +233,7 @@ fn device(id: &str, name: &str) -> Device {
         version: Some("0.1.0".into()),
         cursor_sdk_version: Some("1.0.31".into()),
         capabilities: Vec::new(),
+        placement: Default::default(),
     }
 }
 
@@ -267,6 +268,9 @@ fn chat(id: &str, device_id: &str) -> Chat {
         last_seen_at: None,
         room_gen: None,
         sleep: None,
+        agent_id: None,
+        task: None,
+        member_id: None,
     }
 }
 
@@ -553,6 +557,29 @@ fn future_harness_chat_rows_stay_visible_without_their_config() {
 }
 
 #[test]
+fn a_devices_placement_is_the_persons_word_and_outlives_the_devices_own_row() {
+    use wavex_proto::DevicePlacement;
+    let mut ws = RegistryDoc::new("dev-a");
+    ws.upsert_device(&device("dev-a", "laptop")).unwrap();
+    assert_eq!(ws.read_devices().unwrap()[0].placement, DevicePlacement::Normal);
+
+    assert!(ws.set_device_placement("dev-a", DevicePlacement::Manual).unwrap());
+    assert!(!ws.set_device_placement("nope", DevicePlacement::Manual).unwrap());
+    assert_eq!(ws.read_devices().unwrap()[0].placement, DevicePlacement::Manual);
+
+    // The device writes its row again, as it does on every start: it says nothing of where agents go.
+    let mut again = device("dev-a", "laptop");
+    again.placement = DevicePlacement::Preferred;
+    ws.upsert_device(&again).unwrap();
+    assert!(ws.rename_device("dev-a", "workstation").unwrap());
+    assert_eq!(ws.read_devices().unwrap()[0].placement, DevicePlacement::Manual);
+
+    // Back to normal clears the field, so the row is the one an older client wrote.
+    assert!(ws.set_device_placement("dev-a", DevicePlacement::Normal).unwrap());
+    assert_eq!(ws.read_devices().unwrap()[0].placement, DevicePlacement::Normal);
+}
+
+#[test]
 fn field_mutators_round_trip() {
     let mut ws = RegistryDoc::new("dev-a");
     ws.upsert_device(&device("dev-a", "laptop")).unwrap();
@@ -646,6 +673,23 @@ fn delete_chat_tombstones_row_and_session() {
 }
 
 #[test]
+fn deleting_a_chat_that_never_ran_here_deletes_no_session() {
+    let deleted = |doc: &RegistryDoc| -> Vec<String> {
+        doc.pending_ops().filter(|op| op.op == OpKind::Delete).map(|op| format!("{}/{}", op.kind, op.id)).collect()
+    };
+    // This device hosts it and wrote no session: there is none to delete.
+    let mut own = RegistryDoc::new("dev-a");
+    own.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+    assert!(own.delete_chat("chat-1").unwrap());
+    assert_eq!(deleted(&own), ["chats/chat-1"]);
+    // Another device hosts it: its session may be there unseen.
+    let mut other = RegistryDoc::new("dev-a");
+    other.upsert_chat(&chat("chat-2", "dev-b")).unwrap();
+    assert!(other.delete_chat("chat-2").unwrap());
+    assert_eq!(deleted(&other), ["chats/chat-2", "sessions/chat-2"]);
+}
+
+#[test]
 fn a_space_icon_is_set_whole_survives_upserts_and_clears() {
     use wavex_proto::SpaceIcon;
     let mut ws = RegistryDoc::new("dev-a");
@@ -672,10 +716,10 @@ fn a_space_icon_is_set_whole_survives_upserts_and_clears() {
 fn a_malformed_space_icon_is_no_icon_not_a_lost_row() {
     let mut ws = RegistryDoc::new("dev-a");
     ws.upsert_space(&space("sp-1", "dev-a", "/home/u/project")).unwrap();
-    ws.write(KIND_SPACES, "sp-1", OpKind::Update, fields([("icon", json!("🚀"))]));
+    ws.write(KIND_SPACES, "sp-1", OpKind::Update, fields([("icon", json!("🚀"))])).unwrap();
     let row = ws.space("sp-1").unwrap().expect("the row stays");
     assert_eq!(row.icon, None);
-    ws.write(KIND_SPACES, "sp-1", OpKind::Update, fields([("icon", json!({ "image": "file:///etc/passwd" }))]));
+    ws.write(KIND_SPACES, "sp-1", OpKind::Update, fields([("icon", json!({ "image": "file:///etc/passwd" }))])).unwrap();
     assert_eq!(ws.space("sp-1").unwrap().unwrap().icon, None);
 }
 
@@ -1057,7 +1101,7 @@ fn sidebar_ignores_old_whole_list_preferences() {
         "sidebar-v1",
         OpKind::Upsert,
         fields([("pinnedSessionIds", json!(["old"]))]),
-    );
+    ).unwrap();
     assert!(doc.sidebar_preferences().is_none());
     doc.reconcile_sidebar_pins(true).unwrap();
     assert!(
@@ -1426,7 +1470,7 @@ fn sidebar_sections_keep_placed_order_across_devices() {
     place(&mut a, "two", None, None);
     place(&mut a, "one", None, None);
     assert_eq!(order(&a), ["two", "one"]);
-    a.write_sidebar_location("legacy", "focus");
+    a.write_sidebar_location("legacy", "focus").unwrap();
     assert_eq!(order(&a), ["two", "one", "legacy"]);
     place(&mut a, "three", Some("two"), Some("one"));
     assert_eq!(order(&a), ["two", "three", "one", "legacy"]);
@@ -1443,7 +1487,7 @@ fn sidebar_sections_keep_placed_order_across_devices() {
             name: "Later".into(),
         },
     );
-    a.write_sidebar_location("one", "later");
+    a.write_sidebar_location("one", "later").unwrap();
     assert_eq!(order(&a), ["legacy", "two", "three"]);
 }
 
@@ -1747,7 +1791,7 @@ fn sidebar_sections_honor_pin_toggles_from_older_clients() {
         "session",
         OpKind::Upsert,
         fields([("pinned", json!(true))]),
-    );
+    ).unwrap();
     let prefs = doc.sidebar_preferences().unwrap();
     assert_eq!(prefs.pinned_session_ids, ["session"]);
     assert!(prefs.sections[0].session_ids.is_empty());
@@ -1756,7 +1800,7 @@ fn sidebar_sections_honor_pin_toggles_from_older_clients() {
         "session",
         OpKind::Upsert,
         fields([("pinned", json!(false))]),
-    );
+    ).unwrap();
     let prefs = doc.sidebar_preferences().unwrap();
     assert!(prefs.pinned_session_ids.is_empty());
     assert!(prefs.sections[0].session_ids.is_empty());
@@ -2335,7 +2379,8 @@ fn loading_a_bloated_snapshot_coalesces_it() {
     let (bytes, ops) = bloated_snapshot();
     assert!(ops.len() > 2_000);
     let doc = RegistryDoc::from_bytes(&bytes, "dev-a").unwrap();
-    assert_eq!(doc.pending_ops_len(), 8);
+    // chat-2 never ran here: its deletion is its row's alone.
+    assert_eq!(doc.pending_ops_len(), 7);
     let expected = {
         let mut server = HashMap::new();
         for op in &ops {
@@ -2526,7 +2571,7 @@ fn a_wait_replicates_and_an_unreadable_one_costs_only_the_wait() {
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
     assert_eq!(viewer.read_sessions().unwrap(), vec![row.clone()]);
 
-    host.write(KIND_SESSIONS, "chat", OpKind::Update, fields([("waiting", json!({ "since": "soon" }))]));
+    host.write(KIND_SESSIONS, "chat", OpKind::Update, fields([("waiting", json!({ "since": "soon" }))])).unwrap();
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
     let read = viewer.read_sessions().unwrap();
     assert_eq!(read.len(), 1);
@@ -2764,11 +2809,11 @@ fn an_older_engine_writing_only_its_own_row_still_reaches_every_copy() {
     doc.set_space_icon("sp-a", Some(&rocket())).unwrap();
 
     std::thread::sleep(std::time::Duration::from_millis(2));
-    doc.write(KIND_SPACES, "sp-b", OpKind::Update, fields([("name", json!("From an old engine"))]));
+    doc.write(KIND_SPACES, "sp-b", OpKind::Update, fields([("name", json!("From an old engine"))])).unwrap();
     assert_eq!(shown_name(&doc, "sp-a"), "From an old engine");
 
     std::thread::sleep(std::time::Duration::from_millis(2));
-    doc.write(KIND_SPACES, "sp-b", OpKind::Update, fields([("icon", Value::Null)]));
+    doc.write(KIND_SPACES, "sp-b", OpKind::Update, fields([("icon", Value::Null)])).unwrap();
     assert_eq!(shown_emoji(&doc, "sp-a"), None);
 }
 
@@ -2806,13 +2851,13 @@ fn an_unreadable_look_never_loses_a_project_row() {
     doc.set_space_icon("sp-a", Some(&rocket())).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(2));
     for row in doc.overlay_rows("repositoryLooks") {
-        doc.write(&row.kind, &row.id, OpKind::Update, fields([("name", json!(7)), ("icon", json!("🚀"))]));
+        doc.write(&row.kind, &row.id, OpKind::Update, fields([("name", json!(7)), ("icon", json!("🚀"))])).unwrap();
     }
     assert_eq!(doc.read_spaces().unwrap().len(), 1);
     assert_eq!(shown_name(&doc, "sp-a"), "Flint");
     assert_eq!(shown_emoji(&doc, "sp-a").as_deref(), Some("🚀"));
 
-    doc.write(KIND_SPACES, "sp-a", OpKind::Update, fields([("icon", json!({ "image": "file:///etc/passwd" }))]));
+    doc.write(KIND_SPACES, "sp-a", OpKind::Update, fields([("icon", json!({ "image": "file:///etc/passwd" }))])).unwrap();
     assert_eq!(doc.read_spaces().unwrap().len(), 1);
     assert_eq!(shown_emoji(&doc, "sp-a"), None);
 }
@@ -3598,4 +3643,316 @@ fn a_cloud_agent_choice_made_elsewhere_keeps_the_others() {
     let choices = doc.cloud_agent_choices("claude-code");
     assert_eq!(choices.wavex_mcp_only, Some(true));
     assert_eq!(choices.code_mode, Some(false));
+}
+
+fn agent(id: &str, device: &str) -> wavex_proto::Agent {
+    wavex_proto::Agent {
+        id: id.into(),
+        name: "Research".into(),
+        icon: None,
+        role: Some("Reads and reports".into()),
+        group_id: None,
+        chief: false,
+        instructions: "Read first.".into(),
+        config: None,
+        home_device_id: device.into(),
+        run_device_id: None,
+        place: wavex_proto::AgentPlace::Host,
+        voice: None,
+        allowed_servers: None,
+        allowed_integrations: None,
+        main_chat_id: None,
+        archived: false,
+        created_at: ts(5_000),
+    }
+}
+
+fn pushed_ops(doc: &mut RegistryDoc) -> Vec<RowOp> {
+    doc.take_pushable().into_iter().flat_map(|b| b.ops).collect()
+}
+
+#[test]
+fn an_agent_is_made_once_and_later_saves_write_only_what_changed() {
+    let mut doc = RegistryDoc::new("desktop");
+    let saved = doc.save_agent(agent("research", "desktop")).unwrap();
+    assert_eq!(doc.agent("research"), Some(saved.clone()));
+    let made = pushed_ops(&mut doc);
+    assert_eq!(made.len(), 1);
+    assert_eq!((made[0].kind.as_str(), made[0].op), (KIND_AGENTS, OpKind::Upsert));
+
+    doc.save_agent(saved.clone()).unwrap();
+    assert!(pushed_ops(&mut doc).is_empty(), "nothing changed: nothing written");
+
+    let mut renamed = saved.clone();
+    renamed.name = "  Scout ".into();
+    let renamed = doc.save_agent(renamed).unwrap();
+    assert_eq!(renamed.name, "Scout");
+    let ops = pushed_ops(&mut doc);
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].op, OpKind::Update);
+    assert_eq!(ops[0].set.as_ref().unwrap().keys().collect::<Vec<_>>(), vec!["name"]);
+    assert_eq!(doc.agent("research").unwrap().instructions, "Read first.");
+}
+
+#[test]
+fn where_an_agent_runs_is_fixed_once_it_is_made() {
+    let mut doc = RegistryDoc::new("desktop");
+    let saved = doc.save_agent(agent("research", "desktop")).unwrap();
+    let mut moved = saved.clone();
+    moved.place = wavex_proto::AgentPlace::Sandbox;
+    assert!(matches!(doc.save_agent(moved), Err(SaveAgentError::PlaceFixed)));
+    // One's own agent stays on the device it was made on (a team's may move).
+    let mut rehomed = saved.clone();
+    rehomed.home_device_id = "laptop".into();
+    assert!(matches!(doc.save_agent(rehomed), Err(SaveAgentError::PlaceFixed)));
+    assert_eq!(doc.agent("research"), Some(saved));
+    // Its sandbox, once it exists, is named without moving it.
+    assert!(doc.set_agent_run_device("research", Some("sbx-1")));
+    assert_eq!(doc.agent("research").unwrap().run_device(), "sbx-1");
+    assert!(!doc.set_agent_run_device("nobody", Some("sbx-1")));
+}
+
+#[test]
+fn an_agent_over_its_limits_is_refused_and_nothing_is_queued() {
+    let mut doc = RegistryDoc::new("desktop");
+    let mut long = agent("research", "desktop");
+    long.instructions = "x".repeat(wavex_proto::MAX_AGENT_INSTRUCTIONS_UNITS + 1);
+    assert!(matches!(
+        doc.save_agent(long),
+        Err(SaveAgentError::Invalid(wavex_proto::AgentError::Instructions))
+    ));
+    assert_eq!(doc.pending_ops_len(), 0);
+    assert!(doc.read_agents().is_empty());
+}
+
+#[test]
+fn the_longest_instructions_go_out_whole() {
+    let mut doc = RegistryDoc::new("desktop");
+    let mut full = agent("research", "desktop");
+    // Newlines count double for the room: the limit is in its measure.
+    full.instructions = "line\n".repeat(wavex_proto::MAX_AGENT_INSTRUCTIONS_UNITS / 6);
+    full.role = Some("r".repeat(wavex_proto::MAX_AGENT_ROLE_CHARS));
+    let saved = doc.save_agent(full).unwrap();
+    let ops = pushed_ops(&mut doc);
+    assert!(ops.iter().all(fits_op_budget));
+    let written = ops
+        .iter()
+        .find_map(|op| op.set.as_ref().unwrap().get("instructions"))
+        .and_then(Value::as_str)
+        .unwrap();
+    assert_eq!(written, saved.instructions, "never cut to fit");
+    assert!(!written.ends_with('…'));
+}
+
+#[test]
+fn two_devices_editing_one_agent_both_land() {
+    let mut doc = RegistryDoc::new("desktop");
+    doc.save_agent(agent("research", "desktop")).unwrap();
+    let made = pushed_ops(&mut doc).remove(0);
+    let row = applied(None, &made);
+    assert!(doc.apply_rows(1, vec![row.clone()]));
+    // The phone rewrites the instructions while the desktop renames it.
+    let mut renamed = doc.agent("research").unwrap();
+    renamed.name = "Scout".into();
+    doc.save_agent(renamed).unwrap();
+    let row = applied(Some(&row), &RowOp {
+        kind: KIND_AGENTS.into(),
+        id: "research".into(),
+        op: OpKind::Update,
+        set: Some(fields([("instructions", json!("Ask before you read."))])),
+        hlc: hlc_by(i64::MAX / 4, "phone"),
+        clocks: None,
+    });
+    assert!(doc.apply_rows(2, vec![row]));
+    let agent = doc.agent("research").unwrap();
+    assert_eq!(agent.name, "Scout");
+    assert_eq!(agent.instructions, "Ask before you read.");
+}
+
+#[test]
+fn renaming_an_agent_preserves_fields_only_the_newer_peer_can_read() {
+    let mut doc = RegistryDoc::new("desktop");
+    let row = applied(None, &RowOp {
+        kind: KIND_AGENTS.into(),
+        id: "research".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("research")),
+            ("name", json!("Research")),
+            ("homeDeviceId", json!("laptop")),
+            ("config", json!({ "harness": "from-the-future" })),
+            ("icon", json!({ "hue": "blue", "badge": "new" })),
+        ])),
+        hlc: hlc_by(10, "laptop"),
+        clocks: None,
+    });
+    assert!(doc.apply_rows(1, vec![row]));
+    let mut renamed = doc.agent("research").unwrap();
+    assert!(renamed.config.is_none());
+    renamed.name = "Scout".into();
+    doc.save_agent(renamed).unwrap();
+    let ops = pushed_ops(&mut doc);
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].set, Some(fields([("name", json!("Scout"))])));
+
+    // Clearing an icon that this build can read still works.
+    let mut changed = doc.agent("research").unwrap();
+    changed.icon = None;
+    doc.save_agent(changed).unwrap();
+    assert_eq!(pushed_ops(&mut doc)[0].set, Some(fields([("icon", Value::Null)])));
+}
+
+#[test]
+fn an_agent_row_from_a_newer_build_is_shown_but_not_run_as_the_person() {
+    let mut doc = RegistryDoc::new("desktop");
+    let row = applied(None, &RowOp {
+        kind: KIND_AGENTS.into(),
+        id: "orbiter".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("orbiter")),
+            ("name", json!("Orbiter")),
+            ("homeDeviceId", json!("laptop")),
+            ("place", json!("orbit")),
+            ("config", json!({ "harness": "from-the-future" })),
+            ("createdAt", json!(9_000)),
+            ("somethingNew", json!({ "a": 1 })),
+        ])),
+        hlc: hlc_by(10, "laptop"),
+        clocks: None,
+    });
+    assert!(doc.apply_rows(1, vec![row]));
+    let agent = doc.agent("orbiter").unwrap();
+    assert_eq!(agent.place, wavex_proto::AgentPlace::Unknown);
+    assert!(!agent.place.runnable());
+    assert_eq!(agent.config, None, "a config this build can't read is left out");
+    assert!(matches!(
+        doc.save_agent(agent),
+        Err(SaveAgentError::Invalid(wavex_proto::AgentError::Place))
+    ));
+}
+
+#[test]
+fn agents_read_oldest_first_and_a_deleted_one_leaves_its_chats() {
+    let mut doc = RegistryDoc::new("desktop");
+    let mut younger = agent("a-younger", "desktop");
+    younger.created_at = ts(9_000);
+    doc.save_agent(younger).unwrap();
+    doc.save_agent(agent("z-older", "desktop")).unwrap();
+    assert_eq!(
+        doc.read_agents().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        vec!["z-older", "a-younger"]
+    );
+    doc.upsert_chat(&chat("chat-1", "desktop")).unwrap();
+    assert!(doc.set_chat_agent("chat-1", Some("z-older")).unwrap());
+    assert!(doc.set_agent_main_chat("z-older", Some("chat-1")));
+    assert_eq!(doc.agent("z-older").unwrap().main_chat_id.as_deref(), Some("chat-1"));
+    assert_eq!(doc.agent_chats("z-older").unwrap().len(), 1);
+    assert!(doc.delete_agent("z-older"));
+    assert!(!doc.delete_agent("z-older"));
+    assert_eq!(doc.agent("z-older"), None);
+    let chat = doc.chat("chat-1").unwrap().unwrap();
+    assert_eq!(chat.agent_id.as_deref(), Some("z-older"), "the chat stays, as a chat");
+}
+
+#[test]
+fn a_chat_upsert_never_clears_the_agent_or_task_another_device_wrote() {
+    let mut doc = RegistryDoc::new("desktop");
+    doc.upsert_chat(&chat("chat-1", "desktop")).unwrap();
+    assert_eq!(doc.chat("chat-1").unwrap().unwrap().agent_id, None);
+    assert!(!doc.set_chat_agent("missing", Some("research")).unwrap());
+    doc.set_chat_agent("chat-1", Some("research")).unwrap();
+    doc.set_chat_task(
+        "chat-1",
+        &wavex_proto::ChatTask {
+            assigned_by: Some("chief-chat".into()),
+            lane: Some(wavex_proto::TaskLane::Blocked),
+            rank: Some("8".into()),
+            needs: None,
+        },
+    )
+    .unwrap();
+    assert!(!doc.set_chat_needs("missing", Some("Pick a date")).unwrap());
+    doc.set_chat_needs("chat-1", Some("Pick a date")).unwrap();
+    let pending = doc.pending_ops_len();
+    doc.set_chat_needs("chat-1", Some("Pick a date")).unwrap();
+    assert_eq!(doc.pending_ops_len(), pending, "the same line again writes nothing");
+    doc.set_chat_agent("chat-1", Some("research")).unwrap();
+    assert_eq!(doc.pending_ops_len(), pending, "the same agent again writes nothing");
+    // The host writes the row again from what it knows (an older build's
+    // `Chat` carries neither field).
+    doc.upsert_chat(&chat("chat-1", "desktop")).unwrap();
+    let chat = doc.chat("chat-1").unwrap().unwrap();
+    assert_eq!(chat.agent_id.as_deref(), Some("research"));
+    let task = chat.task.unwrap();
+    assert_eq!(task.assigned_by.as_deref(), Some("chief-chat"));
+    assert_eq!(task.lane, Some(wavex_proto::TaskLane::Blocked));
+    assert_eq!(task.rank.as_deref(), Some("8"));
+    assert_eq!(task.needs.as_deref(), Some("Pick a date"));
+    // Back to following its own status: what it needs the person for is
+    // not the board's to clear.
+    doc.set_chat_task("chat-1", &wavex_proto::ChatTask::default()).unwrap();
+    let left = doc.chat("chat-1").unwrap().unwrap().task.unwrap();
+    assert_eq!((left.lane, left.needs.as_deref()), (None, Some("Pick a date")));
+    doc.set_chat_needs("chat-1", None).unwrap();
+    assert_eq!(doc.chat("chat-1").unwrap().unwrap().task, None);
+}
+
+#[test]
+fn a_task_lane_from_a_newer_build_follows_the_chat_instead() {
+    let mut doc = RegistryDoc::new("desktop");
+    doc.upsert_chat(&chat("chat-1", "desktop")).unwrap();
+    let made = pushed_ops(&mut doc).remove(0);
+    let row = applied(None, &made);
+    let row = applied(Some(&row), &RowOp {
+        kind: KIND_CHATS.into(),
+        id: "chat-1".into(),
+        op: OpKind::Update,
+        set: Some(fields([("agentId", json!("research")), ("taskLane", json!("review"))])),
+        hlc: hlc_by(i64::MAX / 4, "phone"),
+        clocks: None,
+    });
+    assert!(doc.apply_rows(1, vec![row]));
+    let chat = doc.chat("chat-1").unwrap().unwrap();
+    assert_eq!(chat.agent_id.as_deref(), Some("research"));
+    assert_eq!(chat.task, None);
+    assert_eq!(doc.read_chats().unwrap()[0].agent_id.as_deref(), Some("research"));
+}
+
+#[test]
+fn groups_keep_their_order_and_a_deleted_one_leaves_its_agents() {
+    let mut doc = RegistryDoc::new("desktop");
+    let group = |id: &str, order: &str| wavex_proto::AgentGroup {
+        id: id.into(),
+        name: format!(" {id} "),
+        hue: Some("teal".into()),
+        lead_agent_id: None,
+        order_key: Some(order.into()),
+        created_at: ts(1_000),
+    };
+    doc.save_agent_group(group("finance", "8")).unwrap();
+    let saved = doc.save_agent_group(group("build", "4")).unwrap();
+    assert_eq!(saved.name, "build");
+    assert_eq!(
+        doc.read_agent_groups().iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+        vec!["build", "finance"]
+    );
+    let mut member = agent("research", "desktop");
+    member.group_id = Some("finance".into());
+    doc.save_agent(member).unwrap();
+    pushed_ops(&mut doc);
+    let mut led = group("finance", "8");
+    led.lead_agent_id = Some("research".into());
+    doc.save_agent_group(led).unwrap();
+    let ops = pushed_ops(&mut doc);
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].set.as_ref().unwrap().keys().collect::<Vec<_>>(), vec!["leadAgentId"]);
+    assert!(doc.delete_agent_group("finance"));
+    assert_eq!(doc.agent("research").unwrap().group_id.as_deref(), Some("finance"));
+    let mut loud = group("ops", "2");
+    loud.hue = Some("Bright Red".into());
+    assert!(matches!(
+        doc.save_agent_group(loud),
+        Err(SaveAgentError::Invalid(wavex_proto::AgentError::Hue))
+    ));
 }

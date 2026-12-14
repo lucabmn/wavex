@@ -144,3 +144,17 @@ fn a_toast_whose_button_was_a_function_goes_with_its_load_and_never_stands_witho
     app.frames(20);
     assert_eq!(count(&mut app, "Branch deleted"), 0, "it stayed up with no button:\n{}", app.tree());
 }
+
+#[test]
+fn a_server_an_agent_asks_to_add_is_named_with_what_would_hide_or_turn_it_written_out() {
+    let dir = storage("mcp-sly");
+    let mut app = launch(&dir);
+    assert!(app.host.run_command("waiting.mcp_sly"));
+    app.frames(30);
+    assert_eq!(app.error(), None);
+    let texts = app.texts();
+    let said = r"An agent asks to add Files\u{202e}txt.exe\u{a}Allowed \u{5c}u{202e}";
+    assert!(texts.iter().any(|t| t == said), "missing {said}: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains(['\u{202E}', '\n'])), "{texts:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

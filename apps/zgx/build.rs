@@ -1,29 +1,32 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         use std::{path::PathBuf, process::Command};
-        let source = "native/dictation_permission.m";
-        println!("cargo:rerun-if-changed={source}");
         let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        let object = out.join("dictation-permission.o");
-        assert!(
-            Command::new("clang")
-                .args(["-fobjc-arc", "-c", source, "-o"])
+        println!("cargo:rustc-link-search=native={}", out.display());
+        let compile = |name: &str| {
+            let source = format!("native/{name}.m");
+            println!("cargo:rerun-if-changed={source}");
+            let object = out.join(format!("{name}.o"));
+            assert!(Command::new("clang")
+                .args(["-fobjc-arc", "-c", &source, "-o"])
                 .arg(&object)
                 .status()
                 .unwrap()
-                .success()
-        );
-        assert!(
-            Command::new("ar")
+                .success());
+            assert!(Command::new("ar")
                 .arg("crus")
-                .arg(out.join("libdictation-permission.a"))
+                .arg(out.join(format!("lib{name}.a")))
                 .arg(object)
                 .status()
                 .unwrap()
-                .success()
-        );
-        println!("cargo:rustc-link-search=native={}", out.display());
-        println!("cargo:rustc-link-lib=static=dictation-permission");
+                .success());
+            println!("cargo:rustc-link-lib=static={name}");
+        };
+        compile("dictation_permission");
+        if std::env::var_os("CARGO_FEATURE_BETA").is_some() {
+            compile("autostart");
+            println!("cargo:rustc-link-lib=framework=ServiceManagement");
+        }
         println!("cargo:rustc-link-lib=framework=AVFoundation");
     }
 

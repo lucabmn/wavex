@@ -23,15 +23,16 @@ impl RegistryDoc {
         pins
     }
 
-    pub(super) fn initialize_sidebar_pins(&mut self) {
+    pub(super) fn initialize_sidebar_pins(&mut self) -> Result<(), DocError> {
         if !self.sidebar_pins_initialized() {
             self.write(
                 KIND_PREFERENCES,
                 SIDEBAR_PINS_STATE_ID,
                 OpKind::Upsert,
                 fields([("initialized", json!(true))]),
-            );
+            )?;
         }
+        Ok(())
     }
 
     pub fn change_sidebar_pin(&mut self, change: &SidebarPinChange) -> Result<(), DocError> {
@@ -62,7 +63,7 @@ impl RegistryDoc {
         {
             return Err(DocError::Schema("Session no longer exists".into()));
         }
-        self.initialize_sidebar_pins();
+        self.initialize_sidebar_pins()?;
         self.observe_sidebar_row("sidebarLocations", id);
         if let Some(row) = self.overlay_row(KIND_SIDEBAR_PINS, id) {
             if let Some(clock) = row.max_clock() {
@@ -80,14 +81,14 @@ impl RegistryDoc {
         }
         if matches!(change, SidebarPinChange::Unpin { .. }) {
             if current.iter().any(|v| v == id) {
-                self.write_sidebar_location(id, "");
+                self.write_sidebar_location(id, "")?;
             }
             self.write(
                 KIND_SIDEBAR_PINS,
                 id,
                 OpKind::Upsert,
                 fields([("pinned", json!(false))]),
-            );
+            )?;
             return Ok(());
         }
         if matches!(change, SidebarPinChange::Move { .. }) && !current.iter().any(|v| v == id) {
@@ -113,16 +114,16 @@ impl RegistryDoc {
         let mut set = fields([("orderKey", json!(key))]);
         if matches!(change, SidebarPinChange::Pin { .. }) {
             set.insert("pinned".into(), json!(true));
-            self.write_sidebar_location(id, "pinned");
+            self.write_sidebar_location(id, "pinned")?;
         }
-        self.enqueue_ops(vec![RowOp {
+        self.enqueue_checked(vec![RowOp {
             kind: KIND_SIDEBAR_PINS.into(),
             id: id.into(),
             op: OpKind::Upsert,
             set: Some(set),
             hlc,
             clocks: None,
-        }]);
+        }])?;
         Ok(())
     }
 }

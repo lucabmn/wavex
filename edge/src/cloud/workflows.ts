@@ -9,6 +9,7 @@ import {
   START_ENGINE_COMMAND,
   STOP_ENGINE_COMMAND,
   installCommand,
+  type AgentEnv,
   type SessionEnv
 } from "./install-script";
 import { cloudAccountName, parseMachine, parseTemplate, parseTtlSeconds } from "./policy";
@@ -188,16 +189,20 @@ const requireProvider = (env: Env, name: string): SandboxProvider => {
 const ttlFor = (env: Env, provider: SandboxProvider) =>
   effectiveTtl(provider.capabilities, parseTtlSeconds(env.CLOUD_TTL_SECONDS));
 
-const sessionEnv = (p: ProvisionParams): SessionEnv => ({
+const sessionEnv = (p: ProvisionParams): SessionEnv | AgentEnv => ({
   WAVEX_RUNNER_ENROLL: `${p.orgId}.${p.userId}.${p.deviceId}.${p.enrollCode}`,
   WAVEX_EDGE_URL: p.edgeUrl,
   WAVEX_DEVICE_NAME: "Cloud session",
   WAVEX_DEVICE_PLATFORM: "cloud",
   WAVEX_CLOUD_ACCOUNT: p.accountDeviceId,
-  WAVEX_CLOUD_CHAT: p.chatId,
-  WAVEX_CLOUD_REPO: p.project.cloneUrl,
-  WAVEX_CLOUD_PATH: p.project.path,
-  WAVEX_CLOUD_BRANCH: p.project.defaultBranch
+  ...(p.agentId !== undefined
+    ? { WAVEX_CLOUD_AGENT: p.agentId }
+    : {
+        WAVEX_CLOUD_CHAT: p.chatId,
+        WAVEX_CLOUD_REPO: p.project.cloneUrl,
+        WAVEX_CLOUD_PATH: p.project.path,
+        WAVEX_CLOUD_BRANCH: p.project.defaultBranch
+      })
 });
 
 export class ProvisionWorkflow extends WorkflowEntrypoint<Env, ProvisionParams> {

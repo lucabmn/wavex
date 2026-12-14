@@ -17,8 +17,10 @@ pub mod wake;
 pub use chat_client::{
     ChatClient, ChatDocSink, ChatEvent, ChatStatsSnapshot, ChatTuning, CheckpointFetcher,
 };
+pub use registry::guest::{GuestAccess, GuestRegistry, GuestWriteError};
 pub use registry::{
-    ReconnectState, RegistryClient, RegistryEvent, RegistryTransport, RegistryTuning,
+    PushRejection, ReconnectState, RegistryClient, RegistryEvent, RegistryTransport,
+    RegistryTuning, RejectedOp,
 };
 pub use store::{DocsStore, PendingSidecarCorrection, StoreError};
 pub use store_recovery::{Recovery as StoreRecovery, corruption_seen, marker_path as store_check_marker, request_check as request_store_check};

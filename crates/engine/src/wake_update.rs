@@ -15,7 +15,7 @@ const TRIAL_LIMIT: Duration = Duration::from_secs(5 * 60);
 static ARMED: AtomicBool = AtomicBool::new(false);
 
 pub fn arm() {
-    let armed = crate::runner::session().is_some()
+    let armed = crate::runner::session_machine()
         && !wavex_update::transaction::in_trial()
         && wavex_update::can_update_at_boot();
     ARMED.store(armed, Ordering::SeqCst);

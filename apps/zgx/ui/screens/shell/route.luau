@@ -1,11 +1,12 @@
 -- Where the main window is: a new chat (`home`), a session (`session/:id`) or a page of settings (`settings/:page`), in one `ui.router` with the history behind an
 
 local sessions = require("@account/sessions")
+local team = require("@account/team")
 local look = require("@app/screens/shell/project_look")
 
 local M = {}
 
-export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string? }
+export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string?, agent: string? }
 export type Project = { id: string, device: string?, path: string?, name: string? }
 export type Session = { id: string, device: string?, cwd: string?, title: string?, project: string? }
 export type Choice = { value: string, label: string, hue: string?, src: string?, emoji: string?, project: string? }
@@ -15,6 +16,9 @@ local ROUTES = {
 	session = "/session/:id",
 	settings = "/settings/:page",
 	plugin = "/plugin/:plugin/:page",
+	agents = "/agents",
+	agent = "/agent/:id",
+	team_agent = "/team-agent/:id",
 }
 type Route = { name: string, params: { [string]: string }, path: string }
 local router: any = nil
@@ -32,6 +36,17 @@ local function parse(path: string): Route
 	local plugin, ppage = string.match(path, "^/plugin/([^/]+)/([^/]+)$")
 	if plugin then
 		return { name = "plugin", params = { plugin = plugin, page = ppage }, path = path }
+	end
+	if path == "/agents" then
+		return { name = "agents", params = {}, path = path }
+	end
+	local agent = string.match(path, "^/agent/([^/]+)$")
+	if agent then
+		return { name = "agent", params = { id = agent }, path = path }
+	end
+	local team_agent = string.match(path, "^/team%-agent/([^/]+)$")
+	if team_agent then
+		return { name = "team_agent", params = { id = team_agent }, path = path }
 	end
 	return { name = "home", params = {}, path = "/" }
 end
@@ -214,6 +229,10 @@ local where = steady(function(): Current
 		return { name = "settings", page = r.params.page }
 	elseif r.name == "plugin" then
 		return { name = "plugin", plugin = r.params.plugin, page = r.params.page }
+	elseif r.name == "agents" then
+		return { name = "agents" }
+	elseif r.name == "agent" or r.name == "team_agent" then
+		return { name = r.name, agent = r.params.id }
 	end
 	local p = chosen:get()
 	if p and p ~= "none" and sessions.state:get() == "ready" and not project_of(p) then
@@ -222,6 +241,36 @@ local where = steady(function(): Current
 	return { name = "home", project = p }
 end)
 M.current = where
+
+-- Whether a route is a page that isn't a chat (a plugin's, or the agents'): nothing of a chat shows on one, the composer least of all.
+function M.is_page(name: string): boolean
+	return name == "plugin" or name == "agents" or name == "agent" or name == "team_agent"
+end
+
+-- The chats the person opened with a team's agents, by id, each with its agent. A team's chat is in none of the person's own lists, so this is how one is still known for what it was once the team shows it no more, and after a restart before the team has been heard from.
+local team_chats = ui.persist("shell_team_chats", {} :: { [string]: string })
+local TEAM_CHATS_MOST = 200
+
+-- The agent of a team's whose chat `id` is, by what the team shows now or what was opened before; nothing for a chat of the person's own.
+function M.team_chat(id: string?): string?
+	if not id then
+		return nil
+	end
+	local _, agent = team.chat(id)
+	if agent then
+		return agent.id
+	end
+	return team_chats:get()[id]
+end
+
+-- Whether the chat on the page (the one under the settings too) is one with a team's agent.
+function M.in_team_chat(): boolean
+	local c = M.chat:get()
+	return c.name == "session" and M.team_chat(c.session) ~= nil
+end
+function M.on_page(): boolean
+	return M.is_page(where:get().name)
+end
 
 local held = ui.state("shell_chat_route", { name = "home" } :: Current)
 ui.effect(function()
@@ -348,6 +397,11 @@ ui.effect(function()
 				return
 			end
 		end
+		-- A chat with a team's agent is in none of these lists: it stays where it was, and says so itself if the team shows it no more.
+		if team_chats:peek()[id] ~= nil or (team.chat(id)) ~= nil then
+			M.launched:set(true)
+			return
+		end
 		local archived = false
 		for _, c in now.archived or {} do
 			if c.id == id then
@@ -467,7 +521,10 @@ ui.effect(function()
 	end
 end)
 
+-- Starting afresh in the same project can leave the route unchanged.
+M.draft_number = ui.state("shell_draft_number", 0)
 function M.new_chat(project: string?, device: string?)
+	M.draft_number:set(M.draft_number:peek() + 1)
 	if project == nil and device == nil then
 		project = narrowed_to()
 		if project == nil then
@@ -525,7 +582,9 @@ function M.settings(page: string?)
 	go("settings", { page = to })
 end
 
-local link = ui.shared("app.link", { seq = 0 } :: { seq: number, chat: string?, settings: string? })
+local link = ui.shared("app.link", { seq = 0 } :: { seq: number, chat: string?, settings: string?, agent: string?, needs_you: boolean? })
+-- The agents page's tab (screens/agents), for a link that opens what needs the person.
+local agents_tab = ui.persist("agents_tab", "stage")
 local followed = ui.state("shell_link_followed", 0)
 ui.effect(function()
 	local l = link:get()
@@ -534,9 +593,20 @@ ui.effect(function()
 	end
 	followed:set(l.seq)
 	if l.chat then
-		M.open_session(l.chat)
+		-- A link to a chat with a team's agent opens it as what it is, never as one of the person's own.
+		local _, of_team = team.chat(l.chat)
+		if of_team then
+			M.open_team_chat(l.chat, of_team.id)
+		else
+			M.open_session(l.chat)
+		end
 	elseif l.settings then
 		M.settings(l.settings)
+	elseif l.agent then
+		M.agent(l.agent)
+	elseif l.needs_you then
+		agents_tab:set("inbox")
+		M.agents()
 	end
 end)
 
@@ -549,6 +619,78 @@ function M.plugin_page(plugin: string, page: string)
 		return
 	end
 	go("plugin", { plugin = plugin, page = page })
+end
+
+-- The agents: everyone in the office.
+function M.agents()
+	if at().name ~= "agents" then
+		go("agents")
+	end
+end
+
+-- One agent's own page.
+function M.agent(id: string)
+	local r = at()
+	if r.name ~= "agent" or r.params.id ~= id then
+		go("agent", { id = id })
+	end
+end
+
+-- The page of one of the team's agents.
+function M.team_agent(id: string)
+	local r = at()
+	if r.name ~= "team_agent" or r.params.id ~= id then
+		go("team_agent", { id = id })
+	end
+end
+
+-- Keeps the chat `id` known as one with the team's agent `agent`.
+local function remember_team_chat(id: string, agent: string)
+	local known = team_chats:peek()
+	if known[id] ~= agent then
+		local next = table.clone(known)
+		local n = 0
+		for _ in next do
+			n += 1
+		end
+		-- Kept small: past the most, the ones the team shows no more go first.
+		if n >= TEAM_CHATS_MOST then
+			for old in known do
+				if not team.chat(old) then
+					next[old] = nil
+				end
+			end
+		end
+		next[id] = agent
+		team_chats:set(next)
+	end
+end
+
+-- Opens one of the person's chats with a team's agent, in the chat view.
+function M.open_team_chat(id: string, agent: string)
+	remember_team_chat(id, agent)
+	M.open_session(id)
+end
+
+-- A team's chat on the page is known for one from then on, however it was opened (a link that came before the team was heard from, a chat named in a transcript): after a restart it opens again as what it is.
+ui.effect(function()
+	local c = M.chat:get()
+	if c.name ~= "session" or not c.session then
+		return
+	end
+	local _, agent = team.chat(c.session)
+	if agent then
+		remember_team_chat(c.session, agent.id)
+	end
+end)
+
+-- A chat with a team's agent that is gone for good (deleted) is known for one no more.
+function M.forget_team_chat(id: string)
+	if team_chats:peek()[id] ~= nil then
+		local next = table.clone(team_chats:peek())
+		next[id] = nil
+		team_chats:set(next)
+	end
 end
 
 function M.leave_settings()

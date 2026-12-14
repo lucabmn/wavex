@@ -20,6 +20,40 @@ pub mod capabilities {
 
     pub const ASYNC_DELEGATION_V1: &str = "async-delegation-v1";
 
+    /// Persistent agents (`crate::agents`): a device that advertises it runs
+    /// them, and an agent is only ever at home on one that does.
+    pub const AGENTS_V1: &str = crate::agents::AGENTS_CAPABILITY;
+    /// Advertised only by a personal engine that can manage Cloud agents.
+    pub const CLOUD_AGENTS_V1: &str = "cloud-agents-v1";
+
+    /// Routines (`crate::routines`): a device that keeps and fires the
+    /// routines of the agents that run on it.
+    pub const ROUTINES_V1: &str = crate::routines::ROUTINES_CAPABILITY;
+
+    /// Requests to change agents (`crate::agent_requests`): a device that
+    /// takes them from its agents and applies the ones the person approves.
+    pub const AGENT_REQUESTS_V1: &str = crate::agent_requests::AGENT_REQUESTS_CAPABILITY;
+    /// Personal holders can verify a revision when answering an agent or MCP request.
+    pub const REQUEST_REVIEW_V1: &str = "request-review-v1";
+
+    /// Integrations (`crate::integrations`): a device that lists and connects
+    /// the person's accounts in other services and runs their tools.
+    pub const INTEGRATIONS_V1: &str = crate::integrations::INTEGRATIONS_CAPABILITY;
+
+    /// Voice calls for one agent or one chat (`crate::voice::remote`): a
+    /// device that answers `PrepareVoiceTargetV1`.
+    pub const VOICE_TARGET_V1: &str = crate::voice::remote::TARGET_CAPABILITY;
+
+    /// Sandbox machines (`crate::sandbox`). Not in `CURRENT` yet: a device
+    /// advertises it once it can run one.
+    pub const SANDBOX_DEVICE_V1: &str = crate::sandbox::SANDBOX_CAPABILITY;
+
+    /// A team's agents (`crate::team`). Not in `CURRENT`: an engine says it
+    /// where it holds: one that is a team's device, in its own device row,
+    /// and one that keeps the team of the person's organization beside
+    /// their own registry (`crate::team_state`), there and in `EngineInfo`.
+    pub const TEAM_AGENTS_V1: &str = crate::team::TEAM_AGENTS_CAPABILITY;
+
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,
         MESSAGE_QUEUE_V1,
@@ -36,6 +70,11 @@ pub mod capabilities {
         UPDATE_ABILITY_V1,
         ATTACHMENT_STORE_V1,
         crate::voice::remote::CAPABILITY,
+        AGENTS_V1,
+        ROUTINES_V1,
+        AGENT_REQUESTS_V1,
+        INTEGRATIONS_V1,
+        VOICE_TARGET_V1,
     ];
 
     pub fn current() -> Vec<String> {
@@ -138,7 +177,12 @@ mod tests {
                     "zgx-interface-v1",
                     "update-ability-v1",
                     "attachment-store-v1",
-                    "voice-client-media-v1"
+                    "voice-client-media-v1",
+                    "agents-v1",
+                    "routines-v1",
+                    "agent-requests-v1",
+                    "integrations-v1",
+                    "voice-target-v1"
                 ],
             })
         );

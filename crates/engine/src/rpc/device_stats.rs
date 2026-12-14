@@ -139,6 +139,7 @@ mod tests {
             version: version.map(str::to_string),
             cursor_sdk_version: None,
             capabilities: Vec::new(),
+            placement: Default::default(),
         }
     }
 

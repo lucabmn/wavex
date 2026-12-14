@@ -1696,6 +1696,7 @@ async fn run_session(session: Session) {
     let dir = directory.as_deref();
 
     let access = access(&request);
+    let held = crate::approval::held(&request);
     let mut plan = request.plan;
     let agent = if plan {
         Some(PLAN_AGENT)
@@ -2163,6 +2164,7 @@ async fn run_session(session: Session) {
                 generation: turn_generation,
                 updates_tx: &updates_tx,
                 access,
+                held,
             })
             .await;
             match outcome {
@@ -3128,6 +3130,8 @@ struct BusCtx<'a> {
     generation: u64,
     updates_tx: &'a mpsc::UnboundedSender<TurnUpdate>,
     access: AccessMode,
+    /// Whether the run is held (`crate::approval::HELD_ENV`).
+    held: bool,
 }
 
 async fn deliver_reply(
@@ -3223,6 +3227,7 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
         generation,
         updates_tx,
         access,
+        held,
     } = ctx;
     let payload = event.get("payload").unwrap_or(event);
     let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
@@ -3558,12 +3563,16 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
             } else {
                 crate::approval::Action::Other
             };
-            let ask = (!crate::approval::allowed_without_asking(access, action)).then(|| {
+            // A held run is refused what would take it out of its folder,
+            // before anybody is asked.
+            let refused = held && held_refuses(permission, props, dir);
+            let ask = (!refused && !crate::approval::allowed_without_asking(access, action)).then(|| {
                 let question = permission_question(props, dir);
                 (question.clone(), (request_input)(vec![question]))
             });
             tokio::spawn(async move {
                 let reply = match ask {
+                    None if refused => "reject",
                     None => "once",
                     Some((question, answers)) => {
                         let answers = answers.await.unwrap_or_default();
@@ -4037,6 +4046,20 @@ fn part_delta_events(
             text: delta.to_owned(),
         }
     }]
+}
+
+/// Whether a held run in the folder `dir` is refused the permission
+/// OpenCode asks for: anything outside the project, and a change to a file
+/// that isn't in it.
+fn held_refuses(permission: &str, props: &Value, dir: Option<&str>) -> bool {
+    if permission == "external_directory" {
+        return true;
+    }
+    let path = props.pointer("/metadata/filepath").and_then(Value::as_str);
+    match (is_edit_permission(permission), path, dir) {
+        (true, Some(path), Some(dir)) => !crate::approval::inside(dir, path),
+        _ => false,
+    }
 }
 
 fn permission_question(props: &Value, dir: Option<&str>) -> UserInputQuestion {
