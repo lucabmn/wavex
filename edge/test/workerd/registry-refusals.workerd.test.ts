@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { AUTH_USER_HEADER } from "../../src/env";
-import { MAX_OP_BYTES, type Op } from "../../src/registry-core";
+import { MAX_AGENT_INSTRUCTIONS_UNITS, MAX_OP_BYTES, type Op } from "../../src/registry-core";
 
 /** A refused push names its batch and says it is for good, so a client can
  * stop queueing it. Before, the refusal named nothing: the batch stayed
@@ -66,6 +66,23 @@ describe("a refused push names its batch", () => {
       error: "invalid_op",
       message: "cloudAgents/codex: invalid cloud agent field"
     });
+  });
+
+  it("over HTTPS: an agent takes a newer client's field, and not a known one of the wrong shape", async () => {
+    const agent = (set: Op["set"]): Op => ({ kind: "agents", id: "a1", op: "upsert", hlc: hlc(), set });
+    const made = await pushHttp("http-agents", "b-agent", [
+      agent({ id: "a1", name: "Research", homeDeviceId: "mac", place: "host", chief: false, fieldFromANewerClient: { any: "shape" } })
+    ]);
+    expect(made.status).toBe(200);
+    expect(await made.json()).toMatchObject({ batch: "b-agent", applied: 1 });
+
+    const long = await pushHttp("http-agents", "b-long", [agent({ instructions: "a".repeat(MAX_AGENT_INSTRUCTIONS_UNITS + 1) })]);
+    expect(long.status).toBe(400);
+    expect(await long.json()).toEqual({ error: "invalid_op", message: "agents/a1: invalid agent field: instructions" });
+
+    const whole = await pushHttp("http-agents", "b-whole", [agent({ instructions: "a".repeat(MAX_AGENT_INSTRUCTIONS_UNITS) })]);
+    expect(whole.status).toBe(200);
+    expect(await whole.json()).toMatchObject({ batch: "b-whole", applied: 1 });
   });
 
   it("over HTTPS: a malformed push names no batch and is not marked for good", async () => {

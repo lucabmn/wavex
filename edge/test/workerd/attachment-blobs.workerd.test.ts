@@ -12,7 +12,7 @@ import {
 } from "../../src/attachment-blobs";
 import type { Env } from "../../src/env";
 import { encodeHlc, type Op } from "../../src/registry-core";
-import { call, newUser, userBearer, type TestUser } from "./cloud-helpers";
+import { call, newUser, readySession, runnerToken, userBearer, type TestUser } from "./cloud-helpers";
 
 const rand = () => crypto.randomUUID().slice(0, 8);
 let clock = 0;
@@ -127,10 +127,12 @@ describe("attachment bytes", () => {
     expect(new Uint8Array(await mine!.arrayBuffer())).toEqual(PNG);
   });
 
-  it("any of the person's machines may reach them, whichever hosts the chat", async () => {
-    const { user, otherMachine, path } = await world();
+  it("another machine needs an explicit choice for its chat to reach them", async () => {
+    const { u, user, otherMachine, path } = await world();
     await (await put(user, path, PNG)).body?.cancel();
-    const read = await call("GET", path, otherMachine);
+    expect((await call("GET", path, otherMachine)).status).toBe(403);
+    const { deviceId, key } = await readySession(u, undefined, undefined, "devices");
+    const read = await call("GET", path, `Bearer ${await runnerToken(u, deviceId, key)}`);
     expect(read.status).toBe(200);
     expect(new Uint8Array(await read.arrayBuffer())).toEqual(PNG);
   });

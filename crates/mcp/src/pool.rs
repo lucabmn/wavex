@@ -233,9 +233,11 @@ pub fn summarize_description(raw: &str, max_chars: usize) -> String {
 }
 
 pub trait ExternalMcpPool: Send + Sync {
-    fn list_servers(&self) -> PoolFuture<Vec<PooledServerInfo>>;
+    /// The servers `scope`'s chat may use. A chat of an agent that was
+    /// given only some sees only those.
+    fn list_servers(&self, scope: &SessionScope) -> PoolFuture<Vec<PooledServerInfo>>;
 
-    fn ready_server_names(&self) -> Vec<String>;
+    fn ready_server_names(&self, scope: &SessionScope) -> Vec<String>;
 
     fn list_tools(
         &self,

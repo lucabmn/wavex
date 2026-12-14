@@ -32,6 +32,10 @@ struct Shared {
     /// Refuse an upsert of this row id as the room refuses a field it
     /// doesn't know yet: naming no batch, not for good.
     refused_create: Option<String>,
+    /// Refuse writes to these rows as the room refuses one write of a
+    /// batch it otherwise takes: unapplied, and named in the ack's
+    /// `rejected` with this reason.
+    rejected_ids: HashMap<String, String>,
     /// Close every new connection before its upgrade (a network that won't
     /// pass the socket, while plain HTTPS gets through).
     refuse_joins: bool,
@@ -140,6 +144,12 @@ impl MockRegistryServer {
         lock(&self.state).refused_create = id.map(str::to_owned);
     }
 
+    /// Refuses every write to row `id` inside the batches it comes in,
+    /// which are acked all the same (`rejected` in the ack).
+    pub fn reject_id(&self, id: &str, reason: &str) {
+        lock(&self.state).rejected_ids.insert(id.to_owned(), reason.to_owned());
+    }
+
     pub fn set_legacy_refusals(&self, legacy: bool) {
         lock(&self.state).legacy_refusals = legacy;
     }
@@ -164,13 +174,17 @@ impl MockRegistryServer {
             }
             .to_string());
         }
-        let (seq, applied, touched) = apply(&mut state, device, &ops);
+        let (seq, applied, touched, rejected) = apply(&mut state, device, &ops);
         if applied > 0 {
             let _ = self
                 .bcast
                 .send((None, json!({"t":"rows","seq":seq,"rows":touched}).to_string()));
         }
-        Ok(json!({"batch":batch,"seq":seq,"applied":applied}).to_string())
+        let mut ack = json!({"batch":batch,"seq":seq,"applied":applied});
+        if !rejected.is_empty() {
+            ack["rejected"] = Value::Array(rejected);
+        }
+        Ok(ack.to_string())
     }
 
     pub fn pull(&self, since: u64) -> String {
@@ -249,12 +263,17 @@ fn refusal(state: &mut Shared, ops: &[RowOp]) -> Option<(String, bool)> {
 }
 
 /// Apply `ops` from `device` as one batch: the room's seq after it, how
-/// many ops changed a row, and the rows they changed.
-fn apply(state: &mut Shared, device: &str, ops: &[RowOp]) -> (u64, u64, Vec<RegistryRow>) {
+/// many ops changed a row, the rows they changed, and the writes it refused.
+fn apply(state: &mut Shared, device: &str, ops: &[RowOp]) -> (u64, u64, Vec<RegistryRow>, Vec<Value>) {
     let next_seq = state.seq + 1;
     let mut touched: Vec<RegistryRow> = Vec::new();
     let mut applied = 0u64;
+    let mut rejected: Vec<Value> = Vec::new();
     for op in ops {
+        if let Some(reason) = state.rejected_ids.get(&op.id) {
+            rejected.push(json!({"kind": op.kind, "id": op.id, "error": reason}));
+            continue;
+        }
         let key = (op.kind.clone(), op.id.clone());
         let before = touched
             .iter()
@@ -279,7 +298,7 @@ fn apply(state: &mut Shared, device: &str, ops: &[RowOp]) -> (u64, u64, Vec<Regi
         state.seq = next_seq;
     }
     *state.pushes.entry(device.to_owned()).or_default() += 1;
-    (state.seq, applied, touched)
+    (state.seq, applied, touched, rejected)
 }
 
 async fn serve(
@@ -360,11 +379,14 @@ async fn serve(
                             continue;
                         }
                         let (ack, rows_frame) = {
-                            let (seq, applied, touched) =
+                            let (seq, applied, touched, rejected) =
                                 apply(&mut lock(&state), &device, &ops);
-                            let ack =
-                                json!({"t":"ack","batch":batch,"seq":seq,"applied":applied})
-                                    .to_string();
+                            let mut ack =
+                                json!({"t":"ack","batch":batch,"seq":seq,"applied":applied});
+                            if !rejected.is_empty() {
+                                ack["rejected"] = Value::Array(rejected);
+                            }
+                            let ack = ack.to_string();
                             let rows_frame = (applied > 0)
                                 .then(|| json!({"t":"rows","seq":seq,"rows":touched}).to_string());
                             (ack, rows_frame)

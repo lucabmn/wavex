@@ -2,6 +2,17 @@ import Network
 import Security
 import UIKit
 
+/// In-flight reads and replies only ever update the client that started them.
+final class RequestActivity {
+    var refreshing = false
+    var refreshedAt = Date.distantPast
+    var problems: [String: String] = [:]
+
+    func retainProblems(for waiting: Set<String>) {
+        problems = problems.filter { waiting.contains($0.key) }
+    }
+}
+
 final class AppModel {
     struct FrontPage: Equatable {
         var folders: [FolderRowVM] = []
@@ -75,6 +86,18 @@ final class AppModel {
     private(set) var archived: [SessionRowVM] = []
     private(set) var connectivity: Connectivity?
     private(set) var live = LiveCounts()
+    private(set) var agents: AgentsView?
+    private(set) var needsYou: NeedsYou?
+    private(set) var deviceTree: DeviceTree?
+    /// The teams the person is a member of, beside their own account. Never
+    /// part of `agents`, `needsYou` or the session lists.
+    private(set) var teams: [TeamView] = []
+    private var teamObservers: [UUID: () -> Void] = [:]
+    private lazy var teamBridge = TeamBridge(app: self)
+    private var teamsScheduled = false
+    private var requestActivity = RequestActivity()
+    private var requestWatchers = 0
+    private var requestsPeeked = false
     private var rows: [String: SessionRow] = [:]
     private var rawProjects: [ProjectView] = []
     private var lastHosts: [HostOption] = []
@@ -197,6 +220,11 @@ final class AppModel {
 
     @discardableResult
     private func start(_ credentials: Credentials) -> Bool {
+        // An in-flight request review must lose its authority before the
+        // workspace can be replaced, even on a direct account switch.
+        client?.shutdown()
+        client = nil
+        requestActivity = RequestActivity()
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = credentials.isDemo ? support.appendingPathComponent("demo", isDirectory: true) : Self.coreDir
         if !credentials.isDemo { Self.claimCoreDir(for: credentials) }
@@ -216,6 +244,10 @@ final class AppModel {
         do {
             client = try CoreClient(config: config, credentials: credentials, listener: bridge)
             if case .workOs = credentials { Credentials.store(credentials) }
+            client?.setTeamListener(listener: teamBridge)
+            reloadTeams()
+            requestsPeeked = false
+            if requestWatchers > 0 { client?.setRequestsLive(live: true) }
             refreshWorkspace()
             client?.preloadSessions()
             backfillProfile()
@@ -274,10 +306,11 @@ final class AppModel {
     private var forgetOnSignOut = false
 
     @MainActor func signOutLocally() {
-        voice.stop()
+        voice.signOut()
         terminals.signOut()
         endDeliveryBackgroundTask()
         lastDeliveryActivity = .distantPast
+        client?.setTeamListener(listener: nil)
         client?.shutdown()
         client = nil
         Credentials.clearStored()
@@ -293,6 +326,13 @@ final class AppModel {
         lastHosts = []
         connectivity = nil
         live = LiveCounts()
+        agents = nil
+        needsYou = nil
+        deviceTree = nil
+        teams = []
+        teamObservers.values.forEach { $0() }
+        requestActivity = RequestActivity()
+        requestsPeeked = false
         workspaceRevision = 0
         lastDraft = NewSessionDraft()
         newSessionText = ""
@@ -330,7 +370,9 @@ final class AppModel {
     func willEnterForeground() {
         endDeliveryBackgroundTask()
         client?.onForeground()
+        requestsPeeked = requestWatchers > 0
         refreshWorkspace()
+        reloadTeams()
     }
 
     func refresh(minimum: TimeInterval = 0.6, maximum: TimeInterval = 3, completion: @escaping () -> Void) {
@@ -443,8 +485,14 @@ final class AppModel {
         }
         let rowsChanged = all.count != rows.count || all.contains { rows[$0.key]?.revision != $0.value.revision }
         rows = all
+        let needs = client.needsYou()
+        let needsChanged = needs.urgentCount != (needsYou?.urgentCount ?? 0)
+        agents = client.agents()
+        needsYou = needs
+        if !requestActivity.problems.isEmpty { requestActivity.retainProblems(for: Set(needs.items.map(\.id))) }
+        deviceTree = client.deviceTree()
         let hosts = hostOptions
-        let changed = rowsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts
+        let changed = rowsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts || needsChanged
         lastHosts = hosts
         live = counts
         if !freshSideChats.isEmpty { sweepFreshSideChats() }
@@ -453,6 +501,32 @@ final class AppModel {
         if changed { observers.values.forEach { $0() } }
         workspaceObservers.values.forEach { $0() }
         sweepIdle(pinsReady: ws.pinsReady)
+        peekRequests(hosts)
+    }
+
+    /// The Agents tab counts what waits on the person's computers before
+    /// its page was ever opened: one read each time the app comes forward,
+    /// once a computer is there to ask. The page itself follows live.
+    private func peekRequests(_ hosts: [HostOption]) {
+        guard !requestsPeeked, requestWatchers == 0, hosts.contains(where: \.online) else { return }
+        requestsPeeked = refreshRequests(force: true)
+    }
+
+    /// Follows the requests on the person's computers for as long as the
+    /// returned token lives. The core's switch is one for the whole app, so
+    /// the pages that show requests are counted here.
+    func watchRequests() -> AnyObject {
+        requestWatchers += 1
+        if requestWatchers == 1 {
+            requestsPeeked = true
+            client?.setRequestsLive(live: true)
+            refreshRequests(force: true)
+        }
+        return Token { [weak self] in
+            guard let self else { return }
+            self.requestWatchers -= 1
+            if self.requestWatchers == 0 { self.client?.setRequestsLive(live: false) }
+        }
     }
 
     private func sweepIdle(pinsReady: Bool, now: Date = Date()) {
@@ -639,6 +713,311 @@ final class AppModel {
     func createSection(_ name: String) { attempt("section") { _ = try client?.createSection(name: name) } }
     func rename(_ id: String, _ title: String) { attempt("rename") { try client?.renameSession(chatId: id, title: title) } }
     func markSeen(_ id: String) { attempt("seen") { try client?.markSeen(chatId: id) } }
+
+    /// One read of what the person's computers hold for them. Says whether
+    /// it went out: a read just made, or one still under way, isn't repeated.
+    @discardableResult
+    func refreshRequests(force: Bool = false) -> Bool {
+        let activity = requestActivity
+        guard let client, !activity.refreshing, UIApplication.shared.applicationState != .background else { return false }
+        guard Date().timeIntervalSince(activity.refreshedAt) >= (force ? 2 : 20) else { return false }
+        activity.refreshing = true
+        activity.refreshedAt = Date()
+        Task { @MainActor [weak self] in
+            do {
+                try await client.refreshRequests()
+            } catch {
+                NSLog("refresh requests failed: \(error)")
+            }
+            guard let self else { return }
+            activity.refreshing = false
+            activity.refreshedAt = Date()
+            if self.client === client { self.refreshWorkspace() }
+        }
+        return true
+    }
+
+    func agent(_ id: String) -> AgentView? {
+        agents.flatMap { view in (view.agents + view.archived).first { $0.id == id } } ?? client?.agent(agentId: id)
+    }
+
+    func messageAgent(_ id: String, text: String) throws {
+        guard let client else { throw CoreError.Closed }
+        _ = try client.messageAgent(agentId: id, request: SendRequest(text: text, attachments: [], worktree: nil, busy: .queue))
+        noteDeliveryActivity()
+        refreshWorkspace()
+    }
+
+    func dismissNeeds(_ chatId: String) {
+        do {
+            try client?.dismissNeeds(chatId: chatId)
+            refreshWorkspace()
+        } catch {
+            NSLog("dismiss needs failed: \(error)")
+            Self.toast("Couldn't mark this as done")
+        }
+    }
+
+    func markDone(_ chatId: String) {
+        client?.markSeen(chatId: chatId)
+        refreshWorkspace()
+    }
+
+    @discardableResult
+    func setDevicePlacement(_ deviceId: String, _ placement: DevicePlacement) -> Bool {
+        do {
+            try client?.setDevicePlacement(deviceId: deviceId, placement: placement)
+            refreshWorkspace()
+            return true
+        } catch {
+            NSLog("set device placement failed: \(error)")
+            Self.toast("Couldn't change where new agents go.")
+            return false
+        }
+    }
+
+    @MainActor
+    func answerRequest(_ item: NeedsYouItem, approve: Bool) async throws -> RequestOutcome {
+        guard let client, let request = item.request else { throw CoreError.Closed }
+        let activity = requestActivity
+        let outcome: RequestOutcome
+        switch item.kind {
+        case .integrationRequest:
+            outcome = try await client.answerIntegrationRequest(deviceId: request.deviceId, requestId: request.id, approve: approve)
+        case .mcpRequest:
+            // What a device's Wavex can't take over the relay yet comes back
+            // as a sentence; the request stays, with it beside it.
+            do {
+                outcome = try await client.answerMcpRequest(deviceId: request.deviceId, requestId: request.id, approve: approve)
+                activity.problems[item.id] = nil
+            } catch {
+                if self.client === client, needsYou?.items.contains(where: { $0.id == item.id }) == true {
+                    activity.problems[item.id] = AgentEdits.problem(error)
+                    workspaceObservers.values.forEach { $0() }
+                }
+                throw error
+            }
+        case .agentRequest, .asks, .failed, .done:
+            outcome = try await client.answerAgentRequest(deviceId: request.deviceId, requestId: request.id, approve: approve)
+        }
+        if self.client === client { refreshWorkspace() }
+        return outcome
+    }
+
+    /// Why the last answer to a request couldn't be given, by its item, for
+    /// as long as the request waits.
+    var requestProblems: [String: String] { requestActivity.problems }
+
+    // MARK: Changing agents
+
+    func agentHomes() -> [AgentHome] { client?.agentHomes() ?? [] }
+
+    func integrations() -> IntegrationsView? { client?.integrations() }
+
+    /// Asks the edge again which apps are connected; the editor reads
+    /// `integrations()` once it is back.
+    func refreshIntegrations() async {
+        guard let client else { return }
+        do { _ = try await client.refreshIntegrations() } catch { NSLog("refresh integrations failed: \(error)") }
+    }
+
+    func listMcpServers(deviceId: String) async throws -> [McpServerInfo] {
+        guard let client else { throw AgentsError.Internal(message: "Not signed in") }
+        return try await client.listMcpServers(deviceId: deviceId)
+    }
+
+    func harnesses(on deviceId: String) async -> [HarnessInfo] {
+        guard let client else { return [] }
+        return await client.listHarnesses(deviceId: deviceId).filter(\.offered)
+    }
+
+    func models(on deviceId: String, harness: String) async -> [ModelInfo] {
+        guard let client else { return [] }
+        return await client.listModels(deviceId: deviceId, harness: harness)
+    }
+
+    /// Every write below changes the workspace here at once; the page that
+    /// made it reads it back straight away.
+    private func written<T>(_ body: (CoreClient) throws -> T) throws -> T {
+        guard let client else { throw AgentsError.Internal(message: "Not signed in") }
+        let value = try body(client)
+        refreshWorkspace()
+        return value
+    }
+
+    @discardableResult
+    func saveAgent(_ id: String?, _ draft: AgentDraft) throws -> String {
+        try written { try $0.saveAgent(agentId: id, draft: draft) }
+    }
+
+    func setAgentArchived(_ id: String, _ archived: Bool) throws {
+        try written { try $0.setAgentArchived(agentId: id, archived: archived) }
+    }
+
+    func deleteAgent(_ id: String) throws {
+        try written { try $0.deleteAgent(agentId: id) }
+    }
+
+    /// Archives the agent's main chat and starts a new one with a handover
+    /// note, on the agent's home device. Returns the new main chat's id.
+    @MainActor
+    func archiveAndContinueMainChat(_ agentId: String) async throws -> String {
+        guard let client else { throw AgentsError.Internal(message: "Not signed in") }
+        let done = try await client.archiveAndContinueMainChat(agentId: agentId)
+        refreshWorkspace()
+        return done.mainChatId
+    }
+
+    @discardableResult
+    func saveAgentGroup(_ id: String?, _ draft: AgentGroupDraft) throws -> String {
+        try written { try $0.saveAgentGroup(groupId: id, draft: draft) }
+    }
+
+    func deleteAgentGroup(_ id: String) throws {
+        try written { try $0.deleteAgentGroup(groupId: id) }
+    }
+
+    func createAgentTask(_ agentId: String, title: String?) throws -> String {
+        try written { try $0.createAgentTask(agentId: agentId, title: title) }
+    }
+
+    /// Puts the task at the end of `lane` on the board, as the desktop's
+    /// board would: the ones there nobody placed take the places they show
+    /// in first.
+    func moveTask(_ chatId: String, to lane: TaskLane) throws {
+        let all = (agents?.agents ?? []).flatMap(\.tasks)
+        let writes = AgentEdits.moveToEnd(chatId, lane: lane, inLane: all.filter { $0.lane == lane })
+        try written { client in
+            for write in writes {
+                try client.setTaskLane(chatId: write.chatId, lane: write.lane, rank: write.rank)
+            }
+        }
+    }
+
+    // MARK: Teams
+
+    /// One chat of a team's, with the team and the agent it is with.
+    struct TeamChatRef {
+        let orgId: String
+        let teamName: String
+        let agent: TeamAgentView
+        let chat: TeamChatView
+    }
+
+    func observeTeams(_ handler: @escaping () -> Void) -> AnyObject {
+        let id = UUID()
+        teamObservers[id] = handler
+        return Token { [weak self] in self?.teamObservers[id] = nil }
+    }
+
+    /// A team read differently: several changes in a row are read once.
+    fileprivate func teamChanged() {
+        guard !teamsScheduled else { return }
+        teamsScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.teamsScheduled = false
+            self?.reloadTeams()
+        }
+    }
+
+    func reloadTeams() {
+        let next = client?.teams() ?? []
+        guard next != teams else { return }
+        teams = next
+        teamObservers.values.forEach { $0() }
+    }
+
+    /// Asks the teams again now, for a page that just opened or was pulled.
+    func askTeams() {
+        client?.refreshTeams()
+        reloadTeams()
+    }
+
+    /// After something was asked of a team: what the team has now, whether
+    /// it was done or not. Told even when nothing changed, so a control that
+    /// moved ahead of the answer is put back.
+    private func reloadTeam(_ orgId: String) {
+        guard let client else { return }
+        var next = teams
+        let fresh = client.team(orgId: orgId)
+        if let i = next.firstIndex(where: { $0.orgId == orgId }) {
+            if let fresh { next[i] = fresh } else { next.remove(at: i) }
+        } else if let fresh {
+            next.append(fresh)
+        }
+        teams = next
+        teamObservers.values.forEach { $0() }
+    }
+
+    func team(_ orgId: String) -> TeamView? {
+        teams.first { $0.orgId == orgId }
+    }
+
+    func teamAgent(_ orgId: String, _ agentId: String) -> TeamAgentView? {
+        team(orgId)?.agents.first { $0.id == agentId }
+    }
+
+    /// The team's chat of this id, if the chat is a team's and still shown.
+    func teamChat(_ chatId: String) -> TeamChatRef? {
+        for team in teams {
+            for agent in team.agents {
+                if let chat = agent.chats.first(where: { $0.id == chatId }) {
+                    return TeamChatRef(orgId: team.orgId, teamName: TeamLabels.name(team), agent: agent, chat: chat)
+                }
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    func startTeamChat(orgId: String, agentId: String) async throws -> String {
+        guard let client else { throw CoreError.Closed }
+        defer { reloadTeam(orgId) }
+        return try await client.startTeamChat(orgId: orgId, agentId: agentId, title: nil)
+    }
+
+    @MainActor
+    func renameTeamChat(orgId: String, chatId: String, title: String) async throws {
+        guard let client else { throw CoreError.Closed }
+        defer { reloadTeam(orgId) }
+        try await client.renameTeamChat(orgId: orgId, chatId: chatId, title: title)
+    }
+
+    @MainActor
+    func archiveTeamChat(orgId: String, chatId: String, archived: Bool) async throws {
+        guard let client else { throw CoreError.Closed }
+        defer { reloadTeam(orgId) }
+        try await client.archiveTeamChat(orgId: orgId, chatId: chatId, archived: archived)
+    }
+
+    @MainActor
+    func deleteTeamChat(orgId: String, chatId: String) async throws {
+        guard let client else { throw CoreError.Closed }
+        defer { reloadTeam(orgId) }
+        try await client.deleteTeamChat(orgId: orgId, chatId: chatId)
+    }
+
+    @MainActor
+    func setTeamConsent(orgId: String, agentId: String, consent: Bool) async throws {
+        guard let client else { throw CoreError.Closed }
+        defer { reloadTeam(orgId) }
+        try await client.setTeamConsent(orgId: orgId, agentId: agentId, consent: consent)
+    }
+
+    /// The member's yes for exactly the apps the page showed them. A yes said
+    /// again only adds to what it was for.
+    @MainActor
+    func consentToTeamApps(orgId: String, agentId: String, apps: [String]) async throws {
+        guard let client else { throw CoreError.Closed }
+        defer { reloadTeam(orgId) }
+        try await client.consentToTeamApps(orgId: orgId, agentId: agentId, apps: apps)
+    }
+
+    /// Not waited on: a refusal only shows in the chat staying unread.
+    func markTeamChatSeen(orgId: String, chatId: String) {
+        attempt("team seen") { try client?.markTeamChatSeen(orgId: orgId, chatId: chatId) }
+        reloadTeams()
+    }
 
     func sessionSource(_ chatId: String) -> SessionSource? {
         guard let client else { return nil }
@@ -867,6 +1246,16 @@ private final class ListenerBridge: ClientListener, @unchecked Sendable {
 
     func onEvent(event: ClientEvent) {
         DispatchQueue.main.async { [weak self] in self?.app?.handle(event) }
+    }
+}
+
+private final class TeamBridge: TeamListener, @unchecked Sendable {
+    weak var app: AppModel?
+
+    init(app: AppModel) { self.app = app }
+
+    func onTeamChanged(orgId: String, revision: UInt64) {
+        DispatchQueue.main.async { [weak self] in self?.app?.teamChanged() }
     }
 }
 

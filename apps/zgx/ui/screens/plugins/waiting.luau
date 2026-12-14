@@ -4,6 +4,7 @@ local toast = require("@ds/toast")
 local plugins = require("@app/screens/plugins/state")
 local templates = require("@app/screens/templates/state")
 local mcp = require("@account/mcp")
+local agent_text = require("@app/screens/settings/agent_text")
 
 local dismissed = ui.persist("dismissed", {} :: { [string]: boolean })
 
@@ -38,7 +39,7 @@ local KINDS: { Kind } = {
 			local out = {}
 			for _, p in plugins.now:get().list or {} do
 				if p.status == "pending" or p.status == "tampered" then
-					table.insert(out, { key = `plugin:{p.id}@{p.hash or ""}`, name = p.name, value = p.id })
+					table.insert(out, { key = `plugin:{p.id}@{p.hash or ""}`, name = agent_text.shown(p.name), value = p.id })
 				end
 			end
 			return out
@@ -55,7 +56,7 @@ local KINDS: { Kind } = {
 			local out = {}
 			for _, p in templates.pending:get() do
 				if not p.here then
-					table.insert(out, { key = `template:{p.pending}`, name = p.name, value = p.pending })
+					table.insert(out, { key = `template:{p.pending}`, name = agent_text.shown(p.name), value = p.pending })
 				end
 			end
 			return out
@@ -73,7 +74,7 @@ local KINDS: { Kind } = {
 			local out = {}
 			for _, r in mcp.now:get().requests or {} do
 				if r.status == "pending" then
-					table.insert(out, { key = `mcp:{r.id}`, name = r.title, value = r.id, action = r.action, enabled = r.enabled })
+					table.insert(out, { key = `mcp:{r.id}`, name = agent_text.shown(r.title), value = r.id, action = r.action, enabled = r.enabled })
 				end
 			end
 			return out

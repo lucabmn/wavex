@@ -83,6 +83,10 @@ jobs:
           echo "BUILD_NUMBER=$((2000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
           echo "build=$((2000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
 
+      - name: Android JVM tests
+        working-directory: apps/android
+        run: ./gradlew :app:testDebugUnitTest --console=plain --no-configuration-cache
+
       - id: signing
         name: release key
         if: github.event_name != 'pull_request'

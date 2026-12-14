@@ -65,7 +65,8 @@ it("drains 300 queued wakes through a bounded acknowledgment window", async () =
   });
   await runDurableObjectAlarm(room);
   await expect.poll(() => seen.size, {timeout:5000}).toBe(300);
-  await expect.poll(() => runInDurableObject(room, (_i, state) => pendingNudges(state.storage.sql).length)).toBe(0);
+  // The last acknowledgments are still on their way when the last wake is seen.
+  await expect.poll(() => runInDurableObject(room, (_i, state) => pendingNudges(state.storage.sql).length), {timeout:5000}).toBe(0);
   ws.close();
 });
 

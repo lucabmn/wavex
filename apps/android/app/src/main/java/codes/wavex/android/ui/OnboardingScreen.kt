@@ -2,6 +2,7 @@ package codes.wavex.android.ui
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -40,6 +41,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -57,6 +59,7 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import codes.wavex.android.core.AppModel
 import codes.wavex.android.core.CloudStore
+import codes.wavex.android.core.LaunchOptions
 import codes.wavex.android.core.WallpaperStore
 import codes.wavex.android.core.signInToCloud
 import codes.wavex.android.design.LocalDarkTheme
@@ -104,17 +108,18 @@ private enum class OnboardingStep(val label: String) {
 
 private fun onboardingPrefs(context: Context) = context.getSharedPreferences("onboarding", 0)
 
-private fun onboardedKey(model: AppModel): String? = runCatching { model.client.value?.userId() }.getOrNull()?.let { "onboarded:$it" }
+private fun onboardingUser(model: AppModel): String? = runCatching { model.client.value?.userId() }.getOrNull()
 
 fun shouldShowOnboarding(context: Context, model: AppModel): Boolean {
     if (model.client.value == null || model.isDemo) return false
-    val key = onboardedKey(model) ?: return false
-    return !onboardingPrefs(context).getBoolean(key, false)
+    val user = onboardingUser(model) ?: return false
+    return !onboardingPrefs(context).getBoolean("onboarded:$user", false)
 }
 
 fun markOnboardingSeen(context: Context, model: AppModel) {
-    val key = onboardedKey(model) ?: return
-    onboardingPrefs(context).edit().putBoolean(key, true).apply()
+    val user = onboardingUser(model) ?: return
+    onboardingPrefs(context).edit().putBoolean("onboarded:$user", true)
+        .putBoolean(newsKey(user), true).apply()
 }
 
 private fun join(names: List<String>): String = when (names.size) {
@@ -383,6 +388,11 @@ private fun AppearancePage(model: AppModel) {
     }
 }
 
+private fun syncStatus(model: AppModel, fallback: String): String {
+    if (model.isDemo) return model.accountDetail
+    return model.credentials.profile.email?.let { "Signed in as $it" } ?: fallback
+}
+
 @Composable
 private fun SyncPage(model: AppModel) {
     Heading("Sync your work", "Log in to keep your chats, projects and settings in step everywhere you use Wavex.")
@@ -393,9 +403,8 @@ private fun SyncPage(model: AppModel) {
             Triple(ZIcons.Cloud, "Wavex Cloud", "Hand chats to cloud machines that keep going while your computer sleeps."),
         ),
     )
-    val email = model.credentials.profile.email
     Text(
-        email?.let { "Signed in as $it" } ?: "You're signed in",
+        syncStatus(model, "You're signed in"),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -554,7 +563,7 @@ private fun DonePage(model: AppModel, cloudWithheld: Boolean, finish: (Boolean) 
     }
     val lines = buildList {
         add("Appearance" to if (wallpaper.set) "$style · Wallpaper" else style)
-        add("Sync" to (model.credentials.profile.email?.let { "Signed in as $it" } ?: "Signed in"))
+        add("Sync" to syncStatus(model, "Signed in"))
         if (!cloudWithheld) {
             val agents = CloudStore.agents.filter { cloud.activeAccount(it) != null }.map { it.name }
             add("GitHub" to if (cloud.githubConnected) "Connected" else "Not yet · Settings → Cloud")
@@ -590,4 +599,70 @@ private fun RowButton(text: String, prominent: Boolean, @DrawableRes icon: Int? 
     }
     if (prominent) Button(onClick = onClick, shape = CircleShape, content = content)
     else FilledTonalButton(onClick = onClick, shape = CircleShape, content = content)
+}
+
+internal fun newsKey(user: String) = "news.3.0:$user"
+
+internal fun shouldOfferNews(onboarded: Boolean, seen: Boolean, demo: Boolean, routed: Boolean, busy: Boolean) =
+    onboarded && !seen && !demo && !routed && !busy
+
+internal fun LaunchOptions.routesAroundNews() =
+    signedOut || demo || route != null || companion != null || sendOnOpen != null ||
+        voiceStage || voicePreview || voiceSelfTest
+
+internal fun initialNewsKey(context: android.app.Activity?, model: AppModel): String? {
+    val intent = context?.intent ?: return null
+    val user = onboardingUser(model) ?: return null
+    val key = newsKey(user)
+    val prefs = onboardingPrefs(context)
+    return key.takeIf {
+        shouldOfferNews(
+            onboarded = prefs.getBoolean("onboarded:$user", false),
+            seen = prefs.getBoolean(key, false),
+            demo = model.isDemo,
+            routed = intent.action != Intent.ACTION_MAIN || intent.data != null || intent.hasExtra("route") ||
+                model.launch.routesAroundNews(),
+            busy = model.voice.live || model.voice.permissionRequest.value != null || model.voice.notice.value != null,
+        )
+    }
+}
+
+internal data class NewsTopic(val tab: PhoneTab, val title: String, val detail: String, val action: String)
+
+internal val releaseNews = listOf(
+    NewsTopic(
+        PhoneTab.Agents, "Agents and team",
+        "Each agent keeps its main chat between tasks. Track work on the Board, answer requests in Needs you, and find your team’s agents.",
+        "Open Agents",
+    ),
+    NewsTopic(
+        PhoneTab.Settings, "Voice and devices",
+        "Call an agent with Voice on a compatible device. In Settings, choose a voice and see which devices run your agents.",
+        "Open Settings",
+    ),
+)
+
+@Composable
+internal fun ReleaseNewsDialog(key: String, onClose: (PhoneTab?) -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = { onClose(null) },
+        title = { Text("What’s new in 3.0") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (topic in releaseNews) {
+                    Text(topic.title, style = MaterialTheme.typography.titleMedium)
+                    Text(topic.detail, style = MaterialTheme.typography.bodyLarge)
+                    FilledTonalButton(onClick = { onClose(topic.tab) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(topic.action)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onClose(null) }) { Text("Skip") } },
+    )
+    SideEffect {
+        val prefs = onboardingPrefs(context)
+        if (!prefs.getBoolean(key, false)) prefs.edit().putBoolean(key, true).apply()
+    }
 }

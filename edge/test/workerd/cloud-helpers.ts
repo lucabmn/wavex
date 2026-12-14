@@ -113,12 +113,14 @@ export const createSession = (
   chatId: string,
   spaceId: string,
   branch?: string,
-  repo: Record<string, unknown> = REPO
+  repo: Record<string, unknown> = REPO,
+  reach?: "isolated" | "devices"
 ) =>
   call("POST", `/cloud/${u.orgId}/sessions`, userBearer(u), {
     chatId,
     spaceId,
     repo,
+    reach,
     ...(branch !== undefined ? { branch } : {})
   });
 
@@ -168,10 +170,11 @@ export const requestToken = async (u: TestUser, deviceId: string, key: RunnerKey
 export const readySession = async (
   u: TestUser,
   chatId = `chat-${crypto.randomUUID().slice(0, 8)}`,
-  project?: { accountDeviceId: string; spaceId: string }
+  project?: { accountDeviceId: string; spaceId: string },
+  reach?: "isolated" | "devices"
 ) => {
   const { accountDeviceId, spaceId } = project ?? (await enableCloud(u));
-  const created = await createSession(u, chatId, spaceId);
+  const created = await createSession(u, chatId, spaceId, undefined, REPO, reach);
   expect(created.status, await created.clone().text()).toBe(200);
   const { deviceId } = (await created.json()) as SessionView;
   const code = await enrollCodeFor(deviceId);

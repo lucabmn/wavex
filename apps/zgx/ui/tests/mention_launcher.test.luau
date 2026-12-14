@@ -41,6 +41,14 @@ local function count(app: any): string
 	return app:tree("#mention-launcher"):match('text "(%d+ results?)"') or ""
 end
 
+local function expect_mention(app: any, label: string, link: string)
+	expect(app:text(BOX)).to_be(label .. " ")
+	local atoms = app:state("chat.composer.atoms")
+	expect(#atoms).to_be(1)
+	expect(atoms[1].data.trigger).to_be("@")
+	expect(atoms[1].data.link).to_be(link)
+end
+
 test("`@` opens the launcher: what's typed and how many match, the scopes, the sections in order, the keys", function()
 	local app = chat()
 	app:command("drop_pictures")
@@ -94,7 +102,7 @@ test("Tab and Shift+Tab go through the scopes, each listing its own kind; the ar
 	app:key("ArrowDown")
 	app:key("Enter")
 	settle(app)
-	expect(app:text(BOX)).to_contain("@photo.heic")
+	expect_mention(app, "photo.heic", "[photo.heic](wavex-attachment:2)")
 end)
 
 test("an `@` before what's written, the caret back past it, lists the other chats too; a draft with none lists them once one is typed", function()
@@ -281,7 +289,7 @@ test("a click on the launcher's blank room keeps it; a click on a row inserts it
 	end
 	app:click('role:option "Long chat"')
 	settle(app)
-	expect(app:text(BOX)).to_contain("@Long-chat")
+	expect_mention(app, "Long chat", "[Long chat](wavex-chat:s1)")
 	expect(field_has_keys(app)).to_be(true)
 end)
 

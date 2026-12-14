@@ -5,6 +5,7 @@ local ds = require("@ds")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local route = require("@app/screens/shell/route")
+local team = require("@account/team")
 
 local M = {}
 
@@ -257,6 +258,10 @@ function M.escape(): boolean
 	local now = route.current:peek()
 	local s = M.session:peek()
 	if now.name ~= "session" or not s or s.id ~= now.session or not s.running then
+		return false
+	end
+	-- A team's chat that is only read (one its agent started, one whose agent takes nothing now) isn't stopped from here either.
+	if route.team_chat(s.id) ~= nil and team.read_only(s.id) then
 		return false
 	end
 	M.interrupt(s.id)

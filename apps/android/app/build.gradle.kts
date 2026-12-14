@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
@@ -49,6 +51,8 @@ android {
         targetSdk = 37
         versionCode = buildNumber
         versionName = workspaceVersion
+        buildConfigField("String", "TEST_EDGE", "\"\"")
+        buildConfigField("String", "TEST_WORKOS_CLIENT", "\"\"")
         ndk { abiFilters += (System.getenv("WAVEX_ANDROID_ABIS") ?: "arm64-v8a x86_64").split(" ").filter { it.isNotBlank() } }
     }
 
@@ -64,6 +68,35 @@ android {
     }
 
     buildTypes {
+        debug {
+            val edge = providers.gradleProperty("wavexTestEdge").orNull
+            val client = providers.gradleProperty("wavexTestWorkosClient").orNull
+            if (edge != null || client != null) {
+                // Only canonical DNS origins and public WorkOS IDs may enter generated Java.
+                val testEdgePattern = Regex("""https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}""")
+                val testClientPattern = Regex("""client_[0-7][0-9A-HJKMNP-TV-Z]{25}""")
+                if (edge != null && edge.length <= 261 && testEdgePattern.matches(edge) &&
+                    edge != "https://edge.wavex.codes" && edge != "https://admin.wavex.codes" &&
+                    edge != "https://wavex.codes" &&
+                    client != null && testClientPattern.matches(client) &&
+                    client != "client_01M98DYBTJS1G1N5WB38JH09V7") {
+                    // A new pair must never inherit credentials, pending state, or core data.
+                    val digest = MessageDigest.getInstance("SHA-256").digest("$edge\n$client".toByteArray())
+                        .joinToString("") { "%02x".format(it) }
+                    applicationIdSuffix = ".test$digest"
+                    buildConfigField("String", "TEST_EDGE", "\"$edge\"")
+                    buildConfigField("String", "TEST_WORKOS_CLIENT", "\"$client\"")
+                } else {
+                    // Gradle configures debug even for release tasks. Fail only a debug build.
+                    applicationIdSuffix = ".invalid"
+                    project.tasks.matching { it.name == "preDebugBuild" }.configureEach {
+                        doFirst {
+                            throw GradleException("Supply both a separate HTTPS test origin and its public WorkOS test client ID.")
+                        }
+                    }
+                }
+            }
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("wavex") ?: signingConfigs.getByName("debug")
@@ -75,7 +108,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 
     sourceSets["main"].apply {
         kotlin.directories.add(coreOut.resolve("kotlin").path)

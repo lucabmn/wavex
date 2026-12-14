@@ -344,6 +344,103 @@ async fn remote_cancel_before_prepare_and_owner_drop_preserve_other_calls() {
     core.sessions.shutdown().await;
 }
 
+/// A call for one agent: the host answers with who it is, holds the call
+/// through a hidden chat of that agent's with no more access than the agent
+/// has, and tells Codex's voice who it is and where its work goes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_call_for_an_agent_is_held_through_its_own_line_and_told_who_it_is() {
+    use wavex_proto::voice::remote as wire;
+    let temp = tempfile::tempdir().unwrap();
+    let core = native_core(&temp).await;
+    let client = wavex_rpc::memory_client(core.rpc_service());
+    let wrap = |p: serde_json::Value| json!({"targetDeviceId":core.device_id,"payload":p});
+    client
+        .call(
+            methods::MUTATE,
+            json!({"op":"saveAgent", "agentId":"ada", "agent":{"name":"Ada", "instructions":"Answer in German.",
+                "config":{"harness":"claude-code","sandbox":"workspace-write"}}}),
+        )
+        .await
+        .unwrap();
+    let main = core.workspace.agent("ada").unwrap().main_chat_id.unwrap();
+    let info: wavex_proto::EngineInfo = client
+        .call_as(methods::ENGINE_INFO, json!({}))
+        .await
+        .unwrap();
+    assert!(info.supports(wire::TARGET_CAPABILITY));
+
+    let request = wire::PrepareTarget {
+        attempt_key: wire::AttemptKey::new(),
+        config: serde_json::from_value(
+            json!({"harness":"codex","sandbox":"danger-full-access","access":"full-access"}),
+        )
+        .unwrap(),
+        voice: None,
+        target: Some(wire::Target::AgentId("ada".into())),
+    };
+    // The old message has no word for somebody, and takes none.
+    assert!(
+        client
+            .call(methods::PREPARE_VOICE_V2, wrap(json!(request)))
+            .await
+            .is_err()
+    );
+    let prepared: wire::TargetPrepared = client
+        .call_as(methods::PREPARE_VOICE_TARGET_V1, wrap(json!(request)))
+        .await
+        .unwrap();
+    assert_eq!((prepared.agent_id.as_deref(), prepared.direct), (Some("ada"), false));
+    assert!(wavex_proto::voice::is_agent_voice_chat(&prepared.chat_id));
+    let line = core.workspace.chat(&prepared.chat_id).unwrap().unwrap();
+    assert_eq!(line.agent_id.as_deref(), Some("ada"));
+    assert!(!line.is_top_level());
+    let config = line.config.unwrap();
+    assert_eq!(config.harness, HarnessId::Codex);
+    assert_eq!(config.sandbox, wavex_proto::SandboxLevel::WorkspaceWrite);
+
+    let _owner = client
+        .subscribe_checked(methods::OWN_VOICE_V2, wrap(json!(prepared.lease)))
+        .await
+        .unwrap();
+    let negotiation = wire::Negotiate {
+        lease: prepared.lease.clone(),
+        negotiation_id: wire::AttemptKey::new(),
+        offer: wire::Sdp::new("fixture-offer".into()).unwrap(),
+    };
+    let _: wire::Negotiated = client
+        .call_as(methods::NEGOTIATE_VOICE_V2, wrap(json!(negotiation)))
+        .await
+        .unwrap();
+    let wire_log =
+        std::fs::read_to_string(temp.path().join("codex-package/voice-wire.jsonl")).unwrap();
+    let started = wire_log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|frame| frame["method"] == "thread/realtime/start")
+        .expect("the voice was started");
+    let told = started["params"]["realtimeStartInstructions"].as_str().unwrap();
+    assert!(told.contains("you are Ada") && told.contains("Answer in German."), "{told}");
+    assert!(told.contains(&main) && told.contains("Wavex MCP"), "{told}");
+
+    client
+        .call(methods::STOP_VOICE_V2, wrap(json!(prepared.lease)))
+        .await
+        .unwrap();
+    // Nobody by that name: no call, and nothing made for one.
+    let nobody = wire::PrepareTarget {
+        attempt_key: wire::AttemptKey::new(),
+        target: Some(wire::Target::AgentId("nobody".into())),
+        ..request
+    };
+    let refused = client
+        .call(methods::PREPARE_VOICE_TARGET_V1, wrap(json!(nobody)))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("Disabled"), "{refused}");
+    core.sessions.shutdown().await;
+}
+
 #[cfg(unix)]
 #[path = "support/voice_relay.rs"]
 mod voice_relay;

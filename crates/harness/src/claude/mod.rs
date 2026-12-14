@@ -348,6 +348,24 @@ fn approval_question(
 
 const APPROVAL_DENIED: &str = "The user did not allow this.";
 
+/// What a held run (`approval::HELD_ENV`) is refused before anybody is
+/// asked: a file tool that names a place outside the run's folder, and the
+/// end of a plan the run is held to. Claude asks about both in every mode,
+/// and a yes would give the run more than it was started with.
+fn held_refusal(tool: &str, input: &Value, config: &RunRequest) -> Option<&'static str> {
+    if !approval::held(config) {
+        return None;
+    }
+    if tool == "ExitPlanMode" {
+        return approval::held_to_plan(config).then_some(approval::HELD_PLAN_REFUSAL);
+    }
+    if !EDIT_TOOLS.contains(&tool) {
+        return None;
+    }
+    let path = ["file_path", "notebook_path"].iter().find_map(|key| input.get(*key).and_then(Value::as_str));
+    path.is_some_and(|path| !approval::inside(&config.cwd, path)).then_some(approval::HELD_REFUSAL)
+}
+
 pub struct ClaudeHarness {
     executable: Option<PathBuf>,
     interrupt_grace: Duration,
@@ -1990,6 +2008,11 @@ fn handle_control_request(
     }
     if req.request.tool_name != "AskUserQuestion" {
         let body = req.request;
+        if let Some(refusal) = held_refusal(&body.tool_name, &body.input, config) {
+            let line = control_response_line(&req.request_id, deny_response(refusal));
+            let _ = stdin_tx.send(StdinMsg::Line(line));
+            return;
+        }
         let allow = {
             let after_plan = access_permission_mode(config);
             let exit_plan = body.tool_name == "ExitPlanMode";
@@ -2603,6 +2626,43 @@ mod access_tests {
         );
         let plan = approval_question("ExitPlanMode", None, None, &json!({}), Supervised).unwrap();
         assert_eq!(plan.options, vec![approval::ALLOW, approval::DENY]);
+    }
+
+    #[test]
+    fn a_held_run_is_refused_a_write_outside_its_folder_and_the_end_of_its_plan() {
+        use AccessMode::*;
+        let outside = json!({"file_path": "/work/../etc/hosts", "content": "x"});
+        let beside = json!({"file_path": "/work-other/notes.md"});
+        let within = json!({"file_path": "/work/notes/q3.md"});
+        let notebook = json!({"notebook_path": "/home/other/a.ipynb"});
+        for access in [Supervised, AutoAcceptEdits, Auto] {
+            let mut held = request(access, false, false);
+            approval::hold(&mut held, false);
+            // Refused before anybody is asked, in the modes that would
+            // have asked and in the ones that would have let it through.
+            for tool in EDIT_TOOLS {
+                assert_eq!(held_refusal(tool, &outside, &held), Some(approval::HELD_REFUSAL), "{tool} {access:?}");
+                assert_eq!(held_refusal(tool, &beside, &held), Some(approval::HELD_REFUSAL), "{tool} {access:?}");
+                assert_eq!(held_refusal(tool, &within, &held), None, "{tool} {access:?}");
+            }
+            assert_eq!(held_refusal("NotebookEdit", &notebook, &held), Some(approval::HELD_REFUSAL));
+            // What stays in the folder, and what isn't a file tool, is
+            // still the chat's to answer.
+            assert_eq!(held_refusal("Bash", &json!({"command": "cargo test"}), &held), None);
+            assert_eq!(held_refusal("ExitPlanMode", &json!({"plan": "p"}), &held), None);
+
+            let mut planning = request(access, false, true);
+            approval::hold(&mut planning, true);
+            assert_eq!(held_refusal("ExitPlanMode", &json!({"plan": "p"}), &planning), Some(approval::HELD_PLAN_REFUSAL));
+            // The mode a plan the chat itself asked for ends in is the
+            // run's own, never a wider one.
+            assert_ne!(access_permission_mode(&held), "bypassPermissions");
+        }
+        // A run nobody holds is asked as it always was.
+        let free = request(Supervised, false, true);
+        for (tool, input) in [("Write", &outside), ("ExitPlanMode", &json!({"plan": "p"}))] {
+            assert_eq!(held_refusal(tool, input, &free), None, "{tool}");
+        }
     }
 }
 

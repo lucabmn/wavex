@@ -93,7 +93,7 @@ jobs:
           cargo build --locked -p wavex-mobile --lib
           cargo build --locked -p wavex-mobile --bin uniffi-bindgen --features bindgen
           target/debug/uniffi-bindgen generate --library target/debug/libwavex_mobile.so \
-            --language swift --out-dir "$RUNNER_TEMP/gen" >/dev/null
+            --language swift --out-dir "$RUNNER_TEMP/gen" --no-format >/dev/null
           diff -u apps/ios/Wavex/Core/Generated/wavex_core.swift "$RUNNER_TEMP/gen/wavex_core.swift"
           diff -u apps/ios/CoreFFI/wavex_coreFFI.h "$RUNNER_TEMP/gen/wavex_coreFFI.h"
           diff -u apps/ios/CoreFFI/module.modulemap "$RUNNER_TEMP/gen/wavex_coreFFI.modulemap"
@@ -107,7 +107,7 @@ jobs:
   ios-tests:
     if: ${{ inputs.ios && !contains(fromJSON(inputs.skip), 'ios-tests') }}
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Select an available iPhone simulator
@@ -136,22 +136,18 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: Build the Rust core for the simulator
+        # Xcode discovers Swift sources in synchronized groups before the Rust core phase runs.
         run: |
-          IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build --locked -p wavex-mobile --lib --target aarch64-apple-ios-sim
-          mkdir -p target/ios-core/iphonesimulator/include
-          cp target/aarch64-apple-ios-sim/debug/libwavex_mobile.a target/ios-core/iphonesimulator/
-          cp apps/ios/CoreFFI/wavex_coreFFI.h target/ios-core/iphonesimulator/include/wavex_coreFFI.h
-          cp apps/ios/CoreFFI/module.modulemap target/ios-core/iphonesimulator/include/module.modulemap
-      - name: Run iOS unit tests
+          CONFIGURATION=Debug WAVEX_SKIP_CORE=0 bash scripts/ios/build-core.sh iphonesimulator
+      - name: Run iOS unit tests and agent demo UI tests
         if: ${{ !inputs.build-only }}
         working-directory: apps/ios
-        env:
-          WAVEX_SKIP_CORE: 1
         run: |
-          xcodebuild -project Wavex.xcodeproj -scheme Wavex \
+          xcodebuild -project Wavex.xcodeproj -scheme Wavex -configuration Debug \
             -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
             -resultBundlePath "$RUNNER_TEMP/ios-tests.xcresult" \
-            -only-testing:WavexTests CODE_SIGNING_ALLOWED=NO test
+            -only-testing:WavexTests -only-testing:WavexUITests/AgentsFlowTests \
+            WAVEX_SKIP_CORE=0 CODE_SIGNING_ALLOWED=NO test
       - name: Upload iOS test results
         if: always() && !inputs.build-only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -162,12 +158,10 @@ jobs:
       - name: Build the iOS app
         if: inputs.build-only
         working-directory: apps/ios
-        env:
-          WAVEX_SKIP_CORE: 1
         run: >-
-          xcodebuild -project Wavex.xcodeproj -scheme Wavex
+          xcodebuild -project Wavex.xcodeproj -scheme Wavex -configuration Debug
           -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID"
-          CODE_SIGNING_ALLOWED=NO build
+          WAVEX_SKIP_CORE=0 CODE_SIGNING_ALLOWED=NO build
       - name: Record the pass (CI skips this job while its inputs stay the same)
         if: inputs.pass-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

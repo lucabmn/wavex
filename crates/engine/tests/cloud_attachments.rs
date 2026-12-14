@@ -342,6 +342,7 @@ async fn sender(dir: &Path, edge: Option<&FakeEdge>, host: &str, capable: bool) 
         } else {
             vec![wavex_proto::capabilities::MESSAGE_QUEUE_V1.to_string()]
         },
+        placement: Default::default(),
     });
     create_chat(&core, host).await;
     core

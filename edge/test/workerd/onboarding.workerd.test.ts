@@ -48,6 +48,20 @@ describe("/onboarding", () => {
     expect(await done(userId, { done: [] })).toEqual(again);
   });
 
+  it("keeps the steps 3.0 added beside the earlier ones, which an older client reads as before", async () => {
+    const userId = newUserId();
+    const earlier = ["username", "card", "org", "invite", "github"];
+    const added = ["purpose", "voice", "integrations", "agents"];
+    const before = await done(userId, { done: earlier });
+    await new Promise((r) => setTimeout(r, 5));
+    const after = await done(userId, { done: added });
+    expect(Object.keys(after.done).sort()).toEqual([...earlier, ...added].sort());
+    // What a 2.x client marked keeps its time, and marking it again changes nothing: the ids it doesn't know are only more keys.
+    for (const id of earlier) expect(after.done[id]).toBe(before.done[id]);
+    expect(await done(userId, { done: ["username"] })).toEqual(after);
+    expect(await done(userId)).toEqual(after);
+  });
+
   it("answers 400 invalid for bad ids, bodies and limits, recording nothing", async () => {
     const userId = newUserId();
     for (const body of [

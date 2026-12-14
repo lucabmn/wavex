@@ -112,6 +112,7 @@ impl RelayHandle {
             host_ask: 0,
             fruitless: 0,
             stalls: 0,
+            stateless: HashSet::new(),
             exporting: HashSet::new(),
             announce_soon: None,
             announce_settle: None,
@@ -256,6 +257,10 @@ struct Driver {
     host_ask: u64,
     fruitless: u32,
     stalls: u32,
+    /// Peers that answered they have no state to give: a reader of the
+    /// room (the edge answers so in its place), or a device that keeps
+    /// none. Not asked again until they say hello anew or relay an update.
+    stateless: HashSet<String>,
     exporting: HashSet<String>,
     announce_soon: Option<Instant>,
     announce_settle: Option<Instant>,
@@ -384,7 +389,7 @@ impl Driver {
             let other = self
                 .peers
                 .iter()
-                .find(|(peer, vv)| **peer != round.peer && self.sink.relay_lacks(vv))
+                .find(|(peer, vv)| **peer != round.peer && !self.stateless.contains(*peer) && self.sink.relay_lacks(vv))
                 .map(|(peer, _)| peer.clone());
             if let Some(other) = other {
                 self.want = Some((other, now));
@@ -441,6 +446,7 @@ impl Driver {
     }
 
     fn relayed(&mut self, from: String, frame: WireFrame, now: Instant) {
+        self.stateless.remove(&from);
         let outcome = self.sink.relay_import(&frame.payload, false);
         let queued = frame.header["queued"].as_bool() == Some(true);
         let batch_id = frame.header["batchId"].as_str().unwrap_or("").to_string();
@@ -463,6 +469,9 @@ impl Driver {
 
     fn announced(&mut self, from: String, frame: WireFrame, now: Instant) {
         let hello = frame.header["hello"].as_bool() == Some(true);
+        if hello {
+            self.stateless.remove(&from);
+        }
         if hello && let Some(round) = self.round.as_mut().filter(|round| round.peer == from) {
             if round.xfer.is_empty() && round.buf.is_empty() {
                 self.round = None;
@@ -473,7 +482,7 @@ impl Driver {
                 self.direct(&from, frame_type::SYNC_REQ, json!({ "xfer": xfer, "offset": offset }), &[]);
             }
         }
-        if self.sink.relay_lacks(&frame.payload) {
+        if !self.stateless.contains(&from) && self.sink.relay_lacks(&frame.payload) {
             self.fruitless = 0;
             let at = if hello { now } else { now + GAP_GRACE };
             self.want_soon(from.clone(), at);
@@ -585,6 +594,28 @@ impl Driver {
         let in_round = self.round.as_ref().is_some_and(|r| r.peer == from);
         if gone {
             let no_doc = frame.header["noDoc"].as_bool() == Some(true);
+            if no_doc && self.host.as_deref() != Some(from.as_str()) {
+                // Who has no state to give is not asked for it again, and
+                // their answer is no stall of anyone's: another peer that
+                // is ahead is asked in their place. The chat's host is the
+                // one peer still asked again: it has the chat, if not yet.
+                let first = self.stateless.insert(from.clone());
+                if first {
+                    tracing::debug!(peer = %from, "chat relay: peer gives no state; not asking it again");
+                }
+                if in_round {
+                    self.round = None;
+                    let other = self
+                        .peers
+                        .iter()
+                        .find(|(peer, vv)| !self.stateless.contains(*peer) && self.sink.relay_lacks(vv))
+                        .map(|(peer, _)| peer.clone());
+                    if let Some(other) = other {
+                        self.want = Some((other, now + GAP_GRACE));
+                    }
+                }
+                return;
+            }
             if in_round {
                 self.round = None;
                 if no_doc {
@@ -652,7 +683,7 @@ impl Driver {
         let behind: Vec<String> = self
             .peers
             .iter()
-            .filter(|(_, vv)| self.sink.relay_lacks(vv))
+            .filter(|(peer, vv)| !self.stateless.contains(*peer) && self.sink.relay_lacks(vv))
             .map(|(peer, _)| peer.clone())
             .collect();
         let pick = behind

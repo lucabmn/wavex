@@ -7,10 +7,13 @@ final class VoiceViewController: UIViewController, UICollectionViewDelegate {
     private var voiceToken: AnyObject?
     private var appToken: AnyObject?
     private var signature = ""
+    private var lastHero: Row?
 
     enum Section: Int, Hashable { case hero, hosts, voice, call }
 
     struct Row: Hashable {
+        static func hero(name: String?) -> Row { Row(id: "hero", title: name ?? "") }
+
         let id: String
         let title: String
         var subtitle: String?
@@ -50,7 +53,8 @@ final class VoiceViewController: UIViewController, UICollectionViewDelegate {
         collectionView.delegate = self
         view.addSubview(collectionView)
 
-        let hero = UICollectionView.CellRegistration<VoiceHeroCell, Row> { cell, _, _ in
+        let hero = UICollectionView.CellRegistration<VoiceHeroCell, Row> { [weak self] cell, _, _ in
+            cell.show(self?.app.voice.defaultCallee)
             cell.backgroundConfiguration = .clear()
         }
         let cell = UICollectionView.CellRegistration<UICollectionViewListCell, Row> { [weak self] cell, _, row in
@@ -108,7 +112,7 @@ final class VoiceViewController: UIViewController, UICollectionViewDelegate {
                 : cv.dequeueConfiguredReusableSupplementary(using: footer, for: path)
         }
         voiceToken = app.voice.observe { [weak self] in self?.reload() }
-        appToken = app.observe { [weak self] in self?.reload() }
+        appToken = app.observeWorkspace { [weak self] in self?.reload() }
         reload()
     }
 
@@ -138,12 +142,14 @@ final class VoiceViewController: UIViewController, UICollectionViewDelegate {
         let devices = self.devices
         let signature = "\(voice.live)|\(voice.selectedHost ?? "")|\(voice.selectedStyle ?? "")|\(voice.styles)|"
             + devices.map { "\($0.id):\($0.online):\($0.capabilities)" }.joined()
-        guard signature != self.signature else { return }
+        let hero = Row.hero(name: voice.defaultCallee?.name)
+        guard signature != self.signature || hero != lastHero else { return }
+        lastHero = hero
         self.signature = signature
 
         var s = NSDiffableDataSourceSnapshot<Section, Row>()
         s.appendSections([.hero, .hosts, .voice, .call])
-        s.appendItems([Row(id: "hero", title: "")], toSection: .hero)
+        s.appendItems([hero], toSection: .hero)
         let chosen = voice.startHost?.id
         if devices.isEmpty {
             s.appendItems([Row(id: "no-hosts", title: "No Mac or server yet", subtitle: "Open Wavex on your Mac or server with remote voice enabled.", symbol: "desktopcomputer", enabled: false)], toSection: .hosts)
@@ -212,11 +218,9 @@ private final class VoiceHeroCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        title.text = "Talk with Codex"
         title.font = Fonts.ui(.sansSemibold, 20)
         title.textColor = Palette.text
         title.textAlignment = .center
-        detail.text = "A voice orchestrator that starts sessions, checks on them and reports back."
         detail.font = Fonts.ui(.sans, 14)
         detail.textColor = Palette.secondary
         detail.textAlignment = .center
@@ -238,8 +242,17 @@ private final class VoiceHeroCell: UICollectionViewCell {
             detail.widthAnchor.constraint(lessThanOrEqualToConstant: 320),
         ])
         isAccessibilityElement = true
-        accessibilityLabel = "Talk with Codex. " + (detail.text ?? "")
+        show(nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Names who answers a call that asks for nobody: the chief, or the
+    /// voice session where there is none.
+    func show(_ callee: AgentView?) {
+        title.text = "Talk with \(callee?.name ?? "Codex")"
+        detail.text = callee.map { "\($0.name) answers your calls, hands work to your agents and reports back." }
+            ?? "A voice orchestrator that starts sessions, checks on them and reports back."
+        accessibilityLabel = (title.text ?? "") + ". " + (detail.text ?? "")
+    }
 }

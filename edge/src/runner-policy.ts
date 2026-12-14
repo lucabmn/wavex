@@ -1,4 +1,7 @@
 import type { Verified } from "./auth";
+import { isCloudAgentDevice } from "./cloud/policy";
+import { isSandboxDevice } from "./runner-authority";
+import { isTeamDevice } from "./team";
 
 const LEGACY_ROOTS = new Set(["session", "tail", "stats", "diff", "snapshot", "append", "workspace"]);
 
@@ -6,6 +9,11 @@ export const runnerRefusal = (auth: Verified, method: string, url: URL): string 
   if (auth.kind !== "runner") return undefined;
   const parts = url.pathname.split("/").filter(Boolean);
   const root = parts[0] ?? "";
+  if (!auth.deviceId || !/^[A-Za-z0-9_-]{1,128}$/.test(auth.deviceId)) return "runner tokens cannot use this route";
+  if ((isCloudAgentDevice(auth.deviceId) || isSandboxDevice(auth.deviceId)) &&
+      (root === "cloud" || (root === "device" && parts[1] !== auth.deviceId))) {
+    return "runner tokens cannot use this route";
+  }
   if (root === "auth") return "runner tokens cannot manage the account";
   if (root === "cloud") {
     const sessions = parts[2] === "sessions";
@@ -49,6 +57,11 @@ export const runnerRefusal = (auth: Verified, method: string, url: URL): string 
       return undefined;
     case "attachments":
       return undefined;
+    case "integrations":
+      // A team's device asks for a member's chat (integrations/team.ts);
+      // no other machine uses anyone's integrations.
+      if (isTeamDevice(auth.deviceId ?? "") && parts[2] === "chat" && (method === "GET" || method === "POST")) return undefined;
+      return "runner tokens cannot use this route";
     case "plugin-keys":
       if (method === "GET" && parts.length === 2) return undefined;
       return "runner tokens may only look up plugin keys";

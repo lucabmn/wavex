@@ -3,6 +3,7 @@ import { kCurrentWorker } from "miniflare";
 import { defineConfig } from "vitest/config";
 import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
 import { createBoatFake } from "./test/workerd/boat-fake.ts";
+import { createComposioFake } from "./test/workerd/composio-fake.ts";
 import { createStripeFake } from "./test/workerd/stripe-fake.ts";
 import { createWorkOsFake } from "./test/workerd/workos-fake.ts";
 
@@ -12,8 +13,10 @@ const outbound = () => {
   const boat = createBoatFake();
   const stripe = createStripeFake();
   const workos = createWorkOsFake();
+  const composio = createComposioFake();
   return (request: Parameters<typeof boat>[0]) => {
     const host = new URL(request.url).hostname;
+    if (host === "composio.test") return composio(request);
     return host === "stripe.test" ? stripe(request) : host === "api.workos.com" ? workos(request) : boat(request);
   };
 };
@@ -67,6 +70,8 @@ export default defineConfig({
           STRIPE_PRICE_MAX: "price_max",
           STRIPE_PRICE_CREDITS: "price_credits",
           STRIPE_API_URL: "https://stripe.test",
+          COMPOSIO_API_KEY: "test-composio-key",
+          COMPOSIO_API_URL: "https://composio.test",
           CLOUD_MAX_AWAKE: "2",
           ADMIN_TOKEN: "test-admin-token",
           WORKOS_WEBHOOK_SECRET: "workos_whsec_test",

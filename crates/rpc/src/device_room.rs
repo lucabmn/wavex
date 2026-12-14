@@ -77,6 +77,37 @@ pub struct DeviceFrameHeader {
     pub from: Option<String>,
     #[serde(default, rename = "fromDevice", skip_serializing_if = "Option::is_none")]
     pub from_device: Option<String>,
+    /// The account the sender is signed in as, stamped by the edge.
+    #[serde(default, rename = "fromUser", skip_serializing_if = "Option::is_none")]
+    pub from_user: Option<String>,
+    /// `runner` when a machine sent the frame; absent for a person's app.
+    #[serde(default, rename = "fromKind", skip_serializing_if = "Option::is_none")]
+    pub from_kind: Option<String>,
+}
+
+/// `fromKind` of a frame a Cloud machine or a sandbox sent.
+pub const FROM_KIND_RUNNER: &str = "runner";
+
+/// Who a relayed connection is, as the edge stamped its frames.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Sender {
+    device: Option<String>,
+    user: Option<String>,
+    runner: bool,
+}
+
+impl Sender {
+    fn of(header: &DeviceFrameHeader) -> Self {
+        Sender {
+            device: header.from_device.clone(),
+            user: header.from_user.clone(),
+            runner: header.from_kind.as_deref() == Some(FROM_KIND_RUNNER),
+        }
+    }
+
+    fn caller(&self) -> crate::Caller {
+        crate::Caller::Peer { device: self.device.clone(), user: self.user.clone(), runner: self.runner }
+    }
 }
 
 impl DeviceFrameHeader {
@@ -87,6 +118,8 @@ impl DeviceFrameHeader {
             to: None,
             from: None,
             from_device: None,
+            from_user: None,
+            from_kind: None,
         }
     }
 
@@ -245,7 +278,7 @@ impl HostRelayConfig {
 
 struct RelayGuard {
     inner: Arc<dyn RpcService>,
-    device: Option<String>,
+    sender: Sender,
 }
 
 #[async_trait::async_trait]
@@ -262,8 +295,7 @@ impl RpcService for RelayGuard {
                 format!("{method}: only this device's own window can do that")
             }));
         }
-        let caller = crate::Caller::Peer { device: self.device.clone() };
-        crate::with_caller(caller, self.inner.handle(method, params)).await
+        crate::with_caller(self.sender.caller(), self.inner.handle(method, params)).await
     }
 }
 
@@ -370,7 +402,7 @@ fn jitter(max: Duration) -> Duration {
 
 struct VirtualConn {
     in_tx: mpsc::Sender<String>,
-    device: Option<String>,
+    sender: Sender,
 }
 
 fn reply_frames(conn_id: &str, chunks: bool, text: String) -> Result<Vec<Vec<u8>>, RpcError> {
@@ -418,11 +450,11 @@ fn reply_frames(conn_id: &str, chunks: bool, text: String) -> Result<Vec<Vec<u8>
 fn make_virtual_conn(
     service: Arc<dyn RpcService>,
     conn_id: String,
-    device: Option<String>,
+    sender: Sender,
     chunks: bool,
     host_out: mpsc::Sender<Vec<u8>>,
 ) -> VirtualConn {
-    let service: Arc<dyn RpcService> = Arc::new(RelayGuard { inner: service, device: device.clone() });
+    let service: Arc<dyn RpcService> = Arc::new(RelayGuard { inner: service, sender: sender.clone() });
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
     let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
@@ -440,7 +472,7 @@ fn make_virtual_conn(
             }
         }
     });
-    VirtualConn { in_tx, device }
+    VirtualConn { in_tx, sender }
 }
 
 async fn host_session(
@@ -544,25 +576,26 @@ async fn handle_host_frame(
         }
         return;
     }
-    if header.k != RPC_KIND {
+    // Unknown sender kinds must never inherit the privileges of a person's app.
+    if header.k != RPC_KIND || header.from_kind.as_deref().is_some_and(|kind| kind != FROM_KIND_RUNNER) {
         return;
     }
+    let sender = Sender::of(&header);
     let Some(from) = header.from else {
         return;
     };
-    let device = header.from_device;
     let chunks = header.s == RPC_CHUNKS_STREAM;
     let conn = conns.entry(from.clone()).or_insert_with(|| {
         make_virtual_conn(
             service.clone(),
             from,
-            device.clone(),
+            sender.clone(),
             chunks,
             out_tx.clone(),
         )
     });
-    if conn.device != device {
-        tracing::warn!("device-room: a conn's verified device changed; dropping the frame");
+    if conn.sender != sender {
+        tracing::warn!("device-room: who a conn is changed; dropping the frame");
         return;
     }
     let text = String::from_utf8_lossy(&payload).into_owned();
@@ -1150,7 +1183,7 @@ mod tests {
         }
 
         let reached = Arc::new(AtomicUsize::new(0));
-        let guard = super::RelayGuard { inner: Arc::new(Echo(reached.clone())), device: None };
+        let guard = super::RelayGuard { inner: Arc::new(Echo(reached.clone())), sender: super::Sender::default() };
         assert!(crate::local_only(methods::ACCESS_TOKEN));
         match guard
             .handle(methods::ACCESS_TOKEN, serde_json::json!({}))
@@ -1198,7 +1231,7 @@ mod tests {
         }
 
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let guard = super::RelayGuard { inner: Arc::new(Seen(seen.clone())), device: None };
+        let guard = super::RelayGuard { inner: Arc::new(Seen(seen.clone())), sender: super::Sender::default() };
         let hash = "ab".repeat(32);
         for (method, params) in [
             (methods::REVIEW_TEMPLATE, serde_json::json!({"pending": "x", "hash": hash})),
@@ -1363,6 +1396,7 @@ mod tests {
         let wire = br#"{"s":"rpc","k":"rpc","from":"c1","fromDevice":"device-a"}"#;
         let header: DeviceFrameHeader = serde_json::from_slice(wire).unwrap();
         assert_eq!(header.from_device.as_deref(), Some("device-a"));
+        assert_eq!((header.from_user.as_deref(), header.from_kind.as_deref()), (None, None));
         let encoded = encode_device_frame(&header, b"").unwrap();
         assert_eq!(decode_device_frame(&encoded).unwrap().0, header);
 
@@ -1390,8 +1424,87 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 2, "{seen:?}");
-        assert!(seen.contains(&crate::Caller::Peer { device: Some("device-a".into()) }), "{seen:?}");
-        assert!(seen.contains(&crate::Caller::Peer { device: None }), "{seen:?}");
+        assert!(seen.contains(&crate::Caller::peer(Some("device-a".into()))), "{seen:?}");
+        assert!(seen.contains(&crate::Caller::peer(None)), "{seen:?}");
+    }
+
+    #[test]
+    fn policy_account_changes_are_never_relayed() {
+        use crate::methods;
+        for method in [methods::SIGN_OUT, methods::SELECT_ORG, methods::COMPLETE_SIGN_IN, methods::CREATE_ORG] {
+            assert!(crate::peer_refused(method, &serde_json::Value::Null), "{method}");
+        }
+        for method in [methods::LIST_ORGS, methods::AUTH_STATUS, methods::SIGN_IN, methods::SIGN_IN_HEADLESS] {
+            assert!(!crate::peer_refused(method, &serde_json::Value::Null), "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relayed_call_is_whoever_the_edge_says_and_stays_that() {
+        use crate::{RpcReply, RpcService};
+        use std::sync::Mutex;
+
+        struct Seen(Arc<Mutex<Vec<crate::Caller>>>);
+        #[async_trait::async_trait]
+        impl RpcService for Seen {
+            async fn handle(&self, _method: &str, _params: serde_json::Value) -> Result<RpcReply, crate::RpcError> {
+                self.0.lock().unwrap().push(crate::caller());
+                Ok(RpcReply::Value(serde_json::json!({})))
+            }
+        }
+
+        let wire = br#"{"s":"rpc","k":"rpc","from":"c1","fromDevice":"sbx-1","fromUser":"user_a","fromKind":"runner"}"#;
+        let header: DeviceFrameHeader = serde_json::from_slice(wire).unwrap();
+        assert_eq!(header.from_user.as_deref(), Some("user_a"));
+        assert_eq!(header.from_kind.as_deref(), Some(FROM_KIND_RUNNER));
+        assert_eq!(serde_json::to_vec(&header).unwrap(), wire);
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let service: Arc<dyn RpcService> = Arc::new(Seen(seen.clone()));
+        let (out_tx, _out_rx) = mpsc::channel::<Vec<u8>>(16);
+        let on_nudge: NudgeHandler = Arc::new(|_| true);
+        let mut conns = HashMap::new();
+        let frame = |from: &str, user: Option<&str>, kind: Option<&str>, id: u64| {
+            let mut header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND);
+            header.from = Some(from.into());
+            header.from_device = Some("sbx-1".into());
+            header.from_user = user.map(str::to_owned);
+            header.from_kind = kind.map(str::to_owned);
+            let call = serde_json::json!({"id": id, "method": "ListPlugins", "params": {}}).to_string();
+            encode_device_frame(&header, call.as_bytes()).unwrap()
+        };
+        let frames = [
+            frame("machine", Some("user_a"), Some("runner"), 1),
+            frame("person", Some("user_a"), None, 1),
+            // An unrecognized stamp must never become a person's call.
+            frame("newer", Some("user_a"), Some("something-new"), 1),
+            // One connection is one sender: a frame that says otherwise is
+            // dropped.
+            frame("machine", Some("user_a"), None, 2),
+            frame("person", Some("user_b"), None, 2),
+        ];
+        for bytes in &frames {
+            handle_host_frame(bytes, &mut conns, &service, &out_tx, &on_nudge).await;
+        }
+        for _ in 0..50 {
+            if seen.lock().unwrap().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let seen = seen.lock().unwrap().clone();
+        let peer = |runner| crate::Caller::Peer { device: Some("sbx-1".into()), user: Some("user_a".into()), runner };
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_eq!(seen.iter().filter(|caller| **caller == peer(true)).count(), 1, "{seen:?}");
+        assert_eq!(seen.iter().filter(|caller| **caller == peer(false)).count(), 1, "{seen:?}");
+        assert!(!peer(true).is_person() && peer(false).is_person() && crate::Caller::Local.is_person());
+        assert!(!crate::Caller::Agent { chat: None }.is_person());
+        assert_eq!(
+            peer(true).record(),
+            Some(serde_json::json!({"peer": true, "device": "sbx-1", "user": "user_a", "runner": true}))
+        );
+        assert_eq!(crate::Caller::peer(None).record(), Some(serde_json::json!({"peer": true, "device": null})));
     }
 
     #[test]

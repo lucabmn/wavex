@@ -4,7 +4,7 @@ use futures::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 pub use view::{Caption, SpeakerActivity, VoiceView, orb_state};
 use wavex_proto::voice::{remote as wire, remote::methods, *};
@@ -165,6 +165,22 @@ impl Drop for Scope {
     }
 }
 
+/// A call, and who should answer it.
+pub struct Call {
+    pub config: wavex_proto::ChatConfig,
+    pub voice: Option<String>,
+    /// One agent or one chat; `None` leaves it to the host (its chief, or
+    /// its voice session).
+    pub target: Option<wire::Target>,
+    /// Whether the engine asked takes targets (`wire::TARGET_CAPABILITY`).
+    /// One that doesn't is asked the old way, and a call that names somebody
+    /// ends as unsupported before the microphone opens.
+    pub targets: bool,
+    /// Told who answers, once the host has said.
+    pub answered: Option<oneshot::Sender<wire::TargetPrepared>>,
+}
+
+/// A call that names nobody, asked the way every host understands.
 pub async fn run(
     control: Arc<dyn VoiceControlTransport>,
     media: Arc<dyn VoiceMediaEndpoint>,
@@ -174,6 +190,31 @@ pub async fn run(
     events: mpsc::Sender<VoiceEvent>,
     muted: watch::Receiver<bool>,
 ) -> Result<(), VoiceRejection> {
+    let placed = Call {
+        config,
+        voice,
+        target: None,
+        targets: false,
+        answered: None,
+    };
+    run_call(control, media, placed, cancel, events, muted).await
+}
+
+pub async fn run_call(
+    control: Arc<dyn VoiceControlTransport>,
+    media: Arc<dyn VoiceMediaEndpoint>,
+    placed: Call,
+    cancel: CancellationToken,
+    events: mpsc::Sender<VoiceEvent>,
+    muted: watch::Receiver<bool>,
+) -> Result<(), VoiceRejection> {
+    let Call {
+        config,
+        voice,
+        target,
+        targets,
+        answered,
+    } = placed;
     let started = tokio::time::Instant::now();
     let local_cancel = cancel.child_token();
     let failure = Arc::new(Mutex::new(None));
@@ -201,6 +242,13 @@ pub async fn run(
         if !cap.client_webrtc || cap.protocol != wire::CAPABILITY {
             return Err(VoiceRejection::Unsupported);
         }
+        let asked = wire::PrepareTarget {
+            attempt_key: scope.key.clone(),
+            config,
+            voice,
+            target,
+        }
+        .asked(targets)?;
         tracing::info!(
             stage = "local_media",
             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -212,18 +260,20 @@ pub async fn run(
             elapsed_ms = started.elapsed().as_millis() as u64,
             "remote voice stage"
         );
-        let prepared: wire::Prepared = call(
-            control.as_ref(),
-            methods::PREPARE_VOICE_V2,
-            wire::Prepare {
-                attempt_key: scope.key.clone(),
-                config,
-                voice,
-            },
-            65,
-        )
-        .await?;
+        let prepared: wire::TargetPrepared = match asked {
+            wire::Asked::Target(request) => {
+                call(control.as_ref(), methods::PREPARE_VOICE_TARGET_V1, request, 65).await?
+            }
+            wire::Asked::Legacy(request) => {
+                call::<wire::Prepared>(control.as_ref(), methods::PREPARE_VOICE_V2, request, 65)
+                    .await?
+                    .into()
+            }
+        };
         *scope.lease.lock().unwrap() = Some(prepared.lease.clone());
+        if let Some(answered) = answered {
+            let _ = answered.send(prepared.clone());
+        }
         tracing::info!(
             stage = "attach_owner",
             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -442,6 +492,7 @@ mod tests {
         supported: bool,
         half_open: bool,
         calls: Mutex<Vec<String>>,
+        asked: Mutex<Vec<Value>>,
         lease: wire::Lease,
     }
     #[async_trait]
@@ -465,6 +516,14 @@ mod tests {
                     heartbeat_seconds: 5,
                     lease_seconds: 15
                 }),
+                methods::PREPARE_VOICE_TARGET_V1 => {
+                    self.asked.lock().unwrap().push(p.clone());
+                    json!({
+                        "lease": self.lease, "chatId": "voice-orchestrator-agent-1", "voices": [],
+                        "heartbeatSeconds": 5, "leaseSeconds": 15,
+                        "agentId": p["target"]["agentId"], "direct": false, "later": true,
+                    })
+                }
                 methods::NEGOTIATE_VOICE_V2 => json!(wire::Negotiated {
                     negotiation_id: serde_json::from_value(p["negotiationId"].clone()).unwrap(),
                     answer: wire::Sdp::new("answer".into()).unwrap()
@@ -498,6 +557,7 @@ mod tests {
             supported,
             half_open: false,
             calls: Default::default(),
+            asked: Default::default(),
             lease: wire::Lease {
                 host_device_id: "host".into(),
                 voice: VoiceLease {
@@ -607,6 +667,99 @@ mod tests {
         task.abort();
         let _ = task.await;
         assert!(media.closed.load(Ordering::SeqCst));
+    }
+    fn media(block: bool) -> Arc<Media> {
+        Arc::new(Media {
+            prepared: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            block,
+        })
+    }
+    fn to(target: Option<wire::Target>, targets: bool) -> (Call, oneshot::Receiver<wire::TargetPrepared>) {
+        let (answered, who) = oneshot::channel();
+        let placed = Call {
+            config: config(),
+            voice: None,
+            target,
+            targets,
+            answered: Some(answered),
+        };
+        (placed, who)
+    }
+    #[tokio::test]
+    async fn a_call_for_an_agent_asks_by_name_and_hears_who_answers() {
+        let media = media(false);
+        let control = control(true);
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_mute, muted) = watch::channel(false);
+        let (placed, who) = to(Some(wire::Target::AgentId("ada".into())), true);
+        let task = tokio::spawn(run_call(
+            control.clone(),
+            media.clone(),
+            placed,
+            CancellationToken::new(),
+            tx,
+            muted,
+        ));
+        let who = tokio::time::timeout(Duration::from_secs(1), who)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((who.agent_id.as_deref(), who.direct), (Some("ada"), false));
+        assert_eq!(who.chat_id, "voice-orchestrator-agent-1");
+        assert!(rx.recv().await.is_some(), "the call goes on as any other");
+        task.abort();
+        let _ = task.await;
+        assert_eq!(control.asked.lock().unwrap()[0]["target"], json!({"agentId":"ada"}));
+        let calls = control.calls.lock().unwrap();
+        assert!(calls.iter().any(|m| m == methods::PREPARE_VOICE_TARGET_V1));
+        assert!(!calls.iter().any(|m| m == methods::PREPARE_VOICE_V2));
+    }
+    #[tokio::test]
+    async fn an_engine_without_targets_is_asked_the_old_way_or_not_at_all() {
+        let (_mute, muted) = watch::channel(false);
+        // Naming somebody ends before the microphone opens or the host hears.
+        let media = media(false);
+        let control = control(true);
+        let (tx, _rx) = mpsc::channel(8);
+        let (placed, who) = to(Some(wire::Target::ChatId("c1".into())), false);
+        let result = run_call(
+            control.clone(),
+            media.clone(),
+            placed,
+            CancellationToken::new(),
+            tx,
+            muted.clone(),
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), VoiceRejection::Unsupported);
+        assert!(!media.prepared.load(Ordering::SeqCst) && who.await.is_err());
+        assert!(!control.calls.lock().unwrap().iter().any(|m| m.starts_with("PrepareVoice")));
+
+        // Naming nobody is the old call, and whoever answers is nobody in particular.
+        let media = self::media(false);
+        let control = self::control(true);
+        let (tx, mut rx) = mpsc::channel(8);
+        let (placed, who) = to(None, false);
+        let task = tokio::spawn(run_call(
+            control.clone(),
+            media,
+            placed,
+            CancellationToken::new(),
+            tx,
+            muted,
+        ));
+        let who = tokio::time::timeout(Duration::from_secs(1), who)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((who.agent_id, who.direct), (None, false));
+        assert!(rx.recv().await.is_some());
+        task.abort();
+        let _ = task.await;
+        let calls = control.calls.lock().unwrap();
+        assert!(calls.iter().any(|m| m == methods::PREPARE_VOICE_V2));
+        assert!(!calls.iter().any(|m| m == methods::PREPARE_VOICE_TARGET_V1));
     }
     #[tokio::test(start_paused = true)]
     async fn half_open_heartbeat_closes_stalled_media_without_user_action() {

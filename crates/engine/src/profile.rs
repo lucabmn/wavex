@@ -84,7 +84,9 @@ impl EngineProfile {
     }
 
     pub(crate) fn claim_legacy_uploads_root(&self) -> Result<Option<PathBuf>, EngineError> {
-        if self.scope == WorkspaceScope::Local {
+        // A team's device takes over nothing a person left in the data
+        // folder (see `crate::team_device`).
+        if self.scope == WorkspaceScope::Local || wavex_proto::team::is_team_owner(&self.user_id) {
             return Ok(None);
         }
 
@@ -350,6 +352,18 @@ mod tests {
             first.claim_legacy_uploads_root().unwrap(),
             Some(dir.path().join("uploads"))
         );
+    }
+
+    #[test]
+    fn a_team_never_claims_the_uploads_a_person_left() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("uploads")).unwrap();
+        let team = EngineProfile::synced(dir.path(), "org-a", "team-org-a");
+        assert_eq!(team.claim_legacy_uploads_root().unwrap(), None);
+        // They are still the next person's to claim.
+        assert!(!dir.path().join(LEGACY_UPLOADS_OWNER_FILE).exists());
+        let person = EngineProfile::synced(dir.path(), "org-a", "user-a");
+        assert_eq!(person.claim_legacy_uploads_root().unwrap(), Some(dir.path().join("uploads")));
     }
 
     #[tokio::test]

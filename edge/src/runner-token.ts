@@ -9,6 +9,7 @@ export interface RunnerIdentity {
   readonly orgId: string;
   readonly deviceId: string;
   readonly accountDeviceId?: string;
+  readonly enrolledAt?: number;
 }
 
 export interface RunnerToken {
@@ -52,7 +53,11 @@ export const mintRunnerToken = async (
     return env.AUTH_MODE === "dev" ? { accessToken: devRunnerBearer(id), expiresAt } : undefined;
   }
   const { key, kid } = await importKey(env.RUNNER_JWT_PRIVATE_KEY);
-  const claims = { org_id: id.orgId, dev: id.deviceId, ...(id.accountDeviceId ? { cld: id.accountDeviceId } : {}), kind: "runner" };
+  const claims = {
+    org_id: id.orgId, dev: id.deviceId, kind: "runner",
+    ...(id.accountDeviceId ? { cld: id.accountDeviceId } : {}),
+    ...(id.enrolledAt !== undefined ? { enrolledAt: id.enrolledAt } : {})
+  };
   const accessToken = await new SignJWT(claims)
     .setProtectedHeader(kid ? { alg: "ES256", kid } : { alg: "ES256" })
     .setIssuer(RUNNER_ISSUER)
@@ -87,7 +92,11 @@ export const verifyRunnerJwt = async (
       return undefined;
     }
     if (!sub || !orgId || !deviceId) return undefined;
-    return { userId: sub, orgId, deviceId, ...(typeof cld === "string" && cld ? { accountDeviceId: cld } : {}) };
+    return {
+      userId: sub, orgId, deviceId,
+      ...(typeof cld === "string" && cld ? { accountDeviceId: cld } : {}),
+      ...(typeof payload.enrolledAt === "number" ? { enrolledAt: payload.enrolledAt } : {})
+    };
   } catch {
     return undefined;
   }

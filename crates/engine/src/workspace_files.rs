@@ -311,8 +311,9 @@ impl WorkspaceFiles {
                 }
                 let Some(space_id) = chat.space_id else {
                     let cwd = PathBuf::from(
-                        crate::repos::resolve_chat_cwd(
-                            chat.cwd.as_deref().unwrap_or("~"),
+                        crate::repos::chat_folder(
+                            &self.inner.workspace,
+                            &chat,
                             &self.inner.repos.scratch_root(),
                         )
                         .map_err(|error| WorkspaceFilesError::NotFound(error.to_string()))?,

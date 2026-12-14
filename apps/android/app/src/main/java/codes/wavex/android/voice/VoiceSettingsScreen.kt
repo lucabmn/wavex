@@ -64,6 +64,7 @@ fun VoiceSettingsScreen(controller: VoiceController, onBack: () -> Unit) {
     val all by controller.devices.collectAsState()
     val selectedHost by controller.selectedHost.collectAsState()
     val selectedStyle by controller.selectedStyle.collectAsState()
+    val callee by controller.defaultCallee.collectAsState()
     val devices = all.filter { it.isExecutionHost }
     val chosen = remember(all, selectedHost) { controller.startHost()?.id }
     val haptics = LocalHapticFeedback.current
@@ -93,10 +94,11 @@ fun VoiceSettingsScreen(controller: VoiceController, onBack: () -> Unit) {
                 ) {
                     VoiceOrbView(VoiceOrb.IDLE, OrbPreset.LARGE, Modifier.size(112.dp))
                     Spacer(Modifier.height(10.dp))
-                    Text("Talk with Codex", style = MaterialTheme.typography.titleLargeEmphasized, textAlign = TextAlign.Center)
+                    Text("Talk with ${callee?.name ?: "Codex"}", style = MaterialTheme.typography.titleLargeEmphasized, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "A voice orchestrator that starts sessions, checks on them and reports back.",
+                        callee?.let { "${it.name} answers your calls, hands work to your agents and reports back." }
+                            ?: "A voice orchestrator that starts sessions, checks on them and reports back.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,

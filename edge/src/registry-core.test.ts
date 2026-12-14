@@ -3,6 +3,7 @@ import {
   applyOp,
   encodeHlc,
   hlcNewer,
+  MAX_AGENT_INSTRUCTIONS_UNITS,
   maxClock,
   rowToSeedOp,
   validateOp,
@@ -27,6 +28,22 @@ const applied = (row: Row | undefined, op: Op): Row => {
   expect(result.row).toBeDefined();
   return result.row as Row;
 };
+
+describe("an op's shape", () => {
+  it("is refused where a name is not text, however it would read as one", () => {
+    const odd = (over: Record<string, unknown>): Op => ({ ...upsert(), ...over }) as unknown as Op;
+    expect(validateOp(null as unknown as Op)).toBe("bad op");
+    expect(validateOp("chats" as unknown as Op)).toBe("bad op");
+    expect(validateOp(odd({ kind: ["chats"] }))).toBe("bad kind");
+    expect(validateOp(odd({ id: 123 }))).toBe("bad id");
+    expect(validateOp(odd({ id: ["chat-1"] }))).toBe("bad id");
+    expect(validateOp(odd({ hlc: [hlc(1000)] }))).toBe("bad hlc");
+    expect(validateOp(odd({ clocks: "title" }))).toBe("bad clocks");
+    expect(validateOp(odd({ clocks: { title: [hlc(1000)] } }))).toBe("bad clock: title");
+    expect(validateOp(odd({ clocks: { title: hlc(1000) } }))).toBeNull();
+    expect(validateOp(upsert())).toBeNull();
+  });
+});
 
 describe("sidebar pin validation", () => {
   it("accepts separate membership and order writes, but not malformed keys or row deletion", () => {
@@ -55,6 +72,88 @@ describe("cloud agent choice validation", () => {
     for (const set of invalid) {
       expect(validateOp(op(set))).not.toBeNull();
     }
+  });
+});
+
+describe("agent validation", () => {
+  const agent = (set: NonNullable<Op["set"]>) => upsert({ kind: "agents", id: "a1", set });
+  const group = (set: NonNullable<Op["set"]>) => upsert({ kind: "agentGroups", id: "g1", set });
+
+  it("accepts an agent as a client writes it, whole or one field at a time", () => {
+    expect(
+      validateOp(
+        agent({
+          id: "a1",
+          name: "Research",
+          icon: { kind: "emoji", value: "🔎" },
+          role: "Reads what you send it",
+          groupId: null,
+          chief: false,
+          instructions: "Read the brief first.",
+          config: { harness: "codex" },
+          homeDeviceId: "mac",
+          runDeviceId: null,
+          place: "host",
+          voice: null,
+          allowedServers: null,
+          allowedIntegrations: ["sharepoint"],
+          mainChatId: null,
+          archived: false,
+          createdAt: 1_800_000_000_000
+        })
+      )
+    ).toBeNull();
+    expect(validateOp(agent({ instructions: null }))).toBeNull();
+    expect(validateOp(agent({ place: "somewhere" }))).toBeNull();
+    expect(validateOp(upsert({ kind: "agents", id: "a1", op: "delete", set: undefined }))).toBeNull();
+    expect(validateOp(group({ id: "g1", name: "Office", hue: "blue", leadAgentId: null, orderKey: "8", createdAt: 1 }))).toBeNull();
+  });
+
+  it("lets a newer client's field through, so a new field needs no deploy", () => {
+    expect(validateOp(agent({ fieldFromANewerClient: { any: "shape" } }))).toBeNull();
+    expect(validateOp(group({ fieldFromANewerClient: 3 }))).toBeNull();
+  });
+
+  it("holds instructions to what one op carries, measured as it is sent", () => {
+    expect(validateOp(agent({ instructions: "a".repeat(MAX_AGENT_INSTRUCTIONS_UNITS) }))).toBeNull();
+    expect(validateOp(agent({ instructions: "a".repeat(MAX_AGENT_INSTRUCTIONS_UNITS + 1) }))).toBe("invalid agent field: instructions");
+    // A line break is one character and two on the wire.
+    expect(validateOp(agent({ instructions: "\n".repeat(MAX_AGENT_INSTRUCTIONS_UNITS / 2) }))).toBeNull();
+    expect(validateOp(agent({ instructions: "\n".repeat(MAX_AGENT_INSTRUCTIONS_UNITS / 2 + 1) }))).toBe("invalid agent field: instructions");
+  });
+
+  it("refuses a known field of the wrong shape, and names it", () => {
+    const invalid: [NonNullable<Op["set"]>, string][] = [
+      [{ name: "" }, "name"],
+      [{ name: null }, "name"],
+      [{ name: "n".repeat(129) }, "name"],
+      [{ chief: "true" }, "chief"],
+      [{ chief: null }, "chief"],
+      [{ archived: 1 }, "archived"],
+      [{ homeDeviceId: null }, "homeDeviceId"],
+      [{ homeDeviceId: "" }, "homeDeviceId"],
+      [{ runDeviceId: 7 }, "runDeviceId"],
+      [{ place: "Host" }, "place"],
+      [{ place: null }, "place"],
+      [{ instructions: ["a"] }, "instructions"],
+      [{ config: "codex" }, "config"],
+      [{ config: [] }, "config"],
+      [{ icon: "🔎" }, "icon"],
+      [{ allowedServers: "all" }, "allowedServers"],
+      [{ allowedServers: [1] }, "allowedServers"],
+      [{ allowedServers: [""] }, "allowedServers"],
+      [{ allowedIntegrations: Array.from({ length: 65 }, (_, i) => `i${i}`) }, "allowedIntegrations"],
+      [{ createdAt: "now" }, "createdAt"],
+      [{ createdAt: -1 }, "createdAt"]
+    ];
+    for (const [set, field] of invalid) expect(validateOp(agent(set)), JSON.stringify(set)).toBe(`invalid agent field: ${field}`);
+    expect(validateOp(group({ name: "" }))).toBe("invalid agent group field: name");
+    expect(validateOp(group({ hue: "#ff0000" }))).toBe("invalid agent group field: hue");
+    expect(validateOp(group({ leadAgentId: 4 }))).toBe("invalid agent group field: leadAgentId");
+  });
+
+  it("checks no field by a name every object has", () => {
+    expect(validateOp(agent({ constructor: "x", toString: 1, hasOwnProperty: null }))).toBeNull();
   });
 });
 

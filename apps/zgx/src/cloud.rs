@@ -44,12 +44,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             Ok(status_value(&status))
         } }
     });
-    host.async_action("cloud.set_reach", |args| {
-        let reach = args.field("reach").map(text).filter(|r| is_reach(r));
+    // Older templates can still call this action. Never restore an account-wide grant.
+    host.async_action("cloud.set_reach", |_| {
         { let allowed = crate::plugins::preview::refuse("cloud.set_reach"); async move {
             allowed?;
-            let status = call("CloudSetReach", json!({ "reach": reach.ok_or("invalid")? })).await?;
-            Ok(status_value(&status))
+            Err("Choose device access for an individual Cloud chat.".to_owned())
         } }
     });
     host.async_action("cloud.set_session_reach", |args| {
@@ -185,10 +184,11 @@ fn str_or_nil(v: &Json) -> Value {
     v.as_str().filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from)
 }
 
-fn status_value(s: &Json) -> Value {
+pub(crate) fn status_value(s: &Json) -> Value {
     Value::record([
         ("state", Value::from(s["state"].as_str().unwrap_or("off"))),
         ("available", Value::Bool(s["available"].as_bool() == Some(true))),
+        ("agent_sessions", Value::Bool(s["agentSessions"].as_bool() == Some(true))),
         ("device", str_or_nil(&s["deviceId"])),
         ("credits", num(&s["credits"])),
         ("error", str_or_nil(&s["error"])),
@@ -197,7 +197,8 @@ fn status_value(s: &Json) -> Value {
         ("max_awake", num(&s["maxAwakeSessions"])),
         ("machines", machines_value(&s["machines"])),
         ("machine", str_or_nil(&s["machine"])),
-        ("reach", str_or_nil(&s["reach"])),
+        // A legacy account value only tells us the edge supports per-chat reach.
+        ("reach", if s["reach"].as_str().is_some_and(is_reach) { Value::from("isolated") } else { Value::Nil }),
     ])
 }
 
@@ -230,6 +231,7 @@ fn sessions_value(listed: &Json) -> Value {
 }
 
 fn session_value(s: &Json) -> Value {
+    let private = s["agentId"].is_string() || s["deviceId"].as_str().is_some_and(|id| id.starts_with("cloud-agent-"));
     let disk = if s["disk"].is_object() {
         Value::record([
             ("used", Value::from(s["disk"]["usedGiB"].as_f64().unwrap_or(0.0))),
@@ -253,7 +255,7 @@ fn session_value(s: &Json) -> Value {
         ("error", str_or_nil(&s["error"])),
         ("failed_action", str_or_nil(&s["failedAction"])),
         ("machine", str_or_nil(&s["machine"])),
-        ("reach", str_or_nil(&s["reach"])),
+        ("reach", if private { Value::Nil } else { str_or_nil(&s["reach"]) }),
         ("stage", str_or_nil(&s["stage"])),
         ("disk", disk),
         ("wake_blocked", blocked),
@@ -397,6 +399,18 @@ fn billing_value(b: &Json) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_policy_ignores_old_account_grants_and_protects_agent_machines() {
+        let status = status_value(&json!({"state":"ready","available":true,"reach":"devices"}));
+        assert_eq!(serde_json::from_str::<Json>(&status.to_json()).unwrap()["reach"], "isolated");
+        for session in [
+            json!({"chatId":"a","deviceId":"cloud-agent-a","reach":"devices"}),
+            json!({"chatId":"a","agentId":"a","deviceId":"cloud-s1","reach":"devices"}),
+        ] {
+            assert!(serde_json::from_str::<Json>(&session_value(&session).to_json()).unwrap()["reach"].is_null());
+        }
+    }
 
     #[test]
     fn machines_and_a_session_read_as_the_scripts_expect() {

@@ -17,6 +17,11 @@ const BACKOFF_BASE: Duration = Duration::from_millis(250);
 const BACKOFF_CAP: Duration = Duration::from_secs(16);
 const STABLE_RESET: Duration = Duration::from_secs(30);
 const OFFLINE_PARK_RECHECK: Duration = Duration::from_secs(30);
+/// How often a room that gives this device no socket is read over HTTPS.
+const UNLISTENED_REPOLL: Duration = Duration::from_secs(20);
+/// How soon a batch written while a room without a socket is being read
+/// goes out once that read is done.
+const UNLISTENED_NUDGE_RECHECK: Duration = Duration::from_millis(100);
 const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(900);
 const CHECKPOINT_FETCH_DEADLINE: Duration = Duration::from_secs(300);
 const QUOTA_RETRY: Duration = Duration::from_secs(5);
@@ -44,6 +49,10 @@ pub enum ChatEvent {
     Presence,
     ServerReset,
     PushRejected,
+    /// The room refused a write for good because this device only reads
+    /// the chat: the batch was dropped and is never sent again. The words
+    /// went to [`ChatDocSink::refuse_update`].
+    PushRefused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +77,12 @@ pub trait ChatDocSink: Send + Sync + 'static {
         Ok(())
     }
     fn reject_update(&self, _batch_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// The room refused `batch_id` for good with `code` and its own words
+    /// ([`wire::is_final_refusal`]): the batch leaves the outbox, owes no
+    /// checkpoint, and whoever wrote it is told.
+    fn refuse_update(&self, _batch_id: &str, _code: &str, _message: &str) -> Result<(), String> {
         Ok(())
     }
 
@@ -170,7 +185,16 @@ impl BinConnector for WsBinConnector {
             tracing::debug!("chat2 dial: connecting");
             let ws = crate::dial::connect_ws(&url).await.map_err(|e| {
                 crate::budget::shared().observe_error(&e);
-                SyncError::WebSocket(e.to_string())
+                // A room that answers the dial with 403 lets this device in
+                // no further than reading: said apart from a failed dial.
+                match &e {
+                    tokio_tungstenite::tungstenite::Error::Http(response)
+                        if response.status() == tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN =>
+                    {
+                        SyncError::JoinRefused(e.to_string())
+                    }
+                    _ => SyncError::WebSocket(e.to_string()),
+                }
             })?;
             drop(dial_permit);
             tracing::debug!("chat2 dial: connected");
@@ -190,6 +214,15 @@ impl BinConnector for WsBinConnector {
                 rx: in_rx,
             })
         })
+    }
+}
+
+/// No socket at all: for a room that lets this device read and not listen.
+struct Unlistened;
+
+impl BinConnector for Unlistened {
+    fn connect(&self) -> BoxFuture<'static, Result<BinPipe, SyncError>> {
+        Box::pin(async { Err(SyncError::JoinRefused("this room is read, not listened to".into())) })
     }
 }
 
@@ -469,6 +502,28 @@ impl ChatClient {
             ChatTuning::default(),
             Some(transport),
             relay,
+        )
+        .await
+    }
+
+    /// Reads a room that gives this device no socket: over `transport`
+    /// alone, now and every little while, and never dialed.
+    pub async fn connect_unlistened(
+        sink: Arc<dyn ChatDocSink>,
+        fetcher: Arc<dyn CheckpointFetcher>,
+        device_id: &str,
+        initial_cursor: u64,
+        transport: Arc<dyn ChatTransport>,
+    ) -> Result<Self, SyncError> {
+        Self::connect_full(
+            Arc::new(Unlistened),
+            sink,
+            fetcher,
+            device_id,
+            initial_cursor,
+            ChatTuning::default(),
+            Some(transport),
+            None,
         )
         .await
     }
@@ -875,6 +930,19 @@ impl Actor {
             };
             let pipe = match dial {
                 Ok(Ok(pipe)) => pipe,
+                Ok(Err(SyncError::JoinRefused(reason))) if ready.is_none() => {
+                    // A room that lets this device read and not listen is
+                    // read over HTTPS, asked again slowly, and said once.
+                    use std::sync::atomic::Ordering::Relaxed;
+                    if !self.flags.socketless.swap(true, Relaxed) {
+                        tracing::info!(%reason, "chat2: no socket for this room; reading it over HTTPS");
+                    }
+                    self.spawn_offline_sync();
+                    if matches!(self.wait_unlistened(&mut wake).await, Waited::Shutdown) {
+                        return;
+                    }
+                    continue;
+                }
                 Ok(Err(err)) => {
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(Err(err));
@@ -952,6 +1020,43 @@ impl Actor {
                         Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
                     }
                 }
+            }
+        }
+    }
+
+    /// Waits before a room that holds no socket for this device is asked
+    /// for one again. A batch written meanwhile goes out over HTTPS at once
+    /// (`nudge`), after the read already under way where one is; the
+    /// computer waking, or a redial, asks again now. Not the network coming
+    /// back: the read just made says it is, and would ask again at once.
+    async fn wait_unlistened(&mut self, wake: &mut tokio::sync::broadcast::Receiver<()>) -> Waited {
+        use std::sync::atomic::Ordering::Relaxed;
+        while wake.try_recv().is_ok() {}
+        let until = tokio::time::Instant::now() + UNLISTENED_REPOLL + retry_jitter(UNLISTENED_REPOLL / 4);
+        let mut owed = false;
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep_until(until) => return Waited::Elapsed,
+                _ = self.redial_rx.recv() => return Waited::Woke,
+                _ = wake.recv() => return Waited::Woke,
+                nudged = self.nudge_rx.recv(), if !owed => {
+                    if nudged.is_none() {
+                        return Waited::Shutdown;
+                    }
+                    owed = true;
+                }
+                // The read under way took its batches when it began: once it
+                // is done, the new one goes.
+                _ = tokio::time::sleep(UNLISTENED_NUDGE_RECHECK), if owed => {}
+                _ = self.shutdown.changed() => {
+                    if *self.shutdown.borrow() {
+                        return Waited::Shutdown;
+                    }
+                }
+            }
+            if owed && !self.sync_busy.load(Relaxed) {
+                self.spawn_offline_sync();
+                owed = false;
             }
         }
     }
@@ -1500,6 +1605,7 @@ impl Actor {
             self.push_kind(),
             &wire::PushHeader {
                 batch_id: &push.batch_id,
+                message: wire::message_mark(&push.batch_id),
             },
             &push.bytes,
         );
@@ -1563,6 +1669,7 @@ impl Actor {
                 if !ensure_durable(&shared, sink.as_ref(), &push) {
                     break;
                 }
+                let refused_id = push.batch_id.clone();
                 match transport.push(push.batch_id, push.bytes).await {
                     Ok(ack) => {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&ack) {
@@ -1580,6 +1687,12 @@ impl Actor {
                                 sink.advance_cursor(cursor);
                                 let _ = events.send(ChatEvent::Applied);
                             }
+                        }
+                    }
+                    Err(SyncError::Refused(body)) if final_refusal(&body).is_some() => {
+                        let (code, message) = final_refusal(&body).unwrap_or_default();
+                        if !refuse_for_good(&shared, sink.as_ref(), &events, &refused_id, &code, &message) {
+                            break;
                         }
                     }
                     Err(err) => {
@@ -1829,6 +1942,7 @@ impl Actor {
                 self.push_kind(),
                 &wire::PushHeader {
                     batch_id: &push.batch_id,
+                    message: wire::message_mark(&push.batch_id),
                 },
                 &push.bytes,
             );
@@ -1971,6 +2085,14 @@ impl Actor {
                             let _ = self.events.send(ChatEvent::PushRejected);
                         }
                     }
+                    code if wire::is_final_refusal(code) => {
+                        if !batch_id.is_empty()
+                            && !refuse_for_good(&self.shared, self.sink.as_ref(), &self.events, batch_id, code, &message)
+                        {
+                            return false;
+                        }
+                        return true;
+                    }
                     "quota" => {
                         let mut shared = lock(&self.shared);
                         shared.quota_blocked = true;
@@ -1986,6 +2108,42 @@ impl Actor {
         }
         true
     }
+}
+
+/// The code and words of a refusal for good in what a room answered over
+/// HTTPS (`{"error": code, "message": words}`), where it is one.
+fn final_refusal(body: &str) -> Option<(String, String)> {
+    let said = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let code = said["error"].as_str().filter(|code| wire::is_final_refusal(code))?;
+    Some((code.to_owned(), said["message"].as_str().unwrap_or("").to_owned()))
+}
+
+/// Drops a batch the room refused for good: out of the outbox, out of what
+/// is sent again, and said once. `false` where the outbox couldn't be
+/// written, so the batch is still owed its answer.
+fn refuse_for_good(
+    shared: &Mutex<Shared>,
+    sink: &dyn ChatDocSink,
+    events: &broadcast::Sender<ChatEvent>,
+    batch_id: &str,
+    code: &str,
+    message: &str,
+) -> bool {
+    if let Err(err) = sink.refuse_update(batch_id, code, message) {
+        tracing::error!(%err, "chat2: cannot drop a refused batch");
+        return false;
+    }
+    let dropped = {
+        let mut shared = lock(shared);
+        let before = shared.pending.len();
+        shared.pending.retain(|p| p.batch_id != batch_id);
+        before != shared.pending.len()
+    };
+    if dropped {
+        tracing::info!(code, batch_id, "chat2: the room only lets this device read; batch dropped");
+        let _ = events.send(ChatEvent::PushRefused);
+    }
+    true
 }
 
 async fn fetch_once(

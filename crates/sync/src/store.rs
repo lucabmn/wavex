@@ -121,6 +121,12 @@ const MIGRATIONS: &[&str] = &[
     "UPDATE sidecar_blobs
      SET rev = rev + 1, pending_rev = rev + 1
      WHERE pending_body IS NOT NULL AND pending_rev IS NULL;",
+    "CREATE TABLE IF NOT EXISTS chat_refused_own_ops (
+        doc_id TEXT NOT NULL,
+        peer TEXT NOT NULL,
+        counter INTEGER NOT NULL,
+        PRIMARY KEY(doc_id, peer)
+     ) STRICT;",
 ];
 
 const STORE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -415,6 +421,48 @@ impl DocsStore {
             params![doc_id, batch_id],
         )?;
         Ok(())
+    }
+
+    /// The room refused for good a batch of this device's own ops of
+    /// `doc_id` that began at `counter` of `peer`: everything after it hangs
+    /// on it, so it goes again with the next write. Kept across a restart,
+    /// where the chat is opened under a new peer; the lowest start counts.
+    pub fn note_refused_own_ops(&self, doc_id: &str, peer: u64, counter: i32) -> Result<(), StoreError> {
+        store_blocking(|| {
+            self.conn().execute(
+                "INSERT INTO chat_refused_own_ops(doc_id,peer,counter) VALUES (?1,?2,?3)
+                 ON CONFLICT(doc_id,peer) DO UPDATE SET counter=MIN(counter,excluded.counter)",
+                params![doc_id, peer.to_string(), counter],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// What of this device's own ops of `doc_id` its room refused and no
+    /// write carried along since: `(peer, counter)`, by peer.
+    pub fn refused_own_ops(&self, doc_id: &str) -> Result<Vec<(u64, i32)>, StoreError> {
+        store_blocking(|| {
+            let conn = self.conn();
+            let mut stmt =
+                conn.prepare("SELECT peer,counter FROM chat_refused_own_ops WHERE doc_id=?1 ORDER BY peer")?;
+            let rows = stmt
+                .query_map(params![doc_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows.into_iter().filter_map(|(peer, counter)| Some((peer.parse().ok()?, counter))).collect())
+        })
+    }
+
+    /// The refused ops of `peer` from `counter` on are in the outbox again:
+    /// nothing is owed for them any more, unless a later refusal reached
+    /// further back meanwhile.
+    pub fn carried_refused_own_ops(&self, doc_id: &str, peer: u64, counter: i32) -> Result<(), StoreError> {
+        store_blocking(|| {
+            self.conn().execute(
+                "DELETE FROM chat_refused_own_ops WHERE doc_id=?1 AND peer=?2 AND counter>=?3",
+                params![doc_id, peer.to_string(), counter],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn chat_outbox_initialized(&self, doc_id: &str) -> Result<bool, StoreError> {
@@ -941,6 +989,10 @@ impl DocsStore {
         )?;
         tx.execute(
             "DELETE FROM chat_outbox_initialized WHERE doc_id = ?1",
+            params![doc_id],
+        )?;
+        tx.execute(
+            "DELETE FROM chat_refused_own_ops WHERE doc_id = ?1",
             params![doc_id],
         )?;
         tx.commit()?;
@@ -1831,6 +1883,34 @@ mod tests {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
+
+    #[test]
+    fn refused_own_ops_outlive_a_restart_until_carried_or_the_chat_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let store = DocsStore::open(dir.path()).unwrap();
+            store.note_refused_own_ops("chat", u64::MAX, 12).unwrap();
+            store.note_refused_own_ops("chat", u64::MAX, 9).unwrap();
+            store.note_refused_own_ops("chat", u64::MAX, 15).unwrap();
+            store.note_refused_own_ops("chat", 7, 3).unwrap();
+            store.note_refused_own_ops("other", 7, 1).unwrap();
+        }
+        let store = DocsStore::open(dir.path()).unwrap();
+        let mut kept = store.refused_own_ops("chat").unwrap();
+        kept.sort();
+        assert_eq!(kept, vec![(7, 3), (u64::MAX, 9)], "the lowest start of each peer, after a restart");
+
+        // Carried from a later start than a refusal reached meanwhile: owed still.
+        store.carried_refused_own_ops("chat", u64::MAX, 10).unwrap();
+        assert!(store.refused_own_ops("chat").unwrap().contains(&(u64::MAX, 9)));
+        store.carried_refused_own_ops("chat", u64::MAX, 9).unwrap();
+        assert_eq!(store.refused_own_ops("chat").unwrap(), vec![(7, 3)]);
+
+        store.delete_snapshot("chat").unwrap();
+        assert!(store.refused_own_ops("chat").unwrap().is_empty(), "nothing is kept of a chat that is gone");
+        assert_eq!(store.refused_own_ops("other").unwrap(), vec![(7, 1)]);
+    }
+
     #[test]
     fn outbox_survives_restart_initializes_once_and_preserves_cursor() {
         let dir = tempfile::tempdir().unwrap();

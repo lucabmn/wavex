@@ -9,7 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import codes.wavex.android.core.LaunchOptions
+import codes.wavex.android.core.launchOptions
 import codes.wavex.android.ui.WavexRoot
 
 class MainActivity : ComponentActivity() {
@@ -21,30 +21,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val extras = intent.extras
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        val rig = extras.takeIf { debuggable }
         model.boot(
-            LaunchOptions(
+            launchOptions(
+                debuggable = debuggable,
                 demo = extras?.getBoolean("demo") == true,
-                fast = extras?.getBoolean("fast") == true,
-                longReply = extras?.getBoolean("longreply") == true,
-                big = extras?.getBoolean("big") == true,
-                huge = extras?.getBoolean("huge") == true,
-                noProjects = extras?.getBoolean("noprojects") == true,
-                signedOut = extras?.getBoolean("signedout") == true,
-                route = extras?.getString("route"),
-                companion = extras?.getString("companion"),
-                terminalDemo = extras?.getBoolean("terminal-demo") == true,
-                cloud = extras?.getBoolean("cloud") == true,
-                wallpaper = extras?.getString("wallpaper"),
-                wallpaperEffect = extras?.getString("wallpaper-effect"),
-                voicePreview = extras?.getBoolean("voice-preview") == true,
-                voiceStage = extras?.getBoolean("voice-stage") == true,
-                remoteVoice = extras?.getBoolean("remote-voice") == true,
-                voiceSelfTest = extras?.getBoolean("voice-selftest") == true,
-                dev = rig?.getString("dev-user")?.let { user -> rig.getString("dev-org")?.let { org -> user to org } },
-                edge = rig?.getString("edge"),
-                noRelayLayer = rig?.getBoolean("no-relay-layer") == true,
-                sendOnOpen = rig?.getString("send-on-open"),
+                flag = { extras?.getBoolean(it) == true },
+                text = { extras?.getString(it) },
             ),
         )
         handleCallback(intent)

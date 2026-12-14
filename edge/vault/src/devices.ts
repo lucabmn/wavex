@@ -352,7 +352,7 @@ export class VaultDevices extends DurableObject<Env> {
       .toArray()
       .map((row) => ({
         deviceId: row.device_id,
-        kind: row.kind === "cloud" ? "cloud" : "laptop",
+        kind: row.kind === "cloud" || row.kind === "sandbox" ? row.kind : "laptop",
         enrolledAt: row.enrolled_at,
         ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
         ...(row.parent_id ? { parentId: row.parent_id } : {})

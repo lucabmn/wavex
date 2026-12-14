@@ -3,6 +3,7 @@ pub mod http;
 mod jsonrpc;
 pub mod pool;
 pub mod proxy;
+pub mod relay;
 mod tools;
 mod transcript;
 mod wavex;
@@ -18,6 +19,7 @@ pub use tools::{
     Tools,
 };
 pub use transcript::{RenderOptions, RenderedMessage, render_entries};
+pub use tools::member::{MEMBER_THREAD_ENV, NOTE as MEMBER_THREAD_NOTE};
 pub use wavex::{Delegation, Origin, Wavex};
 
 #[derive(Debug, Clone)]

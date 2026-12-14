@@ -319,14 +319,26 @@ impl Auth {
             None
         };
         let initial = match (&workos, &stored) {
-            (None, _) => AuthState::SignedIn {
-                user: AuthUser {
-                    id: config.dev_user_id.clone(),
-                    email: config.dev_user_id.clone(),
-                    name: None,
-                },
-                org_id: None,
-            },
+            (None, _) => {
+                let dev = config.dev_user_id.as_str();
+                let (id, org_id) = dev
+                    .split_once('@')
+                    .filter(|(id, org)| {
+                        !id.is_empty()
+                            && !org.is_empty()
+                            && !id.starts_with("runner:")
+                            && !wavex_proto::team::is_team_owner(id)
+                    })
+                    .map_or((dev, None), |(id, org)| (id, Some(org.to_owned())));
+                AuthState::SignedIn {
+                    user: AuthUser {
+                        id: id.to_owned(),
+                        email: id.to_owned(),
+                        name: None,
+                    },
+                    org_id,
+                }
+            }
             (Some(_), Some(session)) => state_for(session.user.clone(), session.org_id.clone()),
             (Some(_), None) => AuthState::SignedOut,
         };
@@ -1715,6 +1727,35 @@ mod tests {
         let raw = "http://127.0.0.1:1234/callback?x=a b&y=%";
         assert_eq!(url_decode(&url_encode(raw)), raw);
         assert_eq!(url_encode("a b"), "a%20b");
+    }
+
+    #[tokio::test]
+    async fn dev_status_matches_explicit_user_and_org() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = AuthConfig::new("https://edge.invalid", dir.path());
+        config.dev_user_id = "user_1@org_2".into();
+        let auth = Auth::new(config);
+
+        assert_eq!(auth.user_id().as_deref(), Some("user_1"));
+        assert_eq!(auth.access_token().await.unwrap(), "user_1@org_2");
+        let status = serde_json::to_value(auth.state()).unwrap();
+        assert_eq!(status["user"]["email"], "user_1");
+        assert_eq!(
+            (&status["user"]["id"], &status["orgId"]),
+            (&serde_json::json!("user_1"), &serde_json::json!("org_2"))
+        );
+    }
+
+    #[test]
+    fn dev_status_only_splits_personal_identities_with_an_org() {
+        let dir = tempfile::tempdir().unwrap();
+        for token in ["user_1", "user_1@", "@org_2", "runner:device@org_2", "team-org_2@org_2"] {
+            let mut config = AuthConfig::new("https://edge.invalid", dir.path());
+            config.dev_user_id = token.into();
+            let state = Auth::new(config).state();
+            assert_eq!(state.user().unwrap().id, token);
+            assert_eq!(state.org_id(), None);
+        }
     }
 
     #[test]

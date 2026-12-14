@@ -142,6 +142,45 @@ impl ChatDocSink for EngineChatSink {
             .reject_chat_update(&self.chat_id, batch_id)
             .map_err(|e| e.to_string())
     }
+    fn refuse_update(&self, batch_id: &str, code: &str, message: &str) -> Result<(), String> {
+        // What it began with among this device's own ops goes again with
+        // the next write, once the room takes one: what comes after hangs
+        // on it. Kept in the store, for a chat closed or an engine stopped
+        // before that write.
+        let starts = self
+            .store
+            .pending_chat_updates(&self.chat_id)
+            .ok()
+            .and_then(|pending| pending.into_iter().find(|(id, _)| id == batch_id))
+            .map(|(_, bytes)| own_starts(&bytes))
+            .unwrap_or_default();
+        let handle = self.handle.upgrade();
+        for (peer, start) in starts {
+            if let Err(error) = self.store.note_refused_own_ops(&self.chat_id, peer, start) {
+                tracing::warn!(chat = %self.chat_id, %error, "chat2: refused own ops not kept past a restart");
+            }
+            if let Some(handle) = &handle {
+                handle.refused_own_ops_from(peer, start);
+            }
+        }
+        // Out of the outbox for good, and owed no checkpoint: the chat is
+        // its host's, and this device only read it.
+        self.store
+            .acknowledge_chat_update(&self.chat_id, batch_id)
+            .map_err(|e| e.to_string())?;
+        if let Some(handle) = self.handle.upgrade() {
+            // What it makes of it is written to the chat: done apart from
+            // the sync's own call, which may be holding the chat's client.
+            let (code, message) = (code.to_owned(), message.to_owned());
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    runtime.spawn_blocking(move || handle.refused_for_good(&code, &message));
+                }
+                Err(_) => handle.note_room_refusal(&code, &message),
+            }
+        }
+        Ok(())
+    }
     fn persist_update(&self, batch_id: &str, bytes: &[u8]) -> Result<(), String> {
         self.store
             .enqueue_chat_update(&self.chat_id, batch_id, bytes)
@@ -510,11 +549,17 @@ impl wavex_sync::chat_client::ChatTransport for EdgeChatTransport {
         Box::pin(async move {
             let _permit = wavex_sync::budget::shared().http(priority).await?;
             let bearer = edge.bearer().await.map_err(SyncError::from)?;
+            // A message a person typed into a team's chat says so, once
+            // and exactly (`message=1`); nothing else says anything.
+            let typed = wavex_sync::chat_frames::is_message_batch(&batch_id);
             let mut request = http
                 .post(&url)
                 .query(&[("batchId", batch_id), ("device", device)])
                 .bearer_auth(&bearer)
                 .body(bytes);
+            if typed {
+                request = request.query(&[("message", "1")]);
+            }
             if let Some(host) = host {
                 request = request.query(&[("hostDevice", host)]);
             }
@@ -523,10 +568,18 @@ impl wavex_sync::chat_client::ChatTransport for EdgeChatTransport {
                 .await
                 .map_err(|e| SyncError::WebSocket(describe_http_error(e)))?;
             if !res.status().is_success() {
-                return Err(SyncError::Protocol(format!(
-                    "chat push http {}",
-                    res.status()
-                )));
+                let status = res.status();
+                // A room that only lets this device read says so with a
+                // code: that refusal is for good, and is passed on whole.
+                if status == reqwest::StatusCode::FORBIDDEN
+                    && let Ok(body) = res.text().await
+                    && serde_json::from_str::<serde_json::Value>(&body).is_ok_and(|said| {
+                        said["error"].as_str().is_some_and(wavex_sync::chat_frames::is_final_refusal)
+                    })
+                {
+                    return Err(SyncError::Refused(body));
+                }
+                return Err(SyncError::Protocol(format!("chat push http {status}")));
             }
             res.text()
                 .await
@@ -718,6 +771,42 @@ pub(crate) fn publication_updates(doc: &loro::LoroDoc) -> Result<Vec<Vec<u8>>, S
     Ok(out)
 }
 
+/// Where `bytes`, one of this device's own updates from its outbox, begins
+/// for each peer it holds ops of: an earlier opening of the chat wrote under
+/// another peer than this one does.
+pub(crate) fn own_starts(bytes: &[u8]) -> Vec<(loro::PeerID, loro::Counter)> {
+    let Ok(meta) = loro::LoroDoc::decode_import_blob_meta(bytes, false) else {
+        return Vec::new();
+    };
+    meta.partial_end_vv
+        .iter()
+        .map(|(&peer, _)| (peer, meta.partial_start_vv.get(&peer).copied().unwrap_or(0)))
+        .collect()
+}
+
+/// What of `refused` was written under another peer than `own` (an earlier
+/// opening of the chat), from where the room refused it to the end of that
+/// peer's ops: sent before what is written now, which hangs on it.
+pub(crate) fn refused_before(
+    doc: &loro::LoroDoc,
+    refused: &std::collections::BTreeMap<loro::PeerID, loro::Counter>,
+    own: loro::PeerID,
+) -> Vec<Vec<u8>> {
+    let vv = doc.oplog_vv();
+    refused
+        .iter()
+        .filter(|(peer, _)| **peer != own)
+        .filter_map(|(&peer, &from)| {
+            let end = vv.get(&peer).copied().unwrap_or(0);
+            (end > from).then(|| {
+                doc.export(loro::ExportMode::updates_in_range(vec![loro::IdSpan::new(peer, from, end)]))
+                    .inspect_err(|err| tracing::warn!(%err, "chat2: refused ops of an earlier opening not exported"))
+                    .ok()
+            })?
+        })
+        .collect()
+}
+
 pub(crate) struct OwnOpsOrder {
     peer: loro::PeerID,
     next: loro::Counter,
@@ -730,6 +819,12 @@ impl OwnOpsOrder {
             peer,
             next: doc.oplog_vv().get(&peer).copied().unwrap_or(0),
         }
+    }
+
+    /// Counts this device's own ops from `from` on as not sent: the next
+    /// update carries them along.
+    pub(crate) fn rewind(&mut self, from: loro::Counter) {
+        self.next = self.next.min(from);
     }
 
     pub(crate) fn order(&mut self, doc: &loro::LoroDoc, bytes: &[u8]) -> Vec<Vec<u8>> {

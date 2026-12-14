@@ -1971,6 +1971,22 @@ async fn full_access_approves_every_permission_without_asking() {
 }
 
 #[test]
+fn a_held_run_is_refused_what_is_outside_its_project() {
+    let dir = if cfg!(windows) { "C:/data/members/m-1" } else { "/data/members/m-1" };
+    let edit = |path: &str| json!({ "permission": "edit", "metadata": { "filepath": path } });
+    // Anything outside the project, and a file that isn't in it.
+    assert!(held_refuses("external_directory", &json!({ "patterns": ["/etc/*"] }), Some(dir)));
+    assert!(held_refuses("external_directory", &json!({}), None));
+    for permission in ["edit", "write", "patch", "multiedit", "apply_patch"] {
+        assert!(held_refuses(permission, &edit(&format!("{dir}/../m-2/notes.md")), Some(dir)), "{permission}");
+        assert!(!held_refuses(permission, &edit(&format!("{dir}/notes/q3.md")), Some(dir)), "{permission}");
+    }
+    // A command, and a change that names no file, are the chat's to answer.
+    assert!(!held_refuses("bash", &json!({ "metadata": { "command": "cargo test" } }), Some(dir)));
+    assert!(!held_refuses("edit", &json!({ "patterns": ["notes.md"] }), Some(dir)));
+}
+
+#[test]
 fn permission_questions_name_what_is_asked() {
     let question = |props: Value, dir: Option<&str>| permission_question(&props, dir).question;
     assert_eq!(

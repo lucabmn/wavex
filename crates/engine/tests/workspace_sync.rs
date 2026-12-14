@@ -672,6 +672,7 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
                 version: Some("0.1.17".into()),
                 cursor_sdk_version: None,
                 capabilities: Vec::new(),
+                placement: Default::default(),
             })
             .unwrap();
         legacy
@@ -712,6 +713,9 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
                 space_id: Some("space-legacy".into()),
                 last_seen_at: Some(now),
                 sleep: None,
+                agent_id: None,
+                task: None,
+                member_id: None,
             })
             .unwrap();
         legacy
@@ -1019,6 +1023,7 @@ async fn remove_device_retires_an_away_device_everywhere_and_refuses_the_rest() 
         version: None,
         cursor_sdk_version: None,
         capabilities,
+        placement: Default::default(),
     };
     b.workspace.upsert_device_row(&device("dev-old", "linux", Vec::new()));
     b.workspace.upsert_device_row(&device(

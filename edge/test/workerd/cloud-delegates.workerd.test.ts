@@ -61,7 +61,7 @@ const find = (list: WireRow[], kind: string, id: string) => list.find((r) => r.k
 const world = async () => {
   const u: TestUser = { ...newUser("dg"), orgId: "org1" };
   const user = userBearer(u);
-  const main = await readySession(u);
+  const main = await readySession(u, undefined, undefined, "devices");
   const other = await readySession(u, undefined, { accountDeviceId: main.accountDeviceId, spaceId: main.spaceId });
   const push = await call("POST", "/registry/org1/push?device=laptop", user, {
     batch: `b-${rand()}`,

@@ -71,6 +71,21 @@ pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
     let _lock = engine_lock(&config, "sign in")?;
     let auth = Engine::build_auth(&config).await;
     if let Some(runner) = auth.runner_identity() {
+        if let Some(team) = runner.team() {
+            println!(
+                "This computer belongs to the team {} ({}) and runs its agents — a team admin enrolled it; there is nothing to sign in to.",
+                team.org(),
+                runner.device_id()
+            );
+            return Ok(());
+        }
+        if runner.is_server() {
+            println!(
+                "This computer is one of your servers ({}) — it was added with a code; there is nothing to sign in to.",
+                runner.device_id()
+            );
+            return Ok(());
+        }
         println!(
             "This is a Cloud device ({}) — it authenticates with its enrolled key; there is nothing to sign in to.",
             runner.device_id()
@@ -115,10 +130,89 @@ pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn team_enrollment(code: &str, mut warnings: impl std::io::Write) -> std::io::Result<bool> {
+    let team = wavex_engine::runner::is_team_enrollment(code);
+    if team {
+        writeln!(warnings, "Only enroll this computer for a team whose members trust each other. \
+            Team agents use Codex or Muse. Reads are not isolated between members. \
+            Agents may read local files, including device keys.")?;
+    }
+    Ok(team)
+}
+
+/// `wavex login --code`: adds this computer to the person's account as a
+/// server, with the code Wavex showed them on a device that is signed in.
+/// With what Wavex showed a team admin for a new device of the team, it
+/// makes this computer that device instead.
+pub async fn login_with_code(config: EngineConfig, code: &str) -> anyhow::Result<()> {
+    std::fs::create_dir_all(&config.data_dir)?;
+    let _lock = engine_lock(&config, "add this computer")?;
+    let auth = Engine::build_auth(&config).await;
+    if let Some(runner) = auth.runner_identity() {
+        anyhow::bail!(
+            "This computer is already enrolled as {}. Run `wavex logout` first to add it anew.",
+            runner.device_id()
+        );
+    }
+    if auth.workos_enabled()
+        && let AuthState::SignedIn { user, .. } = auth.state()
+    {
+        anyhow::bail!(
+            "Already signed in as {}. Run `wavex logout` first, then add this computer with the code.",
+            user.email
+        );
+    }
+    drop(auth);
+    if team_enrollment(code, std::io::stderr())? {
+        let device = wavex_engine::runner::enroll_team_device(&config.data_dir, &config.edge_url, code)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        let org = device.team().map(|team| team.org().to_owned()).unwrap_or_else(|| device.org_id().to_owned());
+        println!("This computer now belongs to the team {org} ({}), and runs the team's agents.", device.device_id());
+        println!("It is no longer anyone's own computer in Wavex: no person is signed in here, and the members of the team reach its agents from their own Wavex.");
+        println!("Start or restart `wavex headless` to bring it online; it stays the team's device across restarts.");
+        println!("Agents here use the logins found on this computer, so sign in the ones the team's agents run on (for example `codex login`).");
+        println!("To take it out of the team, run `wavex logout` here and remove the device in Wavex.");
+        return Ok(());
+    }
+    let server = wavex_engine::runner::claim_server(&config.data_dir, &config.edge_url, code)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+    println!("Added this computer as your server ({}).", server.device_id());
+    println!("Start or restart `wavex headless` to bring it online; it then shows up in Wavex under Agents, Devices.");
+    println!("Agents here use the logins found on this computer, so sign the ones you want in (for example `codex login`).");
+    Ok(())
+}
+
 pub async fn logout(config: EngineConfig) -> anyhow::Result<()> {
     std::fs::create_dir_all(&config.data_dir)?;
     let _lock = engine_lock(&config, "sign out")?;
     let auth = Engine::build_auth(&config).await;
+    if let Some(runner) = auth.runner_identity().filter(|runner| runner.is_server()) {
+        let id = runner.device_id().to_owned();
+        let team = runner.team();
+        drop(runner);
+        drop(auth);
+        if let Some(team) = team {
+            let aside = wavex_engine::runner::forget_team_device(&config.data_dir, team.org())
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            println!("This computer no longer belongs to the team {} ({id}) and runs none of its agents.", team.org());
+            if let Some(aside) = aside {
+                println!(
+                    "What the team's agents kept here was put aside in {}: nobody who uses this computer next finds it, and it comes back when the computer is added to the same team again.",
+                    aside.display()
+                );
+            }
+            println!("A team admin removes it in Wavex too: until then its key would still be let in.");
+            println!("The next engine start will use the local-only workspace.");
+            return Ok(());
+        }
+        wavex_engine::runner::forget_server(&config.data_dir);
+        println!("This computer is no longer your server ({id}).");
+        println!("Remove it in Wavex too, under Agents, Devices: until then its key would still be let in.");
+        println!("The next engine start will use the local-only workspace.");
+        return Ok(());
+    }
     if let Some(runner) = auth.runner_identity() {
         println!(
             "This is a Cloud device ({}) — it has no session to sign out of. Delete it from Settings → Cloud on another device instead.",
@@ -164,7 +258,14 @@ pub async fn status(config: EngineConfig) -> anyhow::Result<()> {
     println!("Edge:     {}", config.edge_url);
     if let Some(runner) = auth.runner_identity() {
         println!(
-            "Runner:   Cloud device {} (org {}, user {})",
+            "Runner:   {} {} (org {}, user {})",
+            if runner.team().is_some() {
+                "team device"
+            } else if runner.is_server() {
+                "server"
+            } else {
+                "Cloud device"
+            },
             runner.device_id(),
             runner.org_id(),
             runner.user_id()
@@ -230,6 +331,19 @@ mod tests {
             org_id: None,
             workos_client_id: Some("client_test".into()),
         }
+    }
+
+    #[test]
+    fn policy_only_team_enrollment_warns_before_claiming_the_code() {
+        let mut warnings = Vec::new();
+        assert!(!team_enrollment("ABCD-EFGH", &mut warnings).unwrap());
+        assert!(warnings.is_empty());
+        assert!(team_enrollment("org1.team-org1.tdev-box.secret-code", &mut warnings).unwrap());
+        let warning = String::from_utf8(warnings).unwrap();
+        for words in ["trust each other", "Codex or Muse", "Reads are not isolated", "local files", "device keys"] {
+            assert!(warning.contains(words), "{words}");
+        }
+        assert!(!warning.contains("secret-code"));
     }
 
     #[test]

@@ -59,7 +59,7 @@ describe("github repo listing helpers", () => {
       "octo/Wavex",
       "octo/alpha"
     ]);
-    expect(filterRepos(repos, "  ZER ").map((r) => r.fullName)).toEqual(["wavex-org/desktop", "octo/Wavex"]);
+    expect(filterRepos(repos, "  WAV ").map((r) => r.fullName)).toEqual(["wavex-org/desktop", "octo/Wavex"]);
     expect(filterRepos(repos, "nothing")).toEqual([]);
   });
 });

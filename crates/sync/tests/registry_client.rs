@@ -21,6 +21,7 @@ fn device(id: &str) -> Device {
         version: Some("0.1.0".into()),
         cursor_sdk_version: None,
         capabilities: Vec::new(),
+        placement: Default::default(),
     }
 }
 
@@ -47,6 +48,9 @@ fn chat(id: &str, device_id: &str) -> Chat {
         last_seen_at: None,
         room_gen: None,
         sleep: None,
+        agent_id: None,
+        task: None,
+        member_id: None,
     }
 }
 

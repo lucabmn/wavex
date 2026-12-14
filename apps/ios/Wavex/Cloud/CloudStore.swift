@@ -135,6 +135,7 @@ final class CloudStore {
             }
             do {
                 var info = try await client.cloudStatus()
+                guard self?.client === client else { return }
                 if info.available, info.state == "off" {
                     info = (try? await client.cloudEnable()) ?? info
                 }
@@ -261,6 +262,7 @@ final class CloudStore {
     func reset() {
         refreshTask?.cancel()
         refreshTask = nil
+        loading = false
         info = nil
         vault = nil
         repos = nil
@@ -276,15 +278,31 @@ final class CloudStore {
         changed()
     }
 
+    static func updatedAccounts(_ current: [String: [CloudAccountInfo]], provider: String, rows: [CloudAccountInfo],
+                                owner: AnyObject, active: AnyObject?) -> [String: [CloudAccountInfo]]? {
+        guard active === owner else { return nil }
+        var next = current
+        next[provider] = rows
+        return next
+    }
+
     func activate(_ account: CloudAccountInfo, provider: String) async throws {
         guard let client else { return }
-        accounts[provider] = try await client.vaultActivate(provider: provider, slot: account.slot)
+        let rows = try await client.vaultActivate(provider: provider, slot: account.slot)
+        guard let next = Self.updatedAccounts(accounts, provider: provider, rows: rows, owner: client, active: self.client) else {
+            throw CoreError.Closed
+        }
+        accounts = next
         changed()
     }
 
     func remove(_ account: CloudAccountInfo, provider: String) async throws {
         guard let client else { return }
-        accounts[provider] = try await client.vaultForget(provider: provider, slot: account.slot)
+        let rows = try await client.vaultForget(provider: provider, slot: account.slot)
+        guard let next = Self.updatedAccounts(accounts, provider: provider, rows: rows, owner: client, active: self.client) else {
+            throw CoreError.Closed
+        }
+        accounts = next
         changed()
         refreshAccounts()
     }
@@ -292,6 +310,7 @@ final class CloudStore {
     func saveKey(_ key: String, for agent: Agent) async throws {
         guard let client else { return }
         try await client.vaultPutApiKey(provider: agent.key, key: key)
+        guard self.client === client else { throw CoreError.Closed }
         refreshAccounts()
     }
 
@@ -299,16 +318,19 @@ final class CloudStore {
     func createProject(repo: String) async throws -> String {
         guard let client else { throw CoreError.Closed }
         let id = try await client.createCloudProject(repo: repo)
+        guard self.client === client else { throw CoreError.Closed }
         app?.workspaceDidChange()
         return id
     }
 
-    static func message(_ error: Error) -> String {
+    nonisolated static func message(_ error: Error) -> String {
         guard let core = error as? CoreError else { return error.localizedDescription }
         switch core {
         case let .NotFound(m), let .InvalidArgument(m), let .HostUnavailable(m), let .Unsupported(m),
              let .HostError(m), let .Network(m), let .Auth(m), let .Storage(m), let .NotImplemented(m), let .Internal(m):
             return m
+        case let .ReadOnly(why, _):
+            return TeamLabels.readOnlyRefusal(why)
         case .Closed:
             return "You're signed out."
         }

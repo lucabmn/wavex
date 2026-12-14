@@ -256,6 +256,20 @@ impl Spawner {
     }
 }
 
+/// Starts the engine on this thread, where there is one to start: the caller is about to end, and a start left to
+/// another thread would end with it.
+pub fn start_now(config: &Config) {
+    let Some(bin) = config.startable() else {
+        eprintln!("wavex-zgx: engine: none to start in the background ({})", config.describe());
+        return;
+    };
+    let started = if config.managed { launch(config) } else { spawn(config, bin) };
+    match started {
+        Ok(()) => eprintln!("wavex-zgx: engine: started {} in the background ({})", bin.display(), config.describe()),
+        Err(error) => eprintln!("wavex-zgx: engine: {} didn't start: {error}", bin.display()),
+    }
+}
+
 fn launch(config: &Config) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let child = wavex_launch::launch(

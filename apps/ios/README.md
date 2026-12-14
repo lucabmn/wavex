@@ -45,11 +45,18 @@ Wavex/
                iPhone, inspector column beside the session on iPad / unfolded
                iPhone Duo), subagent transcripts, side chats, terminals (grid
                painter + key bar over the core's emulator)
+  Agents/      The persistent agents (`CoreClient.agents`/`needsYou`): the
+               Agents page (what needs you, then the agents by group, chief
+               first), one agent (main chat, a call, a message to it, its
+               tasks by lane), a request to approve or decline. Requests are
+               followed live while a page shows them (`setRequestsLive`).
+               Devices and where new agents go are in Settings (`deviceTree`).
+               A team's agents and the member's chats with them (see Team)
   Composer/    ComposerBar (glass capsule ⇄ card with inline context chips;
                send/queue/steer/stop), question and queue panels, attachments
   Threads/     Sessions (foldable sidebar sections)/folder/search lists,
                cells, new-project folder browser
-  Shell/       Tab bar (Sessions, Settings, search; "New session" accessory
+  Shell/       Tab bar (Sessions, Settings, Agents, search; "New session" accessory
                with live summary), sign-in
   Debug/       Transcript lab + hitch meter
 WavexLiveActivity/  Widget extension: the voice call's Live Activity (Dynamic
@@ -74,6 +81,55 @@ A session's subagents, side chats and terminals (`Companions/`):
   runs the desktop's emulator and echo predictor (`crates/term`) over the
   client's resumable `TerminalLink`; Swift paints frames and sends keys.
   Terminals persist per chat and reattach after a relaunch.
+
+### Team
+
+A team the person is a member of (`CoreClient.teams`/`team`) is beside their
+own account, never part of it: its agents and chats are in none of the own
+lists, the search or "Needs you".
+
+- **The Agents page** ends with one section per team, under the team's name,
+  with the agents this member may know (`Agents/AgentsViewController`). A
+  team that shares no agent has no section; one that closed the member out
+  shows the team's sentence instead; a view not yet confirmed by the team
+  (`synced == false`) says it is the last saved state.
+- **A team's agent** (`Agents/TeamAgentViewController`) has no editing,
+  routines, tasks or call. It offers a new chat where the member may use the
+  agent (`canChat`, `startTeamChat`), lists the member's chats with it by
+  thread (a chat the agent started sits under the chat it came from and is
+  read-only; one archived by itself is in the archive, naming that chat),
+  and holds the consent to read the member's connected accounts.
+  Its status says "Not reachable" only where the team says its machine is
+  away (`reach`). An archived agent (shown only to who keeps it) and one
+  without a device (`homeMissing`) offer no new chat; their chats stay, to
+  read. The apps an agent may read are shown to everyone it is shown to; the
+  consent switch names the apps the yes is for (`consentedApps`), and apps
+  given since are offered apart with an Allow button (`unconsentedApps`). A
+  yes, first or later, is `consentToTeamApps` with exactly the apps shown;
+  taking it back is `setTeamConsent(false)`.
+- **A team's chat** opens in `SessionViewController` by its chat id. It has
+  no attach button, no model or access chips, no file mentions, no side
+  chats or terminals; a read-only chat has a line in place of the composer
+  that says why (`readOnlyReason`), and `CoreError.ReadOnly` reads the same
+  way (`TeamLabels.readOnlyRefusal`).
+  Renaming, archiving and marking it read go through `renameTeamChat`,
+  `archiveTeamChat` and `markTeamChatSeen`, never the personal calls.
+  Whose a chat is follows the teams and the person's own rows (`settleOwner`),
+  as the core decides it: one opened before either shows it (a cold start
+  from a notification or a link) gets no read mark, attachment, model, file
+  mentions, side chats or call until it is known.
+- What a team refuses (`TeamError`) is shown by name with the team's own
+  sentence (`TeamLabels.problem`); afterwards the page shows what the team
+  has. `AppModel` sets the `TeamListener` at sign-in and clears it at
+  sign-out, and asks again (`refreshTeams`) whenever a team page opens or
+  is pulled down.
+
+Nothing for a team's admins is here: creating agents, granting rights and
+the team's devices stay on the desktop.
+
+The team calls need bindings generated from the current `crates/mobile`:
+run `scripts/ios/build-core.sh` (or build the Wavex target without
+`WAVEX_SKIP_CORE`) to refresh `Wavex/Core/Generated/` before building Swift.
 
 ### Transcript pipeline
 
@@ -104,7 +160,7 @@ A session's subagents, side chats and terminals (`Companions/`):
 | `-demo` | Offline demo workspace (Rust `DemoHost`: registry, docs, streaming replies) |
 | `-fast` / `-longreply` | Demo stream speed / reply length |
 | `-big` / `-huge` | Demo transcripts with 120 / 600 turns |
-| `-route chat:<id>` / `new` / `more` / `search` | Open a screen at launch |
+| `-route chat:<id>` / `new` / `more` / `search` / `agents[:<agent id>]` | Open a screen at launch |
 | `-send-on-open <text>` | With `-route chat:<id>`: send this once the session is open, for rigs driving a real stack (DEBUG) |
 | `-network-offline` | Report no network path whatever the OS says: a simulator shares its Mac's network (DEBUG) |
 | `-no-relay-layer` | Behave as a build without the relay layer does: an old phone in an account of new devices (DEBUG) |

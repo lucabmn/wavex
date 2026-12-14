@@ -14,7 +14,13 @@ const CONFIG: &str = "wavex-update.json";
 const BACKUP: &str = "wavex.exe.old";
 const INCOMING: &str = ".wavex-update-incoming.exe";
 const VERSION_FILE: &str = "wavex-version";
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{AD5DEC34-E254-467B-8F24-8127EBAF4DA6}_is1";
+/// The installer's `AppId` (`dist/windows/wavex.iss`): Inno Setup keeps what
+/// Windows shows of the installation under it.
+const INSTALLER_APP_ID: &str = "{42D40DA0-832C-4E90-9AA4-FE1FB6682BDF}";
+/// The id this file named before, which the installer's own test named too:
+/// an installer built while that held may have left its entry under it. It is
+/// only ever read, and written where it is there and is this installation's.
+const EARLIER_APP_ID: &str = "{AD5DEC34-E254-467B-8F24-8127EBAF4DA6}";
 const BETA: &str = "beta";
 const PACKAGE: &str = "package";
 const COMPLETING: &str = ".wavex-completing.lock";
@@ -611,8 +617,14 @@ pub fn cleanup_previous_image() {
     }
 }
 
+fn uninstall_key(app_id: &str) -> String {
+    format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{app_id}_is1")
+}
+
 fn refresh_installer_version(directory: &Path, version: &str) {
-    refresh_installer_version_at(UNINSTALL_KEY, directory, version);
+    for app_id in [INSTALLER_APP_ID, EARLIER_APP_ID] {
+        refresh_installer_version_at(&uninstall_key(app_id), directory, version);
+    }
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -808,6 +820,35 @@ mod tests {
             RegCloseKey(key);
             RegDeleteTreeW(HKEY_CURRENT_USER, path.as_ptr());
         }
+    }
+
+    #[test]
+    fn the_installers_entry_is_named_as_the_setup_script_names_it() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/windows/wavex.iss");
+        let text = std::fs::read_to_string(&script).unwrap_or_else(|e| panic!("{}: {e}", script.display()));
+        let ids: Vec<&str> = text.lines().filter_map(|line| line.trim().strip_prefix("AppId=")).collect();
+        assert_eq!(ids.len(), 1, "one AppId in {}", script.display());
+        // Inno Setup writes a literal brace twice.
+        let app_id = ids[0].trim().replacen("{{", "{", 1);
+        assert_eq!(app_id, INSTALLER_APP_ID, "the installer's AppId and the entry a self-update refreshes");
+        assert_eq!(
+            uninstall_key(INSTALLER_APP_ID),
+            format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{app_id}_is1")
+        );
+        assert_ne!(EARLIER_APP_ID, INSTALLER_APP_ID);
+    }
+
+    #[test]
+    fn an_entry_that_is_not_there_is_not_made() {
+        use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+        use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, RegOpenKeyExW};
+        let subkey = format!(r"Software\wavex-test-uninstall-absent-{}", std::process::id());
+        let install = tempfile::tempdir().unwrap();
+        refresh_installer_version_at(&subkey, install.path(), "0.2.140");
+        let path = wide(&subkey);
+        let mut key: HKEY = std::ptr::null_mut();
+        let opened = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) };
+        assert_eq!(opened, ERROR_FILE_NOT_FOUND);
     }
 
     #[test]

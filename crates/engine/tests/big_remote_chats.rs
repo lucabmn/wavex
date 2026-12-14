@@ -119,6 +119,7 @@ async fn device_room(counters: Arc<Counters>) -> String {
                     } else if let Some(host) = &room.host {
                         let mut routed = DeviceFrameHeader::new(header.s, header.k);
                         routed.from = Some(conn.clone());
+                        routed.from_user = Some("dev-user".into());
                         let _ = host.send(encode_device_frame(&routed, &payload).unwrap());
                     }
                 }

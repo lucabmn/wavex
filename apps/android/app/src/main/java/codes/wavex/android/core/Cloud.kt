@@ -103,6 +103,7 @@ class CloudStore(private val scope: CoroutineScope, private val client: () -> Co
         refreshJob = scope.launch {
             try {
                 var status = c.cloudStatus()
+                if (client() !== c) return@launch
                 if (status.available && status.state == "off") status = runCatching { c.cloudEnable() }.getOrDefault(status)
                 if (client() !== c) return@launch
                 info = status
@@ -113,12 +114,16 @@ class CloudStore(private val scope: CoroutineScope, private val client: () -> Co
                     val r = async { runCatching { c.githubRepos(null) }.getOrNull() }
                     val b = async { runCatching { c.billingStatus() }.getOrNull() }
                     val lists = readAccounts(c)
+                    val nextVault = v.await()
+                    val nextRepos = r.await()
+                    val nextBilling = b.await()
                     if (client() !== c) return@coroutineScope
-                    vault = v.await()
-                    repos = r.await() ?: emptyList()
-                    billing = b.await()
+                    vault = nextVault
+                    repos = nextRepos ?: emptyList()
+                    billing = nextBilling
                     accounts = lists
                 }
+                if (client() !== c) return@launch
                 retryDelayMs = 30_000L
                 refreshUsage()
             } catch (e: CancellationException) {
@@ -228,27 +233,42 @@ class CloudStore(private val scope: CoroutineScope, private val client: () -> Co
 
     suspend fun activate(account: CloudAccountInfo, provider: String) {
         val c = client() ?: return
-        accounts = accounts + (provider to c.vaultActivate(provider, account.slot))
+        val rows = c.vaultActivate(provider, account.slot)
+        accounts = updatedAccounts(accounts, provider, rows, c, client()) ?: throw CoreException.Closed()
     }
 
     suspend fun remove(account: CloudAccountInfo, provider: String) {
         val c = client() ?: return
-        accounts = accounts + (provider to c.vaultForget(provider, account.slot))
+        val rows = c.vaultForget(provider, account.slot)
+        accounts = updatedAccounts(accounts, provider, rows, c, client()) ?: throw CoreException.Closed()
         refreshAccounts()
     }
 
     suspend fun saveKey(key: String, agent: Agent) {
         val c = client() ?: return
         c.vaultPutApiKey(agent.key, key)
+        if (client() !== c) throw CoreException.Closed()
         refreshAccounts()
     }
 
     suspend fun createProject(repo: String): String {
         val c = client() ?: throw CoreException.Closed()
-        return c.createCloudProject(repo).also { workspaceChanged() }
+        val id = c.createCloudProject(repo)
+        if (client() !== c) throw CoreException.Closed()
+        workspaceChanged()
+        return id
     }
 
     companion object {
+        internal fun updatedAccounts(
+            current: Map<String, List<CloudAccountInfo>>,
+            provider: String,
+            rows: List<CloudAccountInfo>,
+            owner: Any,
+            active: Any?,
+        ): Map<String, List<CloudAccountInfo>>? =
+            if (active === owner) current + (provider to rows) else null
+
         val agents = listOf(
             Agent("claude-code", "Claude Code", "claude", "anthropic-key", "Sign in with Claude", "Anthropic API key"),
             Agent("codex", "Codex", "codex", "openai-key", "Sign in with ChatGPT", "OpenAI API key"),
@@ -272,6 +292,7 @@ class CloudStore(private val scope: CoroutineScope, private val client: () -> Co
             is CoreException.Storage -> e.reason
             is CoreException.NotImplemented -> e.reason
             is CoreException.Internal -> e.reason
+            is CoreException.ReadOnly -> readOnlyRefusal(e.why)
             else -> e.message ?: "Something went wrong."
         }
 

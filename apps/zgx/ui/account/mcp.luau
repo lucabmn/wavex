@@ -137,8 +137,8 @@ function M.cancel_auth(id: string, flow_id: string?): any
 	return ui.call("mcp.cancel_auth", { id = id, flowId = flow_id })
 end
 
-function M.resolve_request(id: string, approve: boolean): any
-	return ui.call("mcp.resolve_request", { id = id, approve = approve })
+function M.resolve_request(id: string, approve: boolean, token: string): any
+	return ui.call("mcp.resolve_request", { id = id, approve = approve, token = token })
 end
 
 function M.disconnect_auth(id: string): any

@@ -99,6 +99,39 @@ pub struct RowsReqHeader {
 #[serde(rename_all = "camelCase")]
 pub struct PushHeader<'a> {
     pub batch_id: &'a str,
+    /// `1` where the batch is a message a person typed into a team's chat
+    /// (`edge/src/chat-authors.ts`): sent only then, and never otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<u8>,
+}
+
+/// What the id of a batch starts with when the batch is a message a person
+/// typed into a team's chat. The mark is in the id so that it is kept with
+/// the batch wherever the batch is: in the outbox across a restart, on the
+/// socket and over HTTPS.
+pub const MESSAGE_BATCH_PREFIX: &str = "msg-";
+
+/// A fresh id for a batch that is a person's typed message.
+pub fn message_batch_id() -> String {
+    format!("{MESSAGE_BATCH_PREFIX}{}", uuid::Uuid::new_v4())
+}
+
+/// Whether `batch_id` names a batch that is a person's typed message.
+pub fn is_message_batch(batch_id: &str) -> bool {
+    batch_id.starts_with(MESSAGE_BATCH_PREFIX)
+}
+
+/// The mark a push carries for `batch_id`: `Some(1)` for a typed message.
+pub fn message_mark(batch_id: &str) -> Option<u8> {
+    is_message_batch(batch_id).then_some(1)
+}
+
+/// Whether a room's refusal of a write is for good: the chat is one this
+/// device reads and never writes, or its member may no longer use its
+/// agent (`edge/src/member-access.ts`). Such a batch is dropped and never
+/// sent again.
+pub fn is_final_refusal(code: &str) -> bool {
+    matches!(code, "read_only_chat" | "agent_archived" | "no_right")
 }
 
 #[derive(Debug, Serialize)]

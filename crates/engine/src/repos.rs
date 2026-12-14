@@ -72,7 +72,18 @@ pub(crate) fn expand_home(cwd: &str) -> Result<String, &'static str> {
     }
 }
 
+/// The data directory the scratch folders sit in, where agents' folders
+/// sit too.
+pub(crate) fn data_dir_of(scratch_root: &Path) -> &Path {
+    scratch_root.parent().unwrap_or(scratch_root)
+}
+
 pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String, String> {
+    if let Some(agent_id) = wavex_proto::agent_of_cwd(cwd) {
+        return crate::agents::ensure_workspace(data_dir_of(scratch_root), agent_id)
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .map_err(|error| format!("could not create the agent's folder: {error}"));
+    }
     if !wavex_proto::projectless::is_scratch_cwd(cwd) {
         return expand_home(cwd).map_err(str::to_string);
     }
@@ -85,6 +96,20 @@ pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String,
         )
     })?;
     Ok(folder.to_string_lossy().into_owned())
+}
+
+/// The folder `chat`'s files are in on this device. On a team's device
+/// that is its member's folder with the agent, whatever the row says; a
+/// chat that is no member's has none there.
+pub(crate) fn chat_folder(
+    workspace: &crate::workspace_host::WorkspaceHost,
+    chat: &wavex_proto::Chat,
+    scratch_root: &Path,
+) -> Result<String, String> {
+    match crate::team_device::member_run(workspace, data_dir_of(scratch_root), &chat.id)? {
+        Some(run) => Ok(run.cwd.to_string_lossy().into_owned()),
+        None => resolve_chat_cwd(chat.cwd.as_deref().unwrap_or("~"), scratch_root),
+    }
 }
 
 pub(crate) fn session_home_dir() -> Result<PathBuf, &'static str> {

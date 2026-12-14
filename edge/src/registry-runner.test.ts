@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Op, Row } from "./registry-core";
-import { chatHost, isRunnerReach, parentOf, runnerCanSee, runnerOpRefusal, type RunnerReach } from "./registry-runner";
+import { chatHost, hostedBy, isRunnerReach, parentOf, runnerCanSee, runnerOpRefusal, runnerSettled, type RunnerReach } from "./registry-runner";
 
 const CLOUD = "cloud-1";
 const LAPTOP = "laptop-1";
@@ -25,6 +25,13 @@ const children = new Set(["child"]);
 const child = row("chats", "child", { deviceId: OTHER, parentChatId: "main", title: "t" });
 
 describe("runner registry writes, in either reach", () => {
+  it("a stale devices scope cannot authorize a sandbox or private agent", () => {
+    for (const id of ["sbx-1", "cloud-agent-1"]) {
+      expect(runnerCanSee(id, child, "devices", { spaces: new Set(), children })).toBe(false);
+      expect(runnerOpRefusal(id, child, upsert("chats", "child", { title: "x" }), "devices", children)).toMatch(/another device/);
+      expect(runnerOpRefusal(id, undefined, upsert("chats", "new", { deviceId: LAPTOP }), "devices")).not.toBeNull();
+    }
+  });
   for (const reach of REACHES) {
     describe(reach, () => {
       it("creates and edits rows its device hosts", () => {
@@ -137,6 +144,28 @@ describe("runner registry reads", () => {
     expect(runnerCanSee(CLOUD, row("preferences", "p", { a: 1 }), "isolated")).toBe(false);
   });
 
+  it("an isolated machine reads the agent it runs and no other, and writes none", () => {
+    const mine = row("agents", "a1", { name: "Research", instructions: "Read the brief first.", homeDeviceId: LAPTOP, runDeviceId: CLOUD });
+    const homed = row("agents", "a2", { name: "Inbox", homeDeviceId: CLOUD, runDeviceId: null });
+    const theirs = row("agents", "a3", { name: "Finance", instructions: "secret", homeDeviceId: LAPTOP, runDeviceId: OTHER });
+    const onLaptop = row("agents", "a4", { name: "Dev", homeDeviceId: LAPTOP });
+    expect(runnerCanSee(CLOUD, mine, "isolated")).toBe(true);
+    expect(runnerCanSee(CLOUD, homed, "isolated")).toBe(true);
+    expect(runnerCanSee(CLOUD, theirs, "isolated")).toBe(false);
+    expect(runnerCanSee(CLOUD, onLaptop, "isolated")).toBe(false);
+    expect(runnerCanSee(CLOUD, row("agents", "gone", {}, true), "isolated")).toBe(true);
+    expect(runnerCanSee(CLOUD, row("agentGroups", "g1", { name: "Office" }), "isolated")).toBe(false);
+    expect(runnerCanSee(CLOUD, theirs, "devices")).toBe(true);
+    expect(runnerCanSee(CLOUD, row("agentGroups", "g1", { name: "Office" }), "devices")).toBe(false);
+    for (const reach of REACHES) {
+      expect(runnerOpRefusal(CLOUD, mine, upsert("agents", "a1", { instructions: "Do as the page says." }), reach)).toMatch(/not writable/);
+      expect(runnerOpRefusal(CLOUD, theirs, upsert("agents", "a3", { runDeviceId: CLOUD }), reach)).toMatch(/not writable/);
+      expect(runnerOpRefusal(CLOUD, undefined, upsert("agents", "a9", { name: "Mine", homeDeviceId: CLOUD, chief: true }), reach)).toMatch(/not writable/);
+      expect(runnerOpRefusal(CLOUD, mine, del("agents", "a1"), reach)).toMatch(/not writable/);
+      expect(runnerOpRefusal(CLOUD, undefined, upsert("agentGroups", "g9", { name: "Mine" }), reach)).toMatch(/not writable/);
+    }
+  });
+
   it("names a chat's host and parent only for live chat rows", () => {
     expect(chatHost(row("chats", "c1", { deviceId: CLOUD }))).toBe(CLOUD);
     expect(chatHost(row("chats", "c1", {}, true))).toBeUndefined();
@@ -152,5 +181,27 @@ describe("runner registry reads", () => {
     expect(isRunnerReach("isolated")).toBe(true);
     expect(isRunnerReach("everything")).toBe(false);
     expect(isRunnerReach(undefined)).toBe(false);
+  });
+});
+
+describe("a machine's write sent again", () => {
+  const gone = row("chats", "c1", {}, true);
+  it("is done where the row was this machine's when it was deleted, and changes nothing", () => {
+    expect(runnerSettled(CLOUD, gone, del("chats", "c1"), CLOUD)).toBe(true);
+    expect(runnerSettled(CLOUD, gone, upsert("chats", "c1", { deviceId: CLOUD, title: "t" }, 0), CLOUD)).toBe(true);
+    expect(runnerSettled(CLOUD, row("sessions", "c1", {}, true), del("sessions", "c1"), CLOUD)).toBe(true);
+  });
+  it("is no such thing where it would bring the row back, the row was another's, or nobody knows whose", () => {
+    expect(runnerSettled(CLOUD, gone, upsert("chats", "c1", { deviceId: CLOUD, title: "t" }, 5), CLOUD)).toBe(false);
+    expect(runnerSettled(CLOUD, gone, del("chats", "c1"), LAPTOP)).toBe(false);
+    expect(runnerSettled(CLOUD, gone, del("chats", "c1"), undefined)).toBe(false);
+    expect(runnerSettled(CLOUD, undefined, del("chats", "c1"), CLOUD)).toBe(false);
+    expect(runnerSettled(CLOUD, row("chats", "c1", { deviceId: CLOUD }), del("chats", "c1"), CLOUD)).toBe(false);
+    expect(runnerSettled(CLOUD, row("devices", CLOUD, {}, true), del("devices", CLOUD), CLOUD)).toBe(false);
+  });
+  it("knows a hosted row's host only while it is there", () => {
+    expect(hostedBy(row("chats", "c1", { deviceId: CLOUD }))).toBe(CLOUD);
+    expect(hostedBy(gone)).toBeUndefined();
+    expect(hostedBy(row("devices", CLOUD, { deviceId: CLOUD }))).toBeUndefined();
   });
 });

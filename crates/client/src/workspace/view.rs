@@ -165,6 +165,14 @@ pub struct WorkspaceSnapshot {
     pub archived: Vec<Arc<SessionRow>>,
     pub devices: Vec<DeviceView>,
     cloud_machines: Vec<DeviceView>,
+    /// The persistent agents, what waits on the person across them, and the
+    /// devices as a tree. Empty in a workspace that has no agents.
+    pub agents: super::agents::AgentsView,
+    pub needs_you: super::agents::NeedsYou,
+    pub device_tree: super::agents::DeviceTree,
+    /// The person's accounts in other services, as last asked of the edge
+    /// (`Client::refresh_integrations`).
+    pub integrations: crate::integrations::IntegrationsView,
     pub sessions: HashMap<String, Arc<SessionRow>>,
     children: HashMap<String, Vec<Arc<SessionRow>>>,
     content_hash: u64,
@@ -293,7 +301,8 @@ pub(crate) fn is_cloud_device(device_id: &str) -> bool {
 }
 
 fn is_execution_host(device: &Device) -> bool {
-    !matches!(device.platform.as_str(), "ios" | "android" | "ipados")
+    !device.id.starts_with(wavex_proto::CLOUD_AGENT_DEVICE_PREFIX)
+        && !matches!(device.platform.as_str(), "ios" | "android" | "ipados")
 }
 
 pub(crate) fn device_online(
@@ -761,6 +770,11 @@ pub(crate) fn derive(
         archived,
         devices,
         cloud_machines,
+        // Laid over by the store, which holds what they are derived from.
+        agents: Default::default(),
+        needs_you: Default::default(),
+        device_tree: Default::default(),
+        integrations: Default::default(),
         sessions: rows,
         children,
         content_hash: 0,

@@ -102,6 +102,7 @@ async fn fake_device_room() -> (String, tokio::task::JoinHandle<()>) {
                     } else if let Some(host) = &st.host {
                         let mut routed = DeviceFrameHeader::new(header.s, header.k);
                         routed.from = Some(conn_id.clone());
+                        routed.from_user = Some("dev-user".into());
                         let _ = host.send(encode_device_frame(&routed, &payload).expect("encode"));
                     }
                 }
@@ -208,6 +209,7 @@ async fn rows_dark_command_delivers_over_the_peer_relay_exactly_once() {
         version: Some("0.2.12".into()),
         cursor_sdk_version: None,
         capabilities: wavex_proto::capabilities::current(),
+        placement: Default::default(),
     });
     let client_a = wavex_rpc::memory_client(core_a.rpc_service());
     client_a

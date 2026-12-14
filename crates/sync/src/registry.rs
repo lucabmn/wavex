@@ -23,10 +23,16 @@ const OFFLINE_PARK_RECHECK: Duration = Duration::from_secs(30);
 
 const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(900);
 
+const REFUSED_RECHECK_DEFAULT: Duration = Duration::from_secs(300);
+
 #[derive(Clone, Copy, Debug)]
 pub struct RegistryTuning {
     pub probe_quiet: Duration,
     pub rejoin_beat_window: Duration,
+    /// How long to leave a room alone that refused to let this client in
+    /// ([`RegistryClient::join_refusal`]) before asking it again. Waking
+    /// the client or the network coming back asks sooner.
+    pub refused_recheck: Duration,
 }
 
 impl Default for RegistryTuning {
@@ -34,6 +40,7 @@ impl Default for RegistryTuning {
         Self {
             probe_quiet: PROBE_QUIET_DEFAULT,
             rejoin_beat_window: Duration::from_secs(35),
+            refused_recheck: REFUSED_RECHECK_DEFAULT,
         }
     }
 }
@@ -44,6 +51,51 @@ pub enum RegistryEvent {
     Disconnected,
     Applied,
     Presence,
+}
+
+/// One write the room refused out of a batch it otherwise answered: the
+/// `{kind, id, error}` of `rejected` in its ack, over the socket and over
+/// HTTPS alike. The batch is acked all the same, so the write is no longer
+/// queued and the doc reads again as the room has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectedOp {
+    pub kind: String,
+    pub id: String,
+    /// The room's own words for why (`memberOpRefusal`, `hostedOpRefusal`,
+    /// `runnerOpRefusal` at the edge).
+    pub error: String,
+}
+
+/// What the room refused of one pushed batch ([`RegistryClient::rejections`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushRejection {
+    pub batch: String,
+    pub ops: Vec<RejectedOp>,
+    /// The room refused the batch whole and for good, and it was dropped
+    /// from the queue: `ops` then names every row it wrote, each with the
+    /// batch's one reason. Otherwise the room took the batch and refused
+    /// only the writes in `ops`.
+    pub whole_batch: bool,
+}
+
+/// `rejected` as the room sends it. A room that says it in a shape this
+/// build doesn't read is heard as having refused nothing, as one that never
+/// says it is: the ack itself still counts.
+fn lenient_rejected<'de, D>(deserializer: D) -> Result<Vec<RejectedOp>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(rejected_of(value.as_ref()))
+}
+
+fn rejected_of(value: Option<&serde_json::Value>) -> Vec<RejectedOp> {
+    value
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|op| serde_json::from_value(op.clone()).ok())
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -84,6 +136,10 @@ enum ServerFrame {
         seq: u64,
         #[allow(dead_code)]
         applied: u64,
+        /// The writes of the batch the room refused (rooms from 2026-12
+        /// on; older ones never say).
+        #[serde(default, deserialize_with = "lenient_rejected")]
+        rejected: Vec<RejectedOp>,
     },
     Presence {
         device: String,
@@ -167,6 +223,10 @@ struct Stats {
     retry_at_ms: std::sync::atomic::AtomicI64,
     dial_seq: std::sync::atomic::AtomicU64,
     last_failure: Mutex<Option<String>>,
+    /// Why the room last refused to let this client in at all
+    /// ([`SyncError::JoinRefused`] from the transport), until it lets it in
+    /// again ([`RegistryClient::join_refusal`]).
+    join_refusal: Mutex<Option<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -203,9 +263,42 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Every row of a batch the room refused whole, each with its one reason.
+fn whole(rows: &[(String, String)], reason: &str) -> Vec<RejectedOp> {
+    rows.iter()
+        .map(|(kind, id)| RejectedOp {
+            kind: kind.clone(),
+            id: id.clone(),
+            error: reason.to_owned(),
+        })
+        .collect()
+}
+
+/// Hands what the room refused of `batch` to whoever listens
+/// ([`RegistryClient::rejections`]); nothing where it refused nothing.
+fn say_rejected(
+    rejections: &broadcast::Sender<PushRejection>,
+    batch: &str,
+    ops: Vec<RejectedOp>,
+    whole_batch: bool,
+) {
+    if ops.is_empty() {
+        return;
+    }
+    for op in &ops {
+        tracing::warn!(kind = %op.kind, id = %op.id, batch, reason = %op.error, whole_batch, "registry: the room refused a write");
+    }
+    let _ = rejections.send(PushRejection {
+        batch: batch.to_owned(),
+        ops,
+        whole_batch,
+    });
+}
+
 pub struct RegistryClient {
     doc: Arc<Mutex<RegistryDoc>>,
     events: broadcast::Sender<RegistryEvent>,
+    rejections: broadcast::Sender<PushRejection>,
     shutdown: watch::Sender<bool>,
     nudge: mpsc::Sender<()>,
     probe: mpsc::Sender<()>,
@@ -273,6 +366,7 @@ impl RegistryClient {
         transport: Option<Arc<dyn RegistryTransport>>,
     ) -> Result<Self, SyncError> {
         let (events, _) = broadcast::channel(256);
+        let (rejections, _) = broadcast::channel(256);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (ready_tx, ready_rx) = oneshot::channel();
         let (nudge_tx, nudge_rx) = mpsc::channel(1);
@@ -290,6 +384,8 @@ impl RegistryClient {
             connector,
             tuning,
             events: events.clone(),
+            rejections: rejections.clone(),
+            sent: Arc::new(Mutex::new(HashMap::new())),
             shutdown: shutdown_rx,
             nudge_rx,
             nudge_tx: nudge_tx.clone(),
@@ -309,6 +405,7 @@ impl RegistryClient {
             Ok(Ok(())) => Ok(Self {
                 doc,
                 events,
+                rejections,
                 shutdown: shutdown_tx,
                 nudge: nudge_tx,
                 probe: probe_tx,
@@ -337,6 +434,25 @@ impl RegistryClient {
 
     pub fn events(&self) -> broadcast::Receiver<RegistryEvent> {
         self.events.subscribe()
+    }
+
+    /// The writes the room refused, as it says so: one [`PushRejection`]
+    /// per batch that had any, over the socket and over HTTPS alike. Sent
+    /// before the batch leaves the queue and before that ack's
+    /// [`RegistryEvent::Applied`], so whoever sees the doc without the
+    /// write has the refusal waiting here already. The doc needs nothing
+    /// taken back: a refused write was only ever queued, and reads as the
+    /// room has it once the batch is answered. Subscribe before writing; a
+    /// refusal nobody was subscribed for is only logged.
+    pub fn rejections(&self) -> broadcast::Receiver<PushRejection> {
+        self.rejections.subscribe()
+    }
+
+    /// Why the room refuses to let this client in, while it does: what the
+    /// transport last answered with [`SyncError::JoinRefused`]. Gone
+    /// again once a pull or the socket brings a state.
+    pub fn join_refusal(&self) -> Option<String> {
+        lock(&self.stats.join_refusal).clone()
     }
 
     pub fn nudge(&self) {
@@ -408,6 +524,10 @@ struct Actor {
     connector: Arc<dyn TextConnector>,
     tuning: RegistryTuning,
     events: broadcast::Sender<RegistryEvent>,
+    rejections: broadcast::Sender<PushRejection>,
+    /// The rows each batch sent over the socket writes, until it is
+    /// answered: a refusal of the whole batch names only the batch.
+    sent: Arc<Mutex<HashMap<String, Vec<(String, String)>>>>,
     shutdown: watch::Receiver<bool>,
     nudge_rx: mpsc::Receiver<()>,
     /// Wakes the socket's push: the HTTPS fallback, done, hands back what it
@@ -507,6 +627,9 @@ impl Actor {
                 SessionEnd::Stop => return,
                 SessionEnd::Reconnect => {
                     lock(&self.doc).mark_disconnected();
+                    // What this socket sent and never heard of is sent again
+                    // by whichever transport is next.
+                    lock(&self.sent).clear();
                     let joined = self
                         .stats
                         .connected
@@ -552,16 +675,24 @@ impl Actor {
         use std::sync::atomic::Ordering::Relaxed;
         let wait = if crate::wake::path_is_offline() {
             wait.max(OFFLINE_PARK_RECHECK)
+        } else if lock(&self.stats.join_refusal).is_some() {
+            // The room said no to who is asking, not to the network: asking
+            // again at once gets the same answer.
+            wait.max(self.tuning.refused_recheck)
         } else {
             wait
         };
         self.stats
             .retry_at_ms
             .store(epoch_ms() + wait.as_millis() as i64, Relaxed);
+        while self.redial_rx.try_recv().is_ok() {}
         let waited = tokio::select! {
             _ = tokio::time::sleep(wait) => Waited::Elapsed,
             _ = wake.recv() => Waited::Woke,
             _ = online.recv() => Waited::Woke,
+            // Asked to try again now (the person refreshed): also after a
+            // refusal, which otherwise waits out `refused_recheck`.
+            Some(()) = self.redial_rx.recv() => Waited::Woke,
             _ = self.shutdown.changed() => {
                 if *self.shutdown.borrow() {
                     Waited::Shutdown
@@ -653,6 +784,7 @@ impl Actor {
         self.stats.last_pushed_ms.store(epoch_ms(), Relaxed);
         self.stats.retry_at_ms.store(0, Relaxed);
         *lock(&self.stats.last_failure) = None;
+        *lock(&self.stats.join_refusal) = None;
         if ready.is_none() {
             self.stats.rejoins.fetch_add(1, Relaxed);
         }
@@ -773,6 +905,7 @@ impl Actor {
         }
         let doc = self.doc.clone();
         let events = self.events.clone();
+        let rejections = self.rejections.clone();
         let presence = self.presence.clone();
         let stats = self.stats.clone();
         let busy = self.sync_busy.clone();
@@ -793,6 +926,23 @@ impl Actor {
                     .iter()
                     .map(|op| (op.kind.clone(), op.id.clone()))
                     .collect::<Vec<_>>()
+            };
+            // Either answer can close the room. A later pull might never
+            // arrive, and a pending write must not survive readmission.
+            let refused = |reason: String| {
+                let mut d = lock(&doc);
+                let newly = lock(&stats.join_refusal).replace(reason.clone()).is_none();
+                if d.is_guest() {
+                    guest::withdraw(&mut d, &reason, |batch| {
+                        say_rejected(&rejections, &batch.batch, whole(&rows(batch), &reason), true);
+                    });
+                    let seq = d.cursor();
+                    d.apply_state(seq, true, 0, Vec::new());
+                    lock(&presence).clear();
+                }
+                if newly || d.is_guest() {
+                    let _ = events.send(RegistryEvent::Applied);
+                }
             };
             'cycle: loop {
                 let batches: Vec<PendingBatch> = lock(&doc).take_pushable_over_https();
@@ -815,10 +965,17 @@ impl Actor {
                             let parsed = serde_json::from_str::<serde_json::Value>(&ack)
                                 .ok()
                                 .and_then(|v| {
-                                    Some((v["batch"].as_str()?.to_owned(), v["seq"].as_u64()?))
+                                    Some((
+                                        v["batch"].as_str()?.to_owned(),
+                                        v["seq"].as_u64()?,
+                                        rejected_of(v.get("rejected")),
+                                    ))
                                 });
                             match parsed {
-                                Some((b, seq)) => {
+                                Some((b, seq, rejected)) => {
+                                    // Said before the batch leaves the queue,
+                                    // as over the socket.
+                                    say_rejected(&rejections, &b, rejected, false);
                                     let mut d = lock(&doc);
                                     freed |= d.is_held(&b);
                                     d.ack_batch(&b, seq);
@@ -852,6 +1009,7 @@ impl Actor {
                                 .unwrap_or(body.as_str())
                                 .to_owned();
                             if named {
+                                say_rejected(&rejections, &batch.batch, whole(&rows(batch), &reason), true);
                                 if lock(&doc).reject_batch(&batch.batch, &reason) {
                                     let _ = events.send(RegistryEvent::Applied);
                                 }
@@ -861,6 +1019,11 @@ impl Actor {
                                 kept.extend(rows(batch));
                                 push_failed = true;
                             }
+                        }
+                        Err(SyncError::JoinRefused(reason)) if lock(&doc).is_guest() => {
+                            stats.rejected.fetch_add(1, Relaxed);
+                            refused(reason);
+                            break 'cycle;
                         }
                         Err(err) => {
                             tracing::warn!(error = %err, "registry: http push failed; will retry");
@@ -917,12 +1080,17 @@ impl Actor {
                             drop(map);
                             stats.synced.store(true, Relaxed);
                             stats.last_pushed_ms.store(epoch_ms(), Relaxed);
+                            *lock(&stats.join_refusal) = None;
                             let _ = events.send(RegistryEvent::Applied);
                         }
                         Err(err) => {
                             tracing::warn!(error = %err, "registry: http pull body unparseable");
                         }
                     }
+                }
+                Err(SyncError::JoinRefused(reason)) => {
+                    tracing::warn!(%reason, "registry: the room refuses this client");
+                    refused(reason);
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "registry: http pull failed; will retry");
@@ -935,6 +1103,10 @@ impl Actor {
     async fn push_pending(&self, pipe: &mut TextPipe) -> bool {
         let batches: Vec<PendingBatch> = lock(&self.doc).take_pushable();
         for batch in batches {
+            lock(&self.sent).insert(
+                batch.batch.clone(),
+                batch.ops.iter().map(|op| (op.kind.clone(), op.id.clone())).collect(),
+            );
             let frame = serde_json::to_string(&ClientFrame::Push {
                 batch: &batch.batch,
                 ops: &batch.ops,
@@ -966,7 +1138,11 @@ impl Actor {
                     return false;
                 }
             }
-            ServerFrame::Ack { batch, seq, .. } => {
+            ServerFrame::Ack { batch, seq, rejected, .. } => {
+                lock(&self.sent).remove(&batch);
+                // Before the batch leaves the queue: whoever then reads the
+                // doc without the write finds the refusal already said.
+                say_rejected(&self.rejections, &batch, rejected, false);
                 let mut doc = lock(&self.doc);
                 let freed = doc.is_held(&batch);
                 doc.ack_batch(&batch, seq);
@@ -1014,6 +1190,8 @@ impl Actor {
                 // A batch the server can never accept would otherwise stay
                 // queued for good and be re-sent on every reconnect.
                 if let Some(batch) = batch.filter(|_| permanent) {
+                    let rows = lock(&self.sent).remove(&batch).unwrap_or_default();
+                    say_rejected(&self.rejections, &batch, whole(&rows, &message), true);
                     if lock(&self.doc).reject_batch(&batch, &message) {
                         let _ = self.events.send(RegistryEvent::Applied);
                     }
@@ -1024,5 +1202,9 @@ impl Actor {
     }
 }
 
+pub mod guest;
+
 #[cfg(any(test, feature = "mock-server"))]
 pub mod mock_server;
+#[cfg(any(test, feature = "mock-server"))]
+pub mod mock_team;

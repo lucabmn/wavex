@@ -102,17 +102,78 @@ ui/          Sign-in and the welcome pages, sessions (a Material 3 bottom
              composer and a sheet), subagent transcripts, terminal + key bar,
              new session (Cloud too), search, settings, and Cloud: Providers,
              an agent's accounts, Cloud, Billing, GitHub, Cloud projects.
+             Agents (the bot button in the sessions header, badged with what
+             needs you): what needs you, the agents by group, one agent with
+             a call to it and its tasks, a request to approve or decline.
+             Requests are followed live while a page shows them
+             (`setRequestsLive`). Settings lists the devices as a tree and
+             says where new agents go.
              TabletShell: large screens (≥ 700dp wide) put the sessions
              sidebar beside the open session and its companions in an
              inspector column (iPad's split); Settings is a dialog there.
 ```
+
+### Team
+
+A team the person is a member of (`CoreClient.teams`/`team`, republished as
+`AppModel.teams`) is beside their own account, never part of it: its agents
+and chats are in none of the own lists, the search or "Needs you".
+
+- **The Agents page** ends with one section per team, under the team's name
+  (`teamSections` in `ui/TeamScreen.kt`). A team that shares no agent has no
+  section; one that closed the member out shows the team's sentence; a view
+  the team hasn't confirmed yet (`synced == false`) says it is the last
+  saved state.
+- **A team's agent** (`TeamAgentScreen`, route `team/{org}/{agent}`) has no
+  editing, routines, tasks or call. It offers a new chat where the member
+  may use the agent (`canChat`, `startTeamChat`), lists the member's chats
+  with it by thread (a chat the agent started sits under the chat it came
+  from and is read-only; one archived by itself is in the archive, naming
+  that chat), and holds the consent to read the member's
+  connected accounts. Its status says "Not reachable" only where the team
+  says its machine is away (`reach`). An archived agent (shown only to who
+  keeps it) and one without a device (`homeMissing`) offer no new chat;
+  their chats stay, to read. The apps an agent may read are shown to
+  everyone it is shown to; the consent switch names the apps the yes is for
+  (`consentedApps`), and apps given since are offered apart with an Allow
+  button (`unconsentedApps`). A yes, first or later, is `consentToTeamApps`
+  with exactly the apps shown; taking it back is `setTeamConsent(false)`.
+- **A team's chat** opens in `SessionScreen` by its chat id. It has no
+  attach button, no model or access chips, no file mentions, no companions;
+  a read-only chat has a line in place of the composer that says why
+  (`readOnlyReason`), and `CoreException.ReadOnly` reads the same way
+  (`readOnlyRefusal` in `core`, also for `CloudStore.message`). Renaming,
+  archiving and marking it read go through `renameTeamChat`,
+  `archiveTeamChat` and `markTeamChatSeen`, never the personal calls.
+  Whose a chat is follows the teams and the person's own rows
+  (`settleOwner`), as the core decides it: one opened before either shows
+  it (a cold start from a notification or a link) gets no read mark,
+  attachment, model, file mentions, companions or call until it is known.
+- What a team refuses (`TeamException`) is shown by name with the team's
+  own sentence (`teamProblem`); afterwards the page shows what the team
+  has. `AppModel` sets the `TeamListener` at sign-in and clears it at
+  sign-out, and asks again (`refreshTeams`) whenever a team page opens or
+  is pulled down.
+
+Nothing for a team's admins is here: creating agents, granting rights and
+the team's devices stay on the desktop.
+
+The Kotlin bindings are generated at build time (`scripts/android/build-core.sh`),
+so the team calls need no extra step here; the iOS app keeps its bindings in
+the repository and has to regenerate them (see `apps/ios/README.md`).
+`teamProblem` reads a team error's sentence as `reason`, the name
+`crates/mobile/uniffi.toml` gives `CoreError`'s `message` fields so they don't
+collide with `Throwable.message`; `TeamError` and `CoreError.ReadOnly` have
+the same renames there.
 
 The core links C++ (`libc++_shared.so` ships beside it: `build-core.sh` passes
 `--link-libcxx-shared` to cargo-ndk).
 
 ## Launch extras
 
-Mirrors the iOS launch arguments:
+Release builds accept only `demo` and an optional `route` within that demo.
+All other extras below require a debuggable build. Launch extras apply only
+when no client is running.
 
 ```sh
 adb shell am start -n codes.wavex.android/.MainActivity \
@@ -126,9 +187,10 @@ adb shell am start -n codes.wavex.android/.MainActivity \
 | `--ez big true` / `--ez huge true` | Demo transcripts with 120 / 600 turns |
 | `--es route chat:<id>` / `new` / `search` / `settings` (`more`) / `archived` | Open a screen at launch (with nobody signed in, on the demo) |
 | `--es route cloud` / `cloud:billing` / `cloud:repos` / `billing` / `providers[:cloud\|:<device id>]` / `accounts:cloud:<harness>` / `accounts:device:<id>:<harness>` / `new:cloud` / `welcome[:<step>]` | Cloud pages, a new session set to Cloud, the welcome pages |
+| `--es route agents` / `agents:<agent id>` | The agents page, or one agent |
 | `--ez cloud true` | Offer Cloud in the demo (its pages read the demo's Cloud) |
 | `--es companion companions` / `terminal` / `side-chat:<id>` / `subagent:<tool id>` / `model-picker` | With `route chat:<id>`, open the companions sheet, a terminal, a side chat, a subagent or the model picker over it (`model-picker` also works with `route new`) |
 | `--ez terminal-demo true` | The opened terminal types a short script (screenshots) |
-| `--ez signedout true` | Clear stored credentials |
+| `--ez signedout true` | Clear stored credentials and profile. With `demo` or a route, open the demo and keep the account. |
 | `--es wallpaper <path>` / `none` | Set (or clear) the wallpaper from a file the app can read, e.g. `adb push art.jpg /data/local/tmp/ && adb shell run-as codes.wavex.android cp /data/local/tmp/art.jpg files/` then `--es wallpaper /data/user/0/codes.wavex.android/files/art.jpg` |
 | `--es wallpaper-effect <none\|dither\|ascii\|halftone\|scanlines>` | Wallpaper effect |

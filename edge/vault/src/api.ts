@@ -136,9 +136,17 @@ export interface VaultUsageView {
   readonly fetchedAt: number;
 }
 
+/** What a device is: a person's computer, a Cloud machine, or a sandbox one
+ * of their computers runs. The last two name the device they belong to
+ * (`parentId`) and are out when it is. */
+export type VaultDeviceKind = "laptop" | "cloud" | "sandbox";
+
+export const isVaultDeviceKind = (value: unknown): value is VaultDeviceKind =>
+  value === "laptop" || value === "cloud" || value === "sandbox";
+
 export interface VaultDeviceView {
   readonly deviceId: string;
-  readonly kind: "laptop" | "cloud";
+  readonly kind: VaultDeviceKind;
   readonly enrolledAt: number;
   readonly revokedAt?: number;
   readonly parentId?: string;
@@ -205,7 +213,7 @@ export interface PutCredentialRequest {
 
 export interface EnrollDeviceRequest {
   readonly deviceId: string;
-  readonly kind: "laptop" | "cloud";
+  readonly kind: VaultDeviceKind;
   readonly publicKey: string;
   readonly parentId?: string;
 }

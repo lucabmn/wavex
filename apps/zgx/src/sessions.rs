@@ -281,8 +281,12 @@ enum Place {
 }
 
 fn hosts_voice(device: &Json) -> bool {
-    let capabilities = device["capabilities"].as_array();
-    capabilities.is_some_and(|all| all.iter().any(|c| c == wavex_proto::voice::remote::CAPABILITY))
+    advertises(device, wavex_proto::voice::remote::CAPABILITY)
+}
+
+/// Whether a device's Wavex advertises a capability.
+fn advertises(device: &Json, capability: &str) -> bool {
+    device["capabilities"].as_array().is_some_and(|all| all.iter().any(|c| c == capability))
 }
 
 thread_local! {
@@ -575,6 +579,12 @@ fn top_row(
         ("woke", with.sleep.filter(|s| !s.0).map_or(Value::Nil, |s| Value::from(s.1 as f64))),
         ("turn", with.turn.as_deref().map_or(Value::Nil, Value::from)),
         ("turn_fresh", Value::from(finished_turn(session, at).1)),
+        // The line of a spoken call is its agent's by right, and on the pages a transcript, not one of its tasks.
+        ("agent_id", opt(c["agentId"].as_str().filter(|_| !id.starts_with(ORCHESTRATOR)))),
+        ("task_lane", opt(c["task"]["lane"].as_str())),
+        ("task_rank", opt(c["task"]["rank"].as_str())),
+        ("assigned_by", opt(c["task"]["assignedBy"].as_str())),
+        ("task_needs", opt(c["task"]["needs"].as_str())),
     ]);
     rows.insert(id.to_owned(), Row { moved: moved(c), updated: updated as f64, marks, with, value: value.clone() });
     value
@@ -724,6 +734,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let params = json!({ "op": "renameDevice", "deviceId": id, "name": name.trim() });
         async move {
             if name.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            a.mutate(params).await.map_err(String::from)
+        }
+    });
+    let a = s.clone();
+    host.async_action("sessions.set_device_placement", move |args| {
+        let a = a.clone();
+        let id = args.field("id").map(text).unwrap_or_default();
+        let placement = args.field("placement").map(text).unwrap_or_default();
+        let params = json!({ "op": "setDevicePlacement", "deviceId": id, "placement": placement });
+        async move {
+            if id.trim().is_empty() {
                 return Err("invalid".to_string());
             }
             a.mutate(params).await.map_err(String::from)
@@ -1075,10 +1098,27 @@ impl Sessions {
                     ("name", Value::from(d["name"].as_str().unwrap_or("Device"))),
                     ("platform", Value::from(d["platform"].as_str().unwrap_or(""))),
                     ("cloud", Value::Bool(is_cloud(d))),
+                    // A sandbox machine is a device, and no computer: an agent's, on the computer that runs it.
+                    ("sandbox", Value::Bool(wavex_proto::is_sandbox_device(id))),
                     ("here", Value::Bool(here.as_deref() == Some(id))),
                     ("online", Value::Bool(online)),
                     ("voice", Value::Bool(hosts_voice(d))),
+                    // What its Wavex says it does for agents: run them at all, and run sandboxes for the ones at home on it.
+                    ("agents", Value::Bool(advertises(d, wavex_proto::capabilities::AGENTS_V1))),
+                    ("cloud_agents", Value::Bool(
+                        advertises(d, wavex_proto::capabilities::CLOUD_AGENTS_V1)
+                            && !is_cloud(d)
+                            && !wavex_proto::is_sandbox_device(id)
+                            && !wavex_proto::is_enrolled_computer(id),
+                    )),
+                    ("sandboxes", Value::Bool(advertises(d, wavex_proto::capabilities::SANDBOX_DEVICE_V1))),
+                    // How readily the person lets new agents go there.
+                    ("placement", Value::from(d["placement"].as_str().unwrap_or("normal"))),
                 ];
+                // Whether it keeps and fires its agents' routines, where its row says what it does at all.
+                if d["capabilities"].is_array() {
+                    fields.push(("routines", Value::Bool(advertises(d, wavex_proto::capabilities::ROUTINES_V1))));
+                }
                 if let Some(at) = seen.filter(|_| !online) {
                     fields.push(("seen", Value::Num(at as f64)));
                 }
@@ -2253,18 +2293,52 @@ mod tests {
     }
 
     #[test]
+    fn cloud_agent_capability_belongs_to_a_personal_home() {
+        let s = Sessions::default();
+        *s.devices.borrow_mut() = json!([
+            { "id": "home", "capabilities": ["cloud-agents-v1"] },
+            { "id": "old", "capabilities": ["agents-v1"] },
+            { "id": "unknown" },
+            { "id": "srv-test", "capabilities": ["cloud-agents-v1"] },
+            { "id": "cloud-agent-test", "capabilities": ["cloud-agents-v1"] },
+        ]);
+        let v = s.value();
+        for d in v.field("devices").unwrap().list() {
+            let home = d.field("id").map(crate::auth::text).as_deref() == Some("home");
+            assert_eq!(d.field("cloud_agents"), Some(&zgx_script::Value::Bool(home)));
+        }
+    }
+
+    #[test]
     fn a_device_s_last_beat_is_given_while_it_s_away() {
         let now = now_seconds();
         let s = Sessions::default();
         *s.here.borrow_mut() = Some("here".into());
         *s.devices.borrow_mut() = json!([
-            { "id": "here", "lastSeenAt": iso(now - 1) },
-            { "id": "laptop", "lastSeenAt": iso(now - 5) },
+            { "id": "here", "lastSeenAt": iso(now - 1), "capabilities": ["agents-v1", "sandbox-device-v1"] },
+            { "id": "laptop", "lastSeenAt": iso(now - 5), "capabilities": ["agents-v1"] },
             { "id": "gone", "lastSeenAt": iso(now - 5000) },
             { "id": "never" },
         ]);
         let v = s.value();
         let device = |id: &str| v.field("devices").unwrap().list().iter().find(|d| d.field("id").map(crate::auth::text).as_deref() == Some(id)).unwrap().clone();
+        // Each says what its Wavex does for agents, and one that advertises nothing does neither.
+        for (id, agents, sandboxes) in [("here", true, true), ("laptop", true, false), ("never", false, false)] {
+            let d = device(id);
+            assert_eq!(d.field("agents"), Some(&zgx_script::Value::Bool(agents)), "{id}");
+            assert_eq!(d.field("sandboxes"), Some(&zgx_script::Value::Bool(sandboxes)), "{id}");
+        }
+        // Whether it keeps routines is said only where its row says what it does at all.
+        *s.devices.borrow_mut() = json!([
+            { "id": "here", "lastSeenAt": iso(now - 1), "capabilities": ["agents-v1", "routines-v1"] },
+            { "id": "laptop", "lastSeenAt": iso(now - 5), "capabilities": ["agents-v1"] },
+            { "id": "never" },
+        ]);
+        let v2 = s.value();
+        let routines = |id: &str| v2.field("devices").unwrap().list().iter().find(|d| d.field("id").map(crate::auth::text).as_deref() == Some(id)).unwrap().field("routines").cloned();
+        assert_eq!(routines("here"), Some(zgx_script::Value::Bool(true)));
+        assert_eq!(routines("laptop"), Some(zgx_script::Value::Bool(false)));
+        assert_eq!(routines("never"), None);
         for (id, online, seen) in [("here", true, None), ("laptop", true, None), ("gone", false, Some((now - 5000) as f64)), ("never", false, None)] {
             let d = device(id);
             assert_eq!(d.field("online"), Some(&zgx_script::Value::Bool(online)), "{id}");

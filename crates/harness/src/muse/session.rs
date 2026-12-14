@@ -736,9 +736,12 @@ impl Runner {
             }
         };
         let input = self.input.clone();
-        let ask = !self.read_only && !super::full_access(&self.request);
+        // A held run is refused a change outside its folder before anybody
+        // is asked (`crate::approval::HELD_ENV`).
+        let refused = crate::approval::held(&self.request) && held_refuses(&self.request.cwd, params);
+        let ask = !refused && !self.read_only && !super::full_access(&self.request);
         let Some(input) = input.filter(|_| ask) else {
-            let choice = if self.read_only || ask {
+            let choice = if refused || self.read_only || ask {
                 deny
             } else {
                 once.or_else(|| pick("approvedForSession", None))
@@ -827,6 +830,17 @@ impl Runner {
         });
         self.questions.insert(user_input, task);
     }
+}
+
+/// Whether a held run in the folder `cwd` is refused the approval Muse asks
+/// for: a change to a file that isn't in the folder.
+fn held_refuses(cwd: &str, params: &Value) -> bool {
+    let subject = &params["subject"];
+    if string(subject, "kind") == "shell" {
+        return false;
+    }
+    let path = subject["path"].as_str().or_else(|| subject["filePath"].as_str());
+    path.is_some_and(|path| !crate::approval::inside(cwd, path))
 }
 
 fn approval_question(params: &Value, stage: Option<&Value>) -> UserInputQuestion {
@@ -964,6 +978,18 @@ fn media_type(path: &Path, bytes: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_run_is_refused_a_change_outside_its_folder() {
+        let cwd = if cfg!(windows) { "C:/data/members/m-1" } else { "/data/members/m-1" };
+        let write = |key: &str, path: &str| json!({"subject": {"kind": "fileWrite", key: path}});
+        assert!(held_refuses(cwd, &write("path", &format!("{cwd}/../m-2/notes.md"))));
+        assert!(held_refuses(cwd, &write("filePath", "../../memory/MEMORY.md")));
+        assert!(!held_refuses(cwd, &write("path", &format!("{cwd}/notes/q3.md"))));
+        // A command, and a tool that names no file, are the chat's to answer.
+        assert!(!held_refuses(cwd, &json!({"subject": {"kind": "shell", "command": "cargo test"}})));
+        assert!(!held_refuses(cwd, &json!({"subject": {"kind": "tool"}, "toolName": "search"})));
+    }
 
     fn question(multi: bool) -> UserInputQuestion {
         UserInputQuestion {

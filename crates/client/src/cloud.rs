@@ -614,9 +614,23 @@ impl Client {
             parent_chat_id: None,
             child_kind: None,
             sleep: None,
+            agent_id: None,
+            task: None,
+            member_id: None,
         };
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
         Ok(chat_id)
+    }
+
+    // Paid agent creation needs a live catalog. Neither the disk cache nor
+    // the project editor's offline fallback proves availability.
+    pub(crate) async fn live_cloud_models(&self) -> Result<std::collections::HashMap<String, Vec<crate::catalog::ModelInfo>>> {
+        #[derive(Deserialize)]
+        struct Catalog {
+            models: std::collections::HashMap<String, Vec<crate::catalog::ModelInfo>>,
+        }
+        self.cloud_call::<Catalog>(reqwest::Method::GET, &["cloud", "models"], &[], None, "Read Cloud's models")
+            .await.map(|c| c.models).map_err(Failure::into_error)
     }
 
     pub async fn cloud_models(&self, harness: &str) -> Vec<crate::catalog::ModelInfo> {

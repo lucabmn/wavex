@@ -4,6 +4,7 @@ import { forgetCard } from "./card-cache";
 import { EARNED_BADGES, V3_BETA, earnsV3Beta, isEarnedBadge } from "./earned-badges";
 import type { Env } from "./env";
 import { json, jsonError } from "./http";
+import { closeOutOfTeam } from "./member-access";
 import { adminAuthorized } from "./cloud/billing";
 import { foldUsername } from "./username";
 import { deleteUserBlobs } from "./user-images";
@@ -26,6 +27,20 @@ export const IMAGE_UPLOADS_PER_DAY = 200;
 export const ORG_LOCK_MS = 30_000;
 
 const USERNAME_ATTEMPTS_PER_MINUTE = 60;
+/** Wrong server codes one address may try in a minute, and all of them
+ * together: a code is 40 bits and lives ten minutes, so neither bound lets
+ * guessing find one. */
+export const SERVER_CODE_MISSES_PER_MINUTE = 10;
+export const SERVER_CODE_MISSES_PER_MINUTE_ALL = 600;
+/** Codes one person may have out at once. */
+export const SERVER_CODES_PER_USER = 8;
+
+/** What a server's short code stands for (`server-routes.ts`). */
+export interface ServerCodeEntry {
+  readonly orgId: string;
+  readonly userId: string;
+  readonly deviceId: string;
+}
 const MAX_TRACKED_ATTEMPTS = 10_000;
 
 export interface WorkOsUser {
@@ -186,6 +201,7 @@ const fullName = (first: string | null, last: string | null): string | null =>
 
 export class UserDirectory extends DurableObject<Env> {
   private readonly usernameAttempts = new Map<string, { windowStart: number; count: number }>();
+  private readonly serverCodeMisses = new Map<string, { windowStart: number; count: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -226,6 +242,8 @@ export class UserDirectory extends DurableObject<Env> {
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, recorded_at INTEGER NOT NULL)`);
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS org_creations (
       user_id TEXT PRIMARY KEY, claim_id TEXT NOT NULL, claimed_at INTEGER NOT NULL, org_id TEXT, created_at INTEGER)`);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS server_codes (
+      hash TEXT PRIMARY KEY, org_id TEXT NOT NULL, user_id TEXT NOT NULL, device_id TEXT NOT NULL, expires_at INTEGER NOT NULL)`);
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS invite_quota (
       user_id TEXT PRIMARY KEY, window_start INTEGER NOT NULL, sent INTEGER NOT NULL)`);
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS onboarding_done (
@@ -525,6 +543,69 @@ export class UserDirectory extends DurableObject<Env> {
     if (this.usernameAttempts.size >= MAX_TRACKED_ATTEMPTS) this.usernameAttempts.clear();
     this.usernameAttempts.set(userId, { windowStart: now, count: 1 });
     return false;
+  }
+
+  /** Counts a wrong code against `key`; whether that is one too many. */
+  private missedServerCode(key: string, most: number, now: number): boolean {
+    const seen = this.serverCodeMisses.get(key);
+    if (seen && now - seen.windowStart < 60_000) return ++seen.count > most;
+    if (this.serverCodeMisses.size >= MAX_TRACKED_ATTEMPTS) this.serverCodeMisses.clear();
+    this.serverCodeMisses.set(key, { windowStart: now, count: 1 });
+    return false;
+  }
+
+  private serverCodeLimited(key: string, most: number, now: number): boolean {
+    const seen = this.serverCodeMisses.get(key);
+    return seen !== undefined && now - seen.windowStart < 60_000 && seen.count > most;
+  }
+
+  /** Keeps a server's short code, by its hash, until `expiresAt`. A person
+   * with too many out loses the oldest. */
+  async keepServerCode(hash: string, entry: ServerCodeEntry, expiresAt: number): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM server_codes WHERE expires_at <= ?", Date.now());
+    sql.exec(
+      `DELETE FROM server_codes WHERE user_id = ? AND hash NOT IN (
+        SELECT hash FROM server_codes WHERE user_id = ? ORDER BY expires_at DESC LIMIT ?)`,
+      entry.userId,
+      entry.userId,
+      SERVER_CODES_PER_USER - 1
+    );
+    sql.exec(
+      "INSERT OR REPLACE INTO server_codes (hash, org_id, user_id, device_id, expires_at) VALUES (?, ?, ?, ?, ?)",
+      hash,
+      entry.orgId,
+      entry.userId,
+      entry.deviceId,
+      expiresAt
+    );
+  }
+
+  /** Spends the code with this hash: what it stood for, once, while it
+   * lasts. `from` is where the asking came from; too many wrong codes from
+   * there, or from everywhere, and nothing is looked up for a while. */
+  async claimServerCode(hash: string, from: string): Promise<{ entry?: ServerCodeEntry; limited?: true }> {
+    const now = Date.now();
+    if (
+      this.serverCodeLimited(`from:${from}`, SERVER_CODE_MISSES_PER_MINUTE, now) ||
+      this.serverCodeLimited("all", SERVER_CODE_MISSES_PER_MINUTE_ALL, now)
+    ) {
+      return { limited: true };
+    }
+    const sql = this.ctx.storage.sql;
+    const [row] = sql.exec("SELECT org_id, user_id, device_id, expires_at FROM server_codes WHERE hash = ?", hash).toArray();
+    if (row) sql.exec("DELETE FROM server_codes WHERE hash = ?", hash);
+    if (!row || (row.expires_at as number) <= now) {
+      const one = this.missedServerCode(`from:${from}`, SERVER_CODE_MISSES_PER_MINUTE, now);
+      const all = this.missedServerCode("all", SERVER_CODE_MISSES_PER_MINUTE_ALL, now);
+      return one || all ? { limited: true } : {};
+    }
+    return { entry: { orgId: row.org_id as string, userId: row.user_id as string, deviceId: row.device_id as string } };
+  }
+
+  /** Forgets the codes out for a server that was removed. */
+  async dropServerCodes(userId: string, deviceId: string): Promise<void> {
+    this.ctx.storage.sql.exec("DELETE FROM server_codes WHERE user_id = ? AND device_id = ?", userId, deviceId);
   }
 
   private userRefusal(userId: string): "unknown_user" | "deleted_user" | undefined {
@@ -1437,11 +1518,16 @@ export const handleUserDirectoryRoute = async (
     case "organization_membership.deleted": {
       const membership = parseMembership(event.data);
       if (!membership) return jsonError(400, "bad_request", "Event data must be a WorkOS organization membership.");
-      return apply(() =>
-        event.event === "organization_membership.deleted"
-          ? directory.removeMembership(membership, deletedAt)
-          : directory.upsertMembership(membership)
-      );
+      // Out of the team, however it came about: removed, or no longer active.
+      const left = event.event === "organization_membership.deleted" || membership.status === "inactive";
+      return apply(async () => {
+        const applied =
+          event.event === "organization_membership.deleted"
+            ? await directory.removeMembership(membership, deletedAt)
+            : await directory.upsertMembership(membership);
+        if (left) await closeOutOfTeam(env, membership.organization_id, membership.user_id, "users");
+        return applied;
+      });
     }
     default:
       return json({ received: true });

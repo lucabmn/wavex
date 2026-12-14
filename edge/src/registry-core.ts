@@ -37,10 +37,14 @@ export const MAX_OP_BYTES = 16 * 1024;
 export const validateOp = (op: Op): string | null => validateShape(op) ?? validateKindFields(op);
 
 export const validateShape = (op: Op): string | null => {
-  if (!KIND_RE.test(op.kind)) return "bad kind";
-  if (!ID_RE.test(op.id)) return "bad id";
+  // What was sent is anything that parsed: a name that is not text would
+  // still read as one to a pattern, and be something else to all that asks
+  // whose the row is.
+  if (typeof op !== "object" || op === null || Array.isArray(op)) return "bad op";
+  if (typeof op.kind !== "string" || !KIND_RE.test(op.kind)) return "bad kind";
+  if (typeof op.id !== "string" || !ID_RE.test(op.id)) return "bad id";
   if (op.op !== "upsert" && op.op !== "update" && op.op !== "delete") return "bad op";
-  if (!HLC_RE.test(op.hlc)) return "bad hlc";
+  if (typeof op.hlc !== "string" || !HLC_RE.test(op.hlc)) return "bad hlc";
   if (op.op === "delete") {
     if (op.set !== undefined) return "delete carries set";
   } else {
@@ -52,9 +56,10 @@ export const validateShape = (op: Op): string | null => {
     }
   }
   if (op.clocks !== undefined) {
+    if (typeof op.clocks !== "object" || op.clocks === null || Array.isArray(op.clocks)) return "bad clocks";
     for (const [key, hlc] of Object.entries(op.clocks)) {
       if (!FIELD_RE.test(key)) return `bad clock field: ${key}`;
-      if (!HLC_RE.test(hlc)) return `bad clock: ${key}`;
+      if (typeof hlc !== "string" || !HLC_RE.test(hlc)) return `bad clock: ${key}`;
     }
   }
   if (JSON.stringify(op).length > MAX_OP_BYTES) return "op too large";
@@ -78,10 +83,80 @@ export const validateKindFields = (op: Op): string | null => {
       return "invalid cloud agent field";
     }
   }
+  if (op.kind === "agents") return invalidField(op, AGENT_FIELDS, "agent");
+  if (op.kind === "agentGroups") return invalidField(op, AGENT_GROUP_FIELDS, "agent group");
+  if (op.kind === "agentGrants") return invalidField(op, AGENT_GRANT_FIELDS, "agent grant");
   return null;
 };
 
 const CLOUD_AGENT_FIELDS = new Set(["nativeSubagents", "codeMode", "wavexMcpOnly"]);
+
+/** The most an agent's instructions may measure (`JSON.stringify(text).length`
+ * without its quotes): one op holds MAX_OP_BYTES, and a client cuts a field
+ * that can't fit one alone. crates/proto/src/agents.rs holds the same figure. */
+export const MAX_AGENT_INSTRUCTIONS_UNITS = 12_000;
+
+type FieldCheck = (value: FieldValue) => boolean;
+
+const text = (max: number, min = 0): FieldCheck => (value) =>
+  typeof value === "string" && value.length >= min && value.length <= max;
+const cleared = (check: FieldCheck): FieldCheck => (value) => value === null || check(value);
+const flag: FieldCheck = (value) => typeof value === "boolean";
+const record: FieldCheck = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+const idList: FieldCheck = (value) =>
+  Array.isArray(value) && value.length <= 64 && value.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128);
+const millis: FieldCheck = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** What a known field of an agent row may hold. A field named here is
+ * checked; one that isn't passes, so a newer client's fields need no deploy.
+ * `null` clears a field, and only the fields an agent can't do without
+ * refuse it. */
+const AGENT_FIELDS: Record<string, FieldCheck> = {
+  id: text(64, 1),
+  name: text(128, 1),
+  icon: cleared(record),
+  role: cleared(text(320)),
+  groupId: cleared(text(64)),
+  chief: flag,
+  instructions: cleared((value) => typeof value === "string" && JSON.stringify(value).length - 2 <= MAX_AGENT_INSTRUCTIONS_UNITS),
+  config: cleared(record),
+  homeDeviceId: text(128, 1),
+  runDeviceId: cleared(text(128)),
+  place: (value) => typeof value === "string" && /^[a-z]{1,32}$/.test(value),
+  voice: cleared(text(64)),
+  allowedServers: cleared(idList),
+  allowedIntegrations: cleared(idList),
+  mainChatId: cleared(text(256)),
+  archived: flag,
+  createdAt: millis
+};
+
+const AGENT_GROUP_FIELDS: Record<string, FieldCheck> = {
+  id: text(64, 1),
+  name: text(128, 1),
+  hue: cleared((value) => typeof value === "string" && /^[a-z]{1,24}$/.test(value)),
+  leadAgentId: cleared(text(64)),
+  orderKey: cleared(text(8192)),
+  createdAt: millis
+};
+
+/** Who may do what with one of a team's agents: a row for the agent and a
+ * member, named for both (registry-member.ts). Only a team's registry reads
+ * these. */
+const AGENT_GRANT_FIELDS: Record<string, FieldCheck> = {
+  agentId: text(64, 1),
+  memberId: text(128, 1),
+  level: (value) => value === "see" || value === "use" || value === "manage",
+  createdAt: millis
+};
+
+const invalidField = (op: Op, checks: Record<string, FieldCheck>, what: string): string | null => {
+  for (const [key, value] of Object.entries(op.set ?? {})) {
+    const check = Object.hasOwn(checks, key) ? checks[key] : undefined;
+    if (check && !check(value)) return `invalid ${what} field: ${key}`;
+  }
+  return null;
+};
 
 export interface ApplyResult {
   row: Row | undefined;

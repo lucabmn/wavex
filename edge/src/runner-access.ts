@@ -1,10 +1,46 @@
 import type { Verified } from "./auth";
 import { AUTH_USER_HEADER, type Env } from "./env";
 import { json } from "./http";
+import { cloudAccountName, isCloudAgentDevice, isProjectDevice } from "./cloud/policy";
+import { isSandboxDevice } from "./runner-authority";
+import { isEnrolledDevice } from "./servers";
 
-const OWN_TTL_MS = 5 * 60_000;
-const MAX_CACHE = 10_000;
-const own = new Map<string, number>();
+// Device ids survive an explicit fresh start. Bind each signed token to
+// its enrollment, including routes that never enter a chat or device room.
+export const runnerEnrollmentGate = async (
+  env: Pick<Env, "CLOUD_ACCOUNTS" | "REGISTRY_ROOMS" | "AUTH_MODE">, auth: Verified
+): Promise<Response | undefined> => {
+  const { deviceId, orgId, userId } = auth;
+  if (auth.kind !== "runner" || !deviceId) return;
+  if (isSandboxDevice(deviceId) || isEnrolledDevice(deviceId)) {
+    // Name-only development tokens have no enrollment claim.
+    if (auth.enrolledAt === undefined && env.AUTH_MODE === "dev") return;
+    if (!orgId || auth.enrolledAt === undefined) return json({ error: "revoked" }, 403);
+    try {
+      const room = env.REGISTRY_ROOMS.get(env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`));
+      const reply = await room.fetch(`https://registry/runner-active?device=${encodeURIComponent(deviceId)}&at=${auth.enrolledAt}`, {
+        headers: { [AUTH_USER_HEADER]: userId }
+      });
+      if (reply.status === 204) return;
+      if (reply.status === 403) return json({ error: "revoked" }, 403);
+    } catch {
+      // Retry an unavailable registry without accepting the token.
+    }
+    return json({ error: "unavailable" }, 503);
+  }
+  if (!isCloudAgentDevice(deviceId) && !isProjectDevice(deviceId)) return json({ error: "revoked" }, 403);
+  if (isProjectDevice(deviceId) && env.AUTH_MODE === "dev" && !auth.accountDeviceId && auth.enrolledAt === undefined) return;
+  const ns = env.CLOUD_ACCOUNTS;
+  try {
+    if (orgId && ns) {
+      const account = ns.get(ns.idFromName(cloudAccountName(orgId, userId)));
+      if (await account.cloudRunnerActive({ orgId, userId }, deviceId, auth.enrolledAt)) return;
+    }
+  } catch {
+    return json({ error: "unavailable" }, 503);
+  }
+  return json({ error: "revoked", message: "This Cloud device is not enrolled." }, 403);
+};
 
 export const gatedChat = (chatId: string): string => chatId.split("--sub--", 1)[0] || chatId;
 
@@ -16,15 +52,10 @@ const admit = async (
   env: Pick<Env, "REGISTRY_ROOMS">,
   auth: Verified,
   ask: { chat: string } | { target: string },
-  refusal: () => Response,
-  now: number
+  refusal: () => Response
 ): Promise<RunnerAdmission> => {
   if (!auth.orgId || !auth.deviceId) return { refused: refusal() };
   const [param, value] = "chat" in ask ? ["chat", ask.chat] : ["target", ask.target];
-  const key = `${auth.orgId}/${auth.userId}/${auth.deviceId}/${param}/${value}`;
-  const until = own.get(key);
-  if (until !== undefined && until > now) return ADMITTED;
-  own.delete(key);
 
   const room = env.REGISTRY_ROOMS.get(env.REGISTRY_ROOMS.idFromName(`reg1/${auth.orgId}/${auth.userId}`));
   let answer: { ok?: unknown; epoch?: unknown };
@@ -48,17 +79,16 @@ const admit = async (
     };
   }
   if (answer.ok !== true) return { refused: refusal() };
-  if (typeof answer.epoch === "number") return { epoch: answer.epoch };
-  if (own.size >= MAX_CACHE) own.clear();
-  own.set(key, now + OWN_TTL_MS);
-  return ADMITTED;
+  // Never reuse an earlier admission. A host or its delegation can change,
+  // and a blob has no room in which to reject a stale epoch.
+  return typeof answer.epoch === "number" && Number.isSafeInteger(answer.epoch) && answer.epoch >= 0
+    ? { epoch: answer.epoch } : { refused: refusal() };
 };
 
 export const runnerChatGate = (
   env: Pick<Env, "REGISTRY_ROOMS">,
   auth: Verified,
-  chatId: string,
-  now = Date.now()
+  chatId: string
 ): Promise<RunnerAdmission> | RunnerAdmission => {
   if (auth.kind !== "runner") return ADMITTED;
   const refusal = () =>
@@ -69,16 +99,16 @@ export const runnerChatGate = (
       },
       403
     );
-  return admit(env, auth, { chat: gatedChat(chatId) }, refusal, now);
+  // Track the actual sub-room for revocation. The registry checks its parent.
+  return admit(env, auth, { chat: chatId }, refusal);
 };
 
 export const runnerDeviceGate = (
   env: Pick<Env, "REGISTRY_ROOMS">,
   auth: Verified,
-  deviceId: string,
-  now = Date.now()
+  deviceId: string
 ): Promise<RunnerAdmission> | RunnerAdmission => {
-  if (auth.kind !== "runner" || deviceId === auth.deviceId) return ADMITTED;
+  if (auth.kind !== "runner") return ADMITTED;
   const refusal = () =>
     json(
       {
@@ -87,5 +117,5 @@ export const runnerDeviceGate = (
       },
       403
     );
-  return admit(env, auth, { target: deviceId }, refusal, now);
+  return admit(env, auth, { target: deviceId }, refusal);
 };

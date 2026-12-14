@@ -5,7 +5,21 @@ local locale = require("@self/locale")
 
 local M = {}
 
-export type Kind = "working" | "connecting" | "waiting" | "input" | "approval" | "plan" | "done" | "failed" | "limited" | "woke"
+export type Kind =
+	"working"
+	| "connecting"
+	| "waiting"
+	| "input"
+	| "approval"
+	| "plan"
+	| "done"
+	| "failed"
+	| "limited"
+	| "woke"
+	-- An agent with nothing to do, one whose machine is stopped until it is needed, and one whose device can't be reached.
+	| "idle"
+	| "asleep"
+	| "offline"
 
 type KindInfo = { glyph: Icon.Name?, label: string, long: string, pulse: boolean? }
 local NAMES: { [Kind]: { string } } = {
@@ -19,6 +33,9 @@ local NAMES: { [Kind]: { string } } = {
 	failed = { "ds.status.failed", "ds.status.failed" },
 	limited = { "ds.status.limited", "ds.status.limited" },
 	woke = { "ds.status.woke", "ds.status.woke_long" },
+	idle = { "ds.status.idle", "ds.status.idle" },
+	asleep = { "ds.status.asleep", "ds.status.asleep" },
+	offline = { "ds.status.offline", "ds.status.offline" },
 }
 local function kind(name: Kind, glyph: Icon.Name?, pulse: boolean?): KindInfo
 	local names = NAMES[name]
@@ -44,12 +61,27 @@ local KINDS: { [Kind]: KindInfo } = {
 	failed = kind("failed", "status-failed"),
 	limited = kind("limited", "status-failed"),
 	woke = kind("woke", "status-woke"),
+	idle = kind("idle"),
+	asleep = kind("asleep", "moon"),
+	offline = kind("offline", "wifi-off"),
 }
 M.KINDS = KINDS
 
 local function hue(kind: Kind): string
 	return if kind == "waiting" then "working" else kind
 end
+
+-- The quiet kinds say nothing is happening, so they take the theme's own quiet inks and every theme has them.
+local QUIET: { [Kind]: string } = { idle = "$text.tertiary", asleep = "$text.tertiary", offline = "$text.disabled" }
+
+local function ink(kind: Kind): string
+	return QUIET[kind] or `$wavex.status.{hue(kind)}`
+end
+
+local function dot_ink(kind: Kind): string
+	return QUIET[kind] or `$wavex.status.dot.{hue(kind)}`
+end
+M.ink = ink
 
 local elapsed = locale.elapsed
 M.elapsed = elapsed
@@ -194,7 +226,7 @@ function M.StatusIcon(props: { kind: Kind | () -> Kind, size: number? }): Node
 	local given = props.kind
 	if type(given) ~= "function" then
 		local kind = given :: Kind
-		return ui.div { shrink = 0, color = `$wavex.status.{hue(kind)}`, glyph(kind, size) }
+		return ui.div { shrink = 0, color = ink(kind), glyph(kind, size) }
 	end
 	local kind = given :: () -> Kind
 	local function drawn(): string
@@ -204,7 +236,7 @@ function M.StatusIcon(props: { kind: Kind | () -> Kind, size: number? }): Node
 	return ui.div {
 		shrink = 0,
 		color = function(): string
-			return `$wavex.status.{hue(kind())}`
+			return ink(kind())
 		end,
 		ui.switch(drawn, {
 			working = ring("$wavex.status.working", size),
@@ -232,7 +264,7 @@ M.Status = ui.component(function(props: { kind: Kind, label: string?, since: num
 	return ui.row {
 		gap = "$space.1",
 		items = "center",
-		color = `$wavex.status.{hue(props.kind)}`,
+		color = ink(props.kind),
 		text_size = "$font.size.sm",
 		weight = "$font.weight.medium",
 		glyph(props.kind, 16),
@@ -255,7 +287,7 @@ function M.StatusDot(props: { kind: Kind, size: number? }): Node
 		h = size,
 		shrink = 0,
 		rounded = "$radius.full",
-		bg = `$wavex.status.dot.{hue(props.kind)}`,
+		bg = dot_ink(props.kind),
 		tooltip = k.long,
 		label = k.long,
 	}
@@ -280,7 +312,7 @@ function M.StatusTag(props: { kind: Kind }): Node
 	return ui.row {
 		gap = "$space.1",
 		items = "center",
-		color = `$wavex.status.{hue(props.kind)}`,
+		color = ink(props.kind),
 		M.StatusDot { kind = props.kind, size = 6 },
 		ui.text { locale.t(NAMES[props.kind][2]), text_size = "$font.size.xs" },
 	}

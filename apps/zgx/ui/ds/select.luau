@@ -27,7 +27,6 @@ export type Props = {
 local OVER_MOST = 8
 local VIEW = 312
 local OVERHANG = 5
-local GAP = 2
 
 return ui.component(function(props: Props): Node
 	local size: control.Size = props.size or "md"
@@ -207,6 +206,10 @@ return ui.component(function(props: Props): Node
 		if not tall then
 			p.h = control.H[size] - 4
 		end
+		-- A greyed-out option is greyed by its ink alone: dimmed as well, the words that say why it can't be picked would fade past reading.
+		if o.disabled then
+			p.dim = false
+		end
 		p.px = nil
 		p.pl = ui.raw(control.PAD_PT[size] + 1, "a field's inset, past its 1 edge")
 		p.pr = ui.raw(9, "the button's 8 end inset, past its 1 edge")
@@ -260,20 +263,24 @@ return ui.component(function(props: Props): Node
 				end
 				table.insert(items, row(i, o, rows, now.icons, tall))
 			end
+			local viewport = ui.ref()
 			local list = ui.column {
 				w_full = true,
 				p = "$space.1",
 				gap = "$wavex.list.gap",
-				on_mount = function()
+				on_mount = function(content: Element)
 					if over then
 						return
 					end
 					ui.after(0, function()
 						for i, o in list_now do
 							if rows[i] and (o.value == value:peek() or (value:peek() == nil and not o.disabled)) then
-								rows[i]:focus()
-								local step = control.H[size] - 4 + GAP
-								offset:set(math.max(0, (i - 1) * step - (VIEW - step) / 2))
+								local selected = rows[i]
+								selected:focus()
+								local y, top, height, view = selected.y, content.y, selected.height, viewport.height
+								if y and top and height and view then
+									offset:set(math.max(0, y - top - (view - height) / 2))
+								end
 								return
 							end
 						end
@@ -284,7 +291,7 @@ return ui.component(function(props: Props): Node
 			if over or tall then
 				return list
 			end
-			return ui.scroll { w_full = true, max_h = VIEW, offset = offset, fade = { 12, 12 }, fade_overflow = true, list }
+			return ui.scroll { ref = viewport, w_full = true, max_h = VIEW, offset = offset, fade = { 12, 12 }, fade_overflow = true, list }
 		end,
 	})
 

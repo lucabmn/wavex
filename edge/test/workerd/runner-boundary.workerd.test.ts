@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { decodeDeviceFrame, encodeDeviceFrame, type DeviceFrameHeader } from "../../src/device-room";
 import { encodeHlc, type Op } from "../../src/registry-core";
-import { call, newUser, userBearer, type TestUser } from "./cloud-helpers";
+import { call, newUser, readySession, runnerToken, userBearer, type TestUser } from "./cloud-helpers";
 
 const rand = () => crypto.randomUUID().slice(0, 8);
 let clock = 0;
@@ -21,9 +22,9 @@ const find = (list: WireRow[], kind: string, id: string) => list.find((r) => r.k
 const world = async () => {
   const u: TestUser = newUser("tb");
   const laptop = `laptop-${rand()}`;
-  const cloud = `cloud-${rand()}`;
+  const { deviceId: cloud, key } = await readySession(u, undefined, undefined, "devices");
   const user = userBearer(u);
-  const runner = `Bearer runner:${u.userId}@org1:${cloud}`;
+  const runner = `Bearer ${await runnerToken(u, cloud, key)}`;
   const laptopChat = `lc-${rand()}`;
   const space = `sp-${rand()}`;
   await push(user, [
@@ -39,14 +40,27 @@ const ws = { upgrade: "websocket" };
 
 describe("device rooms", () => {
   it("a runner dials and nudges another device as a client, never as its host or into its sidecars", async () => {
-    const { user, runner, laptop } = await world();
+    const { u, user, runner, laptop, cloud } = await world();
     const host = await call("GET", `/device/${laptop}/ws?role=host`, user, undefined, ws);
     expect(host.status).toBe(101);
     host.webSocket!.accept();
+    host.webSocket!.binaryType = "arraybuffer";
+    const relayed: DeviceFrameHeader[] = [];
+    host.webSocket!.addEventListener("message", (e) => { relayed.push(decodeDeviceFrame(new Uint8Array(e.data as ArrayBuffer)).header); });
 
-    const client = await call("GET", `/device/${laptop}/ws?role=client`, runner, undefined, ws);
+    const client = await call("GET", `/device/${laptop}/ws?role=client&connId=c-machine&callerDevice=forged`, runner, undefined,
+      { ...ws, "x-wavex-caller-device": "forged", "x-wavex-runner-device": "forged" });
     expect(client.status).toBe(101);
     client.webSocket!.accept();
+    // The host is told a machine is calling, whatever the machine writes.
+    client.webSocket!.send(encodeDeviceFrame({ s: "rpc", k: "rpc", fromUser: "user_forged", fromDevice: "forged" } as DeviceFrameHeader, new Uint8Array([1])));
+    const own = await call("GET", `/device/${laptop}/ws?role=client&connId=c-person`, user, undefined, ws);
+    own.webSocket!.accept();
+    own.webSocket!.send(encodeDeviceFrame({ s: "rpc", k: "rpc", fromKind: "runner" } as DeviceFrameHeader, new Uint8Array([1])));
+    await expect.poll(() => relayed.length).toBe(2);
+    expect(relayed.find((h) => h.from === "c-machine")).toEqual({ s: "rpc", k: "rpc", from: "c-machine", fromDevice: cloud, fromUser: u.userId, fromKind: "runner" });
+    expect(relayed.find((h) => h.from === "c-person")).toEqual({ s: "rpc", k: "rpc", from: "c-person", fromUser: u.userId });
+    own.webSocket!.close();
     expect((await call("POST", `/device/${laptop}/nudge`, runner, { chatId: "c1" })).status).toBe(200);
     expect((await call("GET", `/device/${laptop}/ws?role=host`, runner, undefined, ws)).status).toBe(403);
     expect((await call("GET", `/device/${laptop}/sidecar/repos`, runner)).status).toBe(403);

@@ -92,6 +92,10 @@ fun CloudPage(
     onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
     actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
+    // False where something below the page (the phone's tab bar) already
+    // keeps clear of the navigation bar: a raw inset read ignores what was
+    // consumed above it.
+    bottomInset: Boolean = true,
     content: LazyListScope.() -> Unit,
 ) {
     val list = rememberLazyListState()
@@ -100,7 +104,7 @@ fun CloudPage(
             state = list,
             contentPadding = PaddingValues(
                 top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp,
-                bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 32.dp,
+                bottom = (if (bottomInset) WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp) + 32.dp,
             ),
             modifier = Modifier.fillMaxSize(),
         ) {

@@ -27,6 +27,10 @@ pub enum CoreError {
     Closed,
     #[error("{message}")]
     Internal { message: String },
+    /// A team's chat that is read and not written into from here: nothing
+    /// was written or sent. `why` names the reason.
+    #[error("{message}")]
+    ReadOnly { why: super::team::TeamChatReadOnly, message: String },
 }
 
 impl From<zc::ClientError> for CoreError {
@@ -44,6 +48,7 @@ impl From<zc::ClientError> for CoreError {
             E::NotImplemented(message) => CoreError::NotImplemented { message },
             E::Closed => CoreError::Closed,
             E::Internal(message) => CoreError::Internal { message },
+            E::ReadOnly { why, reason } => CoreError::ReadOnly { why: why.into(), message: reason },
         }
     }
 }
@@ -304,9 +309,13 @@ pub enum ClientEvent {
     },
 }
 
-impl From<zc::ClientEvent> for ClientEvent {
-    fn from(e: zc::ClientEvent) -> Self {
-        match e {
+impl ClientEvent {
+    /// The event as the apps' one listener hears it. What a team says goes
+    /// to a listener of its own (`TeamListener`) and is none of these, so
+    /// that this enum stays the one the apps already switch over.
+    pub(crate) fn of(e: zc::ClientEvent) -> Option<Self> {
+        Some(match e {
+            zc::ClientEvent::TeamChanged { .. } => return None,
             zc::ClientEvent::WorkspaceChanged { revision } => {
                 ClientEvent::WorkspaceChanged { revision }
             }
@@ -323,7 +332,7 @@ impl From<zc::ClientEvent> for ClientEvent {
                 tokens: tokens.into(),
             },
             zc::ClientEvent::AuthExpired { reason } => ClientEvent::AuthExpired { reason },
-        }
+        })
     }
 }
 
@@ -705,6 +714,10 @@ pub struct ChatConfig {
     pub reasoning: Option<String>,
     pub model_options: HashMap<String, String>,
     pub sandbox: SandboxLevel,
+    /// How much a run may do unasked, in its wire form (`supervised`,
+    /// `auto-accept-edits`, `auto`, `full-access`); `None` is the default.
+    #[uniffi(default = None)]
+    pub access: Option<String>,
 }
 
 fn wire<T: serde::Serialize>(value: &T) -> String {
@@ -741,6 +754,7 @@ impl From<&zc::ChatConfig> for ChatConfig {
                 wavex_proto::SandboxLevel::WorkspaceWrite => SandboxLevel::WorkspaceWrite,
                 wavex_proto::SandboxLevel::DangerFullAccess => SandboxLevel::DangerFullAccess,
             },
+            access: Some(wire(&c.access)),
         }
     }
 }
@@ -767,7 +781,7 @@ impl TryFrom<ChatConfig> for zc::ChatConfig {
                 SandboxLevel::WorkspaceWrite => wavex_proto::SandboxLevel::WorkspaceWrite,
                 SandboxLevel::DangerFullAccess => wavex_proto::SandboxLevel::DangerFullAccess,
             },
-            access: Default::default(),
+            access: c.access.as_deref().map(|a| from_wire(a, "access mode")).transpose()?.unwrap_or_default(),
             plan: false,
         })
     }
@@ -818,6 +832,11 @@ pub struct HarnessInfo {
     pub enabled: Option<bool>,
     pub offered: bool,
     pub mid_turn_steering: Option<bool>,
+    /// The access levels it honours (`supervised`, `auto-accept-edits`,
+    /// `auto`, `full-access`); empty from an engine that doesn't say,
+    /// when every level is offered.
+    #[uniffi(default = [])]
+    pub access_modes: Vec<String>,
 }
 
 impl From<zc::catalog::HarnessInfo> for HarnessInfo {
@@ -832,6 +851,7 @@ impl From<zc::catalog::HarnessInfo> for HarnessInfo {
             reasoning_levels: h.reasoning_levels,
             installed: h.installed,
             enabled: h.enabled,
+            access_modes: h.access_modes,
         }
     }
 }
@@ -1003,4 +1023,27 @@ pub struct PushPrefs {
     pub done: bool,
     pub input: bool,
     pub failed: bool,
+    /// A request waits for the person on one of their devices. Off unless
+    /// the app says so: an app from before it registers as it did.
+    #[uniffi(default = false)]
+    pub requests: bool,
+}
+
+impl From<PushPrefs> for zc::PushPrefs {
+    fn from(prefs: PushPrefs) -> Self {
+        zc::PushPrefs { done: prefs.done, input: prefs.input, failed: prefs.failed, requests: prefs.requests }
+    }
+}
+
+#[cfg(test)]
+mod push_prefs_tests {
+    use super::*;
+
+    #[test]
+    fn what_the_app_wants_told_reaches_the_core_requests_among_it() {
+        let prefs = PushPrefs { done: true, input: false, failed: true, requests: true };
+        assert_eq!(zc::PushPrefs::from(prefs), zc::PushPrefs { done: true, input: false, failed: true, requests: true });
+        let before = PushPrefs { requests: false, ..prefs };
+        assert!(!zc::PushPrefs::from(before).requests);
+    }
 }

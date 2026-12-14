@@ -3,22 +3,9 @@ local people_ds = require("@ds/people")
 local Onboarding = ds.Onboarding
 local state = require("./state")
 local actions = require("./actions")
+local tick = require("./tick")
 
 export type Props = { on_back: () -> () }
-
-local function tick(): Node
-	return ui.row {
-		w = 32,
-		h = 32,
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		rounded = "$radius.full",
-		bg = "$wavex.tone.success.wash",
-		color = "$wavex.tone.success.ink",
-		ds.Icon { name = "check-circle", size = 16 },
-	}
-end
 
 local function who(list: { string }): string
 	if #list == 1 then

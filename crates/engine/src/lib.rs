@@ -10,6 +10,8 @@ use wavex_sync::DocsStore;
 
 pub mod acp_registry;
 pub mod agent_accounts;
+pub mod agent_requests;
+mod agents;
 
 pub fn build_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -30,6 +32,7 @@ mod chat2_checkpoint;
 pub mod chat2_host;
 mod chat_persistence;
 mod cloud_accounts;
+mod cloud_agents;
 pub mod cloud_client;
 pub mod cloud_disk;
 pub mod commands;
@@ -48,6 +51,7 @@ pub mod harness_updates;
 pub(crate) mod home_index;
 mod http_error;
 pub mod instance_lock;
+pub mod integrations;
 pub mod local_import;
 pub mod keep_running;
 pub mod heap;
@@ -63,14 +67,19 @@ pub mod project_actions;
 pub mod registry;
 pub mod remote_terminals;
 pub mod repos;
+pub mod request_rows;
+pub mod routines;
 pub mod rpc;
 pub mod run_journal;
 pub mod runner;
 pub mod wake_trace;
 pub mod wake_update;
+pub mod sandbox;
 pub mod self_schedule;
 pub mod sign_in_catalog;
 pub mod sessions;
+pub mod team_device;
+pub mod team_member;
 pub mod source_control;
 pub mod spaces;
 pub mod terminals;
@@ -183,8 +192,17 @@ pub struct EngineCore {
     pub local_import: Option<local_import::LocalImporter>,
     pub plugins: plugins::Plugins,
     pub mcp_servers: Arc<mcp_servers::McpServers>,
+    pub routines: routines::Routines,
+    pub agent_requests: agent_requests::AgentRequests,
+    pub sandboxes: sandbox::Sandboxes,
+    pub integrations: integrations::Integrations,
+    /// The team of the person's organization, kept beside their own
+    /// registry. Only on a person's own device signed in to one.
+    pub team: Option<team_member::TeamMember>,
     workspace_scope: WorkspaceScope,
-    auth: std::sync::Mutex<Option<Auth>>,
+    /// Shared with what reaches the edge as the person outside an RPC call
+    /// (the sandboxes' keeper), which must see a sign-in that comes later.
+    auth: Arc<std::sync::Mutex<Option<Auth>>>,
     links: std::sync::Mutex<Option<Arc<wavex_rpc::LinkCache>>>,
     updater: std::sync::Mutex<Option<wavex_update::Updater>>,
     updater_wake: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -280,6 +298,30 @@ impl EngineCore {
             },
         )?;
         doc_host.set_workspace(workspace.clone());
+        // A member's engine keeps its organization's team apart from the
+        // person's own registry: a doc and a file of its own.
+        let team = edge
+            .as_ref()
+            .filter(|_| {
+                profile.scope() != WorkspaceScope::Local
+                    && team_member::eligible(&device_id, profile.org_id(), profile.user_id())
+            })
+            .map(|edge| {
+                let team = team_member::TeamMember::open(
+                    team_member::TeamMemberConfig {
+                        org_id: profile.org_id().to_string(),
+                        member_id: profile.user_id().to_string(),
+                        device_id: device_id.clone(),
+                        store_root: Some(profile.store_root().to_path_buf()),
+                        pace: team_member::Pace::default(),
+                    },
+                    Arc::new(team_member::LiveEdge::new(edge.clone())),
+                );
+                doc_host.set_guest_chats(team.guest_chats());
+                team.on_chat_gone(doc_host.purger());
+                team.start();
+                team
+            });
         async_delegation.set_workspace(workspace.clone());
         if runner::is_cloud_platform() {
             let workspace = workspace.clone();
@@ -287,6 +329,8 @@ impl EngineCore {
         }
         doc_host.set_sessions(sessions.clone());
         sessions.follow_chat_deletions(workspace.watch_chats());
+        // A team's device clears up what the team's deletions leave of its chats.
+        team_device::housekeeping::spawn(workspace.clone(), doc_host.clone(), data_dir.to_path_buf());
         let plugins = plugins::Plugins::new(data_dir, &device_id);
         plugins.set_workspace(workspace.clone());
         {
@@ -322,6 +366,10 @@ impl EngineCore {
         }
         sessions.set_plugins(plugins.clone());
         let mcp_servers = mcp_servers::McpServers::new(&profile, data_dir, &device_id, edge.as_ref());
+        {
+            let workspace = workspace.clone();
+            mcp_servers.set_allowance(Arc::new(move |chat_id| workspace.allowed_servers(chat_id)));
+        }
         sessions.set_mcp_servers(mcp_servers.clone());
         if let Some(bin_dir) = managed::ensure_cli_shim(data_dir) {
             wavex_harness::set_wavex_cli_bin_dir(bin_dir);
@@ -363,6 +411,31 @@ impl EngineCore {
             workspace: workspace.clone(),
         }
         .spawn();
+        let routines = routines::Routines::open(profile.store_root());
+        routines::Scheduler {
+            routines: routines.clone(),
+            workspace: workspace.clone(),
+            doc_host: doc_host.clone(),
+            device_id: device_id.clone(),
+        }
+        .spawn();
+        let agent_requests = agent_requests::AgentRequests::open(profile.store_root(), &device_id);
+        let auth: Arc<std::sync::Mutex<Option<Auth>>> = Arc::default();
+        // No provider is built in yet: the keeper says so, makes nothing,
+        // and still takes down what an earlier build made.
+        let sandboxes = sandbox::Sandboxes::open(
+            profile.store_root(),
+            repos::data_dir_of(&repos.scratch_root()),
+            &device_id,
+            Arc::new(sandbox::NoProvider),
+            Arc::new(sandbox::CloudEdge::new(profile.scope(), workspace.clone(), auth.clone())),
+        );
+        sandboxes.clone().spawn(workspace.clone(), &doc_host);
+        cloud_agents::spawn(profile.scope(), workspace.clone(), &doc_host, auth.clone());
+        let integrations = integrations::Integrations::open(
+            profile.store_root(),
+            Arc::new(integrations::CloudEdge::new(profile.scope(), workspace.clone(), auth.clone())),
+        );
         let commands = commands::Commands::default();
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
@@ -395,7 +468,9 @@ impl EngineCore {
             agent_accounts_config.codex_home.clone()
         };
         sessions.set_generated_images(uploads.clone(), codex_home.join("generated_images"));
-        let local_import = (profile.scope() == WorkspaceScope::Synced).then(|| {
+        // A team's device imports nothing made here without an account.
+        let imports = profile.scope() == WorkspaceScope::Synced && !wavex_proto::team::is_team_owner(profile.user_id());
+        let local_import = imports.then(|| {
             local_import::LocalImporter::new(
                 data_dir,
                 &device_id,
@@ -471,8 +546,13 @@ impl EngineCore {
             local_import,
             plugins,
             mcp_servers,
+            routines,
+            agent_requests,
+            sandboxes,
+            integrations,
+            team,
             workspace_scope: profile.scope(),
-            auth: std::sync::Mutex::new(None),
+            auth,
             links: std::sync::Mutex::new(None),
             updater: std::sync::Mutex::new(None),
             updater_wake: std::sync::Mutex::new(None),
@@ -503,6 +583,9 @@ impl EngineCore {
     pub fn set_auth(&self, auth: Auth) {
         self.plugins.attach_auth(auth.clone());
         self.mcp_servers.attach_auth(auth.clone());
+        if let Some(team) = &self.team {
+            team.follow_sign_in(&auth);
+        }
         *self
             .auth
             .lock()
@@ -625,7 +708,14 @@ impl EngineCore {
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
-        .with_mcp_servers(self.mcp_servers.clone());
+        .with_mcp_servers(self.mcp_servers.clone())
+        .with_routines(self.routines.clone())
+        .with_agent_requests(self.agent_requests.clone())
+        .with_sandboxes(self.sandboxes.clone())
+        .with_integrations(self.integrations.clone());
+        if let Some(team) = self.team.clone() {
+            rpc = rpc.with_team(team);
+        }
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
@@ -648,6 +738,9 @@ impl EngineCore {
         }
         self.doc_host.disconnect_edge();
         self.workspace.disconnect_edge();
+        if let Some(team) = &self.team {
+            team.shutdown();
+        }
     }
 
     pub fn set_cloud(&self, cloud: runner::CloudRunner) {
@@ -720,6 +813,9 @@ impl EngineCore {
         self.doc_host.shutdown_workers().await;
         self.doc_host.flush_all();
         self.workspace.shutdown();
+        if let Some(team) = &self.team {
+            team.shutdown();
+        }
         self.doc_host.checkpoint_store();
         self.sessions.clear_doc_host();
     }
@@ -982,7 +1078,10 @@ impl Engine {
         let preview_org = profile.org_id().to_string();
         let device_root = profile.device_root().to_path_buf();
         let registry = Arc::new(default_registry());
-        if auth.runner_identity().is_some() {
+        // A Cloud machine or a sandbox is handed what its agents sign in
+        // with; a server uses the logins found on it, as any computer does.
+        let handed = auth.runner_identity().filter(|identity| !identity.is_server());
+        if handed.is_some() {
             registry.expect_run_environment();
         }
         let core = match lock {
@@ -1006,7 +1105,7 @@ impl Engine {
                 &config.data_dir,
                 runner::is_cloud_platform(),
             )));
-        if let Some(identity) = auth.runner_identity() {
+        if let Some(identity) = handed {
             if runner::is_cloud_platform()
                 && let Some((dir, (major, minor, patch))) = wavex_harness::newest_node_dir()
             {
@@ -1049,7 +1148,7 @@ impl Engine {
                 runner::HEARTBEAT_INTERVAL,
                 runner::HEARTBEAT_BUSY_INTERVAL,
             );
-            if runner::session().is_some()
+            if runner::session_machine()
                 && let Err(err) = core.doc_host.enqueue_wakeup("*")
             {
                 tracing::warn!(error = %err, "runner: couldn't schedule the hosted chats' reconcile");
@@ -1067,6 +1166,8 @@ impl Engine {
             }
             core.set_cloud(runner::CloudRunner::new(broker, activity, heartbeat));
         }
+        // What waits for the person here is said in their registry, for their phone.
+        request_rows::spawn(&core);
         let preview_chats = core.workspace.watch_chats();
         let preview_device = core.device_id.clone();
         let preview_terminals = core.terminals.clone();
@@ -1112,7 +1213,10 @@ impl Engine {
                 }
             });
         }
-        let preview_signaling = edge_enabled.then(|| wavex_preview::signaling::Config {
+        // A team's device opens no direct line to another device: nothing
+        // reaches its terminals or what its runs serve but the computer itself.
+        let peer_lines = edge_enabled && core.workspace.team_device().is_none();
+        let preview_signaling = peer_lines.then(|| wavex_preview::signaling::Config {
             edge_url: config.edge_url.clone(),
             org_id: preview_org,
             tokens: Arc::new(auth.clone()),
@@ -1197,20 +1301,21 @@ impl Engine {
         std::fs::create_dir_all(&config.data_dir)?;
         update_trial::boot(&config.data_dir)?;
         if let Some(identity) = runner::bootstrap(&config.data_dir, &config.edge_url).await? {
-            wake_trace::enable(&config.data_dir);
             if identity.edge_url() != config.edge_url.trim_end_matches('/') {
                 tracing::info!(edge = %identity.edge_url(), "runner: using the edge this device enrolled with");
                 config.edge_url = identity.edge_url().to_string();
             }
-            tracing::info!(device = %identity.device_id(), org = %identity.org_id(),
-                platform = %runner::device_platform(), "runner: Cloud device mode");
-            let session = runner::CloudSession::resolve(&config.data_dir);
-            if let Some(session) = &session {
-                tracing::info!(chat = %session.chat_id, account = %session.account,
-                    "runner: Cloud session machine");
+            if let Some(team) = identity.team() {
+                tracing::info!(device = %identity.device_id(), org = %team.org(), "runner: team device mode");
+            } else if identity.is_server() {
+                tracing::info!(device = %identity.device_id(), org = %identity.org_id(), "runner: server mode");
+            } else {
+                wake_trace::enable(&config.data_dir);
+                tracing::info!(device = %identity.device_id(), org = %identity.org_id(),
+                    platform = %runner::device_platform(), "runner: Cloud device mode");
+                runner::load_machine(&config.data_dir, identity.device_id())?;
+                wake_update::arm();
             }
-            runner::set_session(session);
-            wake_update::arm();
         }
         let auth = Self::build_auth(&config).await;
         let mut auth_state = auth.watch_state();
@@ -1255,7 +1360,7 @@ impl Engine {
         wake_update::start(runtime.core());
         let corruption_watch = watch_store_corruption(
             runtime.core().doc_host.store().path().to_path_buf(),
-            runner::session().is_some(),
+            runner::session_machine(),
         );
 
         tokio::select! {

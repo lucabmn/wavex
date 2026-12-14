@@ -2,6 +2,12 @@ import type { Verified } from "../auth";
 import type { Env } from "../env";
 import { json, jsonError, readJsonBody } from "../http";
 import { isRunnerReach } from "../registry-runner";
+import { SANDBOX_ID_RE } from "../runner-authority";
+import { sandboxRunnerRoute } from "../sandbox-routes";
+import { handleServerClaim, serverRunnerRoute } from "../server-routes";
+import { SERVER_DEVICE_ID_RE } from "../servers";
+import { TEAM_DEVICE_ID_RE, isTeamOwner, teamOwner } from "../team";
+import { teamDeviceRunnerRoute } from "../team-devices";
 import type { CloudResult, RepoInput } from "./cloud-account";
 import type { SandboxMachine } from "./sandbox-provider";
 import { isEdgeOrigin } from "./install-script";
@@ -18,7 +24,7 @@ import {
 } from "./models";
 
 const MAX_USAGE_DAYS = 366;
-import { CLOUD_DEVICE_PREFIX, MACHINES, cloudAccountName, machineName, parseMachine } from "./policy";
+import { CLOUD_DEVICE_PREFIX, MACHINES, agentSessionKey, cloudAccountName, machineName, parseMachine, validAgentDeviceId, validAgentId } from "./policy";
 import { MAX_PACKS, billingAvailable, parseEvent, planById, verifySignature, type StripeEnv } from "./stripe";
 import { sandboxProvider, type ProviderEnv } from "./providers";
 import { parseEngineTiming, parseWakeStage } from "./wake";
@@ -36,10 +42,12 @@ type CloudEnv = Pick<
   | "CLOUD_WAKE"
   | "CLOUD_SLEEP"
   | "CLOUD_DELETE"
+  | "REGISTRY_ROOMS"
   | "RUNNER_JWT_PRIVATE_KEY"
   | "AUTH_MODE"
   | "CLOUD_EDGE_URL"
   | "CLOUD_ACCESS"
+  | "USER_DIRECTORY"
 > &
   ProviderEnv &
   StripeEnv;
@@ -160,19 +168,38 @@ export const handleRunnerPublicRoute = async (
   env: CloudEnv,
   url: URL
 ): Promise<Response | undefined> => {
+  // A server with no screen trades its short code for an enrollment.
+  if (url.pathname === "/runner/claim") return handleServerClaim(request, env);
   const kind = url.pathname === "/runner/enroll" ? "enroll" : url.pathname === "/runner/token" ? "token" : undefined;
   if (!kind) return undefined;
   if (request.method !== "POST") return jsonError(405, "method_not_allowed", "POST only.");
-  const ns = env.CLOUD_ACCOUNTS;
-  if (!ns) return unavailable();
   const body = await readJsonBody(request, MAX_RUNNER_BODY);
   if (!isObject(body)) return jsonError(400, "bad_request", "Body must be a JSON object.");
   const { orgId, userId, deviceId } = body;
   if (typeof orgId !== "string" || !ID_RE.test(orgId)) return jsonError(400, "bad_request", "Bad orgId.");
   if (typeof userId !== "string" || !ID_RE.test(userId)) return jsonError(400, "bad_request", "Bad userId.");
+  // A sandbox is kept by the person's registry room, a Cloud machine by
+  // their Cloud account: the id says which.
+  if (typeof deviceId === "string" && SANDBOX_ID_RE.test(deviceId)) {
+    return sandboxRunnerRoute(env, kind, { orgId, userId, deviceId }, body);
+  }
+  // A team's own device is kept by the team's registry room, and signs in
+  // as the team and as no one else.
+  if (typeof deviceId === "string" && TEAM_DEVICE_ID_RE.test(deviceId)) {
+    if (userId !== teamOwner(orgId)) return jsonError(400, "bad_request", "Bad userId.");
+    return teamDeviceRunnerRoute(env, kind, { orgId, deviceId }, body);
+  }
+  // A person's own server is kept by their registry room, and signs in as
+  // them: never as a team.
+  if (typeof deviceId === "string" && SERVER_DEVICE_ID_RE.test(deviceId)) {
+    if (isTeamOwner(userId)) return jsonError(400, "bad_request", "Bad userId.");
+    return serverRunnerRoute(env, kind, { orgId, userId, deviceId }, body);
+  }
   if (typeof deviceId !== "string" || !CLOUD_ID_RE.test(deviceId)) {
     return jsonError(400, "bad_request", "Bad deviceId.");
   }
+  const ns = env.CLOUD_ACCOUNTS;
+  if (!ns) return unavailable();
   const stub = accountStub(ns, orgId, userId);
   if (kind === "enroll") {
     const { code, publicKey } = body;
@@ -318,12 +345,15 @@ export const handleCloudRoute = async (
   const orgId = parts[1];
   if (!orgId || !ID_RE.test(orgId)) return jsonError(404, "not_found", "Not found.");
   if (auth.orgId !== orgId) return jsonError(403, "forbidden", "Wrong organization.");
+  const personal = auth.kind === "user" && !isTeamOwner(auth.userId);
+  if (parts[2] === "agent-sessions" && !personal) return jsonError(403, "forbidden", "Not your Cloud.");
   if (!cloudOffered(env, auth)) {
     if (parts.length === 2 && request.method === "GET") {
       return json({ state: "off", awakeSessions: 0, maxAwakeSessions: 0, available: false });
     }
     const cleanup =
-      request.method === "DELETE" && (parts.length === 2 || (parts.length === 4 && parts[2] === "sessions"));
+      request.method === "DELETE" &&
+      (parts.length === 2 || (parts.length === 4 && (parts[2] === "sessions" || parts[2] === "agent-sessions")));
     if (!cleanup) return jsonError(404, "not_found", "Cloud isn't available for this account.");
   }
   const caller =
@@ -340,12 +370,13 @@ export const handleCloudRoute = async (
         available: false,
         machines: MACHINES,
         machine: parseMachine(undefined),
-        reach: "devices"
+        reach: "isolated"
       });
     }
     const available = cloudAvailable(env);
     return rpc(async () => {
       const status = await accountStub(ns, orgId, auth.userId).status(caller);
+      if (status.ok && available && personal) return { ok: true, value: { ...status.value, agentSessions: true } };
       return status.ok && !available && status.value.state === "off"
         ? { ok: true, value: { ...status.value, available: false } }
         : status;
@@ -444,10 +475,49 @@ export const handleCloudRoute = async (
   }
 
   if (rest.length === 1 && rest[0] === "reach" && request.method === "PUT") {
+    if (!personal) return jsonError(403, "forbidden", "Not your Cloud.");
     const body = await readJsonBody(request, MAX_RUNNER_BODY);
     if (!isObject(body) || !isRunnerReach(body.reach)) return jsonError(400, "bad_request", BAD_REACH);
     const reach = body.reach;
     return rpc(() => stub.setDefaultReach(caller, reach));
+  }
+
+  if (rest[0] === "agent-sessions") {
+    if (rest.length === 1 && request.method === "GET") return rpc(() => stub.listSessions(caller, true));
+    if (rest.length === 1 && request.method === "POST") {
+      if (!cloudAvailable(env)) return unavailable();
+      if (!isEdgeOrigin(edgeUrl)) return jsonError(500, "misconfigured", "Bad CLOUD_EDGE_URL.");
+      const body = await readJsonBody(request, MAX_RUNNER_BODY);
+      const agentId = isObject(body) ? body.agentId : undefined;
+      if (!validAgentId(agentId)) return jsonError(400, "bad_request", "Bad agentId.");
+      return rpc(() => stub.createAgentSession(caller, agentId, edgeUrl));
+    }
+    if (!validAgentId(rest[1])) return jsonError(404, "not_found", "Not found.");
+    const key = agentSessionKey(rest[1]);
+    const ids = url.searchParams.getAll("expectedDeviceId");
+    const expected = ids[0];
+    if (ids.length > 1 || (expected !== undefined && !validAgentDeviceId(expected))) {
+      return jsonError(400, "bad_request", "Bad expectedDeviceId.");
+    }
+    if (rest.length === 2 && request.method === "DELETE") return rpc(() => stub.deleteSession(caller, key, expected));
+    if (rest.length === 3 && request.method === "POST") {
+      if (rest[2] === "sleep") return rpc(() => stub.sleepSession(caller, key, expected));
+      if (rest[2] === "fresh") {
+        if (expected === undefined) return jsonError(400, "bad_request", "Bad expectedDeviceId.");
+        if (!cloudAvailable(env)) return unavailable();
+        if (!isEdgeOrigin(edgeUrl)) return jsonError(500, "misconfigured", "Bad CLOUD_EDGE_URL.");
+        return rpc(() => stub.freshAgentSession(caller, key, edgeUrl, expected));
+      }
+      if (rest[2] === "wake" || rest[2] === "retry") {
+        const picked = machineOfBody(await readJsonBody(request, MAX_RUNNER_BODY));
+        if (picked === "bad") return jsonError(400, "bad_request", BAD_MACHINE);
+        if (!isEdgeOrigin(edgeUrl)) return jsonError(500, "misconfigured", "Bad CLOUD_EDGE_URL.");
+        return rest[2] === "wake"
+          ? rpc(() => stub.wakeSession(caller, key, picked, edgeUrl, expected))
+          : rpc(() => stub.retrySession(caller, key, edgeUrl, picked.machine, expected));
+      }
+    }
+    return jsonError(404, "not_found", "Not found.");
   }
 
   if (rest[0] === "sessions") {
@@ -486,6 +556,7 @@ export const handleCloudRoute = async (
         return jsonError(400, "bad_request", "Bad branch.");
       }
       if (reach !== undefined && !isRunnerReach(reach)) return jsonError(400, "bad_request", BAD_REACH);
+      if (reach === "devices" && !personal) return jsonError(403, "forbidden", "Not your Cloud.");
       return sessionRpc(() => stub.createSession(caller, chatId, spaceId, repo as unknown as RepoInput, edgeUrl, branch, undefined, reach));
     }
     const chatId = rest[1];
@@ -497,10 +568,11 @@ export const handleCloudRoute = async (
         const picked = machineOfBody(body);
         if (picked === "bad") return jsonError(400, "bad_request", BAD_MACHINE);
         const options = { ...picked, ...(isObject(body) && body.wake === false ? { wake: false } : {}) };
-        return sessionRpc(() => stub.wakeSession(caller, chatId, options));
+        return sessionRpc(() => stub.wakeChat(caller, chatId, options, edgeUrl));
       }
       if (rest[2] === "sleep") return sessionRpc(() => stub.sleepSession(caller, chatId));
       if (rest[2] === "reach") {
+        if (!personal) return jsonError(403, "forbidden", "Not your Cloud.");
         const body = await readJsonBody(request, MAX_RUNNER_BODY);
         if (!isObject(body) || !isRunnerReach(body.reach)) return jsonError(400, "bad_request", BAD_REACH);
         const reach = body.reach;

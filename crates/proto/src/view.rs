@@ -633,7 +633,7 @@ pub fn project_label(cwd: Option<&str>) -> String {
     let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) else {
         return "No project".to_string();
     };
-    if crate::projectless::is_projectless_cwd(Some(cwd)) {
+    if crate::projectless::is_projectless_cwd(Some(cwd)) || crate::agents::agent_of_cwd(cwd).is_some() {
         return "No project".to_string();
     }
     std::path::Path::new(cwd.trim_end_matches(['/', '\\']))
@@ -691,7 +691,7 @@ pub fn chat_location(chat: &Chat) -> Option<String> {
         .cwd
         .as_deref()
         .map(str::trim)
-        .filter(|c| !crate::projectless::is_projectless_cwd(Some(c)))
+        .filter(|c| !crate::projectless::is_projectless_cwd(Some(c)) && crate::agents::agent_of_cwd(c).is_none())
         .map(|c| project_label(Some(c)));
     let reference = chat
         .branch

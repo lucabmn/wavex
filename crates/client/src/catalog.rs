@@ -16,6 +16,11 @@ pub struct HarnessInfo {
     pub installed: bool,
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// The access levels it honours (`supervised`, `auto-accept-edits`,
+    /// `auto`, `full-access`), as the engine says; empty from an engine
+    /// that doesn't, when every level is offered.
+    #[serde(default)]
+    pub access_modes: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -32,6 +37,7 @@ impl HarnessInfo {
             reasoning_levels: Vec::new(),
             installed: true,
             enabled: None,
+            access_modes: Vec::new(),
         }
     }
 

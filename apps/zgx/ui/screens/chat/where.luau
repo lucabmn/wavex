@@ -1,6 +1,7 @@
 -- Where a new chat works, as the shipping app's new-chat location picker has it (crates/ui pickers.rs, composer.rs; crates/proto view.rs `checkout_plan`): the dev
 
 local sessions = require("@account/sessions")
+local auth = require("@account/auth")
 local cloud = require("@account/cloud")
 local route = require("@app/screens/shell/route")
 local cloud_projects = require("@app/screens/shell/cloud_projects")
@@ -52,6 +53,31 @@ local function ago(seconds: number): string
 end
 
 type Refs = { key: string, state: "idle" | "loading" | "ready" | "error" | "away", list: { store.Ref } }
+
+-- A grant belongs to one draft. Consume it before navigation or the first
+-- asynchronous call, including background sends and failed creations.
+function M.draft_reach(device: State<string?>, project: State<string?>)
+	local choice = ui.state("chat_reach", nil :: string?)
+	local supported = ui.computed(cloud.reach)
+	ui.effect(function()
+		auth.account:get()
+		route.draft_number:get()
+		route.chat:get()
+		device:get()
+		project:get()
+		supported:get()
+		choice:set(nil)
+	end)
+	local function take(): string?
+		local picked = choice:peek()
+		choice:set(nil)
+		if not cloud.reach() then
+			return nil
+		end
+		return if picked == "devices" then "devices" else "isolated"
+	end
+	return choice, take
+end
 
 function M.bind(c: Choices)
 	local clock = ui.state("chat_where_clock", ui.now() / 1000)

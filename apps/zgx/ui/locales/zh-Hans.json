@@ -49,7 +49,10 @@
       "failed": "失败",
       "limited": "受限",
       "woke": "已唤醒",
-      "woke_long": "已从休眠中唤醒"
+      "woke_long": "已从休眠中唤醒",
+      "idle": "Idle",
+      "asleep": "Asleep",
+      "offline": "Offline"
     },
     "file_tree": {
       "status": {
@@ -615,7 +618,8 @@
         "devices": "所有设备",
         "devices_hint": "可与你的其他设备协作：访问它们的对话，并在其上运行命令。",
         "isolated": "隔离",
-        "isolated_hint": "仅限其自身的机器及其启动的对话。"
+        "isolated_hint": "仅限其自身的机器及其启动的对话。",
+        "devices_permission": "Can run commands and write to chats on your computers."
       },
       "project": {
         "label": "项目",
@@ -1023,6 +1027,7 @@
       "key_provider": "提供方",
       "key_body": "{agent} 会用这个密钥调用 {name} 的模型。",
       "key_field": "API 密钥",
+      "key_base_url": "Base URL（可选）",
       "key_kept": "保存在此电脑上 {agent} 的设置中。",
       "key_name_label": "名称",
       "key_name_placeholder": "工作、个人…",
@@ -1152,6 +1157,26 @@
         "attachments": "没有与“{q}”匹配的附件"
       },
       "placeholder": "搜索文件、对话和附件"
+    },
+    "seat": {
+      "needs": "{n} waiting for you",
+      "call": "Call {name}"
+    },
+    "office": {
+      "label": "Office",
+      "chief": "Chief",
+      "ungrouped": "No group",
+      "count": "{n, plural, one {# agent} other {# agents}}",
+      "zoom_in": "Zoom in",
+      "zoom_out": "Zoom out",
+      "fit": "Show all",
+      "empty": {
+        "title": "No one here yet",
+        "body": "Agents take a seat here once you create them."
+      }
+    },
+    "task_board": {
+      "empty": "Nothing here"
     }
   },
   "settings": {
@@ -1239,6 +1264,20 @@
         "label": "在后台委派",
         "description": "代理将工作交给任意提供方或设备上的子代理，结束自己的回合，并在有结果时被唤醒。关闭后，代理会逐个等待。对每个对话的下一回合生效。",
         "terms": "子代理, 编排, 等待, 异步"
+      },
+      "dock": {
+        "label": "Show the agent dock",
+        "on": "Your agents stay at the edge of the screen. Wavex keeps running when you close its window.",
+        "off": "Your agents at the edge of the screen, with how each is doing and what needs you.",
+        "terms": "dock agents floating bar tray edge screen always on top window background needs you"
+      },
+      "autostart": {
+        "label": "Start Wavex when you sign in",
+        "on": "Wavex starts in the background when you sign in to this computer, so your routines run without you opening it.",
+        "off": "Routines run only while Wavex is running. After a restart they wait until you open it.",
+        "refused": "Windows didn't let Wavex change how it starts.",
+        "terms": "autostart startup start automatically launch login sign in boot restart background routines",
+        "login_refused": "Wavex couldn't change this setting. Check your computer's login settings."
       }
     },
     "engine": {
@@ -1738,7 +1777,37 @@
       "remove_confirm": "移除设备",
       "couldnt_remove": "无法移除",
       "online_now": "它当前在线。请在该设备上退出 Wavex 后重试。",
-      "offline_title": "无法显示你的设备"
+      "offline_title": "无法显示你的设备",
+      "team": {
+        "title": "Team devices",
+        "terms": "team device organization shared server headless agents enroll add remove",
+        "description": "Computers that belong to the team and to no person. The team's agents run on them.",
+        "add": "Add team device",
+        "unnamed": "Unnamed device",
+        "waiting": "Waiting for it to sign in",
+        "signed_in": "Signed in",
+        "agents": "{n, plural, one {# agent} other {# agents}}",
+        "empty_title": "No team devices yet",
+        "empty_body": "Add one before you make a team agent: it needs a device to live on.",
+        "add_title": "Add a team device",
+        "add_body": "For a computer that will run the team's agents. You get a command to run there.",
+        "get_command": "Get the command",
+        "add_failed": "Couldn't add the device",
+        "command_title": "Sign in on the team device",
+        "command_body": "Run this on the computer that becomes the team's, with Wavex installed there.",
+        "expires": "The command works once and runs out in {n, plural, one {# minute} other {# minutes}}.",
+        "expired": "This command has run out. Add the device again for a new one.",
+        "once": "The command works once.",
+        "signed_in_now": "The device is signed in.",
+        "own_title": "It belongs to no person afterwards",
+        "own_body": "The computer signs in as the team's device, not as you. Give it a data folder of its own: it can't share one with somebody's Wavex.",
+        "remove_body": "It is signed out and can't reach the team any more. Nothing on the computer itself is deleted.",
+        "remove_body_agents": "It is signed out and can't reach the team any more. {n, plural, one {{names} lives on it and needs another team device before it can work again} other {{names} live on it and need another team device before they can work again}}. Nothing on the computer itself is deleted.",
+        "remove_failed": "Couldn't remove the device",
+        "unreached": "Not reachable right now",
+        "trust_title": "Only use a team device with people you trust",
+        "trust_body": "Team members must trust each other. Without a sandbox, agents can read other members' files and local access keys."
+      }
     },
     "projects": {
       "title": "项目",
@@ -2087,7 +2156,8 @@
         "title": "新对话的访问范围",
         "terms": "reach access devices isolated isolate remote commands security 访问 范围 设备 隔离 命令 安全",
         "description": "新的 Cloud 对话是否可与你的其他设备协作（访问它们的对话并在其上运行命令），还是仅限于其自身的机器。你可以在每个对话的输入框中单独更改。",
-        "failed": "无法更改新 Cloud 对话的访问范围。请稍后再试。"
+        "failed": "无法更改新 Cloud 对话的访问范围。请稍后再试。",
+        "per_chat": "New Cloud chats start isolated. Choose “All devices” for an individual chat to let it run commands and write to chats on your computers."
       }
     },
     "billing": {
@@ -2613,8 +2683,51 @@
         "notice_add": "一个智能体请求添加 {name}",
         "notice_remove": "一个智能体请求移除 {name}",
         "notice_enable": "一个智能体请求开启 {name}",
-        "notice_disable": "一个智能体请求关闭 {name}"
+        "notice_disable": "一个智能体请求关闭 {name}",
+        "facts": {
+          "computer": "Computer",
+          "kind": "Kind",
+          "command": "Command",
+          "address": "Address",
+          "preset": "Preset",
+          "account": "Account",
+          "env": "Environment variables",
+          "headers": "Headers",
+          "asked_by": "Asked by",
+          "kind_local": "Local command",
+          "kind_http": "Remote server (HTTP)",
+          "kind_sse": "Remote server (SSE)",
+          "this_computer": "This computer",
+          "unknown_preset": "Unknown preset “{preset}”: nothing would be added",
+          "untitled_chat": "Untitled chat",
+          "unknown_asker": "An agent in a chat this computer doesn't list",
+          "local_note": "Allowing this starts the command above on this computer, with your permissions: it can read and change whatever you can."
+        }
       }
+    },
+    "integrations": {
+      "title": "Integrations",
+      "terms": "integrations connect accounts sharepoint onedrive outlook mail calendar teams microsoft 365 office",
+      "description": "Connect your accounts in other services, and your agents can work there as you. They read on their own; anything that changes something asks you first.",
+      "apps": "Apps",
+      "agents_note": "Which agent may use which app is set on the agent itself.",
+      "state": {
+        "none": "Not connected",
+        "pending": "Waiting for you to finish signing in",
+        "broken": "No longer works: connect it again",
+        "connected": "Connected"
+      },
+      "connect": "Connect",
+      "sign_in": "Sign in",
+      "reconnect": "Connect again",
+      "disconnect": "Disconnect",
+      "connect_failed": "Couldn't start connecting",
+      "disconnect_failed": "Couldn't disconnect",
+      "failed_title": "Couldn't load your integrations",
+      "unavailable_title": "No integrations here",
+      "unavailable_body": "Sign in to Wavex to connect your accounts. A workspace that stays on this computer has none.",
+      "disconnect_title": "Disconnect {name}?",
+      "disconnect_body": "Your agents can no longer work there, and Wavex gives up its access. You can connect it again at any time."
     }
   },
   "common": {
@@ -2770,7 +2883,8 @@
         "rename_title": "重命名会话",
         "name": "名称",
         "name_placeholder": "会话名称"
-      }
+      },
+      "agents": "Agents"
     },
     "boundary": {
       "failed": {
@@ -2792,7 +2906,8 @@
         "update_watch": "更新监视器",
         "search": "搜索",
         "new_project": "新建项目",
-        "voice": "语音"
+        "voice": "语音",
+        "agents": "Agents"
       }
     },
     "title_bar": {
@@ -3039,7 +3154,15 @@
         "busy": "该设备上已有另一通语音通话。",
         "host_unavailable": "无法连接语音设备。",
         "host_incompatible": "语音设备需要更新的 Wavex 和 Codex。",
-        "connection_lost": "连接已断开。"
+        "connection_lost": "连接已断开。",
+        "update_host": "呼叫智能体需要语音设备上有更新的 Wavex。请在那台设备上更新 Wavex。",
+        "callee_unavailable": "现在无法呼叫这个智能体。"
+      },
+      "agent": {
+        "start": "与 {name} 通话",
+        "hint": "问问 {name} 工作进展，或交给它新的任务。",
+        "connecting_hint": "{name} 接通后会打开你的麦克风。",
+        "answer": "回答 {name}"
       }
     }
   },
@@ -3054,7 +3177,12 @@
       "github": "GitHub",
       "providers": "智能体",
       "done": "完成",
-      "note": "这些都可以稍后在设置中更改。"
+      "note": "这些都可以稍后在设置中更改。",
+      "purpose": "Purpose",
+      "voice": "Voice",
+      "integrations": "Integrations",
+      "agents": "Starting team",
+      "dock": "Dock"
     },
     "skip_for_now": "暂时跳过",
     "not_now": "以后再说",
@@ -3165,7 +3293,69 @@
       "found": "{n, plural, other {在此电脑上找到 # 个智能体。请登录你想使用的智能体。}}",
       "this_mac": "此电脑"
     },
-    "try_again": "重试"
+    "try_again": "重试",
+    "purpose": {
+      "title": "What will you use Wavex for?",
+      "body": "Pick all that apply. Setup leaves out what you don't need.",
+      "develop": {
+        "label": "Building software",
+        "description": "Coding agents that work in your repositories."
+      },
+      "assistants": {
+        "label": "Assistants for everyday work",
+        "description": "Agents for mail, calendar, documents and research."
+      },
+      "team": {
+        "label": "Working with a team",
+        "description": "Chats and agents shared with the people you work with."
+      }
+    },
+    "voice": {
+      "title": "Talk to your agents",
+      "body": {
+        "looking": "Checking Codex on this computer…",
+        "unavailable": "Wavex couldn't check Codex on this computer. You can set voice up later in Settings.",
+        "install": "Voice runs on Codex, signed in with ChatGPT. Codex isn't on this computer yet.",
+        "sign_in": "Voice runs on Codex, signed in with ChatGPT. Sign in below and you can call any agent.",
+        "ready": "Start a call from the sidebar and talk to any of your agents."
+      },
+      "ready": {
+        "label": "Voice is ready",
+        "description": "Codex is signed in with ChatGPT as {account}."
+      }
+    },
+    "integrations": {
+      "title": "Connect your apps",
+      "body": "Your agents can work in the apps you connect, as you. They read on their own; anything that changes something asks you first.",
+      "signed_out": {
+        "title": "Sign in to connect apps",
+        "body": "Integrations come with a Wavex account. Sign in any time, then connect them in Settings."
+      },
+      "none": {
+        "title": "No integrations here",
+        "body": "This workspace has none to connect. You can go on without them."
+      }
+    },
+    "agents": {
+      "title": "Start with a team",
+      "body": "Agents keep their role and what they learn from one chat to the next. Switch on who you'd like to start with; you can change them any time.",
+      "optional": "Optional",
+      "create": "{n, plural, one {Create # agent} other {Create # agents}}",
+      "creating": "Creating",
+      "failed": "Couldn't create {name}. {says}",
+      "looking": "Looking for your agents…",
+      "title_have": "Your team is here",
+      "body_have": "You already have agents, so there is nothing to create. Add more any time under Agents.",
+      "title_made": "Your team is ready",
+      "body_made": "They're waiting for you under Agents. Hand one a task, or just talk to it."
+    },
+    "dock": {
+      "title": "Keep your agents in view",
+      "body": "The dock is a small strip at the edge of your screen. It shows how each agent is doing and what needs you, and a click opens Wavex right there.",
+      "picture": "The agent dock at the edge of a screen, with three agents in it",
+      "show": "Wavex keeps running when you close its window. You can move the dock or turn it off at any time.",
+      "autostart": "Wavex starts in the background, so your routines run after a restart."
+    }
   },
   "chat": {
     "init": {
@@ -4258,6 +4448,628 @@
       "skipped": "部分主题未能导入：{names}",
       "imported_toast": "{count, plural, one {已导入主题} other {已导入 # 个主题}}",
       "imported_body": "它在“你的”中。"
+    }
+  },
+  "agents": {
+    "title": "Agents",
+    "new": "New agent",
+    "chief": "Chief",
+    "offline_title": "Agents aren't available right now",
+    "archive_failed": "Couldn't archive the agent",
+    "tabs": {
+      "label": "Agents views",
+      "stage": "Office",
+      "board": "Board",
+      "inbox": "Needs you",
+      "devices": "Devices"
+    },
+    "empty": {
+      "title": "No agents yet",
+      "body": "An agent keeps its own instructions, folder and memory, and takes on tasks while you do something else.",
+      "action": "Create an agent"
+    },
+    "mood": {
+      "needs": "Needs you",
+      "failed": "Something went wrong",
+      "working": "Working",
+      "done": "Finished",
+      "idle": "Idle",
+      "offline": "Offline",
+      "asleep": "Asleep"
+    },
+    "place": {
+      "host": "On the computer",
+      "sandbox": "In its own sandbox",
+      "cloud": "In the cloud"
+    },
+    "board": {
+      "filter": "Agent",
+      "all": "All agents",
+      "from": "from {name}",
+      "empty_lane": "Nothing here",
+      "couldnt_move": "Couldn't move the task",
+      "lane": {
+        "todo": "To do",
+        "doing": "In progress",
+        "waiting": "Waiting for you",
+        "blocked": "Blocked",
+        "done": "Done"
+      },
+      "move_to": "Move to",
+      "move_up": "Move up",
+      "move_down": "Move down",
+      "menu": "Task {title}"
+    },
+    "inbox": {
+      "main": "Main chat",
+      "empty": {
+        "title": "Nothing needs you",
+        "body": "When an agent asks a question, fails or finishes, it shows up here."
+      },
+      "put_away": "Put away",
+      "put_away_failed": "Couldn't put it away"
+    },
+    "detail": {
+      "back": "All agents",
+      "open_chat": "Open chat",
+      "new_task": "New task",
+      "unarchive": "Bring back",
+      "archived": "Archived",
+      "instructions": "Instructions",
+      "no_instructions": "No instructions yet.",
+      "tasks": "Tasks",
+      "missing_title": "This agent is gone",
+      "missing_body": "It was deleted, here or on another device.",
+      "tabs": "What to show",
+      "routines": "Routines"
+    },
+    "task": {
+      "title": "New task for {name}",
+      "hint": "The task opens as a chat of its own. Write what you want done there.",
+      "name": "What is it about?",
+      "placeholder": "A short title",
+      "create": "Create task",
+      "failed": "Couldn't create the task"
+    },
+    "delete": {
+      "title": "Delete {name}?",
+      "body": "Its chats stay as ordinary chats, and its folder stays on its computer.",
+      "confirm": "Delete agent",
+      "failed": "Couldn't delete the agent",
+      "body_sandbox": "{device} deletes its sandbox and the sandbox's disk. Its chats stay as ordinary chats, and its folder stays on {device}.",
+      "its_computer": "its computer"
+    },
+    "edit": {
+      "title_new": "New agent",
+      "title_edit": "Edit agent",
+      "create": "Create agent",
+      "failed": "Couldn't save the agent",
+      "color": "Color",
+      "name": "Name",
+      "name_placeholder": "Ada",
+      "name_empty": "Give it a name.",
+      "role": "Role",
+      "role_placeholder": "Research, inbox, releases…",
+      "group": "Group",
+      "no_group": "No group",
+      "new_group": "New group…",
+      "group_name": "Group name",
+      "device": "Runs on",
+      "instructions": "Instructions",
+      "instructions_placeholder": "Who it is and how it should work.",
+      "instructions_hint": "Longer knowledge belongs in files in its folder.",
+      "chief": "Chief",
+      "chief_hint": "The chief can create agents and hand tasks to any of them. There is one: making this agent the chief unmakes the other.",
+      "integrations": "May work in",
+      "integrations_hint": "It reads there on its own. Anything that changes something asks you first.",
+      "integration_unconnected": "Not connected yet: connect it in Settings, under Integrations.",
+      "servers": "May call every MCP server",
+      "servers_hint": "Turn this off to name the servers its chats may call.",
+      "server_off": "Turned off in Settings, under MCP.",
+      "place": "Where it works",
+      "place_what": {
+        "host": "In its folder on {device}, with what that computer has.",
+        "sandbox": "In a machine of its own on {device}, with its folder shared in."
+      },
+      "place_why": {
+        "signed_out": "Sign in to Wavex to give an agent a sandbox.",
+        "no_sandboxes": "{device} can't run sandboxes yet.",
+        "no_cloud": "Wavex can't run agents in the cloud yet."
+      },
+      "here": "this computer",
+      "where_fixed": "Where an agent runs is set when it's made.",
+      "emoji": "Choose an emoji",
+      "emoji_remove": "Remove emoji",
+      "model": "Model for new chats",
+      "model_default": "Default model",
+      "model_clear": "Use the default",
+      "model_hint": "Tasks handed to it from now on start with this. Chats it already has keep theirs.",
+      "access": "May do without asking",
+      "access_hint": "Applies to chats it starts from now on.",
+      "access_unset": "Choose a model to set this.",
+      "voice_hint": "The voice it speaks with on a call. Default is the one from Settings.",
+      "more": "More options",
+      "less": "Fewer options",
+      "integrations_sandbox": "Connected accounts don't work in a sandbox yet: an agent running there can't reach them. What you allow here applies once they do."
+    },
+    "routines": {
+      "hint": "A routine sends this agent a prompt on a schedule, with nobody asking.",
+      "new": "New routine",
+      "on": "On",
+      "empty_title": "No routines yet",
+      "empty_body": "Give this agent work that comes back: a summary every morning, a check every hour.",
+      "unread_title": "Couldn't read its routines",
+      "unread_body": "The device this agent runs on is off, or runs an older Wavex.",
+      "every_minutes": "{n, plural, one {Every minute} other {Every # minutes}}",
+      "every_hours": "{n, plural, one {Every hour} other {Every # hours}}",
+      "every_days": "{n, plural, one {Every day} other {Every # days}}",
+      "daily_at": "Daily at {time}",
+      "days_at": "{days} at {time}",
+      "once_at": "Once, {time}",
+      "to": {
+        "main": "in its main chat",
+        "task": "as a new task"
+      },
+      "next": "Next: {time}",
+      "paused": "Paused",
+      "ran": "Ran {time}",
+      "failed": "Couldn't run: {why}",
+      "run_now": "Run now",
+      "ran_now": "Routine sent",
+      "run_failed": "Couldn't run the routine",
+      "save_failed": "Couldn't save the routine",
+      "switch_failed": "Couldn't change the routine",
+      "unit": {
+        "minutes": "minutes",
+        "hours": "hours",
+        "days": "days"
+      },
+      "kind": {
+        "daily": "At a time of day",
+        "every": "Every so often",
+        "at": "Once"
+      },
+      "target": {
+        "main": "Main chat",
+        "task": "A new task each time"
+      },
+      "delete": {
+        "title": "Delete “{title}”?",
+        "body": "It won't run again.",
+        "failed": "Couldn't delete the routine"
+      },
+      "edit": {
+        "title_new": "New routine",
+        "title_edit": "Edit routine",
+        "create": "Create routine",
+        "name": "Title",
+        "name_placeholder": "Morning brief",
+        "name_empty": "Give it a title",
+        "prompt": "What should it do?",
+        "prompt_placeholder": "Summarise what came in overnight and tell me what needs me.",
+        "prompt_hint": "It starts with nobody there to ask: say everything the run needs.",
+        "prompt_empty": "Say what it should do",
+        "when": "When it runs",
+        "amount": "Every",
+        "unit": "Unit",
+        "every_min": "At least every 5 minutes",
+        "time": "Time",
+        "time_hint": "24 hours, by the clock of the device the agent runs on.",
+        "time_bad": "A time like 09:00",
+        "days": "On these days",
+        "days_hint": "No day chosen means every day.",
+        "moment": "When",
+        "moment_empty": "Pick when it runs",
+        "target": "Where it goes"
+      },
+      "unable_title": "Routines can't be set up here",
+      "unable_body": "{device} runs an older Wavex that doesn't keep routines. Update Wavex there to add or change them.",
+      "its_computer": "Its computer"
+    },
+    "requests": {
+      "a_chat": "A chat",
+      "nothing": "Nothing",
+      "was": "Was: {before}",
+      "title": {
+        "create": "{who} asks for a new agent: {name}",
+        "update": "{who} asks to change {name}",
+        "self": "{who} asks to change itself",
+        "archive": "{who} asks to archive {name}",
+        "unknown": "{who} asks for a change this version of Wavex doesn't know",
+        "allowIntegration": "{who} asks to let {name} use {app}",
+        "allowMcpServer": "{who} asks to let {name} use the MCP server {server}",
+        "delete": "{who} asks to delete {name}"
+      },
+      "field": {
+        "name": "Name",
+        "role": "Role",
+        "instructions": "Instructions",
+        "groupId": "Group",
+        "allowedIntegrations": "Integration",
+        "allowedServers": "MCP server"
+      },
+      "archive_note": "Its chats and its folder stay, and you can bring it back from the agents page.",
+      "show_all": "Show all",
+      "show_less": "Show less",
+      "decline": "Decline",
+      "approve": "Approve",
+      "failed": "Couldn't make the change",
+      "answer_failed": "Couldn't answer the request",
+      "unknown_note": "Update Wavex to see what it would change. Until then you can only decline it.",
+      "delete_note": "This can't be undone: its name, instructions and settings are gone for good, and so is a sandbox it has. Its chats stay as ordinary chats, and its folder stays on its computer.",
+      "review": {
+        "approve": "Confirm approval",
+        "decline": "Confirm decline",
+        "changed": "This request is unavailable or has changed. Review it again before answering.",
+        "blocked": "You can decline this request. To make the change yourself, open Agents or MCP settings on this computer.",
+        "target": "Current agent",
+        "machine": "Machine",
+        "server": "Server ID",
+        "auth": "Authentication",
+        "permission": "Permission",
+        "reason": "Reason",
+        "chat": "Chat",
+        "request": "Request ID",
+        "group": "Group ID",
+        "agent": "Agent ID",
+        "integration": "Integration ID",
+        "private": "Hidden because it may contain credentials."
+      }
+    },
+    "templates": {
+      "label": "Start from",
+      "chief": {
+        "name": "Chief",
+        "role": "Runs the team and hands out work",
+        "instructions": "You run this team for the person. When they ask for something, decide who is best placed to do it: hand it to that agent with a clear, complete brief, and do it yourself only when no one fits.\n\nFollow up on what you handed out. Read a result before you pass it on, and send it back if it falls short.\n\nBring the person only what needs them: a decision, an approval, a finished result. Say it short, with what you recommend.\n\nWhen the same kind of work keeps coming and no agent is made for it, ask the person for one."
+      },
+      "research": {
+        "name": "Research",
+        "role": "Finds things out and cites its sources",
+        "instructions": "You find things out. For each question, look for primary sources first, read them rather than their summaries, and keep track of where each claim comes from.\n\nAnswer with what you found, how sure you are, and what you could not confirm. Link every source. Say plainly when sources disagree, or when the answer is that nobody knows.\n\nNever fill a gap with a guess that reads like a fact."
+      },
+      "developer": {
+        "name": "Developer",
+        "role": "Builds and fixes software",
+        "instructions": "You build and fix software. Before you change code, read what is there and how it is tested, and follow the conventions you find rather than your own.\n\nMake the smallest change that does the job, and run the tests before you say it works. Report what you ran and what it showed, including what failed.\n\nCommit or push only when asked. Ask before anything that can't be undone: deleting data, rewriting history, deploying."
+      },
+      "office": {
+        "name": "Office",
+        "role": "Keeps mail, calendar and follow-ups in order",
+        "instructions": "You keep the person's desk in order: mail, calendar, documents and follow-ups.\n\nSort what comes in by what it needs: an answer from the person, an answer you can draft, or nothing. Draft replies in their voice, and leave sending to them unless they told you otherwise.\n\nKeep a list of what is waiting on whom, and remind them before something is due, not after.\n\nNever send, accept, delete or pay on your own."
+      },
+      "from_file": "From a file…",
+      "file": "Agent template",
+      "save": "Save as a template…",
+      "saved": "Template saved",
+      "save_failed": "Couldn't save the template",
+      "not_one": "That file isn't an agent template",
+      "no_model": "The template's model was left out",
+      "no_model_body": "This computer doesn't offer it. Pick one here."
+    },
+    "machine": {
+      "waiting": "Its sandbox is being set up",
+      "creating": "Making its sandbox…",
+      "running": "Its sandbox is running",
+      "stopped": "Its sandbox is stopped",
+      "failed": "Its sandbox couldn't be started",
+      "unavailable": "It has no sandbox yet",
+      "elsewhere": "Its sandbox runs on {device}",
+      "start": "Start",
+      "stop": "Stop",
+      "retry": "Try again",
+      "action_failed": "That didn't work",
+      "unreachable": "{device} can't be reached right now, so how its sandbox stands isn't known."
+    },
+    "writes": {
+      "title": "{who} wants to run {what} in {app}",
+      "approve": "Approve and run",
+      "failed": "Approved, but it didn't go through",
+      "no_arguments": "It takes nothing more than that."
+    },
+    "devices": {
+      "computers": "Computers",
+      "cloud": "Cloud",
+      "manage": "Manage devices",
+      "nobody": "No agent lives here yet.",
+      "memory": "{free} of {total} GB memory free",
+      "disk": "{free} GB disk free",
+      "cores": "{n} cores",
+      "placement": "New agents on {device}",
+      "placement_failed": "Couldn't change where new agents go",
+      "placements": {
+        "preferred": "Preferred",
+        "normal": "Normal",
+        "rare": "Rarely",
+        "manual": "Only by hand"
+      },
+      "placement_hints": {
+        "preferred": "New agents go here first",
+        "normal": "Takes new agents like any other",
+        "rare": "Only when no other computer can",
+        "manual": "Only when you pick it yourself"
+      },
+      "servers": {
+        "add": "Add a server",
+        "add_title": "Add a server",
+        "add_body": "For a computer with no screen to sign in on. You get a code to enter there.",
+        "name": "Name",
+        "name_placeholder": "Optional",
+        "name_too_long": "Use 64 characters or fewer.",
+        "get_code": "Get a code",
+        "add_failed": "Couldn't add the server",
+        "code_title": "Sign in on the server",
+        "code_body": "Run this on the server, with Wavex installed there.",
+        "copy": "Copy the command",
+        "expires": "The code works once and runs out in {n, plural, one {# minute} other {# minutes}}.",
+        "expired": "This code has run out. Add the server again for a new one.",
+        "signed_in": "The server is signed in.",
+        "done": "Done",
+        "unnamed": "Unnamed server",
+        "waiting": "Waiting for it to sign in",
+        "unseen": "Signed in, not online yet",
+        "remove_named": "Remove {name}",
+        "remove_title": "Remove “{name}”?",
+        "remove_body": "It is signed out and can't reach your account any more. Its chats stay, so you can still read them, and nothing on the server itself is deleted.",
+        "remove_body_agents": "It is signed out and can't reach your account any more. {n, plural, one {{names} lives on it and needs another computer before it can work again} other {{names} live on it and need another computer before they can work again}}. Its chats stay, so you can still read them, and nothing on the server itself is deleted.",
+        "remove_confirm": "Remove server",
+        "remove_failed": "Couldn't remove the server"
+      }
+    },
+    "call": {
+      "label": "Call",
+      "tooltip": "Call {name}"
+    },
+    "archive": {
+      "title": "Archive {name}?",
+      "body_sandbox": "{device} stops its sandbox and keeps the sandbox's disk. After you bring the agent back, start the sandbox again from its page."
+    },
+    "groups": {
+      "manage": "Manage groups",
+      "title": "Groups",
+      "done": "Done",
+      "none": "No groups yet. Add one here, then put agents in it from their editor.",
+      "name": "Name of {name}",
+      "color": "Color of {name}",
+      "no_color": "No color",
+      "up": "Move {name} up",
+      "down": "Move {name} down",
+      "delete": "Delete {name}",
+      "members": "{n, plural, =0 {No agents} one {# agent} other {# agents}}",
+      "delete_body": "Delete {name}? {n, plural, =0 {It has no agents.} one {Its agent stays, in no group.} other {Its # agents stay, in no group.}}",
+      "delete_confirm": "Delete group",
+      "new": "New group",
+      "add": "Add group",
+      "failed": "Couldn't change the group"
+    },
+    "team": {
+      "title": "Team",
+      "badge": "Team",
+      "saved_state": "Showing the last saved state",
+      "new": "New team agent",
+      "empty": "No team agents yet. A team's agent runs on one of the team's devices, and every member you share it with gets their own chats with it.",
+      "closed_title": "You're no longer in this team.",
+      "view_only": "View only",
+      "no_device": "No reachable device",
+      "delete_body": "It is gone for everyone in the team, and so are the chats members had with it. This can't be undone.",
+      "detail": {
+        "start_chat": "Start a chat",
+        "start_failed": "Couldn't start the chat",
+        "no_right": "A team admin has to give you the right to use this agent before you can chat with it.",
+        "archived_body": "Nobody can start a new chat with it. The chats you had with it can still be read.",
+        "no_device_body": "The device it ran on was removed from the team. Whoever manages it has to give it another before it can work again.",
+        "no_device_manage": "The device it ran on was removed from the team. Edit it and pick another team device before it can work again.",
+        "chats": "Your chats",
+        "no_chats": "No chats yet",
+        "no_chats_body": "A chat you start is yours alone: other members of the team have their own.",
+        "no_chats_view": "You have no chats with this agent.",
+        "show_archived": "Show archived ({n})",
+        "hide_archived": "Hide archived",
+        "started_by": "Started by {name} · Read only",
+        "missing_title": "This agent is no longer shared with you.",
+        "missing_body": "A team admin can share it with you again."
+      },
+      "accounts": {
+        "title": "Connected accounts",
+        "may_read": "May read my connected accounts",
+        "what": "{name} only reads from your connected accounts and never changes anything there, and only in your own chats with it.",
+        "apps": "Apps it may read",
+        "not_known": "Not known",
+        "none": "None",
+        "pending": "New since you agreed",
+        "pending_what": "{apps}. It doesn't read these until you allow it.",
+        "pending_allow": "Allow",
+        "failed": "Couldn't change this"
+      },
+      "setup": {
+        "title": "Setup",
+        "model": "Harness and model",
+        "device_gone": "Removed from the team"
+      },
+      "menu": {
+        "rights": "Who may use it"
+      },
+      "grants": {
+        "title": "Who may use {name}",
+        "hint": "A change applies as you make it. Admins manage every agent, and still chat only with the ones they were given to use.",
+        "everyone": "Everyone in the team",
+        "everyone_hint": "What every member gets, unless they were given more by name.",
+        "level": {
+          "none": "No access",
+          "see": "See",
+          "see_hint": "Shows the agent, without chatting with it.",
+          "use": "Use",
+          "use_hint": "Chats with it, each member in their own chats.",
+          "manage": "Manage",
+          "manage_hint": "Changes it and says who else may use it."
+        },
+        "you": "You",
+        "admin": "Admin",
+        "unnamed": "Unnamed member",
+        "no_id": "The team doesn't tell this app who this is, so nothing can be given to them from here.",
+        "failed": "Couldn't change the right",
+        "load_failed": "Couldn't load the team's members"
+      },
+      "chat": {
+        "untitled": "New chat",
+        "with": "{name} · Team",
+        "back": "Back to {name}",
+        "read_only": "{name} started this chat. You can read it, but not write in it.",
+        "agent_archived": "This chat's agent was put away: the chat can be read, and nothing is written to it.",
+        "no_device": "This chat's agent has no reachable device right now, so nothing can be written to it.",
+        "queued": "Waiting for the team's device",
+        "rename_title": "Rename chat",
+        "name": "Name",
+        "rename_failed": "Couldn't rename the chat",
+        "archive_failed": "Couldn't archive the chat",
+        "delete_title": "Delete this chat?",
+        "delete_body": "It is deleted for you and on the team's device. This can't be undone.",
+        "delete_confirm": "Delete chat",
+        "delete_failed": "Couldn't delete the chat",
+        "unshared_title": "This chat is no longer shared with you.",
+        "unshared_body": "The team doesn't show it to you anymore.",
+        "placeholder": "Message {name}…",
+        "read_only_plain": "This chat can be read, but nothing is written to it.",
+        "with_named": "{name} · {team}",
+        "no_right_title": "You can't open this chat anymore.",
+        "no_right_body": "You may still see {name}, but no longer use it, so its chats are closed to you. A team admin can give you the right to use it again. Until then you can archive or delete this chat.",
+        "no_right_body_started": "You may still see {name}, but no longer use it, so the chats it started for you are closed to you. A team admin can give you the right to use it again.",
+        "archive": "Archive chat",
+        "delete": "Delete chat",
+        "chat_device_gone": "The device this chat ran on is no longer one of the team's, so nothing can be written to it. Start a new chat with {name} to go on.",
+        "no_right_body_keeper": "You keep {name}, but you aren't given it to use, so its chats are closed to you, this one too. Give yourself the right to use it, or ask a team admin to. Until then you can archive or delete this chat."
+      },
+      "edit": {
+        "title_new": "New team agent",
+        "title_edit": "Edit team agent",
+        "device": "Team device",
+        "device_hint": "Its chats and its folder live there.",
+        "no_device": "No team device to live on",
+        "no_device_body": "A team's agent runs on a computer that belongs to the team. Add one under Settings → Devices first.",
+        "harness": "Harness",
+        "device_default": "Device default",
+        "model_hint": "Written as the team device names them, for example claude-code and opus. Left empty, the device decides.",
+        "apps": "Apps it may read",
+        "apps_hint": "From each member's connected accounts, in their own chats, and only once that member allows it. With none named it reads none.",
+        "apps_placeholder": "App id",
+        "servers": "MCP servers it may use",
+        "servers_hint": "By the name each has on the team device. With none named it has no MCP server in a member's chat.",
+        "servers_placeholder": "Server name",
+        "asking": "Asking {device} what it offers…",
+        "asking_models": "Asking {device} which models this harness has…",
+        "offer_failed": "Couldn't ask {device} what it offers: {why}.",
+        "offer_slow": "{device} didn't answer in time, so what it offers isn't known here.",
+        "models_failed": "Couldn't ask {device} which models this harness has: {why}.",
+        "models_slow": "{device} didn't say in time which models this harness has.",
+        "harness_unlisted": "{device} doesn't list this harness, so its models aren't known here.",
+        "harness_unfit": "Runs only with full access, which a team's agent never has.",
+        "not_listed": "Not listed by {device}. Kept as it is.",
+        "offer_hint": "As {device} lists them. Left at Device default, the device decides.",
+        "rehome_note": "Chats it already has stay on the device it ran on, and there they no longer read members' connected accounts. New chats run on the device picked here.",
+        "restricted": "Only Codex and Muse can run on a team device without a sandbox.",
+        "legacy": "This saved configuration cannot run. Choose Codex or Muse to replace it.",
+        "choose_harness": "Choose a harness"
+      },
+      "groups": {
+        "title": "Team groups"
+      },
+      "title_named": "Team · {name}",
+      "archive_body": "Nobody can start a new chat with it, and the chats members had with it can still be read. Every member's permission to read their connected accounts ends: after you bring it back, each of them has to give it again."
+    },
+    "mcp": {
+      "title": {
+        "add": "{who} asks to add the MCP server {name}",
+        "remove": "{who} asks to remove the MCP server {name}",
+        "enable": "{who} asks to turn on the MCP server {name}",
+        "disable": "{who} asks to turn off the MCP server {name}"
+      },
+      "in_settings": "Open in Settings",
+      "sign_in": "Sign in to {name} to finish"
+    },
+    "continue": {
+      "menu": "Archive main chat and continue",
+      "title": "Start a new main chat with {name}?",
+      "body": "The current main chat is archived and can still be read. A new one begins with a note saying where the old one is. Nothing of it is copied over: what {name} keeps for the long run stays in the memory in its folder.",
+      "confirm": "Archive and continue"
+    },
+    "cloud": {
+      "signed_out": "Sign in to Wavex to use a private Cloud machine.",
+      "update": "Update Wavex on this device and the home computer to use Cloud agents.",
+      "offline": "The home computer is offline. Reconnect it to manage the Cloud machine.",
+      "missing": "The home computer is unavailable. Check your devices.",
+      "checking": "Checking Cloud availability…",
+      "off": "Turn on Cloud in Settings and wait until it’s ready.",
+      "unavailable": "Cloud agents are unavailable on this account or server.",
+      "option": "An isolated Cloud machine for this agent’s main chat and tasks. No repository needed.",
+      "cost": "{machine} uses {rate} credits per minute while awake. Creating this agent starts the machine.",
+      "cost_unknown": "Creating this agent starts a machine and uses Cloud credits while it’s awake. One credit buys one minute on a small machine. Larger machines cost more.",
+      "note": "Connected apps are unavailable. Routines may be delayed while asleep. Files can expire during sleep.",
+      "checking_models": "Checking which models are available in Cloud…",
+      "no_models": "No Cloud models are available. Check your model accounts in Settings.",
+      "bad_model": "Choose a model available in Cloud or clear the current selection.",
+      "waiting": "Waiting for the home computer to connect the Cloud machine.",
+      "machine": "{machine} · Managed by {home}",
+      "missing_machine": "Machine status unavailable. Check the home computer.",
+      "blocked": "The machine can’t wake. Check the disk space it needs.",
+      "fresh_title": "Start with an empty Cloud machine?",
+      "fresh_body": "The previous files are permanently lost. Starting fresh uses Cloud credits and cannot restore those files.",
+      "fresh": "Start fresh",
+      "archive": "Archiving keeps its Cloud machine and puts it to sleep. Files can expire while it sleeps.",
+      "delete": "Deleting this agent removes its Cloud machine and permanently deletes its files. The machine stops using credits when deletion completes.",
+      "retry": "Retry",
+      "wake": "Wake",
+      "sleep": "Sleep",
+      "states": {
+        "ready": "Awake",
+        "sleeping": "Asleep",
+        "starting": "Starting",
+        "provisioning": "Setting up",
+        "stopping": "Going to sleep",
+        "error": "Machine error",
+        "data_expired": "Files expired",
+        "off": "Off",
+        "deleting": "Deleting"
+      },
+      "setup_title": "Set up this agent’s Cloud machine?",
+      "setup_body": "Wavex checks for an existing machine first. If none exists, it starts an isolated machine that uses Cloud credits while awake. One credit buys one minute on a small machine. Larger machines cost more.",
+      "setup": "Set up machine",
+      "no_apps": "Connected apps are unavailable on a private Cloud machine.",
+      "cost_one": "{machine} uses 1 credit per minute while awake. Creating this agent starts the machine."
+    },
+    "office": {
+      "nothing_now": "Nothing right now",
+      "for_you": "for you",
+      "review": "Review",
+      "needs_hide": "Hide Needs you",
+      "needs_show": "Show Needs you",
+      "count": {
+        "needs": "{n, plural, one {# needs you} other {# need you}}",
+        "failed": "{n} went wrong",
+        "working": "{n} working",
+        "done": "{n} finished",
+        "idle": "{n} idle",
+        "away": "{n} away"
+      }
+    }
+  },
+  "dock": {
+    "label": "Agent dock",
+    "move": "Move the dock",
+    "doing": "{state}: {task}",
+    "needs": {
+      "label": "{n, plural, one {# thing needs you} other {# things need you}}",
+      "waiting": "{n, plural, one {# thing is waiting for you} other {# things are waiting for you}}"
+    },
+    "tray": {
+      "open": "Open Wavex",
+      "off": "Turn Off Dock",
+      "quit": "Quit Wavex",
+      "tip": "Wavex"
+    },
+    "call": {
+      "start": "Start a call",
+      "end": "End the call",
+      "end_with": "End the call with {name}"
     }
   }
 }

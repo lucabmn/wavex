@@ -20,6 +20,8 @@ local pictures = ReplyImages.for_session(function(): any
 	return if s and s.state ~= "missing" then s else nil
 end)
 local sessions = require("@account/sessions")
+local team = require("@account/team")
+local team_bar = require("@app/screens/chat/team_bar")
 local sent_pictures = ReplyImages.for_attachments(function(): any
 	local s = store.session:get()
 	if not s or s.state == "missing" then
@@ -85,10 +87,14 @@ local function Session(id: Id?): Node
 			route.open_session(chat)
 			return
 		end
+		local id = which()
+		-- A file a team's agent names is on the team's device: there is none to open here.
+		if route.team_chat(id) ~= nil then
+			return
+		end
 		local s = store.session:peek()
 		local r = FileLinks.resolve(target, if s then s.cwd else nil)
 		local panel: any = boundary.load("@app/screens/panel")
-		local id = which()
 		if r and not r.outside and panel and panel.open_file and id then
 			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
 		end
@@ -147,8 +153,29 @@ local function Session(id: Id?): Node
 		if not want then
 			return "missing"
 		end
+		-- A chat with a team's agent is the team's to show: once it was heard from and shows it no more, the chat is shared no longer, whatever this device still keeps of it.
+		local of_team = route.team_chat(want) ~= nil
+		if of_team then
+			local now = team.now:get()
+			if now.state == "ready" and (now.synced or now.access ~= "member") and team.chat(want) == nil then
+				return "unshared"
+			end
+			-- One whose agent the person may only see now: the team opens its chats to who may use it, so there is nothing to show, and the chat is theirs to put away.
+			-- The engine says so of a chat itself (`noRight`) also where the person keeps the agent without being given it to use: an admin's, or its keeper's.
+			local c, a = team.chat(want)
+			if now.state == "ready" and c and c.readOnlyReason == "noRight" then
+				return "no_right"
+			end
+			if now.state == "ready" and now.access == "member" and a and not a.canChat and not a.canManage and a.archived ~= true and not team.homeless(a) then
+				return "no_right"
+			end
+		end
 		if not s or s.id ~= want or s.state == "loading" then
 			return if waited:get() == want then "loading" else "waiting"
+		end
+		-- Until the team has been heard from, one of its chats isn't known to be gone.
+		if of_team and s.state == "missing" then
+			return "loading"
 		end
 		return s.state
 	end)
@@ -175,11 +202,69 @@ local function Session(id: Id?): Node
 			end
 			return false
 		end,
+		team_bar.Bar { chat = which },
 		ui.presence(kind, function(k: string): Node
 			if k == "waiting" then
 				return ui.div { w_full = true, h_full = true }
 			elseif k == "loading" then
 				return loading()
+			elseif k == "unshared" then
+				return ds.EmptyState {
+					icon = "users-group-rounded",
+					title = ui.t("agents.team.chat.unshared_title") :: any,
+					body = function(): string
+						local now = team.now:get()
+						return if now.access == "closed" and now.reason then now.reason else ui.t("agents.team.chat.unshared_body"):get()
+					end,
+					action = {
+						label = ui.t("agents.detail.back") :: any,
+						on_click = route.agents,
+					},
+					fill = true,
+				}
+			elseif k == "no_right" then
+				local id = which()
+				local c, a = team.chat(id)
+				local own = c ~= nil and not team.started_by_agent(c)
+				local agent = if a then a.id else nil
+				local function back()
+					if agent and team.agent(agent) then
+						route.team_agent(agent)
+					else
+						route.agents()
+					end
+				end
+				return ds.EmptyState {
+					icon = "users-group-rounded",
+					title = ui.t("agents.team.chat.no_right_title") :: any,
+					body = function(): string
+						local chat, now = team.chat(id)
+						local name = if now then now.name else ""
+						-- Who keeps the agent, or runs the team, still sees it whole: what they lack is the right to use it.
+						if own and chat and chat.readOnlyReason == "noRight" and now and (now.canManage or team.now:get().admin) then
+							return ui.t("agents.team.chat.no_right_body_keeper", { name = name }):get()
+						end
+						return ui.t(if own then "agents.team.chat.no_right_body" else "agents.team.chat.no_right_body_started", { name = name }):get()
+					end,
+					-- Their own chat is theirs to put away or delete; one the agent started goes with it.
+					action = if own and id and c and not c.archived
+						then {
+							label = ui.t("agents.team.chat.archive") :: any,
+							on_click = function()
+								team_bar.set_archived(id, true, back)
+							end,
+						}
+						else { label = ui.t("agents.detail.back") :: any, on_click = back },
+					secondary = if own and id
+						then {
+							label = ui.t("agents.team.chat.delete") :: any,
+							on_click = function()
+								team_bar.ask_delete(id)
+							end,
+						}
+						else nil,
+					fill = true,
+				}
 			elseif k == "missing" then
 				return ds.EmptyState {
 					icon = "chat-round-line",

@@ -13,13 +13,18 @@ import {
 } from "../../src/cloud/routes";
 import type { Env } from "../../src/env";
 import { dialDeviceRoom } from "../../src/device-link";
+import { isProjectDevice } from "../../src/cloud/policy";
 import { deviceParam, forward } from "../../src/forward";
-import { runnerChatGate, runnerDeviceGate } from "../../src/runner-access";
+import { runnerEnrollmentGate, runnerChatGate, runnerDeviceGate } from "../../src/runner-access";
 import type { RunnerDrop } from "../../src/runner-revocation";
 import { previewRoute } from "../../src/preview-route";
 import { releaseRoute } from "../../src/releases";
 import { modelListRoute } from "../../src/model-list";
 import { runnerRefusal } from "../../src/runner-policy";
+import { handleSandboxRoute } from "../../src/sandbox-routes";
+import { handleServerRoute } from "../../src/server-routes";
+import { handleTeamRoute } from "../../src/team-routes";
+import { handleIntegrationsPublicRoute, handleIntegrationsRoute } from "../../src/integrations/routes";
 import { handleVaultRoute } from "../../src/vault-routes";
 import { handleUserDirectoryRoute } from "../../src/user-directory";
 import { handleOnboardingRoute } from "../../src/onboarding-routes";
@@ -218,16 +223,28 @@ export default {
     if (users) return users;
     const card = await publicCardGate(request, env, url, () => handlePublicCardRoute(request, env, ctx, url));
     if (card) return card;
+    const integrationsPublic = handleIntegrationsPublicRoute(request, url);
+    if (integrationsPublic) return integrationsPublic;
     const auth = await authenticate(env, request);
     if (!auth) return new Response("Unauthorized", { status: 401 });
     const refused = runnerRefusal(auth, request.method, url);
     if (refused) return json({ error: "forbidden", message: refused }, 403);
+    const revoked = await runnerEnrollmentGate(env, auth);
+    if (revoked) return revoked;
+    const team = await handleTeamRoute(request, env, auth, url);
+    if (team) return team;
     const username = await handleUsernameRoute(request, env, auth, url);
     if (username) return username;
     const onboarding = await handleOnboardingRoute(request, env, auth, url);
     if (onboarding) return onboarding;
     const pluginKeys = await handlePluginKeyRoute(request, env, auth, url);
     if (pluginKeys) return pluginKeys;
+    const sandbox = await handleSandboxRoute(request, env, auth, url);
+    if (sandbox) return sandbox;
+    const server = await handleServerRoute(request, env, auth, url);
+    if (server) return server;
+    const integrations = await handleIntegrationsRoute(request, env, auth, url);
+    if (integrations) return integrations;
     const cloud = await handleCloudRoute(request, env, auth, url);
     if (cloud) return cloud;
     const vault = await handleVaultRoute(request, env, auth, url);
@@ -240,7 +257,7 @@ export default {
       const deviceId = parts[1];
       const room = `d2/${deviceId}`;
       let runnerEpoch: number | undefined;
-      if (parts[2] === "ws" || parts[2] === "nudge") {
+      if (parts[2] === "ws" || parts[2] === "nudge" || (parts[2] === "status" && isProjectDevice(auth.deviceId ?? ""))) {
         const admission = await runnerDeviceGate(env, auth, deviceId);
         if (admission.refused) return admission.refused;
         runnerEpoch = admission.epoch;
@@ -250,13 +267,14 @@ export default {
       }
       if (parts[2] === "nudge" && request.method === "POST") {
         autoWakeCloudDevice(env, ctx, auth, deviceId, env.CLOUD_EDGE_URL ?? url.origin);
-        return forward(env.DEVICE_ROOMS, room, request, auth, "/nudge", "");
+        return forward(env.DEVICE_ROOMS, room, request, auth, "/nudge", "", undefined, undefined, runnerEpoch);
       }
-      if (parts[2] === "status") return forward(env.DEVICE_ROOMS, room, request, auth, "/status", "");
+      if (parts[2] === "status") return forward(env.DEVICE_ROOMS, room, request, auth, "/status", "", undefined, undefined, runnerEpoch);
       if (parts[2] === "sidecar" && parts[3]) return forward(env.DEVICE_ROOMS, room, request, auth, `/sidecar/${parts[3]}`, "");
     }
     if (parts[0] === "registry" && parts[1] === auth.orgId) {
       const room = `reg1/${parts[1]}/${auth.userId}`;
+      if (parts[2] === "reset" && request.method === "POST") return forward(env.REGISTRY_ROOMS, room, request, auth, "/reset", "");
       if (parts[2] === "ws") return forward(env.REGISTRY_ROOMS, room, request, auth, "/ws", `?${deviceParam(url).replace(/^&/, "")}`);
       if (parts[2] === "rows" || parts[2] === "push" || parts[2] === "stats") {
         return forward(env.REGISTRY_ROOMS, room, request, auth, `/${parts[2]}`, url.search);

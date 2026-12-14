@@ -19,6 +19,19 @@ APP="$OUT_DIR/Wavex.app"
 DMG="$OUT_DIR/wavex-$VERSION-macos-$ARCH.dmg"
 APP_TARBALL="$OUT_DIR/wavex-$VERSION-macos-$ARCH-app.tar.gz"
 ENTITLEMENTS="$ROOT/dist/macos/Wavex.entitlements"
+engine_entitlements() {
+  case "$1" in
+    0) echo Wavex.entitlements ;;
+    1)
+      if [[ -z "$2" || "$2" == "-" ]]; then
+        echo "WAVEX_SIGN_HYPERVISOR=1 requires an authorized signing identity" >&2
+        return 1
+      fi
+      echo Wavex-Hypervisor.entitlements ;;
+    *) echo "WAVEX_SIGN_HYPERVISOR must be 0 or 1" >&2; return 1 ;;
+  esac
+}
+ENGINE_ENTITLEMENTS="$ROOT/dist/macos/$(engine_entitlements "${WAVEX_SIGN_HYPERVISOR:-0}" "${CODESIGN_IDENTITY:-}")"
 read -r -a CARGO_EXTRA <<<"${CARGO_FLAGS:-}"
 mkdir -p "$OUT_DIR"
 
@@ -93,10 +106,34 @@ cp "$ROOT/crates/voice/NOTICE.md" "$APP/Contents/Resources/licenses/speech-model
 
 "$ROOT/scripts/macos-app-icon.sh" "$APP/Contents/Resources"
 
+# A separate login item can pass --background to the main bundle without
+# treating normal Finder launches or URL opens as sign-ins.
+LOGIN="$APP/Contents/Library/LoginItems/Wavex Login.app"
+mkdir -p "$LOGIN/Contents/MacOS"
+clang -fobjc-arc -mmacosx-version-min=13.0 -framework AppKit "$ROOT/apps/zgx/native/login_item.m" \
+  -o "$LOGIN/Contents/MacOS/Wavex Login"
+cat >"$LOGIN/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>Wavex Login</string>
+  <key>CFBundleIdentifier</key><string>codes.wavex.app.login</string>
+  <key>CFBundleName</key><string>Wavex Login</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$CORE</string>
+  <key>CFBundleVersion</key><string>$CORE.${NUMBER:-$STABLE_BUILD}</string>
+  <key>LSBackgroundOnly</key><true/>
+</dict>
+</plist>
+EOF
+plutil -lint "$LOGIN/Contents/Info.plist" >/dev/null
+
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-  codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier codes.wavex.app.engine "$APP/Contents/MacOS/Wavex Engine"
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$LOGIN"
+  codesign --entitlements "$ENGINE_ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" --identifier codes.wavex.app.engine "$APP/Contents/MacOS/Wavex Engine"
   codesign --entitlements "$ENTITLEMENTS" --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
 else
+  codesign --force --sign - "$LOGIN"
   codesign --force --entitlements "$ENTITLEMENTS" --sign - --identifier codes.wavex.app.engine "$APP/Contents/MacOS/Wavex Engine"
   codesign --force --entitlements "$ENTITLEMENTS" --sign - "$APP"
 fi

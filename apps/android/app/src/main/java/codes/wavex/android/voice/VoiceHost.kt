@@ -73,9 +73,11 @@ private fun BoxScope.NoticeBar(controller: VoiceController, notice: VoiceNotice?
     ) {
         val n = notice ?: return@AnimatedVisibility
         Snackbar(
-            action = {
-                TextButton(onClick = { controller.noticeAction { openAppSettings(context) } }) {
-                    Text(n.action, color = MaterialTheme.colorScheme.inversePrimary)
+            action = n.action?.let { label ->
+                {
+                    TextButton(onClick = { controller.noticeAction { openAppSettings(context) } }) {
+                        Text(label, color = MaterialTheme.colorScheme.inversePrimary)
+                    }
                 }
             },
             dismissAction = null,

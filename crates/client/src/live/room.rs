@@ -249,6 +249,8 @@ pub(crate) struct ViewerSink {
     pub(crate) on_applied: Arc<dyn Fn() + Send + Sync>,
     pub(crate) relay: bool,
     pub(crate) defer_checkpoint: Arc<AtomicBool>,
+    /// Told the code and words of a write the room refused for good.
+    pub(crate) on_refused: Arc<dyn Fn(&str, &str) + Send + Sync>,
 }
 
 impl ViewerSink {
@@ -326,6 +328,19 @@ impl ChatDocSink for ViewerSink {
         self.store
             .reject_chat_update(&self.chat_id, batch_id)
             .map_err(|e| e.to_string())
+    }
+
+    /// The room only lets this device read the chat (`read_only_chat`,
+    /// `agent_archived`): the batch is taken out of the outbox for good, so
+    /// it is never sent again, not after a restart either, and whoever
+    /// wrote it is told why.
+    fn refuse_update(&self, batch_id: &str, code: &str, message: &str) -> Result<(), String> {
+        self.store
+            .acknowledge_chat_update(&self.chat_id, batch_id)
+            .map_err(|e| e.to_string())?;
+        tracing::info!(chat = %self.chat_id, code, "chat write refused for good; dropped");
+        (self.on_refused)(code, message);
+        Ok(())
     }
 
     fn apply_row(&self, bytes: &[u8], cursor: u64) -> RowImportOutcome {
@@ -581,9 +596,12 @@ impl ChatTransport for ChatHttp {
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<String, SyncError>> {
         let bearer = self.bearer.clone();
+        // A person's typed message says so over HTTPS as it does on the
+        // socket: the mark is the batch's own, kept in its id.
+        let message = wavex_sync::chat_frames::is_message_batch(&batch_id);
         let url = format!(
             "{}&hostDevice={}",
-            urls::chat_push(&self.edge, &self.chat_id, &batch_id, &self.device_id),
+            urls::chat_push(&self.edge, &self.chat_id, &batch_id, &self.device_id, message),
             urls::encode(&lock(&self.host))
         );
         Box::pin(async move {
@@ -598,15 +616,32 @@ impl ChatTransport for ChatHttp {
                 .send()
                 .await
                 .map_err(http_err)?;
-            if !response.status().is_success() {
-                return Err(SyncError::Protocol(format!(
-                    "chat push http {}",
-                    response.status()
-                )));
+            let status = response.status();
+            if !status.is_success() {
+                // What the room says to a write it refuses is handed on as it
+                // said it: the sync drops a batch refused for good
+                // (`read_only_chat`, `agent_archived`) and sends every other
+                // again.
+                if status.as_u16() == 403 {
+                    let body = response.text().await.unwrap_or_default();
+                    if refused_for_good(&body) {
+                        return Err(SyncError::Refused(body));
+                    }
+                }
+                return Err(SyncError::Protocol(format!("chat push http {status}")));
             }
             response.text().await.map_err(http_err)
         })
     }
+}
+
+/// Whether what a room answered a write with (`{"error": code, …}`) is a
+/// refusal for good.
+fn refused_for_good(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|said| said["error"].as_str().map(wavex_sync::chat_frames::is_final_refusal))
+        .unwrap_or(false)
 }
 
 #[derive(Default)]
@@ -671,6 +706,14 @@ pub(crate) struct RoomDeps {
     pub route: RelayRoute,
     pub journaled: i64,
     pub path: super::path_gate::PathGate,
+    /// Set while the write being made is the message a person typed into a
+    /// team's chat: the batch of that one write is named as one
+    /// (`wavex_sync::chat_frames::message_batch_id`), which is all that
+    /// marks it, on the socket and over HTTPS. Never set for a chat of the
+    /// person's own.
+    pub typed: Arc<AtomicBool>,
+    /// Told the code and words of a write the room refused for good.
+    pub on_refused: Arc<dyn Fn(&str, &str) + Send + Sync>,
 }
 
 impl Room {
@@ -696,6 +739,7 @@ impl Room {
             on_applied: deps.on_applied.clone(),
             relay: deps.relay_layer,
             defer_checkpoint: Arc::new(AtomicBool::new(false)),
+            on_refused: deps.on_refused.clone(),
         });
         let relay = deps.relay_layer.then(|| {
             let _runtime = crate::runtime::handle().enter();
@@ -725,10 +769,18 @@ impl Room {
         let shortcut = relay
             .as_ref()
             .map(|r| (r.handle.clone(), r.relayed.clone()));
+        let typed = deps.typed.clone();
         let local_updates = doc
             .doc()
             .subscribe_local_update(Box::new(move |bytes: &Vec<u8>| {
-                let batch_id = crate::new_id();
+                // One write, one batch: the mark is taken by the first batch
+                // made while it stands, so nothing written after it rides
+                // along as a message.
+                let batch_id = if typed.swap(false, Ordering::AcqRel) {
+                    wavex_sync::chat_frames::message_batch_id()
+                } else {
+                    crate::new_id()
+                };
                 let mut slot = lock(&publish_slot);
                 if let Err(err) = store.enqueue_chat_update(&publish_chat, &batch_id, bytes) {
                     tracing::warn!(chat = %publish_chat, error = %err, "outbox enqueue failed");
@@ -899,6 +951,17 @@ impl Room {
         }
     }
 
+    /// Sends what was just written now, where the room is read over HTTPS
+    /// for want of a socket: such a room asks again only every so often by
+    /// itself, and a socket's room sends it at once anyway.
+    pub(crate) fn hurry(&self) {
+        if let Some(client) = &lock(&self.slot).client {
+            if client.socketless() {
+                client.redial();
+            }
+        }
+    }
+
     pub(crate) fn answered(&self) -> bool {
         self.status.caught_up.load(Ordering::Acquire)
             || lock(&self.slot).client.as_ref().is_some_and(ChatClient::caught_up)
@@ -953,7 +1016,33 @@ mod tests {
             on_applied: Arc::new(|| {}),
             relay: true,
             defer_checkpoint: Arc::new(AtomicBool::new(false)),
+            on_refused: Arc::new(|_, _| {}),
         }
+    }
+
+    /// A write the room refused for good leaves the outbox at once and is
+    /// said to whoever wrote it; one it only failed to take stays.
+    #[test]
+    fn a_write_refused_for_good_leaves_the_outbox_and_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let doc = Arc::new(SessionDoc::init("c-refused").unwrap());
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let heard = said.clone();
+        let mut sink = sink(store.clone(), &doc, "c-refused");
+        sink.on_refused = Arc::new(move |code, message| lock(&heard).push((code.to_owned(), message.to_owned())));
+        sink.persist_update("b-kept", b"one").unwrap();
+        sink.persist_update("msg-refused", b"two").unwrap();
+        sink.refuse_update("msg-refused", "read_only_chat", "read, not written").unwrap();
+        let left: Vec<String> = sink.pending_updates().unwrap().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(left, ["b-kept"]);
+        assert_eq!(*lock(&said), [("read_only_chat".to_owned(), "read, not written".to_owned())]);
+        // What the room says to a refused write over HTTPS, by its code.
+        assert!(refused_for_good(r#"{"error":"read_only_chat","message":"x"}"#));
+        assert!(refused_for_good(r#"{"error":"agent_archived"}"#));
+        assert!(!refused_for_good(r#"{"error":"forbidden","message":"x"}"#));
+        assert!(!refused_for_good(r#"{"error":"left_team"}"#));
+        assert!(!refused_for_good(""));
     }
 
     fn update(text: &str) -> (loro::LoroDoc, Vec<u8>) {

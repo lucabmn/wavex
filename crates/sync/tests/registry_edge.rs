@@ -33,6 +33,9 @@ fn chat(id: &str, device_id: &str) -> Chat {
         last_seen_at: None,
         room_gen: None,
         sleep: None,
+        agent_id: None,
+        task: None,
+        member_id: None,
     }
 }
 

@@ -30,7 +30,7 @@ final class VoiceActivityController {
 
     private func sync() {
         guard let voice, voice.live else { return end() }
-        let state = VoiceActivityAttributes.ContentState(orb: Self.orb(voice), muted: voice.muted, since: voice.activeSince)
+        let state = VoiceActivityAttributes.ContentState(orb: Self.orb(voice), muted: voice.muted, since: voice.activeSince, callee: voice.callee?.name)
         guard let activity else { return start(host: voice.hostName, state: state) }
         guard state != sent else {
             pending?.cancel()
@@ -39,7 +39,7 @@ final class VoiceActivityController {
         }
         pending?.cancel()
         let delay = Self.interval - Date().timeIntervalSince(sentAt)
-        let urgent = state.muted != sent?.muted || state.since != sent?.since
+        let urgent = state.muted != sent?.muted || state.since != sent?.since || state.callee != sent?.callee
         pending = Task { [weak self] in
             if !urgent, delay > 0 {
                 try? await Task.sleep(for: .seconds(delay))

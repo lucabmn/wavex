@@ -78,7 +78,9 @@ pub fn command(launch: &Launch, exe: &Path, pid: u32) -> Command {
         use std::os::unix::process::CommandExt;
         command.arg0(first);
     }
-    command.args(launch.args.iter().skip(1));
+    // Relaunching is something the person asked for from a window, so what comes back has one: a start at sign-in
+    // (src/autostart.rs) isn't repeated as one.
+    command.args(launch.args.iter().skip(1).filter(|arg| *arg != crate::autostart::FLAG));
     command.env_clear();
     command.envs(
         launch
@@ -228,6 +230,14 @@ mod tests {
         assert_eq!(envs.iter().filter(|(k, _)| k == PREDECESSOR).count(), 1);
         assert_eq!(get("XDG_ACTIVATION_TOKEN"), None);
         assert_eq!(get("DESKTOP_STARTUP_ID"), None);
+    }
+
+    #[test]
+    fn a_start_at_sign_in_comes_back_with_its_window() {
+        let mut quiet = launch();
+        quiet.args = ["wavex.exe", crate::autostart::FLAG].map(OsString::from).to_vec();
+        let command = command(&quiet, Path::new("/bin/wavex-zgx"), 1);
+        assert_eq!(command.get_args().count(), 0);
     }
 
     #[test]

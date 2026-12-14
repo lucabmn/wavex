@@ -17,9 +17,12 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
                 engine.run().await
             })
         }
-        EngineCommand::Login => {
+        EngineCommand::Login(code) => {
             let runtime = tokio::runtime::Runtime::new()?;
-            runtime.block_on(auth_cli::login(engine_config_from_env()))
+            match code {
+                Some(code) => runtime.block_on(auth_cli::login_with_code(engine_config_from_env(), &code)),
+                None => runtime.block_on(auth_cli::login(engine_config_from_env())),
+            }
         }
         EngineCommand::Logout => {
             let runtime = tokio::runtime::Runtime::new()?;

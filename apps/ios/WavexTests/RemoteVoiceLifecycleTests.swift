@@ -2,6 +2,24 @@ import XCTest
 @testable import Wavex
 
 final class RemoteVoiceLifecycleTests: XCTestCase {
+    @MainActor
+    func testVoiceHeaderChangesWithTheChief() {
+        let first = VoiceViewController.Row.hero(name: "Juno")
+        XCTAssertNotEqual(first, VoiceViewController.Row.hero(name: "Atlas"))
+        XCTAssertNotEqual(first, VoiceViewController.Row.hero(name: nil))
+    }
+
+    func testAgentRetryKeepsItsChosenComputerAndClient() {
+        let owner = NSObject()
+        let retry = VoiceRetry(owner: owner, host: "chosen", agent: "juno")
+        XCTAssertTrue(retry.matches(owner: owner, host: "chosen", takesTargets: true))
+        XCTAssertFalse(retry.matches(owner: owner, host: "preferred", takesTargets: true))
+        XCTAssertFalse(retry.matches(owner: owner, host: "chosen", takesTargets: false))
+        XCTAssertFalse(retry.matches(owner: NSObject(), host: "chosen", takesTargets: true))
+        XCTAssertFalse(retry.matches(owner: nil, host: "chosen", takesTargets: true))
+        XCTAssertTrue(VoiceRetry(owner: owner, host: "old", agent: nil).matches(owner: owner, host: "old", takesTargets: false))
+    }
+
     func testCancelledContinuationIgnoresLateNativeSuccess() async {
         let slot = VoiceContinuation<String>()
         slot.finish(.failure(CancellationError()))
@@ -64,8 +82,24 @@ final class RemoteVoiceLifecycleTests: XCTestCase {
 
     @MainActor
     func testEveryEndReasonExplainsItself() {
-        for reason: VoiceEndReason in [.microphoneDenied, .audioUnavailable, .signInRequired, .usageUnavailable, .busy, .hostUnavailable, .hostIncompatible, .connectionLost] {
+        let reasons: [VoiceCallEnd] = [
+            .microphoneDenied, .audioUnavailable, .runtimeMissing, .signInRequired, .usageUnavailable, .busy,
+            .hostUnavailable, .hostIncompatible, .connectionLost, .updateHost, .calleeUnavailable, .other,
+        ]
+        for reason in reasons {
             XCTAssertFalse(RemoteVoiceController.message(for: reason, host: "Fedora").isEmpty)
+            XCTAssertFalse(RemoteVoiceController.message(for: reason, host: "Fedora", callee: "Juno").isEmpty)
         }
+    }
+
+    @MainActor
+    func testACallThatEndedOverAnAgentNamesWhatHelps() {
+        XCTAssertTrue(RemoteVoiceController.message(for: .calleeUnavailable, host: "Fedora", callee: "Juno").hasPrefix("Juno "))
+        XCTAssertTrue(RemoteVoiceController.message(for: .updateHost, host: "Fedora").contains("Fedora"))
+        XCTAssertTrue(RemoteVoiceController.message(for: .updateHost, host: "Fedora").contains(voiceUpdateHostHint()))
+        XCTAssertNil(RemoteVoiceController.remedy(for: .updateHost), "calling again can't update the voice device")
+        XCTAssertEqual(RemoteVoiceController.remedy(for: .microphoneDenied), "Settings")
+        XCTAssertEqual(RemoteVoiceController.remedy(for: .busy), "Retry")
+        XCTAssertEqual(RemoteVoiceController.remedy(for: .other), "Retry")
     }
 }

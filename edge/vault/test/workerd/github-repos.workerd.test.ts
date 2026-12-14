@@ -94,7 +94,7 @@ describe("githubRepos", () => {
     }
     expect(JSON.stringify(repos)).not.toContain(TOKEN);
 
-    const filtered = value(await vault().githubRepos(caller, "ZER"));
+    const filtered = value(await vault().githubRepos(caller, "WAV"));
     expect(filtered.map((r) => r.fullName)).toEqual(["wavex-org/desktop", "octo/Wavex-private"]);
   });
 

@@ -13,6 +13,9 @@ const REFUSED: [string, string][] = [
   ["POST", "/auth/orgs/org_1/invitations"],
   ["GET", "/onboarding"],
   ["POST", "/onboarding"],
+  ["GET", "/sandboxes/o"],
+  ["POST", "/sandboxes/o"],
+  ["DELETE", "/sandboxes/o/sbx-1"],
   ["GET", "/cloud/o"],
   ["POST", "/cloud/o/enable"],
   ["DELETE", "/cloud/o"],
@@ -60,6 +63,16 @@ const REFUSED: [string, string][] = [
 ];
 
 describe("runner policy", () => {
+  it("sandboxes and private agent machines may only address their own device", () => {
+    for (const deviceId of ["sbx-1", "cloud-agent-1"]) {
+      const machine = { ...runner, deviceId };
+      expect(refused(machine, "GET", `/device/${deviceId}/ws?role=host`)).toBe(false);
+      expect(refused(machine, "GET", "/device/cloud-2/ws?role=client")).toBe(true);
+      expect(refused(machine, "GET", "/device/laptop/status")).toBe(true);
+      expect(refused(machine, "POST", "/device/laptop/nudge")).toBe(true);
+      expect(refused(machine, "POST", "/cloud/o/sessions")).toBe(true);
+    }
+  });
   it("refuses account, vault admin, other devices, legacy rooms and registry internals — for runners only", () => {
     for (const [method, path] of REFUSED) {
       expect(refused(runner, method, path), `${method} ${path}`).toBe(true);
@@ -100,6 +113,34 @@ describe("runner policy", () => {
       ["GET", "/preview/o/ws"]
     ]) {
       expect(refused(runner, method!, path!), `${method} ${path}`).toBe(false);
+    }
+  });
+
+  it("lets only a team's device ask for a member's chat, and no machine near a person's integrations or their yes", () => {
+    const teamDevice: Verified = { userId: "team-o", orgId: "o", kind: "runner", deviceId: "tdev-1" };
+    for (const [method, path] of [
+      ["GET", "/integrations/o/chat/c1"],
+      ["GET", "/integrations/o/chat/c1/tools?app=outlook"],
+      ["POST", "/integrations/o/chat/c1/call"]
+    ]) {
+      expect(refused(teamDevice, method!, path!), `${method} ${path}`).toBe(false);
+      expect(refused(runner, method!, path!), `${method} ${path} (another machine)`).toBe(true);
+    }
+    for (const [method, path] of [
+      ["GET", "/integrations/o"],
+      ["POST", "/integrations/o/connect"],
+      ["DELETE", "/integrations/o/connections/ca_1"],
+      ["GET", "/integrations/o/tools?app=outlook"],
+      ["POST", "/integrations/o/call"],
+      ["GET", "/integrations/o/consents"],
+      ["PUT", "/integrations/o/consents/ag-1"],
+      ["DELETE", "/integrations/o/consents/ag-1"],
+      ["PUT", "/integrations/o/chat/c1"],
+      ["DELETE", "/integrations/o/chat/c1"]
+    ]) {
+      expect(refused(teamDevice, method!, path!), `${method} ${path}`).toBe(true);
+      expect(refused(runner, method!, path!), `${method} ${path} (another machine)`).toBe(true);
+      expect(refused(user, method!, path!), `${method} ${path} (user)`).toBe(false);
     }
   });
 });

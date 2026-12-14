@@ -62,7 +62,7 @@ state.host.choose = function(slots: { [string]: string }): any
 	return settled(true, nil)
 end
 state.host.import = function(path: string): any
-	local name = string.match(path, "([^/]+)$") or path
+	local name = string.match(path, "([^/\\]+)$") or path
 	note(`import:{name}`)
 	if string.find(path, "Broken", 1, true) then
 		return settled(false, { message = `could not parse JSONC theme {path}` })

@@ -66,6 +66,7 @@ impl RegistryDoc {
         if self.cloud_agent_choices(agent).get(choice) == Some(on) {
             return;
         }
-        self.write(KIND_CLOUD_AGENTS, agent, OpKind::Upsert, fields([(choice.field(), json!(on))]));
+        let written = self.write(KIND_CLOUD_AGENTS, agent, OpKind::Upsert, fields([(choice.field(), json!(on))]));
+        self.written(written, "set_cloud_agent_choice");
     }
 }

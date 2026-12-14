@@ -77,12 +77,13 @@ import codes.wavex.android.design.GeistMono
 import codes.wavex.android.design.LocalDarkTheme
 import codes.wavex.android.design.WallpaperHero
 import codes.wavex.android.design.ZIcon
+import codes.wavex.android.ui.AgentAvatar
 import codes.wavex.android.ui.TonalCircleButton
 import codes.wavex.android.ui.successColor
 import uniffi.wavex_core.CaptionFader
 import uniffi.wavex_core.CaptionFrame
 import uniffi.wavex_core.OrbPreset
-import uniffi.wavex_core.VoiceEndReason
+import uniffi.wavex_core.VoiceCallEnd
 import uniffi.wavex_core.VoiceOrb
 import uniffi.wavex_core.VoiceSpeaker
 import kotlin.math.min
@@ -153,31 +154,47 @@ fun VoiceStageScreen(
                     modifier = Modifier.align(Alignment.CenterStart),
                     container = MaterialTheme.colorScheme.surfaceContainerHighest,
                 )
-                Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-                    val dot = when {
-                        !s.active -> MaterialTheme.colorScheme.outline
-                        s.awaitingInput -> warningColor()
-                        s.muted -> MaterialTheme.colorScheme.outline
-                        else -> successColor()
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    s.callee?.let { callee ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AgentAvatar(callee, 20.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                callee.name,
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.height(3.dp))
                     }
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        s.elapsedText(now) ?: "–:––",
-                        fontFamily = GeistMono,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(s.hostName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val dot = when {
+                            !s.active -> MaterialTheme.colorScheme.outline
+                            s.awaitingInput -> warningColor()
+                            s.muted -> MaterialTheme.colorScheme.outline
+                            else -> successColor()
+                        }
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            s.elapsedText(now) ?: "–:––",
+                            fontFamily = GeistMono,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(s.hostName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                    }
                 }
                 val chatId = state?.chatId
                 if (chatId != null) {
                     Box(Modifier.align(Alignment.CenterEnd)) {
                         TonalCircleButton(
                             R.drawable.zi_chat_round_line,
-                            if (s.awaitingInput) "Answer Codex in the transcript" else "Open the voice transcript",
+                            if (s.awaitingInput) "Answer ${s.calleeName} in the transcript" else "Open the voice transcript",
                             onClick = { onOpenChat(chatId) },
                             container = MaterialTheme.colorScheme.surfaceContainerHighest,
                         )
@@ -270,15 +287,18 @@ fun VoiceStageScreen(
                                 controller.stop()
                             }
                         } else {
-                            PillButton(
-                                if (reason == VoiceEndReason.MICROPHONE_DENIED) "Open Settings" else "Call again",
-                                container = MaterialTheme.colorScheme.primary,
-                                content = Color.White,
-                            ) {
-                                if (reason == VoiceEndReason.MICROPHONE_DENIED) {
-                                    openAppSettings(context)
-                                } else if (!controller.start()) {
-                                    controller.dismissEndReason()
+                            // Calling again can't update a voice device: then only Close is left.
+                            if (reason == null || VoiceController.remedy(reason) != null) {
+                                PillButton(
+                                    if (reason == VoiceCallEnd.MICROPHONE_DENIED) "Open Settings" else "Call again",
+                                    container = MaterialTheme.colorScheme.primary,
+                                    content = Color.White,
+                                ) {
+                                    if (reason == VoiceCallEnd.MICROPHONE_DENIED) {
+                                        openAppSettings(context)
+                                    } else if (!controller.startAgain()) {
+                                        controller.dismissEndReason()
+                                    }
                                 }
                             }
                             PillButton("Close", MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.colorScheme.onSurface) {

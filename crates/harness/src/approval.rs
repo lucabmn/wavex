@@ -1,4 +1,4 @@
-use wavex_proto::{AccessMode, UserInputAnswer, UserInputQuestion};
+use wavex_proto::{AccessMode, RunRequest, UserInputAnswer, UserInputQuestion};
 
 pub const ALLOW: &str = "Yes";
 pub const DENY: &str = "No";
@@ -15,6 +15,84 @@ pub fn allowed_without_asking(access: AccessMode, action: Action) -> bool {
         AccessMode::AutoAcceptEdits => action == Action::Edit,
         AccessMode::Auto | AccessMode::Supervised => false,
     }
+}
+
+/// Marks a run as held: it is started with a limit that nothing said in the
+/// chat lifts. The engine sets it for a member's chat on a team's device,
+/// where the one who answers a question is the one the limit is there for.
+/// Every harness reads it where it would ask for more than the run has: a
+/// write outside the run's folder, another access mode, leaving a sandbox.
+/// Such a request is refused without being put to anybody. What stays
+/// inside the limit is asked as ever.
+pub const HELD_ENV: &str = "WAVEX_HELD_RUN";
+
+const HELD_TO_PLAN: &str = "plan";
+
+/// Holds `request`. With `plan` it is held to planning as well: the plan is
+/// whoever set the run up's to end, not the chat's.
+pub fn hold(request: &mut RunRequest, plan: bool) {
+    let how = if plan { HELD_TO_PLAN } else { "1" };
+    request.env.insert(HELD_ENV.to_owned(), how.to_owned());
+}
+
+pub fn held(request: &RunRequest) -> bool {
+    request.env.contains_key(HELD_ENV)
+}
+
+pub fn held_to_plan(request: &RunRequest) -> bool {
+    request.env.get(HELD_ENV).is_some_and(|how| how == HELD_TO_PLAN)
+}
+
+/// What a held run is told when it asks for more than it was started with.
+pub const HELD_REFUSAL: &str = "This chat runs with the access its agent was given, and nothing said in the chat gives it more: it writes only in its own folder and keeps its access mode. If the member needs more than that, tell them to ask a team admin";
+
+/// What a run held to planning is told when it wants to start on its plan.
+pub const HELD_PLAN_REFUSAL: &str = "This agent only plans in a member's chat: it doesn't start implementing from here. If the member wants the plan carried out, tell them to ask a team admin";
+
+/// Whether `path` names a place in the folder `cwd`, read as a harness reads
+/// it: absolute, or from `cwd`. By the names alone, so a link is taken for
+/// where it sits and not for where it leads. A path nobody can place (empty,
+/// or from a home directory) is outside.
+pub fn inside(cwd: &str, path: &str) -> bool {
+    use std::path::{Component, Path, PathBuf};
+    let path = path.trim();
+    if path.is_empty() || path.starts_with('~') {
+        return false;
+    }
+    // `\\?\C:\x` is `C:\x`, said so that `..` in it is no longer read.
+    let verbatim = |path: &'_ str| -> String { path.strip_prefix(r"\\?\").unwrap_or(path).to_owned() };
+    let (cwd, path) = (verbatim(cwd), verbatim(path));
+    let (cwd, path) = (cwd.as_str(), path.as_str());
+    let plain = |path: &Path| -> Option<PathBuf> {
+        let mut out = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !out.pop() {
+                        return None;
+                    }
+                }
+                part => out.push(part.as_os_str()),
+            }
+        }
+        Some(out)
+    };
+    let Some(root) = plain(Path::new(cwd)).filter(|root| root.has_root()) else {
+        return false;
+    };
+    let Some(target) = plain(&root.join(path)) else {
+        return false;
+    };
+    let folded = |path: &Path| -> Vec<String> {
+        path.components()
+            .map(|part| {
+                let part = part.as_os_str().to_string_lossy();
+                if cfg!(windows) { part.to_lowercase() } else { part.into_owned() }
+            })
+            .collect()
+    };
+    folded(&target).starts_with(&folded(&root))
 }
 
 pub fn question(header: impl Into<String>, question: impl Into<String>) -> UserInputQuestion {
@@ -98,5 +176,48 @@ mod tests {
         assert!(!approved(&q, &answer(&["No"])));
         assert!(!approved(&q, &answer(&["sure, go ahead"])));
         assert!(!approved(&q, &[]));
+    }
+
+    #[test]
+    fn a_held_run_says_so_and_how() {
+        let mut request: RunRequest =
+            serde_json::from_value(serde_json::json!({"prompt": "", "cwd": "/repo", "sandbox": "workspace-write"})).unwrap();
+        assert!(!held(&request) && !held_to_plan(&request));
+        hold(&mut request, false);
+        assert!(held(&request) && !held_to_plan(&request));
+        hold(&mut request, true);
+        assert!(held(&request) && held_to_plan(&request));
+        for told in [HELD_REFUSAL, HELD_PLAN_REFUSAL] {
+            assert!(told.ends_with("ask a team admin"), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_inside_a_folder_by_its_names_alone() {
+        let cwd = if cfg!(windows) { r"C:\data\agents\research\members\m-1" } else { "/data/agents/research/members/m-1" };
+        for path in ["notes.md", "./notes.md", "sub/deep/notes.md", "sub/../notes.md", " notes.md "] {
+            assert!(inside(cwd, path), "{path}");
+        }
+        assert!(inside(cwd, &format!("{cwd}/notes.md")));
+        for path in [
+            "",
+            "..",
+            "../m-2/notes.md",
+            "../../memory/MEMORY.md",
+            "sub/../../m-2/notes.md",
+            "../../../../../../../../etc/passwd",
+            "~/.ssh/id_ed25519",
+            "/etc/passwd",
+        ] {
+            assert!(!inside(cwd, path), "{path}");
+        }
+        // A folder beside it whose name only starts the same.
+        assert!(!inside(cwd, &format!("{cwd}-other/notes.md")));
+        assert!(!inside("members/m-1", "notes.md"), "a folder nobody can place holds nothing");
+        if cfg!(windows) {
+            assert!(inside(cwd, r"c:\DATA\agents\research\members\M-1\notes.md"));
+            assert!(inside(r"\\?\C:\data\agents\research\members\m-1", r"C:\data\agents\research\members\m-1\notes.md"));
+            assert!(!inside(cwd, r"D:\data\agents\research\members\m-1\notes.md"));
+        }
     }
 }

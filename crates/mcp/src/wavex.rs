@@ -31,6 +31,10 @@ pub struct Origin {
     pub access: wavex_proto::AccessMode,
     pub cwd: Option<String>,
     pub allow_external_pool_calls: bool,
+    /// The chat is a member's chat with a team's agent, or one started
+    /// from it, on a team's device. The engine says so; it decides nothing
+    /// (the engine's gate does), only which tools are offered.
+    pub member_thread: bool,
 }
 
 impl Default for Origin {
@@ -45,6 +49,7 @@ impl Default for Origin {
             access: wavex_proto::AccessMode::FullAccess,
             cwd: None,
             allow_external_pool_calls: true,
+            member_thread: false,
         }
     }
 }
@@ -107,6 +112,7 @@ impl Origin {
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned()),
             allow_external_pool_calls: read("WAVEX_RESTRICT_EXTERNAL_POOL").as_deref() != Some("1"),
+            member_thread: read(crate::tools::member::MEMBER_THREAD_ENV).as_deref() == Some("1"),
         }
     }
 }
@@ -326,6 +332,11 @@ impl Wavex {
 
     pub async fn chats(&self) -> anyhow::Result<Vec<Chat>> {
         self.snapshot_as(methods::WATCH_CHATS, json!({})).await
+    }
+
+    /// The person's persistent agents and their groups.
+    pub async fn agents(&self) -> anyhow::Result<wavex_proto::AgentsState> {
+        self.snapshot_as(methods::WATCH_AGENTS, json!({})).await
     }
 
     pub async fn sessions(&self) -> anyhow::Result<Vec<Session>> {
@@ -1047,6 +1058,9 @@ mod tests {
             last_seen_at: None,
             room_gen: None,
             sleep: None,
+            agent_id: None,
+            task: None,
+            member_id: None,
         }
     }
 

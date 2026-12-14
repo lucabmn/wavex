@@ -228,7 +228,7 @@ impl Tools {
                 .await?;
             return serde_json::to_value(schema).map_err(|e| e.to_string());
         }
-        let servers = pool.list_servers().await;
+        let servers = pool.list_servers(&scope).await;
         let tools = pool
             .list_tools(&scope, args.server, args.search, args.refresh)
             .await?;

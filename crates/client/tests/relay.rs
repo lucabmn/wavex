@@ -47,6 +47,7 @@ fn device_row(relay: bool) -> Device {
         version: Some(env!("CARGO_PKG_VERSION").into()),
         cursor_sdk_version: None,
         capabilities,
+        placement: Default::default(),
     }
 }
 
@@ -74,6 +75,9 @@ fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
         parent_chat_id: None,
         child_kind: None,
         sleep: None,
+        agent_id: None,
+        task: None,
+        member_id: None,
     }
 }
 

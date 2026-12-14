@@ -59,11 +59,23 @@ fn front_page_mirrors_the_desktop_sidebar() {
         [
             "chat-visuals",
             "chat-release",
+            "chat-task-pricing",
             "chat-cjk",
             "chat-home",
+            "chat-task-email",
+            "chat-juno",
+            "chat-task-certs",
+            "chat-task-support",
             "chat-deploy",
+            "chat-scout",
+            "chat-task-changelog",
+            "chat-quill",
+            "chat-task-faq",
+            "chat-otto",
+            "chat-penny",
             "chat-blog"
-        ]
+        ],
+        "the agents' chats are chats like any other, as in the desktop's sidebar"
     );
     assert_eq!(ids(&ws.archived), ["chat-oklch", "chat-presence"]);
     assert_eq!(
@@ -109,7 +121,25 @@ fn front_page_mirrors_the_desktop_sidebar() {
     let cjk = ws.session("chat-cjk").unwrap();
     assert_eq!(cjk.project.as_ref().unwrap().color_index, wavex.color_index);
     assert_ne!(ws.project("space-edge").unwrap().group_key, wavex.group_key);
-    assert_eq!(ids(&ws.projectless), ["chat-visuals", "chat-home"]);
+    // An agent's chats run in no project, so they are all here too.
+    assert_eq!(
+        ids(&ws.projectless),
+        [
+            "chat-visuals",
+            "chat-task-pricing",
+            "chat-home",
+            "chat-task-email",
+            "chat-juno",
+            "chat-task-certs",
+            "chat-task-support",
+            "chat-scout",
+            "chat-task-changelog",
+            "chat-quill",
+            "chat-task-faq",
+            "chat-otto",
+            "chat-penny"
+        ]
+    );
     assert!(ws.devices.iter().any(|d| d.is_self && d.id == "ios-test"));
     assert!(!ws.device("dev-studio").unwrap().online);
 
@@ -708,4 +738,302 @@ fn delegation_lists_its_children_as_subagents_and_answers_them_in_their_own_chat
     assert_eq!(input.questions[0].options, ["main", "release/0.3", "next"]);
 
     assert!(session.composer().live.can_interrupt);
+}
+
+const TEAM: &str = "org-harbor";
+const TEAM_USABLE: &str = "team-marlow";
+const TEAM_SEEN: &str = "team-pike";
+const TEAM_CHAT: &str = "team-chat-notes";
+const TEAM_STARTED_CHAT: &str = "team-chat-changes";
+/// An agent whose machine never said it is there.
+const TEAM_AWAY: &str = "team-sable";
+/// An agent the person keeps, put away, with the chat it was left with.
+const TEAM_SHELVED: &str = "team-finch";
+const TEAM_SHELVED_CHAT: &str = "team-chat-handbook";
+
+fn ask<T>(ask: impl std::future::Future<Output = T>) -> T {
+    wavex_client::runtime::shared().block_on(ask)
+}
+
+#[test]
+fn the_demo_has_a_team_beside_the_persons_own_account() {
+    use wavex_client::{TeamAccess, TeamChatReadOnly, TeamReach, TeamRight};
+
+    let (client, _dir) = demo(fast());
+    let teams = client.teams();
+    assert_eq!(teams.teams.len(), 1);
+    let team = client.team(TEAM).expect("the demo's team");
+    assert_eq!(team.name.as_deref(), Some("Harbor Studio"));
+    assert_eq!(team.access, TeamAccess::Member);
+    assert!(team.synced);
+    let rights: Vec<(&str, TeamRight)> = team.agents.iter().map(|a| (a.id.as_str(), a.right)).collect();
+    assert_eq!(
+        rights,
+        [
+            (TEAM_USABLE, TeamRight::Use),
+            (TEAM_SEEN, TeamRight::See),
+            (TEAM_AWAY, TeamRight::Use),
+            (TEAM_SHELVED, TeamRight::Manage)
+        ]
+    );
+
+    // One to use, whose machine is there, with an app it was given since
+    // the person said yes.
+    let usable = team.agent(TEAM_USABLE).unwrap();
+    assert!(usable.can_chat && usable.consented);
+    assert!(!usable.can_call && !usable.archived && !usable.home_missing);
+    assert_eq!(usable.reach, TeamReach::Reachable);
+    assert!(usable.integrations_known);
+    assert_eq!(usable.integrations, ["github", "linear", "notion"]);
+    assert_eq!(usable.consented_apps, ["github", "linear"]);
+    assert_eq!(usable.unconsented_apps, ["notion"]);
+    let chats: Vec<(&str, Option<TeamChatReadOnly>)> =
+        usable.chats.iter().map(|c| (c.id.as_str(), c.read_only_reason)).collect();
+    assert_eq!(chats, [(TEAM_CHAT, None), (TEAM_STARTED_CHAT, Some(TeamChatReadOnly::StartedByAgent))]);
+    assert!(!usable.chats[0].read_only && usable.chats[1].read_only);
+    assert_eq!(usable.chats[1].thread_id, TEAM_CHAT);
+    assert_eq!(usable.chats[0].member_name.as_deref(), Some("Robin Vale"));
+    let seen = team.agent(TEAM_SEEN).unwrap();
+    assert!(!seen.can_chat && !seen.consented && seen.chats.is_empty());
+    assert!(seen.consented_apps.is_empty() && seen.unconsented_apps.is_empty());
+
+    // One whose machine was not heard: said so, and still theirs to write to.
+    let away = team.agent(TEAM_AWAY).unwrap();
+    assert_eq!(away.reach, TeamReach::Unreachable);
+    assert_eq!(away.status, wavex_client::workspace::AgentStatus::Offline);
+    assert!(away.can_chat && !away.archived);
+
+    // One that was put away, kept by the person: there to read, not to use.
+    let shelved = team.agent(TEAM_SHELVED).unwrap();
+    assert!(shelved.archived && !shelved.can_chat && !shelved.consented);
+    let kept: Vec<(&str, Option<TeamChatReadOnly>)> =
+        shelved.chats.iter().map(|c| (c.id.as_str(), c.read_only_reason)).collect();
+    assert_eq!(kept, [(TEAM_SHELVED_CHAT, Some(TeamChatReadOnly::AgentArchived))]);
+
+    // Beside the account, never in it.
+    let ws = client.workspace();
+    assert!(ws.session(TEAM_CHAT).is_none() && ws.session(TEAM_STARTED_CHAT).is_none());
+    assert!(ws.agents.agent(TEAM_USABLE).is_none() && ws.agents.agent(TEAM_SEEN).is_none());
+    assert!(ws.device("tdev-harbor-1").is_none());
+    assert!(client.search("Release notes for 3.0", 20).iter().all(|hit| hit.session.id != TEAM_CHAT));
+
+    // The smaller fixtures have no team.
+    let (bare, _dir) = demo(DemoOptions {
+        fixture: DemoFixture::NoProjects,
+        ..fast()
+    });
+    assert!(bare.teams().teams.is_empty());
+}
+
+#[test]
+fn a_demo_team_chat_takes_a_message_and_the_one_the_agent_started_does_not() {
+    let (client, _dir) = demo(fast());
+    let session = client.open_session(TEAM_CHAT).unwrap();
+    session.set_view_attached(true);
+    assert!(!session.snapshot().transcript().is_empty(), "the chat opens with what was said in it");
+    let SendOutcome::Started { message_id } = session.send(SendRequest::text("Shorter, please.")).unwrap() else {
+        panic!("an idle chat starts a turn");
+    };
+    wait_for("the agent's reply", Duration::from_secs(15), || {
+        let snap = session.snapshot();
+        let composer = session.composer();
+        !snap.working
+            && !snap.streaming
+            && !composer.live.turn_running
+            && snap.entry(&message_id).is_some_and(|e| e.echo.is_none())
+            && snap.transcript().last().unwrap().message.status == Some(MessageStatus::Complete)
+            && snap.transcript().last().unwrap().message.role == MessageRole::Assistant
+    });
+    wait_for("the team's row idle", Duration::from_secs(5), || {
+        client.team(TEAM).unwrap().chat(TEAM_CHAT).is_some_and(|c| c.indicator == ChatIndicator::Idle)
+    });
+    // What its host said of the chat went to the team, not to the account.
+    assert!(client.workspace().session(TEAM_CHAT).is_none());
+
+    let started = client.open_session(TEAM_STARTED_CHAT).unwrap();
+    assert!(!started.snapshot().transcript().is_empty());
+    assert!(matches!(
+        started.send(SendRequest::text("And me?")),
+        Err(wavex_client::ClientError::ReadOnly { why: wavex_client::TeamChatReadOnly::StartedByAgent, .. })
+    ));
+    // Nothing else is written into it either.
+    for refused in [started.interrupt(), started.respond_input("request-1", Vec::new())] {
+        assert!(matches!(&refused, Err(wavex_client::ClientError::ReadOnly { .. })), "{refused:?}");
+    }
+
+    // The chat of an agent that was put away opens to be read, and no more.
+    let shelved = client.open_session(TEAM_SHELVED_CHAT).unwrap();
+    assert!(!shelved.snapshot().transcript().is_empty());
+    assert!(matches!(
+        shelved.send(SendRequest::text("Still there?")),
+        Err(wavex_client::ClientError::ReadOnly { why: wavex_client::TeamChatReadOnly::AgentArchived, .. })
+    ));
+}
+
+#[test]
+fn a_demo_member_starts_names_and_consents_as_the_team_allows() {
+    use wavex_client::{TeamError, TeamRefusal};
+
+    let (client, _dir) = demo(fast());
+    let chat_id = ask(client.start_team_chat(TEAM, TEAM_USABLE, Some("Changelog wording"))).unwrap();
+    let shown = client.team(TEAM).unwrap().chat(&chat_id).cloned().expect("the new chat");
+    assert_eq!(shown.title, "Changelog wording");
+    assert!(!shown.read_only);
+    assert_eq!(shown.member_name.as_deref(), Some("Robin Vale"));
+    assert!(client.workspace().session(&chat_id).is_none());
+
+    ask(client.rename_team_chat(TEAM, &chat_id, "Changelog, final")).unwrap();
+    ask(client.archive_team_chat(TEAM, &chat_id, true)).unwrap();
+    let shown = client.team(TEAM).unwrap().chat(&chat_id).cloned().unwrap();
+    assert!(shown.archived && shown.title == "Changelog, final");
+    client.mark_team_chat_seen(TEAM, TEAM_STARTED_CHAT).unwrap();
+
+    // A yes for the one app that was shown adds to what was said before.
+    ask(client.consent_to_team_apps(TEAM, TEAM_USABLE, &["notion".into()])).unwrap();
+    let usable = client.team(TEAM).unwrap().agent(TEAM_USABLE).cloned().unwrap();
+    assert_eq!(usable.consented_apps, ["github", "linear", "notion"]);
+    assert!(usable.unconsented_apps.is_empty());
+    ask(client.set_team_consent(TEAM, TEAM_USABLE, false)).unwrap();
+    let usable = client.team(TEAM).unwrap().agent(TEAM_USABLE).cloned().unwrap();
+    assert!(!usable.consented && usable.consented_apps.is_empty());
+    assert_eq!(usable.unconsented_apps, ["github", "linear", "notion"]);
+    ask(client.set_team_consent(TEAM, TEAM_USABLE, true)).unwrap();
+    let usable = client.team(TEAM).unwrap().agent(TEAM_USABLE).cloned().unwrap();
+    assert!(usable.consented && usable.unconsented_apps.is_empty());
+
+    // Nothing is started with an agent that was put away, and no yes is
+    // given for it.
+    let refused = ask(client.start_team_chat(TEAM, TEAM_SHELVED, None));
+    assert!(matches!(&refused, Err(TeamError::Refused { what: TeamRefusal::AgentArchived, .. })), "{refused:?}");
+    let refused = ask(client.set_team_consent(TEAM, TEAM_SHELVED, true));
+    assert!(matches!(&refused, Err(TeamError::Rejected { .. })), "{refused:?}");
+
+    let refused = ask(client.start_team_chat(TEAM, TEAM_SEEN, None));
+    assert!(matches!(&refused, Err(TeamError::Refused { what: TeamRefusal::NotGranted, .. })), "{refused:?}");
+    let refused = ask(client.rename_team_chat(TEAM, TEAM_STARTED_CHAT, "Mine"));
+    assert!(matches!(&refused, Err(TeamError::Refused { what: TeamRefusal::StartedChat, .. })), "{refused:?}");
+    let refused = ask(client.set_team_consent(TEAM, TEAM_SEEN, true));
+    assert!(
+        matches!(&refused, Err(TeamError::Rejected { what: Some(TeamRefusal::NotGranted), .. })),
+        "{refused:?}"
+    );
+    assert!(client.team(TEAM).unwrap().agent(TEAM_SEEN).unwrap().chats.is_empty());
+}
+
+#[test]
+fn the_demo_archives_an_agents_main_chat_and_continues_in_a_new_one() {
+    use wavex_client::{AgentDraft, AgentPlace, AgentsError};
+    let (client, _dir) = demo(fast());
+    let run = |id: &str| wavex_client::runtime::shared().block_on(client.archive_and_continue_main_chat(id));
+    let draft = AgentDraft {
+        name: "Ledger".into(),
+        home_device_id: Some("dev-mac".into()),
+        place: AgentPlace::Host,
+        ..AgentDraft::default()
+    };
+    let id = client.save_agent(None, &draft).unwrap();
+    let old = client.workspace().agents.agent(&id).and_then(|agent| agent.main_chat_id.clone()).unwrap();
+
+    let done = run(&id).unwrap();
+    assert_eq!((done.agent_id.as_str(), done.previous_chat_id.as_str()), (id.as_str(), old.as_str()));
+    assert_ne!(done.main_chat_id, old);
+    let ws = client.workspace();
+    assert_eq!(ws.agents.agent(&id).and_then(|agent| agent.main_chat_id.clone()), Some(done.main_chat_id.clone()));
+    assert!(ws.session(&old).is_some_and(|row| row.archived), "the old one is archived and still there");
+    assert!(ws.session(&done.main_chat_id).is_some_and(|row| !row.archived && row.title == "Ledger"));
+    assert!(client.open_session(&done.main_chat_id).is_ok(), "the app opens it next");
+
+    // An agent put away carries on in nothing new, in its home's words.
+    client.set_agent_archived(&id, true).unwrap();
+    assert_eq!(
+        run(&id),
+        Err(AgentsError::Refused {
+            reason: "Ledger is archived: bring it back before it carries on in a new main chat".into()
+        })
+    );
+    assert_eq!(run("nobody"), Err(AgentsError::NotFound("nobody".into())));
+}
+
+#[test]
+fn the_demo_takes_every_change_to_agents_and_machines() {
+    use wavex_client::{
+        AgentDraft, AgentGroupDraft, AgentPlace, AgentsError, IntegrationState, NeedsYouKind, RequestStatus,
+        SandboxAction, SandboxRunState, TaskLane,
+    };
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        wavex_client::runtime::shared().block_on(future)
+    }
+    let (client, _dir) = demo(fast());
+
+    // Agents, groups and tasks, where the demo's computers run them.
+    let homes = client.agent_homes();
+    let mac = homes.iter().find(|home| home.device_id == "dev-mac").unwrap();
+    assert!(mac.runs_agents && mac.runs_sandboxes && mac.online);
+    let studio = homes.iter().find(|home| home.device_id == "dev-studio").unwrap();
+    assert!(!studio.runs_agents && !studio.online);
+    let draft = AgentDraft {
+        name: "Ledger".into(),
+        home_device_id: Some("dev-mac".into()),
+        place: AgentPlace::Host,
+        ..AgentDraft::default()
+    };
+    let id = client.save_agent(None, &draft).unwrap();
+    let agent = client.workspace().agents.agent(&id).cloned().unwrap();
+    assert!(agent.main_chat_id.is_some());
+    let in_sandbox = AgentDraft { name: "Boxed".into(), place: AgentPlace::Sandbox, ..draft.clone() };
+    let boxed = client.save_agent(None, &in_sandbox).unwrap();
+    let boxed = client.workspace().agents.agent(&boxed).cloned().unwrap();
+    assert_eq!(boxed.sandbox.as_ref().map(|s| s.keeper_device_id.as_str()), Some("dev-mac"));
+    assert!(boxed.main_chat_id.is_none(), "its machine makes it");
+    let away = AgentDraft { home_device_id: Some("dev-studio".into()), ..draft.clone() };
+    assert!(matches!(client.save_agent(None, &away), Err(AgentsError::Unsupported { .. })));
+    let quill = client.workspace().agents.agent("quill").cloned().unwrap();
+    assert_eq!(quill.sandbox.as_ref().and_then(|s| s.device_id.as_deref()), Some("sbx-quill"));
+    let group = client.save_agent_group(None, &AgentGroupDraft { name: "Books".into(), ..Default::default() }).unwrap();
+    client.save_agent(Some(&id), &AgentDraft { group_id: Some(group.clone()), ..draft }).unwrap();
+    let task = client.create_agent_task(&id, Some("Close March")).unwrap();
+    client.set_task_lane(&task, Some(TaskLane::Doing), None).unwrap();
+    client.set_agent_archived(&id, true).unwrap();
+    client.set_agent_archived(&id, false).unwrap();
+    client.delete_agent_group(&group).unwrap();
+    client.delete_agent(&id).unwrap();
+
+    // Integrations: a sign-in started is done by the time it is asked after.
+    let view = run(client.refresh_integrations()).unwrap();
+    let outlook = view.apps.iter().find(|app| app.id == "outlook").unwrap();
+    assert_eq!(outlook.state, IntegrationState::Connected);
+    let url = run(client.connect_integration("sharepoint")).unwrap();
+    assert!(url.starts_with("https://"));
+    wait_for("the sign-in", Duration::from_secs(5), || {
+        let view = client.integrations();
+        view.connecting.is_none()
+            && view.apps.iter().any(|app| app.id == "sharepoint" && app.state == IntegrationState::Connected)
+    });
+    run(client.disconnect_integration("ca_outlook")).unwrap();
+    assert!(client.integrations().apps.iter().any(|app| app.id == "outlook" && app.state == IntegrationState::NotConnected));
+
+    // Sandboxes and servers.
+    let kept = run(client.list_sandboxes("dev-mac")).unwrap();
+    assert_eq!(kept.sandboxes[0].device_id, "sbx-quill");
+    let stopped = run(client.sandbox_action("dev-mac", "sbx-quill", SandboxAction::Stop)).unwrap();
+    assert_eq!(stopped.state, SandboxRunState::Stopped);
+    assert!(matches!(run(client.list_sandboxes("dev-vps")), Err(AgentsError::Unsupported { .. })));
+    assert!(matches!(run(client.list_sandboxes("dev-studio")), Err(AgentsError::Unsupported { .. })));
+    let servers = run(client.list_servers()).unwrap();
+    let build_box = servers.iter().find(|server| server.device_id == "srv-4f7k2m").unwrap();
+    assert!(build_box.online && build_box.agent_ids.contains(&"otto".to_owned()));
+    let added = run(client.add_server(Some("lab"))).unwrap();
+    assert!(!added.server.enrolled && added.code.len() == 9);
+    run(client.remove_server(&added.server.device_id)).unwrap();
+    assert_eq!(run(client.list_servers()).unwrap().len(), servers.len());
+
+    // What Scout asked of the MacBook's MCP servers, answered there.
+    let asked = client.workspace().needs_you.items.iter().find(|item| item.kind == NeedsYouKind::McpRequest).cloned();
+    let asked = asked.expect("the demo's MCP request");
+    assert_eq!(asked.agent_id.as_deref(), Some("scout"));
+    let outcome = run(client.answer_mcp_request("dev-mac", "req-sentry", true)).unwrap();
+    assert_eq!(outcome.status, RequestStatus::Approved);
+    assert!(!client.workspace().needs_you.items.iter().any(|item| item.kind == NeedsYouKind::McpRequest));
+    let mcp = run(client.list_mcp_servers("dev-mac")).unwrap();
+    assert!(mcp.iter().any(|server| server.id == "sentry"));
 }

@@ -1,6 +1,16 @@
 mod agent_gate;
+mod member_gate;
+mod peer_gate;
 mod device_stats;
 mod remote_plugins;
+mod agent_requests;
+mod cloud_agents;
+mod sandboxes;
+mod servers;
+mod integrations;
+mod main_chat;
+mod routines;
+mod team;
 mod voice_chat;
 mod voice_remote;
 use async_trait::async_trait;
@@ -760,6 +770,8 @@ enum MutateParams {
     #[serde(rename_all = "camelCase")]
     RenameDevice { device_id: String, name: String },
     #[serde(rename_all = "camelCase")]
+    SetDevicePlacement { device_id: String, placement: String },
+    #[serde(rename_all = "camelCase")]
     RemoveDevice { device_id: String },
     #[serde(rename_all = "camelCase")]
     MarkChatSeen {
@@ -772,6 +784,54 @@ enum MutateParams {
         chat_id: String,
         #[serde(default)]
         until: Option<i64>,
+    },
+    /// Makes an agent, or changes the fields `agent` names on it (`null`
+    /// clears one). The reply carries the agent as saved.
+    #[serde(rename_all = "camelCase")]
+    SaveAgent {
+        agent_id: String,
+        #[serde(default)]
+        agent: serde_json::Value,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetAgentArchived { agent_id: String, archived: bool },
+    #[serde(rename_all = "camelCase")]
+    DeleteAgent { agent_id: String },
+    #[serde(rename_all = "camelCase")]
+    SaveAgentGroup {
+        group_id: String,
+        #[serde(default)]
+        group: serde_json::Value,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteAgentGroup { group_id: String },
+    /// Hands the agent a task: a new chat of its own, on its device.
+    #[serde(rename_all = "camelCase")]
+    CreateAgentTask {
+        agent_id: String,
+        chat_id: String,
+        #[serde(default)]
+        title: Option<String>,
+        /// The chat that hands it over. Only the agent gate says so: from
+        /// anyone else the task is the person's.
+        #[serde(default)]
+        assigned_by: Option<String>,
+    },
+    /// Moves a task on its agent's board; no lane lets it follow the chat.
+    #[serde(rename_all = "camelCase")]
+    SetChatTask {
+        chat_id: String,
+        #[serde(default, deserialize_with = "wavex_proto::lenient_task_lane")]
+        lane: Option<wavex_proto::TaskLane>,
+        #[serde(default)]
+        rank: Option<String>,
+    },
+    /// Says what a chat's agent needs the person for; no text clears it.
+    #[serde(rename_all = "camelCase")]
+    SetChatNeeds {
+        chat_id: String,
+        #[serde(default)]
+        text: Option<String>,
     },
 }
 
@@ -803,6 +863,12 @@ pub struct EngineRpc {
     viewport_focus: crate::desktop_notify::ViewportFocus,
     plugins: Option<crate::plugins::Plugins>,
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
+    routines: Option<crate::routines::Routines>,
+    agent_requests: Option<crate::agent_requests::AgentRequests>,
+    sandboxes: Option<crate::sandbox::Sandboxes>,
+    integrations: Option<crate::integrations::Integrations>,
+    /// The team of the person's organization, where this engine keeps one.
+    team: Option<crate::team_member::TeamMember>,
     engine_info: EngineInfo,
 }
 
@@ -830,6 +896,9 @@ impl EngineRpc {
             cursor_sdk_version: Some(wavex_harness::CursorHarness::sdk_version().into()),
             capabilities: {
                 let mut capabilities = wavex_proto::capabilities::current();
+                if crate::cloud_agents::personal_device(workspace.device_id(), &crate::runner::device_platform()) {
+                    capabilities.push(wavex_proto::capabilities::CLOUD_AGENTS_V1.into());
+                }
                 if crate::desktop_notify::enabled() {
                     capabilities
                         .push(wavex_proto::capabilities::DESKTOP_NOTIFICATIONS_V1.to_string());
@@ -866,8 +935,44 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            routines: None,
+            agent_requests: None,
+            sandboxes: None,
+            integrations: None,
+            team: None,
             engine_info,
         }
+    }
+
+    pub fn with_routines(mut self, routines: crate::routines::Routines) -> Self {
+        self.routines = Some(routines);
+        self
+    }
+
+    pub fn with_integrations(mut self, integrations: crate::integrations::Integrations) -> Self {
+        self.integrations = Some(integrations);
+        self
+    }
+
+    /// This engine keeps the team of the person's organization beside their
+    /// own registry, and says so.
+    pub fn with_team(mut self, team: crate::team_member::TeamMember) -> Self {
+        let capability = wavex_proto::capabilities::TEAM_AGENTS_V1;
+        if !self.engine_info.capabilities.iter().any(|c| c == capability) {
+            self.engine_info.capabilities.push(capability.to_string());
+        }
+        self.team = Some(team);
+        self
+    }
+
+    pub fn with_sandboxes(mut self, sandboxes: crate::sandbox::Sandboxes) -> Self {
+        self.sandboxes = Some(sandboxes);
+        self
+    }
+
+    pub fn with_agent_requests(mut self, requests: crate::agent_requests::AgentRequests) -> Self {
+        self.agent_requests = Some(requests);
+        self
     }
 
     pub fn with_plugins(mut self, plugins: crate::plugins::Plugins) -> Self {
@@ -952,24 +1057,7 @@ impl EngineRpc {
     }
 
     fn cloud(&self) -> crate::cloud_client::CloudClient {
-        use crate::cloud_client::CloudClient;
-        if self.engine_info.workspace_scope == WorkspaceScope::Local {
-            return CloudClient::unavailable();
-        }
-        let Some(edge) = self.workspace.edge() else {
-            return CloudClient::unavailable();
-        };
-        let org_id = match &self.auth {
-            Some(auth) if auth.workos_enabled() => match auth.state() {
-                crate::auth::AuthState::SignedIn {
-                    org_id: Some(org_id),
-                    ..
-                } => org_id,
-                _ => return CloudClient::unavailable(),
-            },
-            _ => self.workspace.org_id().to_string(),
-        };
-        CloudClient::new(edge.url.clone(), org_id, edge.token.clone())
+        crate::cloud_client::for_workspace(self.engine_info.workspace_scope, &self.workspace, self.auth.as_ref())
     }
 
     fn host_switches_providers(&self, chat_id: &str) -> bool {
@@ -1229,6 +1317,14 @@ impl EngineRpc {
             matches!(wavex_rpc::caller(), wavex_rpc::Caller::Agent { .. })
                 && device_id.is_some_and(|device| !device.is_empty() && device != parent)
         };
+        if let Some(parent) = parent_chat_id
+            && let Some(host) = self.cloud_agent_child(parent)?
+        {
+            return Ok(Some(host));
+        }
+        if device_id.is_some_and(wavex_proto::is_cloud_agent_device) || crate::runner::agent_session().is_some() {
+            return Err(RpcError::Failed("Start a task or a side chat with this Cloud agent".into()));
+        }
         if !cloud
             && let Some(parent) = parent_chat_id
             && let Some(parent) = self.workspace.chat(parent).map_err(failed)?
@@ -1386,8 +1482,7 @@ impl EngineRpc {
                 return Err(RpcError::BadParams("chat belongs to another device".into()));
             }
             if chat.space_id.is_none() {
-                let cwd = chat.cwd.as_deref().unwrap_or("~");
-                return crate::repos::resolve_chat_cwd(cwd, &self.repos.scratch_root())
+                return crate::repos::chat_folder(&self.workspace, &chat, &self.repos.scratch_root())
                     .map(std::path::PathBuf::from)
                     .map_err(RpcError::Failed);
             }
@@ -1978,8 +2073,10 @@ impl EngineRpc {
                 cloud_reach: _,
             } => {
                 tracing::debug!(target: "first_word", chat = %chat_id, "create chat");
+                // What the voice session starts is the person's own. What an
+                // agent's voice starts stays that agent's, like any chat of its.
                 let parent_chat_id = parent_chat_id
-                    .filter(|parent| !wavex_proto::voice::is_orchestrator_chat(parent));
+                    .filter(|parent| !wavex_proto::voice::is_voice_session_chat(parent));
                 self.workspace
                     .create_chat_hosted(
                         &chat_id,
@@ -2038,7 +2135,7 @@ impl EngineRpc {
                     .iter()
                     .filter(|chat| {
                         chat.space_id.as_deref() == Some(space_id.as_str())
-                            && wavex_proto::is_cloud_device(&chat.device_id, "")
+                            && crate::cloud_agents::project_machine(&chat.device_id)
                     })
                     .map(|chat| chat.id.clone())
                     .collect();
@@ -2046,7 +2143,7 @@ impl EngineRpc {
                     .iter()
                     .filter(|chat| {
                         chat.space_id.is_none()
-                            && wavex_proto::is_cloud_device(&chat.device_id, "")
+                            && crate::cloud_agents::project_machine(&chat.device_id)
                             && chat
                                 .parent_chat_id
                                 .as_ref()
@@ -2147,7 +2244,7 @@ impl EngineRpc {
                     .chat(&chat_id)
                     .ok()
                     .flatten()
-                    .is_some_and(|chat| wavex_proto::is_cloud_device(&chat.device_id, ""));
+                    .is_some_and(|chat| crate::cloud_agents::project_machine(&chat.device_id));
                 let children = chat_descendants(
                     &self.workspace.read_chats().unwrap_or_default(),
                     &chat_id,
@@ -2179,6 +2276,23 @@ impl EngineRpc {
                 .rename_device(&device_id, &name)
                 .map_err(failed)
                 .map(drop),
+            MutateParams::SetDevicePlacement { device_id, placement } => {
+                let Some(placement) =
+                    wavex_proto::DevicePlacement::ALL.into_iter().find(|known| known.as_str() == placement)
+                else {
+                    return Err(RpcError::BadParams("placement".into()));
+                };
+                // Where agents go is said of a computer: a phone, a Cloud
+                // machine and a sandbox take none by placement.
+                let devices = self.workspace.read_devices().map_err(failed)?;
+                let Some(device) = devices.iter().find(|device| device.id == device_id) else {
+                    return Err(RpcError::BadParams("unknown_device".into()));
+                };
+                if !device.is_computer() {
+                    return Err(RpcError::BadParams("not_a_computer".into()));
+                }
+                self.workspace.set_device_placement(&device_id, placement).map_err(failed).map(drop)
+            }
             MutateParams::RemoveDevice { device_id } => {
                 if device_id == self.workspace.device_id() {
                     return Err(RpcError::BadParams("this_device".into()));
@@ -2198,6 +2312,11 @@ impl EngineRpc {
                     });
                 if cloud {
                     return Err(RpcError::BadParams("cloud_device".into()));
+                }
+                // A sandbox goes with its agent: the computer that runs it
+                // takes down the machine, what let it in, and this row.
+                if wavex_proto::is_sandbox_device(&device_id) {
+                    return Err(RpcError::BadParams("sandbox_device".into()));
                 }
                 if self.workspace.peer_liveness(&device_id) == wavex_rpc::PeerLiveness::Live {
                     return Err(RpcError::Failed("device_online".into()));
@@ -2229,6 +2348,54 @@ impl EngineRpc {
                     .map_err(failed)
                     .map(drop)
             }
+            MutateParams::SaveAgent { agent_id, agent } => {
+                // A run parked under the old instructions is dropped when its
+                // chat next runs: it is started over with the new ones.
+                self.workspace.save_agent(&agent_id, &agent).map_err(failed).map(drop)
+            }
+            MutateParams::SetAgentArchived { agent_id, archived } => {
+                match self.workspace.set_agent_archived(&agent_id, archived) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(RpcError::Failed(format!("no such agent: {agent_id}"))),
+                    Err(e) => Err(failed(e)),
+                }
+            }
+            MutateParams::DeleteAgent { agent_id } => {
+                self.workspace.delete_agent(&agent_id).map_err(failed).map(drop)
+            }
+            MutateParams::SaveAgentGroup { group_id, group } => {
+                self.workspace.save_agent_group(&group_id, &group).map_err(failed).map(drop)
+            }
+            MutateParams::DeleteAgentGroup { group_id } => {
+                self.workspace.delete_agent_group(&group_id).map_err(failed).map(drop)
+            }
+            MutateParams::CreateAgentTask { agent_id, chat_id, title, assigned_by } => {
+                let agent = self
+                    .workspace
+                    .agent(&agent_id)
+                    .ok_or_else(|| RpcError::Failed(format!("no such agent: {agent_id}")))?;
+                if wavex_proto::voice::is_orchestrator_chat(&chat_id) {
+                    return Err(RpcError::Failed("That chat id is one of Wavex's own".into()));
+                }
+                let assigned_by = assigned_by.filter(|_| matches!(wavex_rpc::caller(), wavex_rpc::Caller::Agent { .. }));
+                self.workspace
+                    .create_agent_task(&agent, &chat_id, title.as_deref(), assigned_by.as_deref())
+                    .map_err(failed)
+            }
+            MutateParams::SetChatTask { chat_id, lane, rank } => {
+                match self.workspace.set_chat_task(&chat_id, lane, rank.as_deref()) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(RpcError::Failed(format!("no such chat: {chat_id}"))),
+                    Err(e) => Err(failed(e)),
+                }
+            }
+            MutateParams::SetChatNeeds { chat_id, text } => {
+                match self.workspace.set_chat_needs(&chat_id, text.as_deref()) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(RpcError::Failed(format!("no such chat: {chat_id}"))),
+                    Err(e) => Err(failed(e)),
+                }
+            }
         }
     }
 }
@@ -2246,7 +2413,7 @@ fn chat_descendants(
             if chat.parent_chat_id.as_deref() != Some(parent) {
                 continue;
             }
-            let on_cloud = wavex_proto::is_cloud_device(&chat.device_id, "");
+            let on_cloud = crate::cloud_agents::project_machine(&chat.device_id);
             if (on_cloud && !parent_on_cloud) || !seen.insert(chat.id.as_str()) {
                 continue;
             }
@@ -2366,7 +2533,7 @@ fn include_registry(params: &serde_json::Value) -> bool {
 }
 
 fn forward_deadline(method: &str) -> std::time::Duration {
-    if method == methods::PREPARE_VOICE_V2 {
+    if method == methods::PREPARE_VOICE_V2 || method == methods::PREPARE_VOICE_TARGET_V1 {
         return Duration::from_secs(65);
     }
     if method == methods::NEGOTIATE_VOICE_V2 {
@@ -2419,7 +2586,21 @@ fn warm_signed_out(
 }
 
 fn forwardable(method: &str) -> bool {
-    if voice_remote::handles(method) {
+    // A computer's sandboxes are looked at, started and stopped from any of
+    // the person's devices.
+    if voice_remote::handles(method) || routines::handles(method) || sandboxes::handles(method) {
+        return true;
+    }
+    // An agent's main chat is archived and started anew on its home device.
+    if main_chat::handles(method) {
+        return true;
+    }
+    if integrations::forwardable(method) {
+        return true;
+    }
+    // The person answers a request from any of their devices. Asking is
+    // done where the asking chat runs, and is never sent on.
+    if matches!(method, methods::WATCH_AGENT_REQUESTS | methods::LIST_AGENT_REQUESTS | methods::RESOLVE_AGENT_REQUEST) {
         return true;
     }
     matches!(
@@ -2589,6 +2770,10 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_HARNESS_UPDATES
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
+            | methods::WATCH_ROUTINES
+            | methods::WATCH_AGENT_REQUESTS
+            | methods::WATCH_SANDBOXES
+            | methods::WATCH_INTEGRATION_REQUESTS
     )
 }
 
@@ -2929,6 +3114,13 @@ impl AuthRpc {
         Self { auth }
     }
 
+    fn check_caller(method: &str) -> Result<(), RpcError> {
+        if wavex_rpc::changes_sign_in(method) && !wavex_rpc::caller().is_local() {
+            return Err(RpcError::Failed(format!("{method} requires local access to this device")));
+        }
+        Ok(())
+    }
+
     pub fn handles(method: &str) -> bool {
         matches!(
             method,
@@ -2950,6 +3142,8 @@ impl AuthRpc {
 #[async_trait]
 impl RpcService for AuthRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        // Deferred connections call AuthRpc directly, including after setup.
+        Self::check_caller(method)?;
         match method {
             methods::AUTH_STATUS => Ok(RpcReply::Stream(watch_stream(self.auth.watch_state()))),
             methods::SIGN_IN => {
@@ -3179,7 +3373,33 @@ impl EngineRpc {
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        // On a team's device, another device is answered a short list.
+        self.peer_gate(method, &params)?;
+        // Before retiring voice sessions or the plugin signing key.
+        AuthRpc::check_caller(method)?;
         let params = self.agent_gate(method, params)?;
+        if let Some(reply) = self.member_view(method, &params) {
+            return reply;
+        }
+        let params = self.routed_routine(method, params);
+        let params = self.routed_main_chat(method, params);
+        self.check_machine_destination(method, &params)?;
+        if method == main_chat::CHECK_IDLE {
+            return Box::pin(self.check_main_idle(params)).await;
+        }
+        self.guard_agent_routing(method, &params)?;
+        // The person's team, and what is asked of a chat that is a team's:
+        // answered here, never passed on to another device.
+        if team::handles(method) {
+            return self.team_call(method, params).await;
+        }
+        let params = match self.team_chat(method, params).await {
+            team::TeamChatCall::Pass(params) => params,
+            team::TeamChatCall::Answered(reply) => return reply,
+        };
+        if self.handles_cloud_agent(method, &params) {
+            return Box::pin(self.cloud_agent_call(method, params)).await;
+        }
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
         }
@@ -3247,6 +3467,9 @@ impl RpcService for EngineRpc {
             ) {
                 return self.remote_terminal(&target, method, params).await;
             }
+            if method == methods::PREPARE_VOICE_TARGET_V1 {
+                return self.forward_voice_target(&target, params).await;
+            }
             if method == methods::UPDATE_STATUS {
                 return self.follow_update_status(target, params).await;
             }
@@ -3292,6 +3515,24 @@ impl RpcService for EngineRpc {
             };
             return Box::pin(async move { plugins.dispatch(method, params).await }).await;
         }
+        if routines::handles(method) {
+            return self.routines(method, params);
+        }
+        if main_chat::handles(method) {
+            return Box::pin(self.main_chat(method, params)).await;
+        }
+        if agent_requests::handles(method) {
+            return Box::pin(self.agent_requests(method, params)).await;
+        }
+        if sandboxes::handles(method) {
+            return Box::pin(self.sandboxes(method, params)).await;
+        }
+        if integrations::handles(method) {
+            return Box::pin(self.integrations(method, params)).await;
+        }
+        if servers::handles(method) {
+            return Box::pin(self.servers(method, params)).await;
+        }
         if crate::mcp_servers::handles(method) {
             let Some(mcp_servers) = self.mcp_servers.clone() else {
                 return Err(RpcError::Failed("MCP servers aren't available here".into()));
@@ -3325,7 +3566,15 @@ impl RpcService for EngineRpc {
             .await;
         }
         match method {
-            methods::ENGINE_INFO => RpcReply::value(&self.engine_info),
+            methods::ENGINE_INFO => {
+                // Both request stores are optional when assembling a service.
+                // Advertise review only to a caller who can use it here.
+                let mut info = self.engine_info.clone();
+                if self.agent_requests.is_some() && self.mcp_servers.is_some() && self.cloud_person().is_ok() {
+                    info.capabilities.push(wavex_proto::capabilities::REQUEST_REVIEW_V1.into());
+                }
+                RpcReply::value(&info)
+            }
             methods::VOICE_CLIENT_CODEX_V2 => {
                 let executable =
                     tokio::task::spawn_blocking(wavex_harness::codex::resolve_codex_executable)
@@ -3338,7 +3587,11 @@ impl RpcService for EngineRpc {
             methods::LIST_CLOUD_BRANCHES => Box::pin(self.cloud_branches(params)).await,
             methods::ENGINE_READY => RpcReply::value(&serde_json::json!({ "ready": true })),
             methods::LIST_HARNESSES => {
-                RpcReply::value(&self.registry.descriptors_for(include_registry(&params)))
+                let mut offers = self.registry.descriptors_for(include_registry(&params));
+                if self.workspace.team_device().is_some() {
+                    offers.retain(|offer| crate::team_device::MEMBER_HARNESSES.check(offer.id).is_ok());
+                }
+                RpcReply::value(&offers)
             }
             methods::INSTALL_HARNESS => {
                 let p: ListModelsParams = parse_params(params)?;
@@ -3377,6 +3630,10 @@ impl RpcService for EngineRpc {
             }
             methods::SET_TITLE_SETTINGS => {
                 let p: crate::registry::TitleSettings = parse_params(params)?;
+                if self.workspace.team_device().is_some() && let Some(harness) = p.harness {
+                    crate::team_device::MEMBER_HARNESSES.check(harness)
+                        .map_err(|why| RpcError::Failed(why.into()))?;
+                }
                 self.registry
                     .set_title_settings(p)
                     .map_err(RpcError::Failed)?;
@@ -3419,6 +3676,10 @@ impl RpcService for EngineRpc {
             }
             methods::LIST_MODELS => {
                 let p: ListModelsParams = parse_params(params)?;
+                if self.workspace.team_device().is_some() {
+                    crate::team_device::MEMBER_HARNESSES.check(p.harness)
+                        .map_err(|why| RpcError::Failed(why.into()))?;
+                }
                 let lease = std::sync::Arc::new(self.registry.execution_lease(p.harness).await);
                 let harness = self
                     .registry
@@ -3495,6 +3756,9 @@ impl RpcService for EngineRpc {
             }
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
+                if wavex_rpc::caller().is_person() {
+                    self.workspace.person_wrote(&p.chat_id);
+                }
                 let command_id = self
                     .doc_host
                     .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
@@ -3697,6 +3961,11 @@ impl RpcService for EngineRpc {
                 }
                 self.doc_host.persist_fork(&target).map_err(failed)?;
                 self.workspace.import_chat_row(&chat).map_err(failed)?;
+                if wavex_proto::is_cloud_agent_device(&chat.device_id)
+                    && let Some(agent) = chat.agent_id.as_deref()
+                {
+                    self.workspace.bind_cloud_side_chat(&chat.id, agent).map_err(failed)?;
+                }
                 RpcReply::value(&chat)
             }
             methods::POST_NOTIFICATION => {
@@ -3824,6 +4093,9 @@ impl RpcService for EngineRpc {
             }
             methods::QUEUE_MESSAGE => {
                 let p: QueueMessageParams = parse_params(params)?;
+                if wavex_rpc::caller().is_person() {
+                    self.workspace.person_wrote(&p.chat_id);
+                }
                 if let Some(cfg) = &p.config {
                     let switching = self
                         .workspace
@@ -3837,15 +4109,18 @@ impl RpcService for EngineRpc {
                         ));
                     }
                 }
+                // What a person typed is said to be so: a team's chat tells
+                // its room, and a chat of one's own tells no one.
                 let id = self
                     .doc_host
-                    .queue_message_with_config(
+                    .queue_message_as(
                         &p.chat_id,
                         &p.text,
                         p.attachments,
                         p.hold_for_turn_end,
                         p.transfers,
                         p.config,
+                        wavex_rpc::caller().is_person(),
                     )
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "id": id }))
@@ -4239,6 +4514,9 @@ impl RpcService for EngineRpc {
             methods::WATCH_SPACES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_spaces(),
             ))),
+            methods::WATCH_AGENTS => Ok(RpcReply::Stream(watch_stream(
+                self.workspace.watch_agents(),
+            ))),
             methods::WATCH_SESSIONS => {
                 let merged = self
                     .workspace
@@ -4382,10 +4660,11 @@ impl RpcService for EngineRpc {
                     }
                     let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
                     let cwd = host.cwd.clone().or_else(|| cwd.clone());
+                    let agent_machine = wavex_proto::is_cloud_agent_device(&host.device_id);
                     self.workspace
                         .create_chat_hosted(
                             chat_id,
-                            space_id.as_deref(),
+                            space_id.as_deref().filter(|_| !agent_machine),
                             device_id.as_deref(),
                             Some(&host.device_id),
                             config.clone(),
@@ -4394,7 +4673,7 @@ impl RpcService for EngineRpc {
                             *child_kind,
                         )
                         .map_err(failed)?;
-                    if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
+                    if let Some(branch) = branch.as_deref().filter(|b| !agent_machine && !b.is_empty()) {
                         self.workspace
                             .set_chat_branch(chat_id, branch)
                             .map_err(failed)?;
@@ -4405,10 +4684,19 @@ impl RpcService for EngineRpc {
                 }
                 let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
                 let created = match &p {
-                    MutateParams::CreateChat { chat_id, .. } => Some(chat_id.clone()),
+                    MutateParams::CreateChat { chat_id, .. } | MutateParams::CreateAgentTask { chat_id, .. } => {
+                        Some(chat_id.clone())
+                    }
+                    _ => None,
+                };
+                let saved_agent = match &p {
+                    MutateParams::SaveAgent { agent_id, .. } => Some(agent_id.clone()),
                     _ => None,
                 };
                 self.mutate(p)?;
+                if let Some(agent) = saved_agent.and_then(|id| self.workspace.agent(&id)) {
+                    return RpcReply::value(&serde_json::json!({ "ok": true, "agent": agent }));
+                }
                 if let Some(chat_id) = created
                     && let Ok(Some(chat)) = self.workspace.chat(&chat_id)
                 {

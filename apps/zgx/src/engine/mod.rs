@@ -9,7 +9,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use zgx_desktop::{TaskSpawner, WindowContext};
+use zgx_desktop::{TaskSpawner, WindowContext, WindowHandle};
 
 use manager::{Config, Spawner};
 use rpc::{DialError, Rpc};
@@ -65,6 +65,12 @@ pub struct Engine {
     unreachable_listeners: RefCell<Vec<Rc<dyn Fn()>>>,
     tasks: RefCell<Option<TaskSpawner>>,
     supervising: Cell<bool>,
+    /// The window whose tasks keep the connection. Its tasks end with it, so once it has closed another window's take
+    /// the keeping over.
+    supervised_on: RefCell<Option<WindowHandle>>,
+    /// Which keeping of the connection is the one: a window's tasks go a moment after it says it closed, and what
+    /// took over by then is not ended by their going.
+    supervision: Cell<u64>,
     spawner: RefCell<Spawner>,
 }
 
@@ -81,12 +87,36 @@ pub fn get() -> Rc<Engine> {
 }
 
 pub fn install(cx: &mut WindowContext) {
+    keep_on(cx.tasks.clone(), cx.window.clone());
+}
+
+/// Runs the engine's work on `tasks`, of `window`, which is open, and keeps
+/// its connection there unless a window that is still open keeps it: the
+/// dock outlives the main window, and the main window a dock that is turned
+/// off. A window says so as it closes, before its tasks go, and nothing
+/// waits for them to have gone: the connection they kept is let go of here.
+pub fn keep_on(tasks: TaskSpawner, window: WindowHandle) {
     let engine = get();
-    *engine.tasks.borrow_mut() = Some(cx.tasks.clone());
-    if !engine.supervising.get() {
-        engine.supervising.set(true);
-        cx.tasks.spawn(engine.clone().supervise());
+    *engine.tasks.borrow_mut() = Some(tasks.clone());
+    let kept = engine.supervising.get();
+    let orphaned = engine.supervised_on.borrow().as_ref().is_none_or(WindowHandle::is_closed);
+    if !takes_over(kept, orphaned) {
+        return;
     }
+    if kept {
+        engine.let_go();
+    }
+    let turn = engine.supervision.get() + 1;
+    engine.supervision.set(turn);
+    engine.supervising.set(true);
+    *engine.supervised_on.borrow_mut() = Some(window);
+    tasks.spawn(engine.clone().supervise(turn));
+}
+
+/// Whether a window starts keeping the connection: nothing keeps it, or what
+/// kept it ran on a window that has closed.
+fn takes_over(kept: bool, orphaned: bool) -> bool {
+    !kept || orphaned
 }
 
 pub fn start_ahead() {
@@ -98,13 +128,26 @@ pub fn start_ahead() {
     }
 }
 
-struct Supervising(Rc<Engine>);
+/// Starts the engine as `start_ahead` does, and returns once the start was made: for a launch that ends right
+/// after it (the start at sign-in with no dock), whose engine runs on without the app.
+pub fn start_before_leaving() {
+    let engine = get();
+    if let Ok(config) = &engine.config
+        && !wavex_launch::data_dir_held(&config.data_dir)
+    {
+        manager::start_now(config);
+    }
+}
+
+struct Supervising(Rc<Engine>, u64);
 
 impl Drop for Supervising {
     fn drop(&mut self) {
-        self.0.supervising.set(false);
-        self.0.rpc.borrow_mut().take();
-        self.0.down_since.set(Instant::now());
+        // One whose window closed after another took over ends nothing of the other's.
+        if self.0.supervision.get() == self.1 {
+            self.0.supervising.set(false);
+            self.0.let_go();
+        }
     }
 }
 
@@ -129,8 +172,16 @@ impl Engine {
             unreachable_listeners: RefCell::default(),
             tasks: RefCell::default(),
             supervising: Cell::new(false),
+            supervised_on: RefCell::default(),
+            supervision: Cell::new(0),
             spawner: RefCell::new(Spawner::new()),
         }
+    }
+
+    /// The connection is no longer kept: whoever asks waits for the next one.
+    fn let_go(&self) {
+        self.rpc.borrow_mut().take();
+        self.down_since.set(Instant::now());
     }
 
     pub fn started_engine(&self) -> bool {
@@ -272,8 +323,8 @@ impl Engine {
         });
     }
 
-    async fn supervise(self: Rc<Self>) {
-        let _supervising = Supervising(self.clone());
+    async fn supervise(self: Rc<Self>, turn: u64) {
+        let _supervising = Supervising(self.clone(), turn);
         let Ok(config) = &self.config else {
             return;
         };
@@ -289,6 +340,10 @@ impl Engine {
             if !wavex_launch::data_dir_held(&config.data_dir) {
                 self.spawner.borrow_mut().start_if_due(config);
             }
+            // Its window is closing and another's tasks keep the connection now: this one is done.
+            if self.supervision.get() != turn {
+                return;
+            }
             let mut dialed = rpc::connect(config.port, token.clone()).await.map(|rpc| (rpc, config.port));
             let left_behind = matches!(dialed, Err(DialError::Refused))
                 && wavex_launch::data_dir_held(&config.data_dir)
@@ -300,6 +355,9 @@ impl Engine {
                     eprintln!("wavex-zgx: engine: this data's engine still answers on port {previous}, where 2.0.0 started it");
                     dialed = Ok((rpc, previous));
                 }
+            }
+            if self.supervision.get() != turn {
+                return;
             }
             match dialed {
                 Ok((rpc, port)) => {
@@ -325,8 +383,10 @@ impl Engine {
                         listener(&rpc);
                     }
                     let reason = rpc.pump().await;
-                    self.rpc.borrow_mut().take();
-                    self.down_since.set(Instant::now());
+                    if self.supervision.get() != turn {
+                        return;
+                    }
+                    self.let_go();
                     eprintln!("wavex-zgx: engine: connection ended ({reason})");
                 }
                 Err(DialError::Refused) => {
@@ -407,6 +467,14 @@ mod tests {
     use super::*;
 
     const LONG: Duration = Duration::from_secs(3600);
+
+    #[test]
+    fn a_window_keeps_the_connection_when_nothing_does_or_what_did_closed() {
+        assert!(takes_over(false, true), "the first window");
+        assert!(takes_over(false, false), "the keeping ended, its window still open");
+        assert!(takes_over(true, true), "the window that kept it closed: no waiting for its tasks to go");
+        assert!(!takes_over(true, false), "a window that is open keeps it");
+    }
 
     fn run<T>(future: impl std::future::Future<Output = T>) -> T {
         let mut future = std::pin::pin!(future);

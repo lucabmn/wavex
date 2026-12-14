@@ -4,6 +4,10 @@ protocol AppRouter: AnyObject {
     func openSession(_ chatId: String)
     func presentNewSession(prompt: String?)
     func showSettings()
+    func showAgents(agentId: String?)
+    /// The agents page, with the card of a request in Needs you open on
+    /// it (by the item's id), or just the page for `nil`.
+    func showRequest(_ itemId: String?)
     func showSearch()
 }
 
@@ -132,8 +136,19 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
         syncDetailChrome(mode: displayMode, animated: view.window != nil)
     }
 
+    private var revealCompanionsOnExpand = false
+
     func splitViewControllerDidExpand(_ svc: UISplitViewController) {
         syncDetailChrome()
+        if revealCompanionsOnExpand, let currentChatId, inspectorChatId == currentChatId {
+            revealInspector()
+        }
+        revealCompanionsOnExpand = false
+        if let currentChatId {
+            followInspector(to: currentChatId)
+        } else if inspectorShown {
+            hideCompanions()
+        }
     }
 
     func navigationController(_ nav: UINavigationController, willShow vc: UIViewController, animated: Bool) {
@@ -170,6 +185,7 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
     func showDraft(prompt: String?, focus: Bool) {
         currentChatId = nil
         sidebar.currentChatId = nil
+        if inspectorShown { hideCompanions() }
         let draft = NewSessionViewController(app: app, prompt: prompt, embedded: true) { [weak self] chatId, handoff in
             guard let self, let handoff, let window = self.view.window, !self.isCollapsed else {
                 self?.openSession(chatId)
@@ -199,6 +215,27 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
             nav?.dismiss(animated: true)
         })
         present(nav, animated: true)
+    }
+
+    func showAgents(agentId: String?) {
+        guard !isCollapsed else { return tabs.showAgents(agentId: agentId) }
+        if presentedViewController != nil { dismiss(animated: false) }
+        let agents = AgentsViewController(app: app)
+        let nav = MainTabController.nav(agents)
+        nav.modalPresentationStyle = .formSheet
+        // On the left: the right holds the page's own New agent and Groups.
+        agents.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak nav] _ in
+            nav?.dismiss(animated: true)
+        })
+        if let agentId { agents.showAgent(agentId, animated: false) }
+        present(nav, animated: true)
+    }
+
+    func showRequest(_ itemId: String?) {
+        guard !isCollapsed else { return tabs.showRequest(itemId) }
+        showAgents(agentId: nil)
+        guard let itemId, let agents = (presentedViewController as? UINavigationController)?.viewControllers.first as? AgentsViewController else { return }
+        agents.showRequest(itemId, animated: false)
     }
 
     func showSearch() {
@@ -282,6 +319,8 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
 
     private func followInspector(to chatId: String) {
         guard inspectorShown, inspectorChatId != chatId else { return }
+        // A team's chat has no companions: the column closes instead of following.
+        if app.teamChat(chatId) != nil { return hideCompanions() }
         inspector.setViewControllers([companionsRoot(for: chatId)], animated: false)
     }
 
@@ -300,43 +339,29 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
             session.relocating = true
             detail.setViewControllers([], animated: false)
             tabs.adoptSession(session)
-            session.relocating = false
-            return .compact
-        }
-        let chatId = currentChatId
-        DispatchQueue.main.async {
-            if self.detail.viewControllers.first is SessionViewController {
-                self.detail.setViewControllers([], animated: false)
-            }
-            if let chatId { self.tabs.openSession(chatId) }
         }
         return .compact
     }
 
     func splitViewController(_ svc: UISplitViewController, displayModeForExpandingToProposedDisplayMode proposed: UISplitViewController.DisplayMode) -> UISplitViewController.DisplayMode {
         (inspector.viewControllers.first as? CompanionsViewController)?.showsClose = false
-        if let session = tabs.releaseSession() {
-            currentChatId = session.chatId
-            sidebar.currentChatId = session.chatId
-            detail.setViewControllers([session], animated: false)
-            session.relocating = false
+        guard let (session, companions) = tabs.releaseSession() else {
+            // A closed chat or a different tab leaves no session to restore.
+            // Keep any embedded draft and the compact tab's own back stack.
+            currentChatId = nil
+            sidebar.currentChatId = nil
+            if detail.viewControllers.isEmpty { showDraft(prompt: nil, focus: false) }
             return proposed
         }
-        DispatchQueue.main.async {
-            let current = self.currentChatId
-            self.tabs.popToFrontPage()
-            let shown = (self.detail.viewControllers.first as? SessionViewController)?.chatId
-            if let chatId = current {
-                if shown != chatId {
-                    guard let session = SessionViewController(app: self.app, chatId: chatId) else {
-                        return self.showSessionOpenError()
-                    }
-                    self.detail.setViewControllers([session], animated: false)
-                }
-                self.sidebar.currentChatId = chatId
-            } else if self.detail.viewControllers.isEmpty {
-                self.showDraft(prompt: nil, focus: false)
-            }
+        sessionDidAppear(session.chatId)
+        detail.setViewControllers([session], animated: false)
+        session.relocating = false
+        if !companions.isEmpty {
+            let root = companionsRoot(for: session.chatId)
+            root.showsClose = false
+            inspector.setViewControllers([root] + companions, animated: false)
+            for case let side as SessionViewController in companions { side.relocating = false }
+            revealCompanionsOnExpand = true
         }
         return proposed
     }
@@ -394,6 +419,11 @@ final class SidebarViewController: UIViewController, UISearchResultsUpdating {
         })
         settings.accessibilityLabel = "Settings"
         settings.accessibilityIdentifier = "sidebar-settings"
+        let agents = UIBarButtonItem(image: UIImage(systemName: "person.2"), primaryAction: UIAction { [weak self] _ in
+            self?.router?.showAgents(agentId: nil)
+        })
+        agents.accessibilityLabel = "Agents"
+        agents.accessibilityIdentifier = "sidebar-agents"
         let options = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: list.optionsMenu())
         options.accessibilityIdentifier = "sessions-options"
         options.accessibilityLabel = "Options"
@@ -416,13 +446,14 @@ final class SidebarViewController: UIViewController, UISearchResultsUpdating {
         probe.hidesSharedBackground = true
         probe.sharesBackground = false
         probe.isAccessibilityElement = false
-        list.toolbarItems = [settings, options, .flexibleSpace(), probe, compose]
+        list.toolbarItems = [settings, agents, options, .flexibleSpace(), probe, compose]
         nav.isToolbarHidden = false
         let voiceBar = VoiceBarItem(app: app, host: self)
         self.voiceBar = voiceBar
         let syncVoice = { [weak self, weak voiceBar] in
             guard let self, let voiceBar else { return }
-            let items = voiceBar.visible ? [settings, options, .flexibleSpace(), probe, voiceBar.item, compose] : [settings, options, .flexibleSpace(), probe, compose]
+            agents.badge = AgentLabels.badge(self.app.needsYou?.urgentCount ?? 0)
+            let items = voiceBar.visible ? [settings, agents, options, .flexibleSpace(), probe, voiceBar.item, compose] : [settings, agents, options, .flexibleSpace(), probe, compose]
             if self.list.toolbarItems?.count != items.count {
                 self.list.setToolbarItems(items, animated: self.view.window != nil)
             }

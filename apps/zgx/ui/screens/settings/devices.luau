@@ -8,6 +8,7 @@ local status = require("@ds/status")
 local sessions = require("@account/sessions")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
+local team_devices = require("@app/screens/settings/team_devices")
 
 local M = {}
 
@@ -18,6 +19,7 @@ search.index(M.ID, ui.t("settings.devices.title"), ui.t("settings.devices.terms"
 	{ key = "devices", title = ui.t("settings.devices.yours.label"), terms = ui.t("settings.devices.yours.terms") },
 	{ key = "devices", title = ui.t("settings.devices.rename_one.label"), terms = ui.t("settings.devices.rename_one.terms") },
 	{ key = "devices", title = ui.t("settings.devices.remove_one.label"), terms = ui.t("settings.devices.remove_one.terms") },
+	{ key = "team-devices", title = ui.t("settings.devices.team.title"), terms = ui.t("settings.devices.team.terms") },
 })
 
 local PLATFORMS: { [string]: string } = {
@@ -359,7 +361,10 @@ function M.view(): Node
 					end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 				}
 			),
+			-- The team's own devices, for its admins: beside the person's, never among them.
+			search.anchor("team-devices", team_devices.Section()),
 		},
+		team_devices.Dialogs(),
 		ds.Dialog {
 			open = removing_open,
 			title = (function(): string

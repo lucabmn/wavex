@@ -45,9 +45,16 @@ struct RecordingSink {
     verified_cursor: std::sync::atomic::AtomicBool,
     pending_until_checkpoint: std::sync::atomic::AtomicBool,
     ops: Mutex<Vec<String>>,
+    /// The batches the room refused for good, with its code.
+    refused: Mutex<Vec<(String, String)>>,
 }
 
 impl ChatDocSink for RecordingSink {
+    fn refuse_update(&self, batch_id: &str, code: &str, _message: &str) -> Result<(), String> {
+        lock(&self.refused).push((batch_id.to_owned(), code.to_owned()));
+        Ok(())
+    }
+
     fn cursor_is_verified(&self) -> bool {
         self.verified_cursor
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -3144,4 +3151,240 @@ async fn relay_frames_go_out_before_the_backfill_finishes() {
     let (announced, _end) = served.unwrap();
     assert!(announced, "the announce waited for the backfill");
     client.unwrap().shutdown().await;
+}
+
+/// A batch the room refuses because this device only reads the chat
+/// (`read_only_chat`, `agent_archived`) is retired at once and for good: the
+/// sink is told, it is never pushed again, and nothing waits on it. Only a
+/// batch named as a typed message carries the room's `message` mark.
+#[tokio::test(start_paused = true)]
+async fn a_read_only_refusal_retires_the_batch_for_good_and_only_messages_are_marked() {
+    let (pipe, mut end) = pipe_pair();
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"");
+    let empty_state = serde_json::json!({"headSeq": 0, "seqFloor": 0,
+        "checkpointSeq": 0, "checkpointSize": 0, "rowCount": 0, "rowBytes": 0});
+    let typed = wire::message_batch_id();
+    let typed_on_server = typed.clone();
+
+    let server = tokio::spawn(async move {
+        serve_join(&mut end, empty_state, &[], vec![], false).await;
+        let push = expect_kind(&mut end, frame_type::PUSH).await;
+        assert_eq!(push.header["batchId"], typed_on_server.as_str());
+        assert_eq!(push.header["message"], 1, "a typed message is marked: {}", push.header);
+        send(
+            &end,
+            frame_type::ERROR,
+            serde_json::json!({"code": "read_only_chat", "message": "This chat is read only for you.", "batchId": typed_on_server}),
+            &[],
+        )
+        .await;
+        let plain = expect_kind(&mut end, frame_type::PUSH).await;
+        assert!(plain.header.get("message").is_none(), "only a typed message is marked: {}", plain.header);
+        let plain_id = plain.header["batchId"].as_str().unwrap().to_owned();
+        send(&end, frame_type::ACK, serde_json::json!({"batchId": plain_id, "seq": 1, "dup": false}), &[]).await;
+        // A long while later the refused batch was never pushed again.
+        let mut again = Vec::new();
+        while let Ok(Some(bytes)) = tokio::time::timeout(Duration::from_secs(120), end.rx.recv()).await {
+            let frame = decode(&bytes).unwrap();
+            if frame.kind == frame_type::PUSH {
+                again.push(frame.header["batchId"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        again
+    });
+
+    let client = ChatClient::connect_with_tuned(connector(vec![pipe]), sink.clone(), fetch, "dev-a", 0, ChatTuning::default())
+        .await
+        .expect("join succeeds");
+    let mut events = client.events();
+    client.enqueue_batch(typed.clone(), vec![0xd0]);
+    loop {
+        if let Ok(ChatEvent::PushRefused) = events.recv().await {
+            break;
+        }
+    }
+    assert_eq!(*lock(&sink.refused), vec![(typed.clone(), "read_only_chat".to_owned())]);
+    assert_eq!(client.stats().pending_pushes, 0, "the refused batch waits on nothing");
+    client.enqueue_update(vec![0xb0]);
+    let again = server.await.unwrap();
+    assert!(!again.contains(&typed), "the refused batch was pushed again: {again:?}");
+    client.shutdown().await;
+}
+
+/// A member whose right to the chat's agent went is refused for good, in
+/// the room's words (`NO_RIGHT`, `edge/src/member-access.ts`); a chat that
+/// is simply not theirs is no such refusal.
+#[test]
+fn a_member_who_may_no_longer_use_the_agent_is_refused_for_good() {
+    let words = "You may no longer use this chat's agent: the chat can be put away or deleted, and is neither read nor written.";
+    let body = serde_json::json!({ "error": "no_right", "message": words }).to_string();
+    assert_eq!(final_refusal(&body), Some(("no_right".to_owned(), words.to_owned())));
+    assert_eq!(final_refusal(r#"{"error":"forbidden","message":"This chat isn't yours in this team."}"#), None);
+    assert!(!wire::is_final_refusal("left_team") && !wire::is_final_refusal("unavailable"));
+}
+
+/// The chat's rows over HTTPS, and what was pushed there, refused as the
+/// edge refuses a member who only reads.
+struct ReadOnlyRoom {
+    body: Vec<u8>,
+    reads: std::sync::atomic::AtomicU64,
+    pushes: Mutex<Vec<String>>,
+}
+
+impl ChatTransport for ReadOnlyRoom {
+    fn fetch_rows(&self, _: u64) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let body = self.body.clone();
+        Box::pin(async move { Ok(body) })
+    }
+    fn push(&self, batch_id: String, _: Vec<u8>) -> BoxFuture<'static, Result<String, SyncError>> {
+        lock(&self.pushes).push(batch_id);
+        Box::pin(async {
+            Err(SyncError::Refused(
+                r#"{"error":"agent_archived","message":"This chat's agent was put away: it is read, not written to."}"#.into(),
+            ))
+        })
+    }
+}
+
+/// A room this device may only read (a chat whose agent was put away) is
+/// read over HTTPS with no socket at all, asked again slowly, and a write
+/// that reached it anyway is refused once and dropped.
+#[tokio::test(start_paused = true)]
+async fn a_room_only_read_is_read_over_https_without_a_socket_and_refuses_once() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let frames = [
+        encode(
+            frame_type::STATE,
+            &serde_json::json!({"headSeq": 1, "seqFloor": 0,
+            "checkpointSeq": 0, "checkpointSize": 0, "rowCount": 1, "rowBytes": 3}),
+            &[],
+        ),
+        encode(frame_type::ROW, &serde_json::json!({"seq": 1, "device": "tdev-1", "batchId": "b1"}), b"row"),
+        encode(frame_type::ROWS_DONE, &serde_json::json!({"headSeq": 1}), &[]),
+    ];
+    let mut body = Vec::new();
+    for frame in frames {
+        body.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        body.extend_from_slice(&frame);
+    }
+    let room = Arc::new(ReadOnlyRoom { body, reads: Default::default(), pushes: Mutex::new(Vec::new()) });
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"");
+    let client = ChatClient::connect_unlistened(sink.clone(), fetch, "dev-a", 0, room.clone()).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while client.stats().cursor != 1 {
+        assert!(tokio::time::Instant::now() < deadline, "the room was never read");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(client.socketless(), "a room only read holds no socket");
+
+    // A minute on, the room was asked a few times, not again and again.
+    let before = room.reads.load(Relaxed);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let asked = room.reads.load(Relaxed) - before;
+    assert!(asked <= 6, "{asked} reads of a room only read in a minute");
+
+    // A write that reached it anyway: refused once, in the room's words, and dropped.
+    let mut events = client.events();
+    client.enqueue_batch("stale-1".into(), vec![0xd0]);
+    let refused = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(ChatEvent::PushRefused) = events.recv().await {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(refused.is_ok(), "the refusal was never said");
+    assert_eq!(*lock(&sink.refused), vec![("stale-1".to_owned(), "agent_archived".to_owned())]);
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(*lock(&room.pushes), vec!["stale-1".to_owned()], "the refused write was pushed again");
+    assert_eq!(client.stats().pending_pushes, 0);
+    client.shutdown().await;
+}
+
+/// A room with no socket for this device that takes writes over HTTPS,
+/// whose reads may be slow.
+struct SocketlessRoom {
+    body: Vec<u8>,
+    reads: std::sync::atomic::AtomicU64,
+    slow: std::sync::atomic::AtomicBool,
+    pushes: Mutex<Vec<String>>,
+}
+
+impl ChatTransport for SocketlessRoom {
+    fn fetch_rows(&self, _: u64) -> BoxFuture<'static, Result<Vec<u8>, SyncError>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.reads.fetch_add(1, Relaxed);
+        let (body, slow) = (self.body.clone(), self.slow.load(Relaxed));
+        Box::pin(async move {
+            if slow {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            Ok(body)
+        })
+    }
+    fn push(&self, batch_id: String, _: Vec<u8>) -> BoxFuture<'static, Result<String, SyncError>> {
+        lock(&self.pushes).push(batch_id.clone());
+        Box::pin(async move { Ok(serde_json::json!({ "batchId": batch_id, "seq": 2 }).to_string()) })
+    }
+}
+
+/// While a room without a socket waits to be asked again, what is written
+/// goes out at once, also when a read of the room is under way, and not at
+/// the next round twenty seconds on.
+#[tokio::test(start_paused = true)]
+async fn a_batch_written_to_a_room_without_a_socket_goes_out_at_once() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let frames = [
+        encode(
+            frame_type::STATE,
+            &serde_json::json!({"headSeq": 1, "seqFloor": 0,
+            "checkpointSeq": 0, "checkpointSize": 0, "rowCount": 1, "rowBytes": 3}),
+            &[],
+        ),
+        encode(frame_type::ROW, &serde_json::json!({"seq": 1, "device": "tdev-1", "batchId": "b1"}), b"row"),
+        encode(frame_type::ROWS_DONE, &serde_json::json!({"headSeq": 1}), &[]),
+    ];
+    let mut body = Vec::new();
+    for frame in frames {
+        body.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        body.extend_from_slice(&frame);
+    }
+    let room = Arc::new(SocketlessRoom { body, reads: Default::default(), slow: Default::default(), pushes: Mutex::new(Vec::new()) });
+    let sink = Arc::new(RecordingSink::default());
+    let (fetch, _) = fetcher(b"");
+    let client = ChatClient::connect_unlistened(sink.clone(), fetch, "dev-a", 0, room.clone()).await.unwrap();
+    let pushed = |id: &str| lock(&room.pushes).iter().any(|pushed| pushed == id);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while client.stats().cursor != 1 {
+        assert!(tokio::time::Instant::now() < deadline, "the room was never read");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Between rounds.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let written = tokio::time::Instant::now();
+    client.enqueue_batch("between".into(), vec![0xd0]);
+    while !pushed("between") {
+        assert!(written.elapsed() < Duration::from_secs(1), "a batch written between rounds waited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // While a read of the room is under way.
+    room.slow.store(true, Relaxed);
+    let reads = room.reads.load(Relaxed);
+    while room.reads.load(Relaxed) == reads {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let written = tokio::time::Instant::now();
+    client.enqueue_batch("during".into(), vec![0xd1]);
+    while !pushed("during") {
+        assert!(written.elapsed() < Duration::from_secs(7), "a batch written during a read waited for the next round");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(client.socketless());
+    client.shutdown().await;
 }

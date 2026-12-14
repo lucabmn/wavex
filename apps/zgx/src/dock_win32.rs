@@ -1,0 +1,247 @@
+//! What the dock's window needs on Windows and zgx can't say of a window yet
+//! (zgx-asks/dock-window): no taskbar button, no focus taken by a click or
+//! by being shown, a shape the pointer goes through outside of, and where it
+//! stands on the desktop. zgx hands out no window handle either, so the
+//! window is found by its title among this thread's.
+//!
+//! winit writes a window's styles anew whenever one of its own flags changes
+//! (shown, hidden, its level), so the styles are held where Windows asks
+//! before it changes them, not set once. And it shows a window with
+//! `SW_SHOW`, which activates it whatever its styles say: that is refused
+//! where Windows asks before it activates one of this thread's windows.
+
+use windows_sys::core::BOOL;
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR,
+        SetWindowRgn,
+    },
+    System::Threading::GetCurrentThreadId,
+    UI::{
+        HiDpi::GetDpiForWindow,
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{
+            CallNextHookEx, EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+            HCBT_ACTIVATE, HHOOK, MA_NOACTIVATE, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+            SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        },
+    },
+};
+
+const SUBCLASS_ID: usize = 0x7776_646b; // "wvdk"
+
+/// The styles a floating window keeps, of the extended ones Windows is about
+/// to give it: never activated, and a tool window, which has no taskbar
+/// button and isn't in Alt+Tab.
+pub fn floating_styles(asked: u32) -> u32 {
+    (asked | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
+}
+
+/// The dock's window, as Windows knows it.
+#[derive(Clone, Copy)]
+pub struct Native(HWND);
+
+/// A rectangle in the desktop's pixels: left, top, right, bottom.
+pub type Edges = (i32, i32, i32, i32);
+
+struct Wanted {
+    title: Vec<u16>,
+    found: HWND,
+}
+
+unsafe extern "system" fn by_title(hwnd: HWND, wanted: LPARAM) -> BOOL {
+    let wanted = unsafe { &mut *(wanted as *mut Wanted) };
+    let mut title = [0u16; 64];
+    let len = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) }.max(0) as usize;
+    if title[..len] == wanted.title[..] {
+        wanted.found = hwnd;
+        return 0;
+    }
+    1
+}
+
+unsafe extern "system" fn held(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, id: usize, _data: usize) -> LRESULT {
+    match message {
+        WM_STYLECHANGING if wparam as i32 == GWL_EXSTYLE => {
+            let styles = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+            styles.styleNew = floating_styles(styles.styleNew);
+        }
+        // A click on it leaves the window the person works in active.
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_NCDESTROY => {
+            unsafe { RemoveWindowSubclass(hwnd, Some(held), id) };
+            unwatch(hwnd);
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+thread_local! {
+    /// The floating window of this thread, and the hook that keeps it from being activated.
+    static WATCHED: std::cell::Cell<(HWND, HHOOK)> = const { std::cell::Cell::new((std::ptr::null_mut(), std::ptr::null_mut())) };
+}
+
+/// Windows asks here before it activates a window of this thread, however
+/// that came about: the floating one never is.
+unsafe extern "system" fn refused(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let (window, hook) = WATCHED.with(std::cell::Cell::get);
+    if code == HCBT_ACTIVATE as i32 && !window.is_null() && wparam as HWND == window {
+        return 1;
+    }
+    unsafe { CallNextHookEx(hook, code, wparam, lparam) }
+}
+
+fn watch(window: HWND) {
+    let (_, old) = WATCHED.with(std::cell::Cell::get);
+    if !old.is_null() {
+        unsafe { UnhookWindowsHookEx(old) };
+    }
+    // This thread's windows alone: nothing of another program is hooked.
+    let hook = unsafe { SetWindowsHookExW(WH_CBT, Some(refused), std::ptr::null_mut(), GetCurrentThreadId()) };
+    WATCHED.with(|watched| watched.set((window, hook)));
+}
+
+fn unwatch(window: HWND) {
+    let (watched, hook) = WATCHED.with(std::cell::Cell::get);
+    if watched == window {
+        if !hook.is_null() {
+            unsafe { UnhookWindowsHookEx(hook) };
+        }
+        WATCHED.with(|watched| watched.set((std::ptr::null_mut(), std::ptr::null_mut())));
+    }
+}
+
+impl Native {
+    /// This thread's top-level window titled `title`, hidden or shown.
+    pub fn find(title: &str) -> Option<Native> {
+        let mut wanted = Wanted { title: title.encode_utf16().collect(), found: std::ptr::null_mut() };
+        unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(by_title), &mut wanted as *mut Wanted as LPARAM) };
+        (!wanted.found.is_null()).then_some(Native(wanted.found))
+    }
+
+    /// Makes it a floating window from now on. Called while it is hidden: a
+    /// window shown with a taskbar button keeps it until it is shown again.
+    pub fn float(&self) {
+        unsafe {
+            SetWindowSubclass(self.0, Some(held), SUBCLASS_ID, 0);
+            let now = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
+            SetWindowLongPtrW(self.0, GWL_EXSTYLE, floating_styles(now as u32) as isize);
+        }
+        watch(self.0);
+    }
+
+    /// Its style and extended style, as they stand.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn styles(&self) -> (u32, u32) {
+        unsafe { (GetWindowLongPtrW(self.0, GWL_STYLE) as u32, GetWindowLongPtrW(self.0, GWL_EXSTYLE) as u32) }
+    }
+
+    /// How many pixels a point is on the display it is on.
+    pub fn scale(&self) -> f64 {
+        match unsafe { GetDpiForWindow(self.0) } {
+            0 => 1.,
+            dpi => f64::from(dpi) / 96.,
+        }
+    }
+
+    /// Where it is on the desktop.
+    pub fn frame(&self) -> Option<Edges> {
+        let mut rect = RECT::default();
+        (unsafe { GetWindowRect(self.0, &mut rect) } != 0).then_some((rect.left, rect.top, rect.right, rect.bottom))
+    }
+
+    /// The part of its display that isn't the taskbar's.
+    pub fn work_area(&self) -> Option<Edges> {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let found = unsafe { GetMonitorInfoW(MonitorFromWindow(self.0, MONITOR_DEFAULTTONEAREST), &mut info) } != 0;
+        let work = info.rcWork;
+        found.then_some((work.left, work.top, work.right, work.bottom))
+    }
+
+    /// Moves its top left corner there, as it is: no focus, no change of order.
+    pub fn move_to(&self, x: i32, y: i32) {
+        unsafe { SetWindowPos(self.0, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
+
+    /// Cuts it to `solid` (rectangles in its own pixels): it draws nothing
+    /// outside them, and a click there goes to the window behind. None of
+    /// them leaves nothing of it on the screen.
+    pub fn shape(&self, solid: &[Edges]) {
+        unsafe {
+            let whole = CreateRectRgn(0, 0, 0, 0);
+            for &(left, top, right, bottom) in solid {
+                let part = CreateRectRgn(left, top, right, bottom);
+                CombineRgn(whole, whole, part, RGN_OR);
+                DeleteObject(part);
+            }
+            // The window owns the region from here, unless it wasn't taken.
+            if SetWindowRgn(self.0, whole, 1) == 0 {
+                DeleteObject(whole);
+            }
+        }
+    }
+}
+
+/// Where the pointer is on the desktop.
+pub fn pointer() -> Option<(i32, i32)> {
+    let mut at = POINT::default();
+    (unsafe { GetCursorPos(&mut at) } != 0).then_some((at.x, at.y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_floating_window_is_a_tool_window_that_is_never_activated() {
+        // What winit gives an undecorated window: on the taskbar, topmost.
+        const WS_EX_TOPMOST: u32 = 0x0000_0008;
+        let kept = floating_styles(WS_EX_APPWINDOW | WS_EX_TOPMOST);
+        assert_eq!(kept & WS_EX_APPWINDOW, 0, "a taskbar button");
+        assert_eq!(kept & WS_EX_TOOLWINDOW, WS_EX_TOOLWINDOW);
+        assert_eq!(kept & WS_EX_NOACTIVATE, WS_EX_NOACTIVATE);
+        assert_eq!(kept & WS_EX_TOPMOST, WS_EX_TOPMOST, "what else it was given stays");
+        assert_eq!(floating_styles(kept), kept);
+    }
+
+    #[test]
+    fn a_floated_window_keeps_its_styles_whatever_is_written_over_them() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, SetActiveWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SendMessageW, WS_POPUP};
+        let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
+        // Never shown: a window to ask Windows about, nothing on the screen.
+        let window = unsafe {
+            CreateWindowExW(
+                WS_EX_APPWINDOW,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!window.is_null());
+        let native = Native(window);
+        native.float();
+        // What winit does on every show and hide: its own styles, written over ours.
+        unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_APPWINDOW as isize) };
+        let held = WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        assert_eq!(native.styles().1 & held, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        // And a click on it is told not to make it the active window.
+        assert_eq!(unsafe { SendMessageW(window, WM_MOUSEACTIVATE, 0, 0) }, MA_NOACTIVATE as isize);
+        // Nor does asking Windows outright: the window stays out of this thread's active place.
+        unsafe { SetActiveWindow(window) };
+        assert_ne!(unsafe { GetActiveWindow() }, window);
+        unsafe { DestroyWindow(window) };
+        assert!(WATCHED.with(std::cell::Cell::get).1.is_null(), "its hook goes with it");
+    }
+}

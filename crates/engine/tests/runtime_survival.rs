@@ -7,7 +7,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
-use wavex_doc::{MessageStatus, SessionCommandPayload};
+use wavex_doc::{MessageStatus, SessionCommandPayload, SessionCommandStatus};
 use wavex_engine::{EngineCore, HarnessRegistry};
 use wavex_harness::{Harness, HarnessError, RunControls, TurnControl};
 use wavex_proto::{
@@ -118,6 +118,7 @@ impl Harness for ProcessHarness {
                 text: format!("on it: {}", request.prompt),
             })
             .await;
+            let mailbox_held = request.prompt.starts_with("hold mailbox:");
             let mut waiting = request.prompt.contains("wait");
             if !holding && !waiting && !send(done(DoneStatus::Completed)).await {
                 return;
@@ -141,7 +142,7 @@ impl Harness for ProcessHarness {
                             return;
                         }
                     }
-                    steer = controls.steering.recv() => {
+                    steer = controls.steering.recv(), if !mailbox_held => {
                         let Some(steer) = steer else { return };
                         if steer.prompt.contains("vanish") {
                             return;
@@ -189,6 +190,10 @@ fn rig_with(adopts_config: bool) -> Rig {
 }
 
 fn rig_full(adopts_config: bool, turn_boundary: bool) -> Rig {
+    rig_at(tempfile::tempdir().unwrap(), adopts_config, turn_boundary)
+}
+
+fn rig_at(dir: tempfile::TempDir, adopts_config: bool, turn_boundary: bool) -> Rig {
     let ledger = Arc::new(Ledger::default());
     let registry = HarnessRegistry::new();
     registry.register(Arc::new(ProcessHarness {
@@ -196,7 +201,6 @@ fn rig_full(adopts_config: bool, turn_boundary: bool) -> Rig {
         adopts_config,
         turn_boundary,
     }));
-    let dir = tempfile::tempdir().unwrap();
     let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
     Rig {
@@ -523,19 +527,68 @@ async fn a_send_held_for_the_turn_end_runs_as_sent_without_a_ping() {
     rig.core.sessions.shutdown().await;
 }
 
+async fn start_held_turn(rig: &Rig, prompt: &str) {
+    rig.core
+        .sessions
+        .dispatch(CHAT, HarnessId::Mock, request(prompt), None)
+        .await
+        .unwrap();
+    wait_for_first_turn(rig).await;
+}
+
+async fn wait_for_first_turn(rig: &Rig) {
+    let handle = rig.core.doc_host.open(CHAT).unwrap();
+    wait_for(
+        || {
+            rig.ledger.prompts.lock().unwrap().len() == 1
+                && handle.doc().read_entries().unwrap().last()
+                    .is_some_and(|e| e.status == Some(MessageStatus::Streaming))
+        },
+        "the first turn to stream",
+    )
+    .await;
+}
+
+async fn stop_running_turn(rig: &Rig) {
+    let handle = rig.core.doc_host.open(CHAT).unwrap();
+    let target = handle.doc().read_entries().unwrap().last().unwrap().id.clone();
+    let id = rig
+        .core
+        .doc_host
+        .queue_command(CHAT, SessionCommandPayload::Interrupt {})
+        .unwrap();
+    let stop = || {
+        handle
+            .doc()
+            .read_commands()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+    };
+    wait_for(
+        || stop().status != SessionCommandStatus::Pending,
+        "the Stop command to resolve",
+    )
+    .await;
+    let stop = stop();
+    assert_eq!(stop.based_on.unwrap().turn_id, Some(target));
+    assert_eq!(stop.status, SessionCommandStatus::Applied);
+    assert!(stop.resolution.is_none());
+    assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 1);
+    assert!(!rig.core.sessions.has_run(CHAT));
+    let session = rig.core.sessions.session_status(CHAT).unwrap();
+    assert_eq!(session.status, SessionStatus::Idle);
+    assert_eq!(
+        session.last_turn_outcome.map(|o| o.status),
+        Some(DoneStatus::Interrupted)
+    );
+}
+
 #[tokio::test]
 async fn stop_cancels_sends_held_for_the_stopped_turn() {
     let rig = rig_full(false, true);
-    rig.core
-        .sessions
-        .dispatch(CHAT, HarnessId::Mock, request("wait: first"), None)
-        .await
-        .unwrap();
-    wait_for(
-        || rig.ledger.prompts.lock().unwrap().len() == 1,
-        "the first turn to run",
-    )
-    .await;
+    start_held_turn(&rig, "wait: first").await;
     rig.core
         .doc_host
         .queue_command(
@@ -551,19 +604,20 @@ async fn stop_cancels_sends_held_for_the_stopped_turn() {
         "the send to be held",
     )
     .await;
-    rig.core
-        .doc_host
-        .queue_command(CHAT, SessionCommandPayload::Interrupt {})
-        .unwrap();
-    wait_for(
-        || {
-            rig.ledger.kills.load(Ordering::SeqCst) == 1
-                && status(&rig.core) == Some(SessionStatus::Idle)
-                && queued(&rig).is_empty()
-        },
-        "the stop to cancel the held send",
-    )
-    .await;
+    let handle = rig.core.doc_host.open(CHAT).unwrap();
+    let held = handle.doc().read_queue().unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].id, "m-held");
+    stop_running_turn(&rig).await;
+
+    // The paused message stays visible under its original ID, outside the transcript.
+    rig.core.doc_host.drain_queue(&handle).await;
+    assert_eq!(queued(&rig), ["held before the stop"]);
+    assert_eq!(rig.ledger.prompts.lock().unwrap().len(), 1);
+    assert!(!handle.doc().read_entries().unwrap().iter().any(|e| e.id == "m-held"));
+    assert_eq!(handle.doc().read_queue().unwrap(), held);
+    assert_eq!(*handle.watch_queue().borrow(), held);
+
     rig.core
         .doc_host
         .queue_command(
@@ -587,17 +641,259 @@ async fn stop_cancels_sends_held_for_the_stopped_turn() {
     )
     .await;
     settle(&rig, 2).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        !rig.ledger
-            .prompts
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(p, _)| p.contains("held before the stop")),
-        "a send held for the stopped turn ran after the Stop"
+    rig.core.doc_host.drain_queue(&handle).await;
+
+    assert_eq!(handle.doc().read_queue().unwrap(), held);
+    assert_eq!(*handle.watch_queue().borrow(), held);
+    assert!(!handle.doc().read_entries().unwrap().iter().any(|e| e.id == "m-held"));
+    assert_eq!(rig.ledger.spawns.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *rig.ledger.prompts.lock().unwrap(),
+        vec![("wait: first".into(), 0), ("after the stop".into(), 0)]
     );
     rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_messages_queued_after_stop_run_automatically() {
+    use wavex_engine::doc_host::{
+        BeginQueueEditOutcome, FinishQueueEditAction, FinishQueueEditOutcome,
+    };
+
+    let rig = rig_full(false, true);
+    let host = &rig.core.doc_host;
+    let handle = host.open(CHAT).unwrap();
+    start_held_turn(&rig, "wait: first").await;
+    let first = host.queue_message(CHAT, "first draft", vec![]).unwrap();
+    let second = host.queue_message(CHAT, "second draft", vec![]).unwrap();
+    stop_running_turn(&rig).await;
+
+    let BeginQueueEditOutcome::Acquired { lease_id, base_text_hash, .. } = host
+        .begin_queued_message_edit(CHAT, &first, "phone", "editor")
+        .await
+        .unwrap()
+    else {
+        panic!("expected an edit lease");
+    };
+    let fresh = host.queue_message(CHAT, "new message", vec![]).unwrap();
+    host.drain_queue(&handle).await;
+    assert_eq!(queued(&rig), ["first draft", "second draft", "new message"]);
+    assert!(host.send_queued_now(CHAT, &first).await.is_err());
+    let edited = host
+        .finish_queued_message_edit(
+            CHAT,
+            &first,
+            &lease_id,
+            FinishQueueEditAction::Commit,
+            Some("edited draft"),
+            Some(&base_text_hash),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(edited, FinishQueueEditOutcome::Committed));
+    host.drain_queue(&handle).await;
+    assert_eq!(queued(&rig), ["edited draft", "second draft"]);
+    settle(&rig, 2).await;
+    assert_eq!(rig.ledger.prompts.lock().unwrap()[1].0, "new message");
+    assert!(handle.doc().read_entries().unwrap().iter().any(|e| e.id == fresh));
+
+    assert!(host.remove_queued_message(CHAT, &second).await.unwrap());
+    assert_eq!(queued(&rig), ["edited draft"]);
+    assert!(host.send_queued_now(CHAT, &first).await.unwrap());
+    settle(&rig, 3).await;
+    host.drain_queue(&handle).await;
+    assert_eq!(rig.ledger.prompts.lock().unwrap()[2].0, "edited draft");
+    assert!(handle.doc().read_entries().unwrap().iter().any(|e| e.id == first));
+    assert!(queued(&rig).is_empty());
+    assert_eq!(rig.ledger.prompts.lock().unwrap().len(), 3);
+    rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_personal_stop_survives_restart_and_a_new_run_until_an_explicit_queue_send() {
+    let before = rig_full(false, true);
+    start_held_turn(&before, "wait: first").await;
+    let host = &before.core.doc_host;
+    let discard = host.queue_message(CHAT, "discard", vec![]).unwrap();
+    let selected = host.queue_message(CHAT, "send now", vec![]).unwrap();
+    let last = host.queue_message(CHAT, "last", vec![]).unwrap();
+    stop_running_turn(&before).await;
+    // Keep other handles live until the host evicts this one from its cache.
+    let old = Arc::downgrade(&host.open(CHAT).unwrap());
+    wait_for(|| old.strong_count() == 1, "the host to release the stopped turn").await;
+    let others: Vec<_> = (0..13)
+        .map(|i| host.open(&format!("other-{i}")).unwrap())
+        .collect();
+    assert!(old.upgrade().is_none());
+    drop(others);
+    assert_eq!(queued(&before), ["discard", "send now", "last"]);
+    before.core.shutdown().await;
+    drop(before.core);
+
+    let after = rig_at(before._dir, false, true);
+    let host = &after.core.doc_host;
+    let handle = host.open(CHAT).unwrap();
+    assert_eq!(queued(&after), ["discard", "send now", "last"]);
+    assert!(host.remove_queued_message(CHAT, &discard).await.unwrap());
+    host.queue_command(
+        CHAT,
+        SessionCommandPayload::Run {
+            request: request("fresh run"),
+            message_id: "m-fresh".into(),
+        },
+    )
+    .unwrap();
+    settle(&after, 1).await;
+    host.drain_queue(&handle).await;
+    assert_eq!(queued(&after), ["send now", "last"]);
+    assert_eq!(*after.ledger.prompts.lock().unwrap(), vec![("fresh run".into(), 0)]);
+
+    assert!(host.send_queued_now(CHAT, &selected).await.unwrap());
+    settle(&after, 3).await;
+    assert!(queued(&after).is_empty());
+    assert_eq!(
+        *after.ledger.prompts.lock().unwrap(),
+        vec![("fresh run".into(), 0), ("send now".into(), 0), ("last".into(), 0)]
+    );
+    let entries = handle.doc().read_entries().unwrap();
+    assert!(!entries.iter().any(|e| e.id == discard));
+    assert!(entries.iter().any(|e| e.id == selected));
+    assert!(entries.iter().any(|e| e.id == last));
+    let records = after._dir.path().join("orgs/dev-org/dev-user/stopped-queues");
+    assert!(std::fs::read_dir(records).unwrap().next().is_none());
+    after.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unreadable_stop_record_keeps_the_recovered_queue_held() {
+    let before = rig_full(false, true);
+    start_held_turn(&before, "wait: first").await;
+    let id = before.core.doc_host.queue_message(CHAT, "draft", vec![]).unwrap();
+    stop_running_turn(&before).await;
+    before.core.shutdown().await;
+    drop(before.core);
+    let records = before._dir.path().join("orgs/dev-org/dev-user/stopped-queues");
+    let file = std::fs::read_dir(records).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(&file, b"[").unwrap();
+
+    let after = rig_at(before._dir, false, true);
+    let host = &after.core.doc_host;
+    let handle = host.open(CHAT).unwrap();
+    host.queue_command(
+        CHAT,
+        SessionCommandPayload::Run {
+            request: request("fresh run"),
+            message_id: "m-fresh".into(),
+        },
+    )
+    .unwrap();
+    settle(&after, 1).await;
+    host.drain_queue(&handle).await;
+    assert_eq!(queued(&after), ["draft"]);
+    assert!(host.remove_queued_message(CHAT, &id).await.unwrap());
+    assert!(!file.exists());
+    after.core.shutdown().await;
+}
+
+async fn stop_with_pending_attachment() -> (Rig, String) {
+    let rig = rig_full(false, true);
+    let host = &rig.core.doc_host;
+    start_held_turn(&rig, "wait: first").await;
+    let mut late = request("late draft");
+    late.attachments.push("pending://late/notes.txt".into());
+    let send = host
+        .queue_command(
+            CHAT,
+            SessionCommandPayload::Run {
+                request: late,
+                message_id: "m-late".into(),
+            },
+        )
+        .unwrap();
+    stop_running_turn(&rig).await;
+    assert!(queued(&rig).is_empty());
+    (rig, send)
+}
+
+async fn land_stopped_attachment(rig: &Rig, send: &str) {
+    let host = &rig.core.doc_host;
+    let handle = host.open(CHAT).unwrap();
+    assert!(handle.doc().read_commands().unwrap().iter().any(|c| {
+        c.id == send && c.status == SessionCommandStatus::Pending
+    }));
+    rig.core.uploads.append("late", "YWJj", Some(0)).unwrap();
+    rig.core.uploads.commit("late", "notes.txt").unwrap();
+    host.drain_commands(&handle).await;
+    let commands = handle.doc().read_commands().unwrap();
+    let sent = commands.iter().find(|c| c.id == send).unwrap();
+    assert_eq!(sent.status, SessionCommandStatus::Applied);
+    assert!(!rig.core.sessions.has_run(CHAT), "unexpected run after upload: {sent:?}");
+    assert_eq!(
+        sent.resolution.as_deref(),
+        Some("cancelled by the Stop sent after it")
+    );
+    assert_eq!(queued(rig), ["late draft"]);
+    assert_eq!(handle.doc().read_queue().unwrap()[0].id, "m-late");
+}
+
+#[tokio::test]
+async fn a_stop_survives_restart_before_attachment_bytes_arrive() {
+    let (before, send) = stop_with_pending_attachment().await;
+    before.core.shutdown().await;
+    drop(before.core);
+    let after = rig_at(before._dir, false, true);
+    land_stopped_attachment(&after, &send).await;
+    let host = &after.core.doc_host;
+    let handle = host.open(CHAT).unwrap();
+    host.drain_queue(&handle).await;
+    assert!(!after.core.sessions.has_run(CHAT));
+    assert_eq!(after.ledger.spawns.load(Ordering::SeqCst), 0);
+    host.queue_command(
+        CHAT,
+        SessionCommandPayload::Run {
+            request: request("fresh run"),
+            message_id: "m-fresh".into(),
+        },
+    )
+    .unwrap();
+    settle(&after, 1).await;
+    host.drain_queue(&handle).await;
+    assert_eq!(queued(&after), ["late draft"]);
+    assert_eq!(*after.ledger.prompts.lock().unwrap(), vec![("fresh run".into(), 0)]);
+    after.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_late_attachment_stays_held_but_does_not_block_new_messages() {
+    let (rig, send) = stop_with_pending_attachment().await;
+    land_stopped_attachment(&rig, &send).await;
+    let host = &rig.core.doc_host;
+    let handle = host.open(CHAT).unwrap();
+    host.queue_message(CHAT, "new message", vec![]).unwrap();
+    host.drain_queue(&handle).await;
+    assert_eq!(queued(&rig), ["late draft"]);
+    settle(&rig, 2).await;
+    host.drain_queue(&handle).await;
+    assert_eq!(rig.ledger.prompts.lock().unwrap().len(), 2);
+    assert_eq!(rig.ledger.prompts.lock().unwrap()[1].0, "new message");
+    assert_eq!(queued(&rig), ["late draft"]);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_late_attachment_can_be_sent_explicitly_to_a_fresh_runtime() {
+    let (rig, send) = stop_with_pending_attachment().await;
+    land_stopped_attachment(&rig, &send).await;
+    let host = &rig.core.doc_host;
+    assert!(host.send_queued_now(CHAT, "m-late").await.unwrap());
+    assert!(rig.core.sessions.has_run(CHAT));
+    settle(&rig, 2).await;
+    let prompts = rig.ledger.prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].0.starts_with("late draft"));
+    assert_eq!(prompts[1].1, 1);
+    assert!(queued(&rig).is_empty());
+    rig.core.shutdown().await;
 }
 
 #[tokio::test]
@@ -728,9 +1024,7 @@ async fn send_now_keeps_the_runtime_and_stop_tears_it_down() {
     rig.core.sessions.shutdown().await;
 }
 
-#[tokio::test]
-async fn a_stop_right_after_send_stops_that_turn() {
-    let rig = rig();
+fn send_held_prompt(rig: &Rig) {
     rig.core
         .doc_host
         .queue_command(
@@ -741,38 +1035,64 @@ async fn a_stop_right_after_send_stops_that_turn() {
             },
         )
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_right_after_send_stops_that_turn() {
+    let rig = rig();
+    // Keep the process from starting until the two commands have settled.
+    let lease = rig.core.registry.update_lease(HarnessId::Mock).await;
+    send_held_prompt(&rig);
     rig.core
         .doc_host
         .queue_command(CHAT, SessionCommandPayload::Interrupt {})
         .unwrap();
+    let handle = rig.core.doc_host.open(CHAT).unwrap();
     wait_for(
-        || rig.ledger.kills.load(Ordering::SeqCst) == 1,
-        "the Stop to tear the turn down",
+        || {
+            let commands = handle.doc().read_commands().unwrap();
+            commands.len() == 2 && commands.iter().all(|c| c.status != SessionCommandStatus::Pending)
+        },
+        "both commands to resolve",
     )
     .await;
-    wait_for(
-        || status(&rig.core) == Some(SessionStatus::Idle),
-        "the stopped chat to settle",
-    )
-    .await;
+    for command in handle.doc().read_commands().unwrap() {
+        assert_eq!(command.status, SessionCommandStatus::Applied);
+        assert!(command.resolution.is_none());
+    }
+    assert!(!rig.core.sessions.has_run(CHAT));
+    drop(lease);
+    let session = rig.core.sessions.session_status(CHAT).unwrap();
+    assert_eq!(session.status, SessionStatus::Idle);
+    assert_eq!(
+        session.last_turn_outcome.map(|o| o.status),
+        Some(DoneStatus::Interrupted)
+    );
+    assert_eq!(rig.ledger.spawns.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 0);
+    assert!(rig.ledger.prompts.lock().unwrap().is_empty());
+    assert!(queued(&rig).is_empty());
+    rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_after_the_first_prompt_tears_down_the_runtime() {
+    let rig = rig();
+    send_held_prompt(&rig);
+    wait_for_first_turn(&rig).await;
+    stop_running_turn(&rig).await;
+    assert_eq!(rig.ledger.spawns.load(Ordering::SeqCst), 1);
     assert_eq!(rig.ledger.prompts.lock().unwrap().len(), 1);
+    assert_eq!(rig.ledger.prompts.lock().unwrap()[0].0, "hold: the essay");
     rig.core.sessions.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_send_right_after_stop_runs_in_a_fresh_runtime() {
     let rig = rig();
-    rig.core
-        .sessions
-        .dispatch(CHAT, HarnessId::Mock, request("hold: working"), None)
-        .await
-        .unwrap();
-    wait_for(
-        || rig.ledger.prompts.lock().unwrap().len() == 1,
-        "the agent to be running the turn",
-    )
-    .await;
-    rig.core
+    start_held_turn(&rig, "hold: working").await;
+    let stop = rig
+        .core
         .doc_host
         .queue_command(CHAT, SessionCommandPayload::Interrupt {})
         .unwrap();
@@ -799,6 +1119,10 @@ async fn a_send_right_after_stop_runs_in_a_fresh_runtime() {
     )
     .await;
     settle(&rig, 2).await;
+    let handle = rig.core.doc_host.open(CHAT).unwrap();
+    let commands = handle.doc().read_commands().unwrap();
+    let stopped = commands.iter().find(|c| c.id == stop).unwrap();
+    assert_eq!(stopped.status, SessionCommandStatus::Applied);
     assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 1);
     assert_eq!(
         rig.ledger.spawns.load(Ordering::SeqCst),
@@ -855,17 +1179,9 @@ async fn a_send_accepted_by_a_stopping_runtime_is_redispatched() {
 #[tokio::test]
 async fn a_steer_sent_before_stop_is_cancelled_with_it() {
     let rig = rig();
-    rig.core
-        .sessions
-        .dispatch(CHAT, HarnessId::Mock, request("hold: working"), None)
-        .await
-        .unwrap();
-    wait_for(
-        || rig.ledger.prompts.lock().unwrap().len() == 1,
-        "the agent to be running the turn",
-    )
-    .await;
-    rig.core
+    start_held_turn(&rig, "hold mailbox: working").await;
+    let steer = rig
+        .core
         .doc_host
         .queue_command(
             CHAT,
@@ -875,19 +1191,31 @@ async fn a_steer_sent_before_stop_is_cancelled_with_it() {
             },
         )
         .unwrap();
-    rig.core
+    // Deliver the prompt first. The Stop still names the previous entry.
+    let handle = rig.core.doc_host.open(CHAT).unwrap();
+    let previous = handle.doc().read_entries().unwrap().last().unwrap().id.clone();
+    let stale = rig
+        .core
         .doc_host
         .queue_command(CHAT, SessionCommandPayload::Interrupt {})
         .unwrap();
-    wait_for(
-        || {
-            rig.ledger.kills.load(Ordering::SeqCst) == 1
-                && status(&rig.core) == Some(SessionStatus::Idle)
-        },
-        "the stop to settle",
-    )
-    .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    rig.core.doc_host.drain_commands(&handle).await;
+    let commands = handle.doc().read_commands().unwrap();
+    let sent = commands.iter().find(|c| c.id == steer).unwrap();
+    assert_eq!(sent.status, SessionCommandStatus::Applied);
+    assert!(sent.resolution.is_none());
+    assert_eq!(handle.doc().read_entries().unwrap().last().unwrap().id, "m-steer");
+    let stale = commands.iter().find(|c| c.id == stale).unwrap();
+    assert_eq!(stale.based_on.as_ref().unwrap().turn_id.as_ref(), Some(&previous));
+    assert_eq!(stale.status, SessionCommandStatus::Superseded);
+    assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 0);
+    assert_eq!(status(&rig.core), Some(SessionStatus::Working));
+
+    // Now target the current entry while the steer is still in the mailbox.
+    stop_running_turn(&rig).await;
+    rig.core.doc_host.drain_queue(&handle).await;
+    assert!(queued(&rig).is_empty());
+    assert_eq!(rig.ledger.prompts.lock().unwrap().len(), 1);
     assert_eq!(
         rig.ledger.spawns.load(Ordering::SeqCst),
         1,

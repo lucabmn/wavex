@@ -19,7 +19,7 @@ function M.next()
 	M.finished(step)
 	local order = state.order()
 	local past = false
-	for _, s in state.PATHS[state.path:peek()] do
+	for _, s in state.way() do
 		if past and table.find(order, s) then
 			state.step:set(s)
 			return
@@ -28,8 +28,8 @@ function M.next()
 	end
 end
 
-function M.back()
-	local step = state.step:peek()
+-- Where Back goes from a step: nowhere from the first one a run has.
+function M.behind(step: state.Step): state.Step?
 	local order = state.order()
 	local i = index(step) or 1
 	while i > 1 do
@@ -37,9 +37,16 @@ function M.back()
 		local s = order[i]
 		local signin = s == "signin" and state.path:peek() == "signed_in"
 		if s ~= "username" and s ~= "org" and not signin then
-			state.step:set(s)
-			return
+			return s
 		end
+	end
+	return nil
+end
+
+function M.back()
+	local to = M.behind(state.step:peek())
+	if to then
+		state.step:set(to)
 	end
 end
 
@@ -217,7 +224,11 @@ function M.org_made(organization_id: string, name: string)
 	state.last_org:set(organization_id)
 	state.org_name:set(name)
 	state.org_admin:set(true)
-	state.step:set("invite")
+	if state.wanted("invite") then
+		state.step:set("invite")
+	else
+		M.next()
+	end
 end
 
 function M.apply_scheme(mode: state.Appearance)
@@ -239,8 +250,15 @@ end
 M.frosted = material.frosted
 
 function M.finish()
-	if state.path:peek() == "signed_in" and #state.NEWS > 0 then
-		api.onboarded(state.NEWS):after(function() end, function() end)
+	-- The account has seen what is new, the steps its purpose left out too. What is this computer's stays its own.
+	local news: { string } = {}
+	for _, id in state.NEWS do
+		if state.PAGES[id] == "account" then
+			table.insert(news, id)
+		end
+	end
+	if state.path:peek() == "signed_in" and #news > 0 then
+		api.onboarded(news):after(function() end, function() end)
 	end
 	ui.invoke("app.open_main")
 end

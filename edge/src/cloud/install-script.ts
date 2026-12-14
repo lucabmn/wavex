@@ -1,3 +1,5 @@
+import { validAgentId } from "./policy";
+
 export const CLOUD_UNIT_NAME = "wavex-cloud.service";
 
 export const CLOUD_BOOT_UNIT_NAME = "wavex-cloud-boot.service";
@@ -134,10 +136,14 @@ env_new="$(mktemp "$data/.env.XXXXXX")"
   printf 'WAVEX_DEVICE_NAME="%s"\\n' "\${WAVEX_DEVICE_NAME:-Cloud session}"
   put WAVEX_DEVICE_PLATFORM "\${WAVEX_DEVICE_PLATFORM:-cloud}"
   put WAVEX_CLOUD_ACCOUNT "\${WAVEX_CLOUD_ACCOUNT:-}"
-  put WAVEX_CLOUD_CHAT "\${WAVEX_CLOUD_CHAT:-}"
-  put WAVEX_CLOUD_REPO "\${WAVEX_CLOUD_REPO:-}"
-  put WAVEX_CLOUD_PATH "\${WAVEX_CLOUD_PATH:-}"
-  put WAVEX_CLOUD_BRANCH "\${WAVEX_CLOUD_BRANCH:-}"
+  if [ -n "\${WAVEX_CLOUD_AGENT:-}" ]; then
+    put WAVEX_CLOUD_AGENT "$WAVEX_CLOUD_AGENT"
+  else
+    put WAVEX_CLOUD_CHAT "\${WAVEX_CLOUD_CHAT:-}"
+    put WAVEX_CLOUD_REPO "\${WAVEX_CLOUD_REPO:-}"
+    put WAVEX_CLOUD_PATH "\${WAVEX_CLOUD_PATH:-}"
+    put WAVEX_CLOUD_BRANCH "\${WAVEX_CLOUD_BRANCH:-}"
+  fi
   put WAVEX_AUTO_UPDATE 1
   put HOME "$home"
 } >"$env_new"
@@ -214,36 +220,52 @@ export const isRepoUrl = (value: string): boolean => REPO_RE.test(value) && !val
 export const isCheckoutPath = (value: string): boolean => PATH_RE.test(value) && !value.split("/").includes("..");
 export const isBranch = (value: string): boolean => BRANCH_RE.test(value) && !value.includes("..");
 
-export interface SessionEnv {
+interface BaseEnv {
   readonly WAVEX_RUNNER_ENROLL: string;
   readonly WAVEX_EDGE_URL: string;
   readonly WAVEX_DEVICE_NAME: string;
   readonly WAVEX_DEVICE_PLATFORM: string;
   readonly WAVEX_CLOUD_ACCOUNT: string;
+}
+
+export interface SessionEnv extends BaseEnv {
   readonly WAVEX_CLOUD_CHAT: string;
   readonly WAVEX_CLOUD_REPO: string;
   readonly WAVEX_CLOUD_PATH: string;
   readonly WAVEX_CLOUD_BRANCH: string;
 }
 
-const CHECKS: Record<keyof SessionEnv, (v: string) => boolean> = {
+export interface AgentEnv extends BaseEnv {
+  readonly WAVEX_CLOUD_AGENT: string;
+}
+
+const BASE_CHECKS: Record<keyof BaseEnv, (v: string) => boolean> = {
   WAVEX_RUNNER_ENROLL: (v) => ENROLL_RE.test(v),
   WAVEX_EDGE_URL: isEdgeOrigin,
   WAVEX_DEVICE_NAME: (v) => /^[A-Za-z0-9 ._-]{1,64}$/.test(v),
   WAVEX_DEVICE_PLATFORM: (v) => ID_RE.test(v),
-  WAVEX_CLOUD_ACCOUNT: (v) => ID_RE.test(v),
+  WAVEX_CLOUD_ACCOUNT: (v) => ID_RE.test(v)
+};
+
+const PROJECT_CHECKS: Record<keyof SessionEnv, (v: string) => boolean> = {
+  ...BASE_CHECKS,
   WAVEX_CLOUD_CHAT: (v) => ID_RE.test(v),
   WAVEX_CLOUD_REPO: isRepoUrl,
   WAVEX_CLOUD_PATH: isCheckoutPath,
   WAVEX_CLOUD_BRANCH: isBranch
 };
 
-export const installCommand = (env: SessionEnv): string => {
-  const assignments = (Object.keys(CHECKS) as (keyof SessionEnv)[]).map((name) => {
+const checked = <T extends Record<keyof T, string>>(env: T, checks: Record<keyof T, (v: string) => boolean>) =>
+  (Object.keys(checks) as (keyof T & string)[]).map((name) => {
     const value = env[name];
-    if (!CHECKS[name](value)) throw new Error(`bad ${name}`);
+    if (typeof value !== "string" || !checks[name](value)) throw new Error(`bad ${name}`);
     return `${name}='${value}'`;
   });
+
+export const installCommand = (env: SessionEnv | AgentEnv): string => {
+  const assignments = "WAVEX_CLOUD_AGENT" in env
+    ? checked(env, { ...BASE_CHECKS, WAVEX_CLOUD_AGENT: validAgentId })
+    : checked(env, PROJECT_CHECKS);
   const script = btoa(CLOUD_INSTALL_SCRIPT);
   return (
     `f="$(mktemp)" && printf %s '${script}' | base64 -d >"$f" && ` +

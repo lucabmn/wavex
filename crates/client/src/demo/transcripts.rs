@@ -1075,6 +1075,93 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
             "Presence beats spam the DO.",
             "Batched to one beat per 25s.",
         ),
+        "chat-juno" => short(
+            host,
+            now,
+            "Where does everything stand?",
+            "Two things need you; the rest is moving.
+
+- **Quill** has two subject lines for the onboarding email and needs you to pick one.
+- **Otto**'s certificate renewal failed on the DNS challenge; he asks to tell the team by email.
+- **Scout** is halfway through the pricing comparison and has finished the support summary.
+
+I've also asked to add a bookkeeper, so invoices stop landing on Scout.",
+        ),
+        "chat-scout" => short(
+            host,
+            now,
+            "What are you on today?",
+            "Pricing comparison is under way. The support summary is done and waiting for you to read.",
+        ),
+        "chat-quill" => short(
+            host,
+            now,
+            "Can you take the launch post next week?",
+            "Yes. Send me the launch notes when they're ready.",
+        ),
+        "chat-otto" => short(
+            host,
+            now,
+            "How is staging?",
+            "Staging is green again after last night's deploy.",
+        ),
+        "chat-penny" => short(
+            host,
+            now,
+            "Anything urgent in the inbox?",
+            "Inbox is sorted: four need a reply.",
+        ),
+        "chat-task-pricing" => vec![user("m1", now - 16 * 60_000, "Compare the three pricing pages and say where ours is unclear.")],
+        "chat-task-email" => short(
+            host,
+            now,
+            "Draft the onboarding email for new accounts.",
+            "The draft is in `onboarding.md`. Two subject lines are ready; I need you to pick one:
+
+1. **Welcome aboard**
+2. **Your first week**",
+        ),
+        "chat-task-certs" => short(
+            host,
+            now,
+            "Rotate the staging certificates before they expire on Friday.",
+            "Renewal failed: the DNS challenge timed out.",
+        ),
+        "chat-task-support" => short(
+            host,
+            now,
+            "Summarise last week's support themes.",
+            "Three themes stand out; billing questions lead.
+
+1. Billing: where to find invoices
+2. Sign-in on a second device
+3. Exporting a chat",
+        ),
+        "chat-task-changelog" => vec![user("m1", now, "Tidy the changelog before Friday's release.")],
+        "chat-task-faq" => short(
+            host,
+            now,
+            "Proofread the pricing FAQ before it goes out.",
+            "Fixed nine typos and two broken links.",
+        ),
+        super::member::NOTES_CHAT => short(
+            host,
+            now,
+            "Draft the release notes for 3.0 from what was merged since 2.1.",
+            "Draft is ready: three headline changes and the fixes below them. I started a second chat to collect the merged changes; its list is linked under each heading.",
+        ),
+        super::member::CHANGES_CHAT => short(
+            host,
+            now,
+            "Collect every change merged since 2.1 and group it by area.",
+            "Found 41 merged changes since 2.1; grouped by area.",
+        ),
+        super::member::HANDBOOK_CHAT => short(
+            host,
+            now,
+            "Bring the time-off page of the handbook up to date.",
+            "Updated the time-off page and linked it from the first-week checklist.",
+        ),
         _ => Vec::new(),
     }
 }

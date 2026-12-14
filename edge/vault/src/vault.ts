@@ -1,5 +1,6 @@
 import {
   VAULT_PROVIDERS,
+  isVaultDeviceKind,
   type ConnectionGrant,
   type ConnectionGrantManyReply,
   type ConnectionGrantManyRequest,
@@ -114,10 +115,11 @@ export class Vault implements VaultRpc {
   enrollDevice(caller: VaultCaller, request: EnrollDeviceRequest): Promise<VaultResult<VaultStatusView>> {
     return this.run(caller, {}, async (userId) => {
       const body = request as Partial<EnrollDeviceRequest> | null;
-      if (!body || !isId(body.deviceId) || (body.kind !== "laptop" && body.kind !== "cloud") || typeof body.publicKey !== "string") {
-        return fail("bad_request", "expected {deviceId, kind: laptop|cloud, publicKey, parentId?}");
+      if (!body || !isId(body.deviceId) || !isVaultDeviceKind(body.kind) || typeof body.publicKey !== "string") {
+        return fail("bad_request", "expected {deviceId, kind: laptop|cloud|sandbox, publicKey, parentId?}");
       }
       if (body.parentId !== undefined && !isId(body.parentId)) return fail("bad_request", "malformed parentId");
+      if (body.kind === "sandbox" && body.parentId === undefined) return fail("bad_request", "a sandbox names the computer it runs on");
       const result = await devicesStub(this.env, userId).enroll(userId, caller.orgId, {
         deviceId: body.deviceId,
         kind: body.kind,

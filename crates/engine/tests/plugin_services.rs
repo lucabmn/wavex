@@ -81,6 +81,7 @@ async fn device_rooms() -> String {
                     } else if let Some(host) = rooms.hosts.get(&device) {
                         let mut routed = DeviceFrameHeader::new(header.s, header.k);
                         routed.from = Some(conn.clone());
+                        routed.from_user = Some("dev-user".into());
                         routed.from_device = caller.clone();
                         let _ = host.send(encode_device_frame(&routed, &payload).unwrap());
                     }

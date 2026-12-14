@@ -84,6 +84,7 @@ pub async fn fake_device_room() -> (String, tokio::task::JoinHandle<()>) {
                     } else if let Some(host) = &st.host {
                         let mut routed = DeviceFrameHeader::new(header.s, header.k);
                         routed.from = Some(conn_id.clone());
+                        routed.from_user = Some("dev-user".into());
                         let _ = host.send(encode_device_frame(&routed, &payload).expect("encode"));
                     }
                 }

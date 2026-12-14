@@ -80,7 +80,12 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Sel
 Produces, under `target/package/`:
 
 - `wavex-<version>-windows-<arch>-setup.exe` — the per-user installer built
-  from `dist/windows/wavex.iss` with Inno Setup 6
+  from `dist/windows/wavex.iss` with Inno Setup 6. Besides the files it
+  registers `wavex://` and, for the desktop app, the identity its toasts are
+  from (a Start menu shortcut with the AppUserModelID `codes.wavex.app`, its
+  name and `wavex.png`) and, where the person leaves "Start Wavex when I sign
+  in" checked, the per-user `Run` value `"…\wavex.exe" --background`; the
+  uninstaller removes all of them
 - `wavex-<version>-windows-<arch>.zip` — the portable package containing
   `wavex.exe`, `wavex-update.json`, and `beta\<version>\{ui,plugins-builtin,engine\wavex.exe}`
 - `wavex-<version>-windows-<arch>.exe` — the standalone executable for legacy

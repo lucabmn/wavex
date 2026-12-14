@@ -22,6 +22,9 @@ export interface Env {
   WORKOS_JWKS_URL?: string;
   WORKOS_API_KEY?: string;
   WORKOS_WEBHOOK_SECRET?: string;
+  /** With `AUTH_MODE=dev` only, where there is no WorkOS to ask: the user
+   * ids, comma-separated, that are admins of their team. */
+  TEAM_DEV_ADMINS?: string;
   USER_DIRECTORY?: DurableObjectNamespace<import("./user-directory").UserDirectory>;
   APNS_KEY_P8?: string;
   APNS_KEY_ID?: string;
@@ -61,6 +64,9 @@ export interface Env {
   CLOUD_MACHINE?: string;
   RUNNER_JWT_PRIVATE_KEY?: string;
   RUNNER_JWT_PUBLIC_KEY?: string;
+  COMPOSIO_API_KEY?: string;
+  COMPOSIO_API_URL?: string;
+  COMPOSIO_AUTH_CONFIGS?: string;
   ADMIN_TOKEN?: string;
   ADMIN_ACCESS?: string;
   ADMIN_SESSION_SECRET?: string;
@@ -95,3 +101,15 @@ export const RUNNER_ACCOUNT_HEADER = "x-wavex-runner-account";
 export const RUNNER_EPOCH_HEADER = "x-wavex-runner-epoch";
 
 export const CALLER_DEVICE_HEADER = "x-wavex-caller-device";
+
+/** The member of a team a request into one of the team's rooms is from,
+ * what they are in it, and what they are called (URI-encoded, where the
+ * edge knows). Only the worker's team routes set these (team-routes.ts);
+ * every other way into a room takes them off. */
+export const MEMBER_HEADER = "x-wavex-member";
+export const MEMBER_ROLE_HEADER = "x-wavex-member-role";
+export const MEMBER_NAME_HEADER = "x-wavex-member-name";
+/** Set where that member only reads the room they are sent to: a chat the
+ * agent started from theirs, which is its host's alone to write. A chat's
+ * room takes nothing from such a request, or from a socket opened by one. */
+export const MEMBER_READS_HEADER = "x-wavex-member-reads";

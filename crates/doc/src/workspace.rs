@@ -541,6 +541,8 @@ pub(crate) struct RawDevice {
     cursor_sdk_engine_version: Option<String>,
     #[serde(default)]
     capabilities: Vec<String>,
+    #[serde(default)]
+    placement: wavex_proto::DevicePlacement,
 }
 
 impl From<RawDevice> for Device {
@@ -557,6 +559,7 @@ impl From<RawDevice> for Device {
             version: raw.version,
             cursor_sdk_version: sdk_version,
             capabilities: raw.capabilities,
+            placement: raw.placement,
         }
     }
 }
@@ -653,9 +656,23 @@ pub(crate) struct RawChat {
     slept_at: Option<i64>,
     #[serde(default)]
     sleep_woke_at: Option<i64>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    assigned_by: Option<String>,
+    #[serde(default, deserialize_with = "wavex_proto::lenient_task_lane")]
+    task_lane: Option<wavex_proto::TaskLane>,
+    #[serde(default)]
+    task_rank: Option<String>,
+    #[serde(default)]
+    task_needs: Option<String>,
+    /// Read from the row and never written: the edge says whose a team's
+    /// chat is (`wavex_proto::Chat::member_id`).
+    #[serde(default)]
+    member_id: Option<String>,
 }
 
-fn lenient_chat_config<'de, D>(deserializer: D) -> Result<Option<ChatConfig>, D::Error>
+pub(crate) fn lenient_chat_config<'de, D>(deserializer: D) -> Result<Option<ChatConfig>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -697,6 +714,15 @@ impl From<RawChat> for Chat {
                 at: dt(raw.slept_at.unwrap_or(until)),
                 woke_at: raw.sleep_woke_at.map(dt),
             }),
+            agent_id: raw.agent_id,
+            task: Some(wavex_proto::ChatTask {
+                assigned_by: raw.assigned_by,
+                lane: raw.task_lane,
+                rank: raw.task_rank,
+                needs: raw.task_needs.filter(|needs| !needs.is_empty()),
+            })
+            .filter(|task| !task.is_empty()),
+            member_id: raw.member_id.filter(|member| !member.is_empty()),
         }
     }
 }
@@ -773,6 +799,7 @@ mod tests {
             version: Some("0.1.0".into()),
             cursor_sdk_version: None,
             capabilities: Vec::new(),
+            placement: Default::default(),
         }
     }
 
@@ -836,6 +863,9 @@ mod tests {
             last_seen_at: None,
             room_gen: None,
             sleep: None,
+            agent_id: None,
+            task: None,
+            member_id: None,
         }
     }
 

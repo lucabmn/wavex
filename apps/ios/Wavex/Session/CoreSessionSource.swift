@@ -9,6 +9,7 @@ final class CoreSessionSource: SessionSource {
     private let chatId: String
     private var token: AnyObject?
     private var appToken: AnyObject?
+    private var teamToken: AnyObject?
     private var hostDevice = "" {
         didSet { if hostDevice != oldValue { connectVisuals() } }
     }
@@ -28,6 +29,7 @@ final class CoreSessionSource: SessionSource {
         self.chatId = chatId
         token = app.observeSession(chatId) { [weak self] in self?.refresh() }
         appToken = app.observe { [weak self] in self?.refresh() }
+        teamToken = app.observeTeams { [weak self] in self?.refresh() }
         refresh()
     }
 
@@ -59,6 +61,9 @@ final class CoreSessionSource: SessionSource {
     private func refresh() {
         let c = handle.composer()
         let row = app?.row(chatId)
+        // A team's chat is none of the person's own: it has no row, and what
+        // is said about it comes from the team.
+        let team = app?.teamChat(chatId)
         hostDevice = c.host.deviceId
         hostSwitchesProviders = c.host.capabilities.providerSwitch
         turnRunning = c.live.turnRunning
@@ -87,8 +92,14 @@ final class CoreSessionSource: SessionSource {
         next.running = c.live.turnRunning && c.live.canInterrupt
         next.canSteer = c.host.capabilities.midTurnSteering ?? false
         next.placeholder = "Message \(row?.harnessLabel ?? "the agent")"
+        if let team {
+            if team.chat.hasTitle { next.title = team.chat.title }
+            next.subtitle = "\(team.agent.name) · \(team.teamName)"
+            next.placeholder = "Message \(team.agent.name)"
+        }
         var chips: [ComposerChip] = []
-        if let model = row?.modelLabel ?? row.flatMap({ defaultModel(for: $0)?.label }) ?? row?.harnessLabel {
+        // Which model answers and what it may touch is the team's to set.
+        if team == nil, let model = row?.modelLabel ?? row.flatMap({ defaultModel(for: $0)?.label }) ?? row?.harnessLabel {
             chips.append(ComposerChip(id: "model", title: model, symbol: nil, icon: BrandMarks.image(for: row?.harness ?? "claude-code", side: 13)))
         }
         if let r = row?.reasoning, !r.isEmpty {
@@ -119,7 +130,9 @@ final class CoreSessionSource: SessionSource {
         } else if app?.connectivity?.state == .offline, c.sendState != nil {
             next.banner = .offline
         } else if c.sendState == .queued {
-            if row?.isCloud != true {
+            if let team {
+                next.banner = .failed("\(team.agent.name) is offline — will send when it's back")
+            } else if row?.isCloud != true {
                 next.banner = .failed("\(c.host.name ?? "Host") is offline — will send when it's back")
             }
         } else if c.sendState == .sending {
@@ -167,7 +180,7 @@ final class CoreSessionSource: SessionSource {
             sendFailure = nil
             return true
         } catch {
-            sendFailure = "Couldn't send: \(error)"
+            sendFailure = TeamLabels.readOnlyError(error) ?? "Couldn't send: \(CloudStore.message(error))"
             refresh()
             return false
         }
@@ -352,7 +365,10 @@ final class CoreSessionSource: SessionSource {
     }
 
     func searchFiles(_ query: String) async -> [FileMatch] {
-        (try? await client.searchFiles(deviceId: hostDevice, chatId: chatId, spaceId: nil, query: query)) ?? []
+        // A member has no way into the files of the machine a team's agent is
+        // on: only a chat known to be the person's own reaches files.
+        if app?.row(chatId) == nil || app?.teamChat(chatId) != nil { return [] }
+        return (try? await client.searchFiles(deviceId: hostDevice, chatId: chatId, spaceId: nil, query: query)) ?? []
     }
 
     private static let images = NSCache<NSString, UIImage>()

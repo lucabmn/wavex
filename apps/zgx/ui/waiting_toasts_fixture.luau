@@ -103,6 +103,17 @@ command("waiting.plugins_page", function()
 	require("@app/screens/shell/route").settings("plugins")
 end)
 
+-- An agent asks to add a server whose name would turn what follows it and break the line, and types an escape of its own.
+command("waiting.mcp_sly", function()
+	local mcp = require("@account/mcp")
+	local now = table.clone(mcp.now:peek()) :: any
+	now.loaded = true
+	now.requests = {
+		{ id = "m-sly", action = "add", name = "Files", title = "Files\u{202E}txt.exe\nAllowed \\u{202e}", status = "pending", createdAt = 1700000005 },
+	}
+	mcp.now:set(now)
+end)
+
 local toast = require("@ds/toast")
 command("waiting.function_toast", function()
 	toast.show { title = "Branch deleted", duration = 0, action = { label = "Undo", run = function()

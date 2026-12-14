@@ -40,7 +40,7 @@ pub(crate) fn start(inner: &Arc<ClientInner>, wake: Arc<Notify>, cancel: Cancell
                                 break;
                             }
                             after = chat.clone();
-                            if inner.workspace.chat(&chat).is_none() || !active.insert(chat.clone()) {
+                            if inner.chat_row(&chat).is_none() || !active.insert(chat.clone()) {
                                 continue;
                             }
                             let inner = Arc::downgrade(&inner);
@@ -79,9 +79,12 @@ async fn deliver(weak: std::sync::Weak<ClientInner>, chat: &str) {
     loop {
         let Some(inner) = weak.upgrade() else { return };
         let Some(live) = inner.live() else { return };
-        let Some(row) = inner.workspace.chat(chat) else {
+        let Some(row) = inner.chat_row(chat) else {
             return;
         };
+        // A team's machine reads its chats' rooms by itself: a member has
+        // no wake to send it, and the rows reaching the room is all of it.
+        let team = inner.workspace.chat(chat).is_none() && inner.team_of_chat(chat).is_some();
         let version = match live.store.sync_job_version(chat, JOB) {
             Ok(version) => version,
             Err(err) => {
@@ -91,6 +94,9 @@ async fn deliver(weak: std::sync::Weak<ClientInner>, chat: &str) {
         };
         let rows_flushed = live.store.has_pending_chat_updates(chat).ok() == Some(false);
         let result = async {
+            if team {
+                return Ok(());
+            }
             let token = inner.tokens.bearer().await?;
             let response = crate::auth::http()
                 .post(super::urls::nudge(&live.edge, &row.device_id))

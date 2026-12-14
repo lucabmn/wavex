@@ -34,6 +34,37 @@ pub(super) fn outcome(options: &[Value], allow: bool) -> Value {
     }
 }
 
+/// Whether a held run (`approval::HELD_ENV`) in the folder `cwd` is refused
+/// what `params` asks, before anybody is put the question: a change of
+/// mode, which Wavex sets and the agent doesn't, and a change to a file
+/// outside the folder. An agent says where it writes in more than one way;
+/// every place it names has to be inside.
+pub(super) fn held_refuses(cwd: &str, params: &Value) -> bool {
+    let tool = &params["toolCall"];
+    if tool["kind"] == "switch_mode" {
+        return true;
+    }
+    if action(params) != Some(Action::Edit) {
+        return false;
+    }
+    let raw = &tool["rawInput"];
+    let named = ["path", "file_path", "filePath", "TargetFile", "AbsolutePath", "destination", "new_path", "newPath"]
+        .into_iter()
+        .filter_map(|key| raw[key].as_str());
+    let located = tool["locations"].as_array().into_iter().flatten().filter_map(|at| at["path"].as_str());
+    let changed = tool["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "diff")
+        .filter_map(|part| part["path"].as_str());
+    named
+        .chain(located)
+        .chain(changed)
+        .filter(|path| !path.is_empty())
+        .any(|path| !approval::inside(cwd, path))
+}
+
 pub(super) const REVIEW_NOTE: &str = " Auto review flagged this: ";
 
 const REVIEW_REASON_MAX: usize = 300;
@@ -178,6 +209,28 @@ mod tests {
             outcome(&options[..2], false),
             json!({ "outcome": { "outcome": "cancelled" } })
         );
+    }
+
+    #[test]
+    fn a_held_run_is_refused_a_mode_and_a_file_outside_its_folder() {
+        let cwd = if cfg!(windows) { "C:/data/members/m-1" } else { "/data/members/m-1" };
+        let at = |path: &str| format!("{cwd}/{path}");
+        let refused = |tool: Value| held_refuses(cwd, &permission(tool));
+        // Wherever the agent says the file is.
+        assert!(refused(json!({ "kind": "edit", "rawInput": { "path": at("../m-2/notes.md") } })));
+        assert!(refused(json!({ "kind": "edit", "locations": [{ "path": at("notes.md") }, { "path": at("../../memory/MEMORY.md") }] })));
+        assert!(refused(json!({ "kind": "edit", "content": [{ "type": "diff", "path": "../m-2/notes.md", "newText": "x" }] })));
+        assert!(refused(json!({ "kind": "delete", "rawInput": { "file_path": "~/.ssh/authorized_keys" } })));
+        assert!(refused(json!({ "kind": "move", "rawInput": { "path": at("notes.md"), "destination": at("../m-2/notes.md") } })));
+        // It doesn't change its own mode, whatever the mode is called.
+        assert!(refused(json!({ "kind": "switch_mode", "title": "Ready to code?" })));
+        // What stays in the folder is the chat's to answer, as is a
+        // command, and a change that names no file.
+        assert!(!refused(json!({ "kind": "edit", "rawInput": { "path": at("notes/q3.md") } })));
+        assert!(!refused(json!({ "kind": "edit", "locations": [{ "path": "notes.md" }] })));
+        assert!(!refused(json!({ "kind": "execute", "rawInput": { "command": "cargo test" } })));
+        assert!(!refused(json!({ "kind": "read", "rawInput": { "path": at("../m-2/notes.md") } })));
+        assert!(!refused(json!({ "kind": "edit" })));
     }
 
     #[test]

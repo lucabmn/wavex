@@ -69,6 +69,9 @@ local function change(value: any): any
 	return settled(value)
 end
 
+-- The start at sign-in as the system keeps it (src/autostart.rs): what the fixture's host said, then what was last set here.
+local starts = ui.state("settings_stub_autostart", ui.shared("autostart", { available = false, on = false } :: any):peek().on == true)
+
 local me = { first_name = "Ada", last_name = "Lovelace", name = "Ada Lovelace", email = "ada@example.net" }
 local card: api.Card = {
 	username = "ada",
@@ -115,6 +118,16 @@ local function find(list: { any }, id: string): number?
 end
 
 local answers: { [string]: (arg: any) -> any } = {
+	["autostart.read"] = function()
+		return settled(starts:peek())
+	end,
+	["autostart.set"] = function(on: any)
+		local r = change(on == true)
+		if not r.error then
+			starts:set(on == true)
+		end
+		return r
+	end,
 	["account.me"] = function()
 		return settled(table.clone(me))
 	end,

@@ -20,6 +20,7 @@ import type { Verified } from "./auth";
 import type { Env } from "./env";
 import { json, readJsonBody } from "./http";
 import { cloudAccountName } from "./cloud/policy";
+import { isSandboxDevice } from "./runner-authority";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const KEY_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -205,7 +206,7 @@ export const handleVaultRoute = async (
     const b = await body();
     if (b instanceof Response) return b;
     const { deviceId, kind, publicKey } = b;
-    if (typeof deviceId !== "string" || !ID_RE.test(deviceId) || deviceId.startsWith("cloud-")) {
+    if (typeof deviceId !== "string" || !ID_RE.test(deviceId) || deviceId.startsWith("cloud-") || isSandboxDevice(deviceId)) {
       return bad("Bad deviceId.");
     }
     if (kind !== "laptop") return bad("Only laptop devices enroll here.");

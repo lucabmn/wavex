@@ -30,6 +30,10 @@ struct Chats {
     chats: RefCell<HashMap<String, Json>>,
     chats_heard: Cell<bool>,
     sessions: RefCell<HashMap<String, Json>>,
+    /// The person's chats with a team's agents and what those are doing
+    /// (`team.rs`): beside their own, and never among them.
+    team_chats: RefCell<HashMap<String, Json>>,
+    team_sessions: RefCell<HashMap<String, Json>>,
     here: RefCell<Option<String>>,
     harnesses: RefCell<Vec<Json>>,
     models: RefCell<HashMap<String, Vec<Json>>>,
@@ -1185,6 +1189,26 @@ fn refs_value(found: &Json) -> Value {
 }
 
 impl Chats {
+    /// What the chats are doing changed: every view says so, and one whose
+    /// open chat started or stopped shows its messages again.
+    fn sessions_moved(self: &Rc<Self>) {
+        self.publish_views();
+        for view in self.views() {
+            let changed = {
+                let mut slot = view.open.borrow_mut();
+                let Some(open) = slot.as_mut() else { continue };
+                let now = self.session_row(&open.id);
+                let changed = now["status"] != open.session_seen["status"]
+                    || now["startedAt"] != open.session_seen["startedAt"];
+                open.session_seen = now;
+                changed
+            };
+            if changed {
+                view.publish_messages();
+            }
+        }
+    }
+
     fn connected(self: &Rc<Self>, rpc: &Rpc) {
         let me = self.clone();
         engine::get().spawn(async move { me.look_ahead().await });
@@ -1194,21 +1218,7 @@ impl Chats {
             let Some(me) = weak.upgrade() else { return };
             frame.apply_to_map(&mut me.sessions.borrow_mut());
             me.follow_asks();
-            me.publish_views();
-            for view in me.views() {
-                let changed = {
-                    let mut slot = view.open.borrow_mut();
-                    let Some(open) = slot.as_mut() else { continue };
-                    let now = me.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
-                    let changed = now["status"] != open.session_seen["status"]
-                        || now["startedAt"] != open.session_seen["startedAt"];
-                    open.session_seen = now;
-                    changed
-                };
-                if changed {
-                    view.publish_messages();
-                }
-            }
+            me.sessions_moved();
         }));
         let weak = Rc::downgrade(self);
         listening.push(engine::lists::listen(rpc, "WatchChats", move |frame| {
@@ -1800,8 +1810,15 @@ impl Chats {
         )
     }
 
+    /// A chat's row: one of the person's own, or one of theirs with a team's agent.
     fn chat(&self, id: &str) -> Option<Json> {
-        self.chats.borrow().get(id).cloned()
+        self.chats.borrow().get(id).cloned().or_else(|| self.team_chats.borrow().get(id).cloned())
+    }
+
+    /// What a chat is doing, as its session's row says; nothing where none does.
+    fn session_row(&self, id: &str) -> Json {
+        let own = self.sessions.borrow().get(id).cloned();
+        own.or_else(|| self.team_sessions.borrow().get(id).cloned()).unwrap_or(Json::Null)
     }
 
     fn shown_config(&self, id: &str, chat: &Json) -> Json {
@@ -1819,10 +1836,8 @@ impl Chats {
     }
 
     fn marks_seen(&self, id: &str) -> bool {
-        let chats = self.chats.borrow();
-        let Some(chat) = chats.get(id) else { return true };
-        let session = self.sessions.borrow().get(id).cloned().unwrap_or(Json::Null);
-        seen_would_change(chat, &session, chrono::Utc::now())
+        let Some(chat) = self.chat(id) else { return true };
+        seen_would_change(&chat, &self.session_row(id), chrono::Utc::now())
     }
 
     fn made(&self, id: &str, row: Json) {
@@ -1848,8 +1863,7 @@ impl Chats {
     }
 
     fn running(&self, id: &str) -> bool {
-        let sessions = self.sessions.borrow();
-        let Some(s) = sessions.get(id) else { return false };
+        let s = self.session_row(id);
         let live = matches!(s["status"].as_str(), Some("working" | "awaitingInput"));
         live && !stale(&s["updatedAt"])
     }
@@ -1879,6 +1893,10 @@ impl Chats {
     }
 
     fn target(&self, chat: &Json) -> Option<String> {
+        // A team's chat is reached through its room, never on the machine it runs on.
+        if chat["team"] == true {
+            return None;
+        }
         let device = chat["deviceId"].as_str()?;
         (self.here.borrow().as_deref() != Some(device)).then(|| device.to_owned())
     }
@@ -1916,6 +1934,24 @@ fn fill_missing(row: &mut Json, from: &Json) {
 
 pub(crate) fn accounts_changed(device: &str, harness: &str) {
     CHATS.with(|c| c.clone().accounts_changed(device, harness));
+}
+
+/// The person's chats with a team's agents and what those are doing, as
+/// the team shows them now (`team.rs`). A chat the team shows no more is
+/// gone from here with it.
+pub(crate) fn team_heard(chats: Vec<Json>, sessions: Vec<Json>) {
+    CHATS.with(|c| {
+        let by = |rows: Vec<Json>, key: &str| -> HashMap<String, Json> {
+            rows.into_iter().filter_map(|row| Some((row[key].as_str()?.to_owned(), row))).collect()
+        };
+        let (chats, sessions) = (by(chats, "id"), by(sessions, "chatId"));
+        if *c.team_chats.borrow() == chats && *c.team_sessions.borrow() == sessions {
+            return;
+        }
+        *c.team_chats.borrow_mut() = chats;
+        *c.team_sessions.borrow_mut() = sessions;
+        c.sessions_moved();
+    });
 }
 
 pub(crate) fn made(params: &Json) {
@@ -2556,7 +2592,7 @@ impl View {
                 && let Some(Value::Map(_)) = list.last()
             {
                 let sent = last["createdAt"].as_f64().unwrap_or(0.) / 1000.;
-                let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
+                let session = chats.session_row(&open.id);
                 let turn = seconds(&session["startedAt"]).map(|t| t as f64);
                 let running = chats.running(&open.id);
                 let fresh = now_seconds() as f64 - sent < SEND_GRACE_SECONDS;
@@ -5862,13 +5898,17 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let chat = chat.unwrap_or(Json::Null);
     let config = &chats.shown_config(&open.id, &chat);
     let s = |j: &Json| j.as_str().map(Value::from).unwrap_or(Value::Nil);
-    let harness = config["harness"].as_str().unwrap_or("claude-code");
+    // What a team's chat runs with is the team's to say, and a member's row of it says nothing: no harness is made up for it.
+    let team = chat["team"] == true;
+    let said_harness = config["harness"].as_str();
+    let harness = said_harness.unwrap_or("claude-code");
     let model = config["model"]
         .as_str()
         .map(|m| Value::from(format!("{harness}/{m}").as_str()))
         .unwrap_or(Value::Nil);
     let model_label = match config["model"].as_str() {
         Some(m) => Value::from(chats.label_of(harness, Some(m)).unwrap_or_else(|| m.to_owned()).as_str()),
+        None if team && said_harness.is_none() => Value::Nil,
         None => chats.label_of(harness, None).map_or(Value::Nil, |l| Value::from(l.as_str())),
     };
     let access = match config["access"].as_str() {
@@ -5881,7 +5921,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let options = options_value(&config["modelOptions"]);
     let answered = if open.answering.is_some() { open.answers.len() } else { 0 };
     let ask = asked(open.entries.iter().rev().filter_map(|e| e.json.as_ref())).and_then(|p| ask_value(p, answered)).unwrap_or(Value::Nil);
-    let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
+    let session = chats.session_row(&open.id);
     let live = chats.running(&open.id);
     let tasks = background_tasks(&session);
     let queue: Vec<Value> = open
@@ -5916,7 +5956,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("project", s(&chat["spaceId"])),
         ("device", s(&chat["deviceId"])),
         ("cwd", s(&chat["cwd"])),
-        ("harness", Value::from(harness)),
+        ("harness", if team { said_harness.map_or(Value::Nil, Value::from) } else { Value::from(harness) }),
         ("agent", s(&config["harness"])),
         ("model", model),
         ("model_label", model_label),
@@ -5926,7 +5966,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("access", Value::from(access)),
         ("plan", Value::Bool(config["plan"].as_bool() == Some(true))),
         ("running", Value::Bool(live)),
-        ("steers", Value::Bool(chats.steers(harness))),
+        ("steers", Value::Bool(!(team && said_harness.is_none()) && chats.steers(harness))),
         ("context", open.context.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_tokens", open.context_usage.0.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_window", open.context_usage.1.map(Value::Num).unwrap_or(Value::Nil)),
@@ -5939,6 +5979,10 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     ];
     if let Some(branch) = chat["branch"].as_str() {
         fields.push(("branch", Value::from(branch)));
+    }
+    // One of the person's chats with a team's agent: what it runs with and where is the team's.
+    if chat["team"] == true {
+        fields.push(("team", Value::Bool(true)));
     }
     Value::record(fields)
 }
@@ -7028,6 +7072,46 @@ mod tests {
         assert_eq!(chats.send_target("c", &hostless).as_deref(), Some("cloud-abc"), "nor does it override the made host");
         chats.forget_listed_hosts(&json!([{ "id": "c", "deviceId": "cloud-abc" }]));
         assert!(chats.made_hosts.borrow().is_empty(), "the listed host takes over");
+    }
+
+    #[test]
+    fn a_teams_chat_is_shown_with_no_harness_its_row_doesnt_name() {
+        // A member's row of a team's chat says nothing of what it runs with or where: none is made up for it.
+        let chats = Chats::default();
+        let open = Open { id: "tc".into(), ..Open::default() };
+        chats.team_chats.borrow_mut().insert("tc".into(), json!({ "id": "tc", "title": "Q3 numbers", "deviceId": "tdev-1", "team": true }));
+        let shown = session_value(&chats, &open, false);
+        for unsaid in ["harness", "agent", "model", "model_label", "project", "cwd", "branch"] {
+            assert!(matches!(shown.field(unsaid), None | Some(Value::Nil)), "{unsaid}: {:?}", shown.field(unsaid).map(text));
+        }
+        assert!(matches!(shown.field("steers"), Some(Value::Bool(false))));
+        assert!(matches!(shown.field("team"), Some(Value::Bool(true))));
+        // Who keeps the agent is told what it runs with, and that is shown as said.
+        chats.team_chats.borrow_mut().insert("tc".into(), json!({ "id": "tc", "team": true, "config": { "harness": "codex", "model": "gpt-5.5" } }));
+        let shown = session_value(&chats, &open, false);
+        assert_eq!(shown.field("harness").map(text).as_deref(), Some("codex"));
+        assert_eq!(shown.field("model").map(text).as_deref(), Some("codex/gpt-5.5"));
+    }
+
+    #[test]
+    fn a_teams_chat_whose_run_the_device_couldnt_start_is_not_running() {
+        // What the team says of a member's chat (TeamState.sessions): working while its device runs it, and once the run failed to start, the turn ended in error.
+        let chats = Chats::default();
+        let open = Open { id: "tc".into(), ..Open::default() };
+        chats.team_chats.borrow_mut().insert("tc".into(), json!({ "id": "tc", "title": "Q3 numbers", "deviceId": "tdev-1", "team": true }));
+        let now = chrono::Utc::now().to_rfc3339();
+        let said = |status: &str, outcome: Json| json!({ "chatId": "tc", "deviceId": "tdev-1", "status": status, "updatedAt": now, "lastTurnOutcome": outcome });
+        chats.team_sessions.borrow_mut().insert("tc".into(), said("working", Json::Null));
+        assert!(matches!(session_value(&chats, &open, false).field("running"), Some(Value::Bool(true))));
+        for status in ["errored", "idle"] {
+            chats.team_sessions.borrow_mut().insert("tc".into(), said(status, json!({ "status": "errored", "finishedAt": now })));
+            assert!(matches!(session_value(&chats, &open, false).field("running"), Some(Value::Bool(false))), "{status}");
+        }
+        // Why, as the run that failed left it in the chat: an error part, shown in the chat's words.
+        let why = "The harness this agent is set to can't run with the access a team's agent has in a member's chat";
+        let shown = blocks(&json!({ "parts": [{ "id": "e1", "kind": "error", "message": why }] }));
+        let first = shown.list().first().cloned().expect("a block");
+        assert_eq!(first.field("text").map(text).as_deref(), Some(format!("> {why}").as_str()));
     }
 
     #[test]

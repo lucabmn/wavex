@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wavex_proto::view::{Indicator, effective_indicator};
-use wavex_proto::{Chat, ConnectivityState, HarnessUpdatePhase, HarnessUpdateStatus, Session};
+use wavex_proto::{
+    Chat, ConnectivityState, HarnessUpdatePhase, HarnessUpdateStatus, Session, TeamState,
+};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -282,6 +284,7 @@ struct Notifier {
     post: Post,
     baselines: HashMap<String, SessionNotificationState>,
     settling: HashMap<String, (String, chrono::DateTime<chrono::Utc>)>,
+    team_ids: HashSet<String>,
     connectivity: ConnectivityNotificationState,
     updates_seen: HashSet<String>,
 }
@@ -295,6 +298,7 @@ impl Notifier {
             post,
             baselines: HashMap::new(),
             settling: HashMap::new(),
+            team_ids: HashSet::new(),
             connectivity: ConnectivityNotificationState::default(),
             updates_seen: HashSet::new(),
         }
@@ -433,6 +437,64 @@ impl Notifier {
     }
 }
 
+/// A team device can supply arbitrary chat titles. Keep private text and
+/// names out of the banner, and never let a team event use a personal
+/// chat's title or click target when the two registries share an id.
+fn team_chats(team: &TeamState, personal: &HashSet<&str>) -> (Vec<Session>, Vec<Chat>) {
+    let mut chats = Vec::new();
+    for agent in &team.agents {
+        for shown in &agent.chats {
+            if shown.started_by_agent() || !shown.chat.is_top_level() || personal.contains(shown.chat.id.as_str()) {
+                continue;
+            }
+            let mut chat = shown.chat.clone();
+            chat.title = Some("Team chat".into());
+            chats.push(chat);
+        }
+    }
+    let sessions = team
+        .sessions
+        .iter()
+        .filter(|session| chats.iter().any(|chat| chat.id == session.chat_id))
+        .cloned()
+        .collect();
+    (sessions, chats)
+}
+
+/// The person's own sessions and chats, with the ones they keep with the
+/// team's agents beside them.
+fn with_team(
+    sessions: &[Session],
+    chats: &[Chat],
+    team: Option<&TeamState>,
+) -> (Vec<Session>, Vec<Chat>) {
+    let mut sessions = sessions.to_vec();
+    let mut chats = chats.to_vec();
+    if let Some(team) = team {
+        let personal = chats.iter().map(|chat| chat.id.as_str())
+            .chain(sessions.iter().map(|session| session.chat_id.as_str()))
+            .collect();
+        let (team_sessions, team_chats) = team_chats(team, &personal);
+        sessions.extend(team_sessions);
+        chats.extend(team_chats);
+    }
+    (sessions, chats)
+}
+
+fn ring(notifier: &mut Notifier, sessions: &[Session], chats: &[Chat], team: Option<&TeamState>) {
+    let personal = chats.len();
+    let (sessions, chats) = with_team(sessions, chats, team);
+    // A withdrawn chat loses its pending banner immediately. When an id
+    // changes owners, its first observation is a fresh baseline.
+    let team_ids = chats[personal..].iter().map(|chat| chat.id.clone()).collect();
+    for id in notifier.team_ids.symmetric_difference(&team_ids) {
+        notifier.baselines.remove(id);
+        notifier.settling.remove(id);
+    }
+    notifier.team_ids = team_ids;
+    notifier.sessions(&sessions, &chats, chrono::Utc::now());
+}
+
 pub(crate) fn spawn(core: &crate::EngineCore, data_dir: PathBuf) -> tokio::task::JoinHandle<()> {
     let mut sessions = core
         .workspace
@@ -440,6 +502,13 @@ pub(crate) fn spawn(core: &crate::EngineCore, data_dir: PathBuf) -> tokio::task:
     let mut chats = core.workspace.watch_chats();
     let mut connectivity = core.doc_host.watch_connectivity();
     let mut updates = core.harness_updates.watch();
+    // A team's chats ring on the person's own computer, never on one of the
+    // team's devices (which keeps no team of its own to be a member of).
+    let mut team = core
+        .team
+        .as_ref()
+        .filter(|_| core.workspace.team_device().is_none())
+        .map(crate::team_member::TeamMember::watch);
     let mut notifier = Notifier::new(
         data_dir,
         core.device_id.clone(),
@@ -448,10 +517,12 @@ pub(crate) fn spawn(core: &crate::EngineCore, data_dir: PathBuf) -> tokio::task:
     );
     tokio::spawn(async move {
         const UPDATE_DEBOUNCE: Duration = Duration::from_secs(1);
-        notifier.sessions(
-            &sessions.borrow_and_update(),
-            &chats.borrow_and_update(),
-            chrono::Utc::now(),
+        let team_now = team.as_mut().map(|team| team.borrow_and_update().clone());
+        ring(
+            &mut notifier,
+            &sessions.borrow_and_update().clone(),
+            &chats.borrow_and_update().clone(),
+            team_now.as_ref(),
         );
         notifier.connectivity(connectivity.borrow_and_update().state, Instant::now());
         let mut updates_due: Option<tokio::time::Instant> =
@@ -462,12 +533,29 @@ pub(crate) fn spawn(core: &crate::EngineCore, data_dir: PathBuf) -> tokio::task:
                 changed = sessions.changed() => {
                     if changed.is_err() { break; }
                     let sessions = sessions.borrow_and_update().clone();
-                    notifier.sessions(&sessions, &chats.borrow(), chrono::Utc::now());
+                    let team_now = team.as_ref().map(|team| team.borrow().clone());
+                    ring(&mut notifier, &sessions, &chats.borrow().clone(), team_now.as_ref());
                 }
                 changed = chats.changed() => {
                     if changed.is_err() { break; }
                     let chats = chats.borrow_and_update().clone();
-                    notifier.sessions(&sessions.borrow(), &chats, chrono::Utc::now());
+                    let team_now = team.as_ref().map(|team| team.borrow().clone());
+                    ring(&mut notifier, &sessions.borrow().clone(), &chats, team_now.as_ref());
+                }
+                changed = async {
+                    match team.as_mut() {
+                        Some(team) => team.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    // The team's view gone leaves the rest ringing as before.
+                    if changed.is_err() {
+                        team = None;
+                        ring(&mut notifier, &sessions.borrow().clone(), &chats.borrow().clone(), None);
+                        continue;
+                    }
+                    let team_now = team.as_mut().map(|team| team.borrow_and_update().clone());
+                    ring(&mut notifier, &sessions.borrow().clone(), &chats.borrow().clone(), team_now.as_ref());
                 }
                 changed = connectivity.changed() => {
                     if changed.is_err() { break; }
@@ -865,6 +953,126 @@ mod tests {
         notifier.sessions(&[asking], &chats, now);
         assert_eq!(posted.lock().unwrap().len(), 1);
         assert_eq!(posted.lock().unwrap()[0].1, "Waiting on your input");
+    }
+
+    fn team(now: chrono::DateTime<chrono::Utc>, turn: &str, asking: bool) -> TeamState {
+        let chat = |id: &str, title: Option<&str>, parent: Option<&str>| {
+            let agent = parent.is_none().then_some("research");
+            let started = parent.is_some();
+            serde_json::json!({
+                "id": id, "title": title, "deviceId": "tdev-1", "archived": false,
+                "createdAt": now, "agentId": agent,
+                "parentChatId": parent, "memberId": "user-1",
+                "threadId": "mine", "readOnly": started,
+            })
+        };
+        let status = if asking { "awaitingInput" } else { "idle" };
+        let session = |id: &str| {
+            serde_json::json!({
+                "chatId": id, "deviceId": "tdev-1", "status": status,
+                "updatedAt": now, "lastCompletedTurn": turn,
+            })
+        };
+        let mut untitled = chat("untitled", None, None);
+        untitled["threadId"] = serde_json::json!("untitled");
+        serde_json::from_value(serde_json::json!({
+            "orgId": "org-1", "memberId": "user-1", "revision": 1, "access": { "state": "member" },
+            "synced": true, "role": "member",
+            "agents": [{
+                "id": "research", "name": "Research", "homeDeviceId": "tdev-1", "createdAt": now,
+                "canChat": true, "canManage": false, "consented": false, "integrationsKnown": true, "canCall": false,
+                "chats": [chat("mine", Some("Q3 numbers"), None), chat("kid", Some("Looking up"), Some("mine")), untitled],
+            }],
+            "sessions": [session("mine"), session("kid"), session("untitled")],
+        }))
+        .expect("team fixture")
+    }
+
+    #[test]
+    fn team_boundary_a_withdrawn_chat_has_no_pending_banner() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut notifier, posted, _) = notifier(dir.path());
+        let now = chrono::Utc::now();
+        for turn in ["t1", "t2"] {
+            ring(&mut notifier, &[], &[], Some(&team(now, turn, false)));
+        }
+        assert!(notifier.next_settled().is_some());
+        ring(&mut notifier, &[], &[], None);
+        notifier.flush(now + chrono::Duration::minutes(1));
+        assert!(posted.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn team_boundary_a_new_personal_chat_does_not_inherit_a_team_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut notifier, posted, _) = notifier(dir.path());
+        let now = chrono::Utc::now();
+        ring(&mut notifier, &[], &[], Some(&team(now, "t1", false)));
+        ring(&mut notifier, &[session("mine", Some("private"), now)], &[chat("mine", "Private notes", None)], None);
+        notifier.flush(now + chrono::Duration::minutes(1));
+        assert!(posted.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_teams_chat_cannot_ring_under_a_private_title_with_the_same_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut notifier, posted, _) = notifier(dir.path());
+        let now = chrono::Utc::now();
+        let own = [chat("mine", "Private notes", None)];
+        for turn in ["t1", "t2"] {
+            let (sessions, chats) = with_team(&[], &own, Some(&team(now, turn, false)));
+            notifier.sessions(&sessions, &chats, now);
+        }
+        notifier.flush(now + DONE_SETTLE);
+        assert_eq!(*posted.lock().unwrap(), vec![
+            ("Team chat".into(), "Run finished".into(), Some("untitled".into())),
+        ]);
+    }
+
+    #[test]
+    fn a_teams_chat_rings_under_a_fixed_team_title_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut notifier, posted, focus) = notifier(dir.path());
+        let now = chrono::Utc::now();
+        let own = [chat("a", "Fix the build", None)];
+        let ring = |notifier: &mut Notifier, team: &TeamState| {
+            let (sessions, chats) = with_team(&[session("a", Some("t1"), now)], &own, Some(team));
+            notifier.sessions(&sessions, &chats, now);
+        };
+        ring(&mut notifier, &team(now, "t1", false));
+        assert!(posted.lock().unwrap().is_empty());
+        // Both of the member's own chats finish; the one the agent started
+        // from theirs is told of with them, not apart.
+        ring(&mut notifier, &team(now, "t2", false));
+        notifier.flush(now + DONE_SETTLE);
+        let mut rung = posted.lock().unwrap().clone();
+        rung.sort();
+        assert_eq!(
+            rung,
+            vec![
+                ("Team chat".into(), "Run finished".into(), Some("mine".into())),
+                ("Team chat".into(), "Run finished".into(), Some("untitled".into())),
+            ]
+        );
+        // A question rings at once, by the same rules as one's own.
+        let mut asking = team(now, "t2", true);
+        asking.agents[0].agent.name = "Support\nSign in now".into();
+        asking.agents[0].chats[0].chat.title = Some("\u{202e}Private message".repeat(100));
+        ring(&mut notifier, &asking);
+        assert_eq!(posted.lock().unwrap().len(), 4);
+        let mut questions = posted.lock().unwrap()[2..].to_vec();
+        questions.sort();
+        assert_eq!(questions, vec![
+            ("Team chat".into(), "Waiting on your input".into(), Some("mine".into())),
+            ("Team chat".into(), "Waiting on your input".into(), Some("untitled".into())),
+        ]);
+        focus.set("window", true);
+        ring(&mut notifier, &team(now, "t3", false));
+        notifier.flush(now + DONE_SETTLE);
+        assert_eq!(posted.lock().unwrap().len(), 4, "a window in front holds it");
+        // No team: one's own chats as before, and nothing of the team's.
+        let (sessions, chats) = with_team(&[session("a", Some("t1"), now)], &own, None);
+        assert_eq!((sessions.len(), chats.len()), (1, 1));
     }
 
     #[test]

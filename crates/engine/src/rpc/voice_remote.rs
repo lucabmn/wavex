@@ -12,6 +12,7 @@ pub(super) fn handles(method: &str) -> bool {
             | methods::REPORT_VOICE_MEDIA_V2
             | methods::STOP_VOICE_V2
             | methods::CANCEL_VOICE_ATTEMPT_V2
+            | methods::PREPARE_VOICE_TARGET_V1
     )
 }
 fn failure(reason: VoiceRejection) -> RpcError {
@@ -35,8 +36,15 @@ impl EngineRpc {
                 client_webrtc: true,
                 voices: vec![],
             }),
-            methods::PREPARE_VOICE_V2 => {
-                let request: wire::Prepare = parse_params(p)?;
+            methods::PREPARE_VOICE_V2 | methods::PREPARE_VOICE_TARGET_V1 => {
+                // The old message is the new one naming nobody, and each
+                // caller is answered in the shape it parses.
+                let legacy = method == methods::PREPARE_VOICE_V2;
+                let request: wire::PrepareTarget = if legacy {
+                    parse_params::<wire::Prepare>(p)?.into()
+                } else {
+                    parse_params(p)?
+                };
                 if request.config.harness != HarnessId::Codex {
                     return Err(failure(VoiceRejection::WrongHarness));
                 }
@@ -78,7 +86,11 @@ impl EngineRpc {
                         self.voice
                             .validate_remote(&prepared.lease)
                             .map_err(failure)?;
-                        return RpcReply::value(&prepared);
+                        return if legacy {
+                            RpcReply::value(&prepared.legacy())
+                        } else {
+                            RpcReply::value(&prepared)
+                        };
                     }
                     rx.changed()
                         .await
@@ -129,12 +141,50 @@ impl EngineRpc {
             _ => Err(RpcError::UnknownMethod(method.into())),
         }
     }
+    /// A call for another of the person's devices. One that takes no
+    /// targets is asked the old way when the call names nobody, and isn't
+    /// asked at all when it names somebody: it would answer as someone else.
+    pub(super) async fn forward_voice_target(
+        &self,
+        target: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        // A device this one has no row for is asked as it is, and says
+        // itself what it doesn't know.
+        let takes_targets = self
+            .workspace
+            .read_devices()
+            .ok()
+            .and_then(|devices| devices.into_iter().find(|device| device.id == target))
+            .is_none_or(|device| device.supports(wire::TARGET_CAPABILITY));
+        if takes_targets {
+            return self.forward(target, methods::PREPARE_VOICE_TARGET_V1, params).await;
+        }
+        let envelope: wire::Envelope<wire::PrepareTarget> = parse_params(params)?;
+        let Ok(wire::Asked::Legacy(old)) = envelope.payload.asked(false) else {
+            return Err(RpcError::Failed(format!(
+                "voice unavailable: {:?}: {}",
+                VoiceRejection::Unsupported,
+                wire::UPDATE_HOST
+            )));
+        };
+        let old = wire::Envelope { target_device_id: target.to_owned(), payload: old };
+        let params = serde_json::to_value(&old).map_err(|_| failure(VoiceRejection::Protocol))?;
+        match self.forward(target, methods::PREPARE_VOICE_V2, params).await? {
+            RpcReply::Value(reply) => {
+                let prepared: wire::Prepared =
+                    serde_json::from_value(reply).map_err(|_| failure(VoiceRejection::Protocol))?;
+                RpcReply::value(&wire::TargetPrepared::from(prepared))
+            }
+            other => Ok(other),
+        }
+    }
     async fn prepare_remote_voice(
         &self,
-        p: wire::Prepare,
+        p: wire::PrepareTarget,
         resolved: &mut Option<String>,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<wire::Prepared, VoiceRejection> {
+    ) -> Result<wire::TargetPrepared, VoiceRejection> {
         let _preparation = self.voice.preparation().await;
         let epoch = self.voice.identity_epoch();
         if self.voice.busy() {
@@ -143,8 +193,12 @@ impl EngineRpc {
         if cancel.is_cancelled() {
             return Err(VoiceRejection::InvalidLease);
         }
-        let chat = self.voice_chat(p.config).await?;
-        *resolved = Some(chat.clone());
+        let mut answer = self.voice_answering(p.config, p.target.as_ref()).await?;
+        let chat = answer.chat.clone();
+        // Only a call's own chat is taken down when the call never starts.
+        if !answer.direct {
+            *resolved = Some(chat.clone());
+        }
         let (bridge, events, active) = self.prepare_voice_bridge(&chat).await?;
         let eligibility = bridge.probe_external().await?;
         if p.voice
@@ -153,6 +207,12 @@ impl EngineRpc {
         {
             return Err(VoiceRejection::Unsupported);
         }
+        // The agent's own voice where this host has it, else the caller's.
+        answer.voice = answer
+            .voice
+            .take()
+            .filter(|voice| eligibility.voices.contains(voice))
+            .or(p.voice);
         if cancel.is_cancelled() {
             return Err(VoiceRejection::InvalidLease);
         }
@@ -168,8 +228,7 @@ impl EngineRpc {
         self.voice
             .connect_remote(
                 self.engine_info.device_id.clone(),
-                chat,
-                p.voice,
+                answer,
                 eligibility.voices,
                 bridge,
                 events,

@@ -61,9 +61,7 @@ final class SessionFlowTests: XCTestCase {
         input.typeText("let's fix the new worktree icon it makes no sense, also let's make it so that there's no descriptions the line is too long and wraps onto a fourth line")
         snapshot(app, "draft-focused")
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        let row = app.cells["session-chat-deploy"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        row.tap()
+        app.sessionRow("chat-deploy").tap()
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
         snapshot(app, "draft-resting")
@@ -212,18 +210,19 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "bottom-bar")
         app.buttons["bottom-settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["new-session"].exists, "the bar stays on the front page")
+        XCTAssertFalse(app.buttons["new-session"].exists, "a new session starts from Chats")
         snapshot(app, "settings")
-        app.navigationBars["Settings"].buttons.firstMatch.tap()
+        app.buttons["bottom-chats"].tap()
         XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.tabBars.firstMatch.exists, "no tab bar after Settings")
-        app.cells["session-chat-cjk"].firstMatch.tap()
+        XCTAssertTrue(app.tabBars.firstMatch.exists, "the tab bar stays after Settings")
+        app.sessionRow("chat-cjk").tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable, "a session has the whole screen")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
         sleep(1)
-        XCTAssertFalse(app.tabBars.firstMatch.exists, "no tab bar after a session")
+        XCTAssertTrue(app.tabBars.firstMatch.exists, "the tab bar is back after a session")
         snapshot(app, "bottom-bar-after-pop")
     }
 
@@ -300,9 +299,7 @@ final class SessionFlowTests: XCTestCase {
 
     func testArchiveWithUndo() {
         let app = launch()
-        let cell = app.cells["session-chat-deploy"]
-        XCTAssertTrue(cell.waitForExistence(timeout: 10))
-        app.collectionViews.firstMatch.swipeUp()
+        let cell = app.sessionRow("chat-deploy")
         cell.swipeLeft()
         app.buttons["Archive"].tap()
         let undo = app.buttons["toast-action"]
@@ -314,8 +311,7 @@ final class SessionFlowTests: XCTestCase {
 
     func testSessionMenuHeaderAndDelete() {
         let app = launch()
-        let cell = app.cells["session-chat-cjk"]
-        XCTAssertTrue(cell.waitForExistence(timeout: 10))
+        let cell = app.sessionRow("chat-cjk")
         cell.press(forDuration: 1.0)
         XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5), "Delete in the list's menu")
         snapshot(app, "list-menu-delete")
@@ -671,7 +667,7 @@ final class SessionFlowTests: XCTestCase {
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(accessory.frame.minY, app.windows.firstMatch.frame.height * 0.6, "accessory sits above the tab bar")
-        app.cells["session-chat-home"].firstMatch.tap()
+        app.sessionRow("chat-home").tap()
         let more = app.buttons["More queue actions"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         XCTAssertTrue(more.isHittable, "queue shows again after coming back")

@@ -1383,7 +1383,7 @@ mod tests {
     struct FakePool;
 
     impl ExternalMcpPool for FakePool {
-        fn list_servers(&self) -> PoolFuture<Vec<PooledServerInfo>> {
+        fn list_servers(&self, _scope: &crate::pool::SessionScope) -> PoolFuture<Vec<PooledServerInfo>> {
             Box::pin(async {
                 vec![PooledServerInfo {
                     id: "slack".into(),
@@ -1399,7 +1399,7 @@ mod tests {
             })
         }
 
-        fn ready_server_names(&self) -> Vec<String> {
+        fn ready_server_names(&self, _scope: &crate::pool::SessionScope) -> Vec<String> {
             vec!["slack".into()]
         }
 

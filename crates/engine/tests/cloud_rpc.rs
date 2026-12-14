@@ -5,6 +5,9 @@ use wavex_engine::{EdgeConfig, EngineCore, HarnessId, default_registry};
 use wavex_proto::{CloudState, CloudStatus, CloudUsage, VaultStatus};
 use wavex_rpc::{memory_client, methods};
 
+#[path = "cloud_rpc/agents.rs"]
+mod cloud_agents;
+
 type Seen = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
 async fn mock_edge() -> (String, Seen) {
@@ -461,7 +464,19 @@ async fn local_project(
     github_repo: Option<&str>,
 ) {
     let path = dir.join(space_id);
-    std::fs::create_dir_all(&path).unwrap();
+    // SpacesSync refreshes local metadata from disk. Model an empty Git
+    // repository with an optional origin and wait for its first check.
+    let git = path.join(".git");
+    std::fs::create_dir_all(git.join("objects")).unwrap();
+    std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    if let Some(repo) = github_repo {
+        std::fs::write(
+            git.join("config"),
+            format!("[remote \"origin\"]\n\turl = https://github.com/{repo}.git\n"),
+        )
+        .unwrap();
+    }
     client
         .call_as::<serde_json::Value>(
             methods::MUTATE,
@@ -470,9 +485,51 @@ async fn local_project(
         )
         .await
         .unwrap();
-    core.workspace
-        .set_space_git(space_id, true, None, None, github_repo)
-        .unwrap();
+    let mut spaces = core.workspace.watch_spaces();
+    let rows = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        spaces.wait_for(|rows| {
+            rows.iter()
+                .any(|s| s.id == space_id && s.git_checked_at.is_some())
+        }),
+    )
+    .await
+    .expect("local Git metadata check timed out")
+    .unwrap();
+    let space = rows.iter().find(|s| s.id == space_id).unwrap();
+    assert!(space.git_detected);
+    assert_eq!(space.github_repo.as_deref(), github_repo);
+}
+
+#[tokio::test]
+async fn policy_device_reach_requires_a_local_choice_for_one_project_chat() {
+    use wavex_rpc::{Caller, RpcService, with_caller};
+    use serde_json::json;
+    let (url, seen) = scripted_edge(|request, _| {
+        if request.ends_with("/sessions/chat-1/reach") {
+            return (200, json!({"chatId":"chat-1","deviceId":"cloud-1","spaceId":"sp","createdAt":1,
+                "state":"ready","reach":"devices"}).to_string());
+        }
+        (200, json!({"state":"ready","available":true,"reach":"devices"}).to_string())
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let home = EngineCore::assemble(dir.path(), Arc::new(default_registry()), HarnessId::Mock,
+        Some(EdgeConfig::with_static_token(url, "test"))).unwrap();
+    let rpc = home.rpc_service();
+    let grant = json!({"chatId":"chat-1","reach":"devices"});
+    let phone = Caller::Peer { runner: false, device: None, user: Some(home.workspace.owner().to_owned()) };
+    for who in [phone, Caller::Agent { chat: Some("chat-1".into()) }] {
+        assert!(with_caller(who, rpc.handle(methods::CLOUD_SESSION_SET_REACH, grant.clone())).await.is_err());
+    }
+    assert!(rpc.handle(methods::CLOUD_SET_REACH, json!({"reach":"devices"})).await.is_err());
+    assert!(!seen.lock().unwrap().iter().any(|(path, _)| path.ends_with("/reach")));
+    let client = memory_client(rpc);
+    let status = client.call(methods::CLOUD_STATUS, json!({})).await.unwrap();
+    assert_eq!(status["reach"], "isolated");
+    let session = client.call(methods::CLOUD_SESSION_SET_REACH, grant).await.unwrap();
+    assert_eq!(session["reach"], "devices");
+    assert_eq!(seen.lock().unwrap().iter().filter(|(path, _)| path.ends_with("/sessions/chat-1/reach")).count(), 1);
+    home.shutdown().await;
 }
 
 #[tokio::test]
@@ -580,7 +637,11 @@ async fn chats_run_on_cloud_get_their_own_session_machines() {
             .filter(|body| body["chatId"] == chat_id)
             .collect()
     };
-    assert!(session_bodies("chat-1")[0].get("reach").is_none());
+    assert_eq!(session_bodies("chat-1")[0]["reach"], "isolated");
+    create(&client, serde_json::json!({
+        "chatId": "chat-devices", "spaceId": "sp-app", "cloud": true, "cloudReach": "devices"
+    })).await.unwrap();
+    assert_eq!(session_bodies("chat-devices")[0]["reach"], "devices");
     create(
         &client,
         serde_json::json!({
@@ -602,7 +663,7 @@ async fn chats_run_on_cloud_get_their_own_session_machines() {
     )
     .await
     .unwrap();
-    assert!(session_bodies("chat-by-agent")[0].get("reach").is_none());
+    assert_eq!(session_bodies("chat-by-agent")[0]["reach"], "isolated");
 
     create(
         &client,
@@ -667,6 +728,7 @@ async fn chats_run_on_cloud_get_their_own_session_machines() {
                 "https://github.com/acme/app.git",
                 Some("dev")
             ),
+            ("chat-devices", "sp-app", "https://github.com/acme/app.git", None),
             (
                 "chat-isolated",
                 "sp-app",
@@ -738,11 +800,14 @@ async fn catalogs_for_cloud_devices_are_answered_here() {
         id: "cloud-acct".into(),
         name: "Cloud".into(),
         platform: "cloud".into(),
-        last_seen_at: None,
+        // Keep the background presence probe out of the catalog request log.
+        // A row with no heartbeat triggers an unrelated GET /device/.../status.
+        last_seen_at: Some(chrono::Utc::now()),
         created_at: None,
         version: None,
         cursor_sdk_version: None,
         capabilities: vec![wavex_proto::CLOUD_ACCOUNT_CAPABILITY.into()],
+        placement: Default::default(),
     });
     let client = memory_client(core.rpc_service());
 
@@ -899,7 +964,7 @@ async fn cloud_agent_settings_are_the_accounts_and_answered_here() {
     assert!(refused.to_string().contains("can't change that on Cloud"), "{refused}");
 
     for caller in [
-        wavex_rpc::Caller::Peer { device: None },
+        wavex_rpc::Caller::Peer { device: None, user: Some(core.workspace.owner().to_owned()), runner: false },
         wavex_rpc::Caller::Agent { chat: None },
     ] {
         let service = core.rpc_service();
@@ -919,6 +984,10 @@ async fn cloud_agent_settings_are_the_accounts_and_answered_here() {
         assert!(set.is_some_and(|e| e.contains("Wavex's own window")), "{caller:?}");
         assert!(got, "{caller:?}");
     }
+    let legacy = core.rpc_service();
+    let legacy_read = wavex_rpc::with_caller(wavex_rpc::Caller::peer(None),
+        legacy.handle(methods::GET_WAVEX_MCP_ONLY, serde_json::json!({ "targetDeviceId": "cloud" }))).await;
+    assert!(legacy_read.is_ok());
     assert_eq!(core.workspace.cloud_agent_choices(HarnessId::Codex).wavex_mcp_only, Some(true));
     assert!(seen.lock().unwrap().iter().all(|(r, _)| !r.contains("/device/")), "no machine dialed");
     core.shutdown().await;
@@ -1307,5 +1376,286 @@ async fn a_message_that_waited_days_for_its_machine_goes_once_when_woken() {
         .filter(|(request, _)| request.ends_with("/sessions/cloud-chat/wake"))
         .count();
     assert_eq!(wakes, 2, "both wakes reached the edge");
+    core.shutdown().await;
+}
+
+/// The edge's `/servers/{org}` as far as the engine asks it: two servers
+/// kept, one of them still expected; a new one comes with its code.
+fn servers_edge(request: &str, body: &str) -> (u16, String) {
+    if request.starts_with("GET /servers/") {
+        return (
+            200,
+            r#"{"devices":[{"deviceId":"srv-up","name":"build box","addedBy":"user_a","enrolled":true,"createdAt":1,"enrolledAt":2},{"deviceId":"srv-wait","addedBy":"user_a","enrolled":false,"createdAt":3}]}"#
+                .into(),
+        );
+    }
+    if request.starts_with("POST /servers/") {
+        let asked: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        let mut added = serde_json::json!({
+            "deviceId": "srv-new", "addedBy": "user_a", "enrolled": false, "createdAt": 4,
+            "code": "ABCD-EFGH", "expiresAt": 600_004,
+        });
+        if let Some(name) = asked.get("name") {
+            added["name"] = name.clone();
+        }
+        return (200, added.to_string());
+    }
+    if request.starts_with("DELETE /servers/") {
+        if request.ends_with("/srv-gone") {
+            return (404, r#"{"error":"not_found","message":"No such server."}"#.into());
+        }
+        if request.ends_with("/srv-broken") {
+            return (500, r#"{"error":"internal","message":"Try again in a moment."}"#.into());
+        }
+        return (200, r#"{"ok":true}"#.into());
+    }
+    (404, r#"{"error":"not_found","message":"no route"}"#.into())
+}
+
+#[tokio::test]
+async fn the_person_lists_adds_and_removes_their_servers_and_nobody_else_does() {
+    use wavex_rpc::{Caller, RpcError, RpcService as _};
+    let (edge_url, seen) = scripted_edge(servers_edge).await;
+    let dir = tempfile::tempdir().unwrap();
+    let core = EngineCore::assemble(
+        dir.path(),
+        Arc::new(default_registry()),
+        HarnessId::Mock,
+        Some(EdgeConfig::with_static_token(edge_url, "dev-user")),
+    )
+    .unwrap();
+    let client = memory_client(core.rpc_service());
+    let rpc = core.rpc_service();
+    let org = core.workspace.org_id().to_string();
+    let asked_of_the_edge = || -> Vec<(String, String)> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|(request, _)| request.contains(" /servers/"))
+            .cloned()
+            .collect()
+    };
+
+    // Asked of the edge by this device, whatever device the call names.
+    let listed: serde_json::Value = client
+        .call_as(methods::LIST_SERVERS, serde_json::json!({ "targetDeviceId": "some-other-device" }))
+        .await
+        .unwrap();
+    let servers = listed["servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 2, "{listed}");
+    assert_eq!((servers[0]["deviceId"].as_str(), servers[0]["name"].as_str()), (Some("srv-up"), Some("build box")));
+    assert_eq!((servers[0]["enrolled"].as_bool(), servers[0]["enrolledAt"].as_i64()), (Some(true), Some(2)));
+    assert_eq!(servers[1]["deviceId"], "srv-wait");
+    assert_eq!(servers[1]["enrolled"], false);
+    assert!(servers[1].get("name").is_none(), "{listed}");
+
+    // The answer holds the code the person types on the server, and when it runs out.
+    let added: serde_json::Value = client
+        .call_as(methods::ADD_SERVER, serde_json::json!({ "name": "  rack 2  " }))
+        .await
+        .unwrap();
+    assert_eq!(
+        (added["deviceId"].as_str(), added["code"].as_str(), added["expiresAt"].as_i64()),
+        (Some("srv-new"), Some("ABCD-EFGH"), Some(600_004)),
+        "{added}"
+    );
+    assert_eq!((added["name"].as_str(), added["enrolled"].as_bool()), (Some("rack 2"), Some(false)), "{added}");
+    // A server needs no name: none given, or only spaces, is none sent.
+    for unnamed in [serde_json::Value::Null, serde_json::json!({}), serde_json::json!({ "name": "   " })] {
+        let added: wavex_proto::AddedServer = client.call_as(methods::ADD_SERVER, unnamed).await.unwrap();
+        assert_eq!((added.server.name, added.code.as_str()), (None, "ABCD-EFGH"));
+    }
+    let longest = "ä".repeat(wavex_proto::MAX_SERVER_NAME_CHARS);
+    let added: wavex_proto::AddedServer =
+        client.call_as(methods::ADD_SERVER, serde_json::json!({ "name": longest })).await.unwrap();
+    assert_eq!(added.server.name.as_deref(), Some(longest.as_str()), "a name is counted in characters");
+
+    // One the edge no longer knows is gone already.
+    for device in ["srv-up", "srv-gone"] {
+        let _: serde_json::Value = client
+            .call_as(methods::REMOVE_SERVER, serde_json::json!({ "deviceId": device }))
+            .await
+            .unwrap();
+    }
+    let posts: Vec<serde_json::Value> = asked_of_the_edge()
+        .iter()
+        .filter(|(request, _)| *request == format!("POST /servers/{org}"))
+        .map(|(_, body)| serde_json::from_str(body).unwrap())
+        .collect();
+    assert_eq!(
+        posts,
+        vec![
+            serde_json::json!({ "name": "rack 2" }),
+            serde_json::json!({}),
+            serde_json::json!({}),
+            serde_json::json!({}),
+            serde_json::json!({ "name": longest }),
+        ]
+    );
+    let requests: Vec<String> = asked_of_the_edge().into_iter().map(|(request, _)| request).collect();
+    for wanted in [
+        format!("GET /servers/{org}"),
+        format!("DELETE /servers/{org}/srv-up"),
+        format!("DELETE /servers/{org}/srv-gone"),
+    ] {
+        assert!(requests.contains(&wanted), "{wanted}: {requests:?}");
+    }
+    let before = requests.len();
+
+    // What isn't a server's id, or a name too long, never reaches the edge.
+    for (method, params) in [
+        (methods::REMOVE_SERVER, serde_json::json!({ "deviceId": "mac-1" })),
+        (methods::REMOVE_SERVER, serde_json::json!({ "deviceId": "srv-" })),
+        (methods::REMOVE_SERVER, serde_json::json!({ "deviceId": "srv-a/../b" })),
+        (methods::REMOVE_SERVER, serde_json::json!({})),
+        (methods::ADD_SERVER, serde_json::json!({ "name": format!("{longest}ä") })),
+    ] {
+        let refused = rpc.handle(method, params.clone()).await.err().unwrap();
+        assert!(matches!(refused, RpcError::BadParams(_)), "{method} {params}: {refused}");
+    }
+
+    // Only the person lets a server in or sends one away: no agent, and no machine.
+    for caller in [
+        Caller::Agent { chat: None },
+        Caller::Agent { chat: Some("chat-1".into()) },
+        Caller::Peer { device: Some("cloud-s1".into()), user: Some("user_a".into()), runner: true },
+    ] {
+        for (method, params) in [
+            (methods::LIST_SERVERS, serde_json::json!({})),
+            (methods::ADD_SERVER, serde_json::json!({ "name": "theirs" })),
+            (methods::REMOVE_SERVER, serde_json::json!({ "deviceId": "srv-up" })),
+        ] {
+            let refused = wavex_rpc::with_caller(caller.clone(), rpc.handle(method, params)).await;
+            assert!(refused.is_err(), "{caller:?} {method}");
+        }
+    }
+    assert_eq!(asked_of_the_edge().len(), before, "none of that reached the edge: {:?}", asked_of_the_edge());
+
+    // Another of the person's own devices asks as the person does here.
+    let phone = Caller::Peer { device: Some("phone".into()), user: Some("user_a".into()), runner: false };
+    assert!(wavex_rpc::with_caller(phone, rpc.handle(methods::LIST_SERVERS, serde_json::json!({}))).await.is_ok());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_server_sent_away_takes_its_device_with_it_even_while_it_is_on() {
+    let (edge_url, seen) = scripted_edge(servers_edge).await;
+    let engine = |dir: &std::path::Path, id: &str, edge: Option<EdgeConfig>| {
+        std::fs::write(dir.join("device-id"), id).unwrap();
+        EngineCore::assemble(dir, Arc::new(default_registry()), HarnessId::Mock, edge).unwrap()
+    };
+    let (desk_dir, server_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let desk = engine(desk_dir.path(), "desk", Some(EdgeConfig::with_static_token(edge_url, "dev-user")));
+    // The server itself, on and in the same workspace: what keeps its card "online".
+    let server = engine(server_dir.path(), "srv-up", None);
+    let link = wavex_sync::registry::mock_server::MockRegistryServer::start().await;
+    server.workspace.connect_registry_url(&link.url());
+    let client = memory_client(desk.rpc_service());
+    let org = desk.workspace.org_id().to_string();
+    for id in ["srv-old", "srv-broken", "srv-gone"] {
+        let row: wavex_proto::Device = serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "platform": "linux", "lastSeenAt": null,
+        }))
+        .unwrap();
+        desk.workspace.upsert_device_row(&row);
+    }
+    let rows = || -> Vec<String> {
+        desk.workspace.read_devices().unwrap_or_default().into_iter().map(|d| d.id).collect()
+    };
+    let has = |id: &str| rows().iter().any(|row| row == id);
+    // An engine with an edge keeps trying the edge's own room, and that try
+    // giving way takes a first link to this room down with it: link again
+    // until one holds.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut linked: Option<tokio::time::Instant> = None;
+    while !(has("srv-up") && desk.workspace.peer_liveness("srv-up") == wavex_rpc::PeerLiveness::Live) {
+        if !desk.workspace.connected() && linked.is_none_or(|at| at.elapsed() > std::time::Duration::from_millis(500)) {
+            desk.workspace.connect_registry_url(&link.url());
+            linked = Some(tokio::time::Instant::now());
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the server never showed as on: {:?}, {:?}, the server's own rows {:?}",
+            rows(),
+            desk.workspace.peer_liveness("srv-up"),
+            server.workspace.read_devices().unwrap_or_default().into_iter().map(|d| d.id).collect::<Vec<_>>(),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    // A chat it hosts and an agent at home on it: what its going leaves behind.
+    let _: serde_json::Value = client
+        .call_as(methods::MUTATE, serde_json::json!({ "op": "createChat", "chatId": "on-server", "deviceId": "srv-up" }))
+        .await
+        .unwrap();
+    let _: serde_json::Value = client
+        .call_as(
+            methods::MUTATE,
+            serde_json::json!({ "op": "saveAgent", "agentId": "rack", "agent": { "name": "Rack", "homeDeviceId": "srv-up" } }),
+        )
+        .await
+        .unwrap();
+    let remove = |id: &'static str| {
+        let client = &client;
+        async move {
+            client
+                .call(methods::REMOVE_SERVER, serde_json::json!({ "deviceId": id }))
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())
+        }
+    };
+
+    // Removed as any other device is, one that is on stays: that is what
+    // sending a server away must not wait for.
+    let by_hand = client
+        .call(methods::MUTATE, serde_json::json!({ "op": "removeDevice", "deviceId": "srv-up" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(by_hand.contains("device_online"), "{by_hand}");
+
+    // What the edge couldn't sign out keeps its device: it is still a server of the account.
+    let failed = remove("srv-broken").await.unwrap_err();
+    assert!(failed.contains("Try again in a moment."), "{failed}");
+    assert!(has("srv-broken"), "{:?}", rows());
+
+    // Signed out, its device is gone in the same call: on, off, or already unknown to the edge.
+    for id in ["srv-up", "srv-old", "srv-gone"] {
+        remove(id).await.unwrap();
+        assert!(!has(id), "{id}: {:?}", rows());
+        assert_eq!(desk.workspace.peer_liveness(id), wavex_rpc::PeerLiveness::Dark, "{id}");
+        assert!(seen.lock().unwrap().iter().any(|(request, _)| *request == format!("DELETE /servers/{org}/{id}")));
+    }
+    assert!(has("desk") && has("srv-broken"), "{:?}", rows());
+    // Nothing else went with it: its chat can still be read, and its agent
+    // is still the person's, waiting for another computer.
+    assert!(desk.workspace.chat("on-server").unwrap().is_some());
+    let agents = desk.workspace.read_agents();
+    let rack = agents.iter().find(|agent| agent.id == "rack").expect("the agent stays");
+    assert_eq!(rack.home_device_id, "srv-up");
+    // Sent away again, there is nothing left to take and nothing to complain of.
+    remove("srv-up").await.unwrap();
+
+    drop(link);
+    server.shutdown().await;
+    desk.shutdown().await;
+}
+
+#[tokio::test]
+async fn without_an_edge_there_are_no_servers_and_none_can_be_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = EngineCore::assemble(dir.path(), Arc::new(default_registry()), HarnessId::Mock, None).unwrap();
+    let client = memory_client(core.rpc_service());
+
+    let listed: serde_json::Value = client.call_as(methods::LIST_SERVERS, serde_json::json!({})).await.unwrap();
+    assert_eq!(listed, serde_json::json!({ "servers": [] }));
+    for (method, params) in [
+        (methods::ADD_SERVER, serde_json::json!({ "name": "rack 2" })),
+        (methods::REMOVE_SERVER, serde_json::json!({ "deviceId": "srv-up" })),
+    ] {
+        let failed = client.call(method, params).await.unwrap_err().to_string();
+        assert!(failed.contains("Sign in from Settings"), "{method}: {failed}");
+        assert!(failed.contains("server"), "{method}: {failed}");
+    }
     core.shutdown().await;
 }

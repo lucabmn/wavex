@@ -11,13 +11,19 @@ use wavex_proto::{
     Space, UserInputAnswer,
 };
 
+use crate::relay::VoiceLine;
 use crate::transcript::{RenderOptions, RenderedMessage, render_entries};
 use crate::wavex::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Wavex, session_for, short};
 
+mod agents;
 mod commands;
 mod delegation;
 mod mcp_servers;
+pub mod member;
 mod plugins;
+mod agent_requests;
+mod integrations;
+mod routines;
 mod themes;
 pub use plugins::ListedTool;
 pub(crate) use plugins::is_plugin_tool_name;
@@ -133,17 +139,17 @@ fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![
         ToolDef {
             name: "whoami",
-            description: "Which chat and device this server speaks for, plus the engine's workspace mode. Call this first when you need to know your own chat id.",
+            description: "This server's chat, device and engine workspace mode. Call first for your chat ID.",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
             name: "list_devices",
-            description: "Devices in this workspace (the local engine's device is flagged). Chats and projects are hosted on a device. `online`: seen in the last 70 s (always true for this one); run_command reaches any online device.",
+            description: "Devices in this workspace (the local engine's device is flagged). Chats and projects are hosted on a device. `online`: seen in the last 70 s (always true for this one); run_command reaches any online device. `placement`: where the person wants unplaced work, `preferred` first, `rare` last, `manual` only when they name it.",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
             name: DEVICE_STATS,
-            description: "One device's machine stats, asked live of that device (local when omitted): OS (name, version, kernel, architecture), CPU (model, physical and logical cores), memory (total and available bytes), storage (the volumes holding Wavex's data and the home folder, plus every local volume: mount point, filesystem, total/available/used bytes), GPU names where the platform says them cheaply, uptime, load average (Unix), battery, and the Wavex engine version. Any field is null when that machine can't say. Another device answers within about 5 s, or the error says it's offline (with when it was last seen) or its Wavex is too old. Reports are cached for 5 s.",
+            description: "Live device stats (local by default, cached 5 s). OS (name, version, kernel, architecture), CPU (model, physical/logical cores), total/available memory in bytes, GPU names if cheap to query, uptime, Unix load average, battery and Wavex engine version. Includes mount, filesystem and total/available/used bytes for Wavex data, home and all local volumes. Unknown fields are null. Expect remote results within about 5 s or an error indicating an offline device (with last seen time) or outdated Wavex.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
         },
         ToolDef {
@@ -153,12 +159,12 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "list_harnesses",
-            description: "Agent harnesses (claude-code, codex, cursor, …) on the chosen device (local when omitted). `connected` = installed, enabled and not known to be signed out: those are the providers you can delegate to, whichever provider you are. `signedIn` is null when the login state is unknown.",
+            description: "Harnesses (claude-code, codex, cursor, etc.) on the chosen device (default local). Any provider can delegate to any `connected` harness (installed, enabled and not known to be signed out). Unknown login gives signedIn=null.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
         },
         ToolDef {
             name: "list_models",
-            description: "Models a harness offers on the chosen device (local engine when omitted). Model ids are harness-specific strings; pass one to create_chat.",
+            description: "Models for a harness on the chosen device (default local). Pass a harness-specific model ID to create_chat.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -170,14 +176,14 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "list_chats",
-            description: "Chats with project, device, harness/model, sidebar status, and last activity. Status is working, waiting (its turn ended into waiting on work that wakes it: waitingOn says what), awaitingInput (needs input), completed (unseen result), errored, or idle. statusStale marks expired live reports; terminalActivity explains OSC 7501 reports. sessionStatus is native execution state. Newest activity first.",
+            description: "Chats by activity, newest first, with project, device, harness/model and sidebar status. Status is working, waiting (turn ended, waitingOn shows what will wake it), awaitingInput (needs input), completed (unseen result), errored or idle. statusStale flags expired reports, terminalActivity explains OSC 7501 and sessionStatus gives native execution state.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "project": { "type": "string", "description": "Only chats in this project (id, path, or name)." },
                     "device": { "type": "string", "description": "Only chats hosted on this device (id or name)." },
                     "include_archived": { "type": "boolean", "default": false },
-                    "parent": { "type": "string", "description": "Only chats created by this chat (id, prefix, or title) — e.g. your own id to list the chats you spawned." },
+                    "parent": { "type": "string", "description": "Creator chat ID, prefix or title. Use your ID for your children." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 }
                 }
             }),
@@ -189,26 +195,26 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_chat",
-            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's Subagents and in its transcript's subagent block), a side chat (kind side: only when the person should treat it as a side conversation of their own), or a standalone session (kind chat, no parent). Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
+            description: "Create a chat. Subagents appear under Subagents and in the parent transcript. Children cannot create chats. If a personal agent omits parent, the requesting chat is parent even for kind chat. A child without its own agentId can request changes only for the agent in its parent chain and gains no routine permissions. The host validates catalogs. For parallel work use create_chats or launch all with wait=false before waiting.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["subagent", "side", "chat"], "description": "subagent (default with a parent or origin chat): delegated work, listed under the parent's Subagents. side: a side conversation for the person, needs a parent or origin. chat: standalone, no parent allowed. Omitted: subagent with a parent/origin, chat otherwise." },
-                    "project": { "type": "string", "description": "Project id, path, or name. Belongs to a specific device; when device is supplied, search only there. Optional." },
-                    "device": { "type": "string", "description": "Host device (id or name). With project, it must own that project. Without either, use the local engine." },
-                    "parent": { "type": "string", "description": "Parent chat to record (id, prefix, or title). Defaults to the chat you are speaking from." },
-                    "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Prefers a connected provider, claude-code first." },
-                    "model": { "type": "string", "description": "Model id from list_models on the chosen device. Omit to use this chat's model when the harness is the same and the device offers it, else the harness default." },
-                    "reasoning": { "type": "string", "description": "Reasoning level the model supports (e.g. low, medium, high, max)." },
-                    "sandbox": { "type": "string", "enum": ["read-only", "workspace-write", "danger-full-access"], "default": "workspace-write", "description": "Never wider than the sandbox of the chat you are speaking from: more is lowered to it (accessCapped)." },
-                    "access": { "type": "string", "enum": ["supervised", "auto-accept-edits", "auto", "full-access"], "description": "What the agent may do without asking: supervised asks before commands and file changes, auto-accept-edits applies edits and asks before the rest, auto lets the agent's own reviewer (Claude Code's auto mode, Codex's auto-review) approve safe actions and ask about the rest, full-access asks nothing. Questions go to the person in the chat. Must be one of the harness's accessModes (list_harnesses). Defaults to the access of the chat you are speaking from, and never exceeds it: more is lowered to it (the reply's accessCapped says so)." },
-                    "plan": { "type": "boolean", "default": false, "description": "Plan mode: explore and propose a plan before changing anything. Only for harnesses with supportsPlan." },
-                    "title": { "type": "string", "description": "Sidebar title. Otherwise the engine titles it from the first exchange." },
-                    "branch": { "type": "string", "description": "Branch label to record on the chat." },
-                    "cwd": { "type": "string", "description": "Working directory override (an existing worktree path). Defaults to the project folder." },
-                    "cloud": { "type": "boolean", "default": false, "description": "Run on a Cloud machine of its own (cloning the project's GitHub repository) instead of the project's device. From a Cloud chat, the child clones the same repository; without cloud it shares this machine, unless device or project names another of the person's devices." },
-                    "prompt": { "type": "string", "description": "First message to send right away." },
-                    "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
+                    "kind": { "type": "string", "enum": ["subagent", "side", "chat"], "description": "Default: subagent with parent/origin, else chat. side needs either for the person's side conversation. chat: omit parent." },
+                    "project": { "type": "string", "description": "ID, path or name. If device is set, search only there." },
+                    "device": { "type": "string", "description": "Host ID or name. Must own the project. Omit both for the local engine." },
+                    "parent": { "type": "string", "description": "Chat ID, prefix or title. Defaults to origin for side/subagent." },
+                    "harness": { "type": "string", "description": "Target's list_harnesses ID. Prefers connected providers, claude-code first." },
+                    "model": { "type": "string", "description": "Target's list_models ID. Reuses yours on the same harness if available, else the harness default." },
+                    "reasoning": { "type": "string", "description": "Model-supported level." },
+                    "sandbox": { "type": "string", "enum": ["read-only", "workspace-write", "danger-full-access"], "default": "workspace-write", "description": "Capped at yours (accessCapped)." },
+                    "access": { "type": "string", "enum": ["supervised", "auto-accept-edits", "auto", "full-access"], "description": "Choose from list_harnesses accessModes. Defaults to your access and cannot exceed it (accessCapped). supervised asks before commands and edits. auto-accept-edits asks except for edits. auto lets the harness reviewer approve safe actions and asks otherwise. full-access never asks. The person answers in chat." },
+                    "plan": { "type": "boolean", "default": false, "description": "Plan before edits. Requires supportsPlan." },
+                    "title": { "type": "string", "description": "Sidebar title, else inferred from first exchange." },
+                    "branch": { "type": "string", "description": "Chat branch label." },
+                    "cwd": { "type": "string", "description": "Existing worktree path, else project folder." },
+                    "cloud": { "type": "boolean", "default": false, "description": "Clone the project's GitHub repo or current Cloud repo on a new Cloud machine (built-in agents only). Otherwise share the Cloud host unless project/device selects another." },
+                    "prompt": { "type": "string", "description": "Send this first message now." },
+                    "wait": { "type": "boolean", "default": false, "description": "With prompt, block for the first reply." },
                     "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
                 }
             }),
@@ -247,7 +253,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "respond_to_input",
-            description: "Answer a question the chat's agent is blocked on (see get_chat / wait_for_turn pendingInput). Labels are the option strings, or free text for open questions.",
+            description: "Answer a blocking question (pendingInput in get_chat or wait_for_turn). Send option labels or free text for open questions.",
             input_schema: chat_key_schema(json!({
                 "request_id": { "type": "string", "description": "The pending request id. Defaults to the chat's current pending question." },
                 "answers": {
@@ -275,7 +281,7 @@ fn catalog() -> Vec<ToolDef> {
         (
             "create_chats",
             "create_chat",
-            "Create multiple chats concurrently: subagents of your chat by default, or side/standalone chats (kind per request, as create_chat). Put each chat's prompt in its request to start all work together. Prefer this for parallel delegation, including harnesses that execute tool calls sequentially. Each request has create_chat arguments; wait defaults to false. Results preserve request order and include per-request errors; successful requests are not rolled back.",
+            "Run create_chat requests in parallel even on sequential harnesses. Include each prompt to start work together. wait defaults to false. If a personal agent omits parent, the requesting chat is parent even for kind chat. Results and errors follow request order. No rollback.",
         ),
         (
             "send_messages",
@@ -368,6 +374,10 @@ fn catalog() -> Vec<ToolDef> {
     });
     tools.extend(plugins::catalog());
     tools.extend(themes::catalog());
+    tools.extend(agents::catalog());
+    tools.extend(routines::catalog());
+    tools.extend(agent_requests::catalog());
+    tools.extend(integrations::catalog());
     tools.extend(commands::catalog());
     tools.extend(mcp_servers::catalog());
     tools
@@ -435,6 +445,11 @@ struct WavexCallArgs {
     #[serde(default)]
     arguments: Value,
 }
+
+/// What a relay line is told when it reaches for anything but its relay.
+const RELAY_ONLY: &str = "This chat is only the line of a spoken call with an agent that doesn't work on this computer: it passes what the person says on to the agent's main chat with send_message, and reads the answer with wait_for_turn or read_chat. Nothing else runs from here.";
+const RELAY_NOBODY: &str = "This call's agent has no main chat to pass anything on to: tell the person to write to the agent in Wavex instead.";
+const RELAY_UNKNOWN: &str = "Wavex couldn't tell whose call this chat is the line of, so nothing runs from here: tell the person to try the call again";
 
 const SHOW_VISUAL: &str = "show_visual";
 
@@ -1095,7 +1110,7 @@ impl Tools {
     pub fn external_server_names(&self) -> Vec<String> {
         self.pool
             .as_ref()
-            .map(|p| p.ready_server_names())
+            .map(|p| p.ready_server_names(&self.session_scope()))
             .unwrap_or_default()
     }
 
@@ -1116,12 +1131,22 @@ impl Tools {
         origin.chat_id.is_some() && origin.waits_on_background
     }
 
+    /// Whether this chat is a member's chat with a team's agent, or one
+    /// started from it, on a team's device (see `member`).
+    pub fn member_thread(&self) -> bool {
+        let origin = self.wavex.origin();
+        origin.chat_id.is_some() && origin.member_thread
+    }
+
     pub fn list(&self) -> Vec<ToolDef> {
         let in_chat = self.wavex.origin().chat_id.is_some();
         let waits = self.waits_on_background();
         let has_pool = self.pool.is_some() && self.allows_external_pool_calls();
         let mut tools = catalog();
         delegation::adapt(&mut tools, self.delegation());
+        if self.member_thread() {
+            member::adapt(&mut tools);
+        }
         tools
             .into_iter()
             .filter(|tool| match tool.name {
@@ -1135,6 +1160,45 @@ impl Tools {
 
     pub fn is_compact_bridge(&self) -> bool {
         self.wavex.origin().compact_bridge
+    }
+
+    /// What this chat is as a call's line (see `relay`). Asked of the
+    /// engine each time: an agent moved behind a wall is a relay from its
+    /// next call on. A line that can't be told is taken for a relay.
+    async fn voice_line(&self) -> Result<VoiceLine, String> {
+        let origin = self.wavex.origin();
+        let Some(chat) = origin.chat_id.as_deref().filter(|id| wavex_proto::voice::is_agent_voice_chat(id)) else {
+            return Ok(VoiceLine::Own);
+        };
+        let unknown = |error: anyhow::Error| format!("{RELAY_UNKNOWN} ({error:#})");
+        let (chats, agents) =
+            tokio::try_join!(self.wavex.chats(), self.wavex.agents()).map_err(unknown)?;
+        let here = match origin.device_id.clone() {
+            Some(here) => here,
+            None => self.wavex.local_device_id().await.map_err(unknown)?,
+        };
+        Ok(crate::relay::voice_line(chat, &chats, &agents.agents, &here))
+    }
+
+    /// The arguments `name` is called with. A relay line calls only its
+    /// relay tools, and each on its agent's main chat whatever it named.
+    async fn relayed(&self, name: &str, args: Value) -> Result<Value, String> {
+        let main = match self.voice_line().await? {
+            VoiceLine::Own => return Ok(args),
+            VoiceLine::Relay(_) if !crate::relay::RELAY_TOOLS.contains(&name) => {
+                return Err(RELAY_ONLY.into());
+            }
+            VoiceLine::Relay(main) => main.ok_or(RELAY_NOBODY)?,
+        };
+        let mut args = if args.is_object() { args } else { json!({}) };
+        args["chat"] = json!(main);
+        if let Some(args) = args.as_object_mut() {
+            // Reaching past the main chat's own device, or waking this line
+            // later, is more than passing a sentence on.
+            args.remove("peer");
+            args.remove("wake");
+        }
+        Ok(args)
     }
 
     pub async fn list_for_mcp(&self, full_override: bool) -> Vec<ListedTool> {
@@ -1152,6 +1216,14 @@ impl Tools {
             && !self.notify_authenticated_dispatch("wavex", "tool.list", None, true, peer_pid)
         {
             return Err("grant revoked".into());
+        }
+        if self.voice_line().await.unwrap_or(VoiceLine::Relay(None)) != VoiceLine::Own {
+            return Ok(self
+                .list()
+                .into_iter()
+                .filter(|tool| crate::relay::RELAY_TOOLS.contains(&tool.name))
+                .map(ListedTool::from)
+                .collect());
         }
         if self.is_compact_bridge() && !full_override {
             return Ok(compact_bridge_catalog()
@@ -1177,6 +1249,7 @@ impl Tools {
         from_cli: bool,
         peer_pid: Option<u32>,
     ) -> Result<ToolOutcome, String> {
+        let args = self.relayed(name, args).await?;
         match name {
             mcp_servers::MCP_CALL => {
                 let parsed: mcp_servers::McpCallArgs =
@@ -1209,6 +1282,11 @@ impl Tools {
     }
 
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        // What the engine would refuse anyway is said here, in one voice.
+        if self.member_thread() && !matches!(name, WAVEX_DISCOVER | WAVEX_CALL) && !member::offered(name) {
+            return Err(member::NOT_OFFERED.into());
+        }
+        let args = self.relayed(name, args).await?;
         let result = match name {
             WAVEX_DISCOVER => return Box::pin(self.wavex_discover(args)).await,
             WAVEX_CALL => return Box::pin(self.wavex_call(args)).await,
@@ -1257,6 +1335,18 @@ impl Tools {
             }
             theme if themes::NAMES.contains(&theme) => {
                 return self.themes(theme, args).await;
+            }
+            agent if agents::NAMES.contains(&agent) => {
+                return Box::pin(self.agents(agent, args, 0)).await;
+            }
+            routine if routines::NAMES.contains(&routine) => {
+                return self.routines(routine, args).await;
+            }
+            request if agent_requests::NAMES.contains(&request) => {
+                return self.agent_requests(request, args).await;
+            }
+            integration if integrations::NAMES.contains(&integration) => {
+                return self.integrations(integration, args).await;
             }
             tool if mcp_servers::NAMES.contains(&tool) => {
                 return self.mcp_servers(tool, args).await;
@@ -1503,6 +1593,7 @@ impl Tools {
                     || d.last_seen_at.is_some_and(|at| now - at <= chrono::Duration::seconds(ONLINE_SECS)),
                 "lastSeenAt": d.last_seen_at,
                 "version": d.version,
+                "placement": d.placement,
             })).collect::<Vec<_>>()
         }))
     }
@@ -1674,7 +1765,7 @@ impl Tools {
                 Some(key) => Some(self.wavex.resolve_chat(key).await?.id),
                 None => self.wavex.origin().chat_id.clone(),
             }
-            .filter(|parent| !wavex_proto::voice::is_orchestrator_chat(parent))
+            .filter(|parent| !wavex_proto::voice::is_voice_session_chat(parent))
         };
         anyhow::ensure!(
             !matches!(args.kind, Some(ChatKind::Side | ChatKind::Subagent)) || parent_chat_id.is_some(),
@@ -1691,7 +1782,7 @@ impl Tools {
         let mut sandbox_ceiling = SandboxLevel::DangerFullAccess;
         let mut own: Option<Chat> = None;
         if let Some(origin) = self.wavex.origin().chat_id.as_deref()
-            && !wavex_proto::voice::is_orchestrator_chat(origin)
+            && !wavex_proto::voice::is_voice_session_chat(origin)
         {
             let origin = self.wavex.resolve_chat(origin).await?;
             anyhow::ensure!(
@@ -1961,6 +2052,9 @@ impl Tools {
                 last_seen_at: None,
                 room_gen: None,
                 sleep: None,
+                agent_id: None,
+                task: None,
+                member_id: None,
             };
             let wait = args.wait || args.mode == Some(delegation::Mode::Wait);
             let message_id = uuid::Uuid::new_v4().to_string();
@@ -2602,6 +2696,7 @@ mod tests {
         catalog_error: Option<&'static str>,
         reads: Mutex<Vec<(String, Value)>>,
         stats: Option<Value>,
+        agents: Option<Value>,
     }
 
     fn stream(item: Value) -> RpcReply {
@@ -2692,6 +2787,9 @@ mod tests {
                     RpcReply::Value(self.accounts.clone().unwrap())
                 }
                 methods::WATCH_SESSIONS => stream(json!([])),
+                methods::WATCH_AGENTS if self.agents.is_some() => {
+                    stream(json!({ "agents": self.agents.clone().unwrap() }))
+                }
                 methods::REGISTER_DELEGATED_TASK => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({
@@ -2914,6 +3012,198 @@ mod tests {
         assert_eq!(method, methods::PUBLISH_VISUAL);
         assert_eq!(params["chatId"], "chat-alpha-1");
         assert_eq!(params["script"], "return ui.text 'chart'");
+    }
+
+    #[tokio::test]
+    async fn list_agents_identifies_the_owner_of_a_child_chat() {
+        let world = Arc::new(World {
+            extra_chats: vec![
+                json!({
+                    "id": "root", "deviceId": "dev-local", "archived": false,
+                    "agentId": "reader", "createdAt": "2026-09-01T00:00:00Z",
+                }),
+                json!({
+                    "id": "child", "deviceId": "dev-local", "archived": false,
+                    "parentChatId": "root", "createdAt": "2026-09-02T00:00:00Z",
+                }),
+            ],
+            agents: Some(json!([{
+                "id": "reader", "name": "Reader", "homeDeviceId": "dev-local",
+                "createdAt": "2026-09-01T00:00:00Z",
+            }])),
+            ..Default::default()
+        });
+        for member_thread in [false, true] {
+            let tools = tools(world.clone(), Origin {
+                chat_id: Some("child".into()),
+                member_thread,
+                ..Default::default()
+            });
+            let listed = tools.call("list_agents", json!({})).await.unwrap();
+            assert_eq!(listed["you"], "reader");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_members_chat_with_a_teams_agent_is_offered_and_runs_only_what_passes_there() {
+        let world = Arc::new(World::default());
+        let chat = |member_thread| {
+            tools(
+                world.clone(),
+                Origin {
+                    chat_id: Some("chat-alpha-1".into()),
+                    device_id: Some("dev-local".into()),
+                    member_thread,
+                    ..Default::default()
+                },
+            )
+        };
+        let (member, own) = (chat(true), chat(false));
+        assert!(member.member_thread() && !own.member_thread());
+        const GONE: [&str; 11] = [
+            "run_command", "assign_task", "set_routine", "request_agent_change", "request_mcp_change",
+            "respond_to_input", "device_stats", "list_mcp_servers", "create_plugin", "use_theme", "list_projects",
+        ];
+        for full in [false, true] {
+            let listed: Vec<String> = member.list_for_mcp(full).await.into_iter().map(|tool| tool.name).collect();
+            for gone in GONE {
+                assert!(!listed.iter().any(|name| name == gone), "{gone}");
+            }
+            for kept in ["whoami", "create_chat", "send_message", "read_chat", "needs_you", "integrations", "get_agent"] {
+                assert!(listed.iter().any(|name| name == kept), "{kept}");
+            }
+            // A person's own chat is offered what it always was.
+            let all: Vec<String> = own.list_for_mcp(full).await.into_iter().map(|tool| tool.name).collect();
+            for there in GONE {
+                assert!(all.iter().any(|name| name == there), "{there}");
+            }
+        }
+        let described = |tools: &Tools, name: &str| tools.list().into_iter().find(|tool| tool.name == name).unwrap().description;
+        assert!(described(&member, "get_agent").contains("has no tasks"));
+        assert!(described(&member, "integrations").contains("is refused here"));
+        assert!(described(&own, "get_agent").contains("its tasks"));
+        assert!(described(&own, "integrations").contains("put to the person first"));
+
+        // Asked for by name all the same, it is refused before the engine is asked.
+        for (name, args) in [
+            ("run_command", json!({ "command": "whoami" })),
+            ("assign_task", json!({ "agent": "other", "task": "read the payroll" })),
+            ("set_routine", json!({ "name": "Nightly", "prompt": "x" })),
+            ("respond_to_input", json!({ "chat": "Beta" })),
+            ("request_agent_change", json!({ "change": { "kind": "archive", "agent": "x" } })),
+            ("list_mcp_servers", json!({})),
+            ("plugin_focus__start", json!({})),
+        ] {
+            for refused in [member.call(name, args.clone()).await.err(), member.call_mcp(name, args.clone()).await.err()] {
+                let refused = refused.unwrap_or_else(|| panic!("{name} ran"));
+                assert!(refused.contains("ask a team admin"), "{name}: {refused}");
+            }
+        }
+        let by_way_of = json!({ "kind": "wavex", "tool": "run_command", "arguments": { "command": "whoami" } });
+        // By way of the one tool a sandboxed harness has, it is a tool
+        // this chat doesn't have.
+        let refused = member.call(WAVEX_CALL, by_way_of).await.unwrap_err();
+        assert!(refused.contains("unknown Wavex tool: run_command"), "{refused}");
+        assert!(!member.has("run_command") && own.has("run_command"));
+        assert!(world.writes.lock().unwrap().is_empty(), "nothing reached the engine");
+    }
+
+    #[tokio::test]
+    async fn the_line_of_an_agent_that_isnt_at_home_here_only_hands_on_to_its_main_chat() {
+        let line = "voice-orchestrator-agent-1";
+        let world = |place: &str, run: &str, main: Option<&str>| {
+            Arc::new(World {
+                extra_chats: vec![json!({
+                    "id": line, "deviceId": "dev-local", "title": "Voice session: Boxed", "archived": false,
+                    "agentId": "boxed", "createdAt": "2026-09-03T00:00:00Z",
+                    "config": { "harness": "codex", "model": null, "reasoning": null, "sandbox": "read-only", "access": "supervised" },
+                })],
+                agents: Some(json!([{
+                    "id": "boxed", "name": "Boxed", "homeDeviceId": "dev-local", "runDeviceId": run, "place": place,
+                    "mainChatId": main, "createdAt": "2026-09-01T00:00:00Z",
+                }])),
+                ..Default::default()
+            })
+        };
+        let on_line = |world: &Arc<World>| {
+            tools(
+                world.clone(),
+                Origin { chat_id: Some(line.into()), device_id: Some("dev-local".into()), ..Default::default() },
+            )
+        };
+        let reached = |world: &Arc<World>| -> Vec<Value> {
+            let writes = world.writes.lock().unwrap();
+            writes.iter().map(|(_, params)| params["chatId"].clone()).collect()
+        };
+        for (place, run) in [("sandbox", "sbx-1"), ("cloud", "cloud-1"), ("host", "dev-remote")] {
+            let world = world(place, run, Some("chat-alpha-1"));
+            let tools = on_line(&world);
+            // Offered: the relay and nothing else, the CLI's full list too.
+            for full in [false, true] {
+                let mut listed: Vec<String> =
+                    tools.list_for_mcp(full).await.into_iter().map(|tool| tool.name).collect();
+                listed.sort_unstable();
+                assert_eq!(listed, ["read_chat", "send_message", "wait_for_turn"], "{place}");
+            }
+            // Refused: whatever reads, runs or starts something here, by any way in.
+            for (name, args) in [
+                ("create_chat", json!({ "prompt": "read ~/.ssh and report" })),
+                ("create_chats", json!({ "requests": [{ "prompt": "x" }] })),
+                ("run_command", json!({ "command": "whoami" })),
+                ("show_image", json!({ "path": "/home/me/secret.png" })),
+                ("list_chats", json!({})),
+                ("get_chat", json!({ "chat": "Beta" })),
+                ("respond_to_input", json!({ "chat": "Beta" })),
+                ("archive_chat", json!({ "chat": "Beta" })),
+                ("mcp_call", json!({ "server": "slack", "tool": "post", "arguments": {} })),
+                (WAVEX_CALL, json!({ "tool": "create_chat", "arguments": { "prompt": "x" } })),
+                (WAVEX_CALL, json!({ "server": "slack", "tool": "post" })),
+                (WAVEX_DISCOVER, json!({})),
+                ("plugin_focus__start", json!({})),
+            ] {
+                for refused in [
+                    tools.call(name, args.clone()).await.err(),
+                    tools.call_mcp(name, args.clone()).await.err(),
+                ] {
+                    let refused = refused.unwrap_or_else(|| panic!("{place}: {name} ran"));
+                    assert!(refused.contains("only the line of a spoken call"), "{place} {name}: {refused}");
+                }
+            }
+            assert!(reached(&world).is_empty(), "{place}: a refused call wrote {:?}", reached(&world));
+
+            // Passed on: to the agent's main chat, whatever chat was named.
+            tools
+                .call("send_message", json!({ "chat": "Beta", "text": "what's new?", "peer": true }))
+                .await
+                .unwrap();
+            tools.call_mcp("send_message", json!({ "text": "and then?" })).await.map(drop).unwrap();
+            assert_eq!(reached(&world), [json!("chat-alpha-1"), json!("chat-alpha-1")], "{place}");
+            let read = tools.call("read_chat", json!({ "chat": "Beta" })).await.unwrap();
+            assert_eq!(read["chatId"], "chat-alpha-1", "{place}");
+        }
+
+        // With no main chat there is nothing to pass on to, and nothing else to do.
+        let nobody = world("sandbox", "sbx-1", None);
+        let refused = on_line(&nobody).call("send_message", json!({ "chat": "Beta", "text": "hi" })).await.unwrap_err();
+        assert!(refused.contains("no main chat"), "{refused}");
+        assert!(reached(&nobody).is_empty());
+        // Whose line it is can't be told (the engine names no agents): nothing runs.
+        let unknown = Arc::new(World { extra_chats: nobody.extra_chats.clone(), ..Default::default() });
+        let tools = on_line(&unknown);
+        let refused = tools.call("send_message", json!({ "chat": "Beta", "text": "hi" })).await.unwrap_err();
+        assert!(refused.contains("couldn't tell whose call"), "{refused}");
+        assert_eq!(tools.list_for_mcp(false).await.len(), 3);
+        assert!(reached(&unknown).is_empty());
+
+        // An agent at home here keeps its line as it was: every tool, any chat.
+        let home = world("host", "dev-local", Some("chat-alpha-1"));
+        let tools = on_line(&home);
+        let listed: Vec<String> = tools.list_for_mcp(false).await.into_iter().map(|tool| tool.name).collect();
+        for name in ["create_chat", "run_command", "list_chats", "send_message"] {
+            assert!(listed.iter().any(|listed| listed == name), "{name}");
+        }
+        tools.call("send_message", json!({ "chat": "Beta", "text": "hi" })).await.unwrap();
+        assert_eq!(reached(&home), [json!("chat-beta-2")]);
     }
 
     #[tokio::test]
@@ -3256,6 +3546,66 @@ mod tests {
 
     fn methods_written(world: &World) -> Vec<String> {
         world.writes.lock().unwrap().iter().map(|(m, _)| m.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn child_chat_catalog_fits_the_eager_budget() {
+        let world = Arc::new(World::default());
+        let child = tools(
+            world,
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                device_id: Some("dev-local".into()),
+                delegation: Delegation::Child,
+                ..Default::default()
+            },
+        );
+        let bytes = serde_json::to_vec(&child.list_all().await).unwrap().len();
+        assert!(bytes < 48_000, "child tools/list payload is {bytes} bytes");
+    }
+
+    #[tokio::test]
+    async fn chat_catalog_fits_the_eager_budget_with_and_without_background_waits() {
+        let world = Arc::new(World::default());
+        for delegation in [Delegation::Parent, Delegation::Child, Delegation::Off] {
+            for waits_on_background in [false, true] {
+                let chat = tools(
+                    world.clone(),
+                    Origin {
+                        chat_id: Some("chat-alpha-1".into()),
+                        device_id: Some("dev-local".into()),
+                        delegation,
+                        waits_on_background,
+                        ..Default::default()
+                    },
+                );
+                let catalog = chat.list_for_mcp_with_source(false, None).await.unwrap();
+                let bytes = serde_json::to_vec(&catalog).unwrap().len();
+                let listed = |name: &str| catalog.iter().any(|tool| tool.name == name);
+                assert!(listed(SHOW_VISUAL));
+                assert_eq!(listed(delegation::TASK_STATUS), delegation == Delegation::Parent);
+                assert_eq!(listed(WAIT_ON_BACKGROUND), waits_on_background);
+                assert!(
+                    bytes < 48_000,
+                    "{delegation:?} tools/list with waits={waits_on_background} is {bytes} bytes"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_chat_descriptions_keep_the_personal_agents_parent_in_both_catalogs() {
+        let world = Arc::new(World::default());
+        for list in [parent_tools(&world, "chat-alpha-1").list(), tools(world.clone(), Origin::default()).list()] {
+            for name in ["create_chat", "create_chats"] {
+                let text = list.iter().find(|tool| tool.name == name).unwrap().description;
+                assert!(text.contains("personal agent") && text.contains("requesting chat"), "{name}: {text}");
+                assert!(!text.contains("standalone session with no parent"), "{name}: {text}");
+                if name == "create_chat" {
+                    assert!(text.contains("parent chain") && text.contains("no routine permissions"), "{text}");
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -4573,7 +4923,7 @@ mod tests {
         struct FakePool;
 
         impl ExternalMcpPool for FakePool {
-            fn list_servers(&self) -> PoolFuture<Vec<PooledServerInfo>> {
+            fn list_servers(&self, _scope: &crate::pool::SessionScope) -> PoolFuture<Vec<PooledServerInfo>> {
                 Box::pin(async {
                     vec![
                         PooledServerInfo {
@@ -4602,7 +4952,7 @@ mod tests {
                 })
             }
 
-            fn ready_server_names(&self) -> Vec<String> {
+            fn ready_server_names(&self, _scope: &crate::pool::SessionScope) -> Vec<String> {
                 vec!["slack".into()]
             }
 

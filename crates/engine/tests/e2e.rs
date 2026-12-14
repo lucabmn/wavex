@@ -720,8 +720,10 @@ async fn interrupt_stamps_streaming_entry_aborted() {
             entries(&core)
                 .iter()
                 .any(|e| e.status == Some(MessageStatus::Aborted))
+                && command_status(&core, "cmd-int-1")
+                    .is_some_and(|(status, _)| status != SessionCommandStatus::Pending)
         },
-        "aborted stamp",
+        "aborted stamp and interrupt resolution",
     )
     .await;
 

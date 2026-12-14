@@ -1,8 +1,11 @@
+mod agent_edit;
+mod agents;
 pub mod attachments;
 pub mod auth;
 pub mod catalog;
 mod client;
 pub mod cloud;
+mod cloud_agents;
 mod cloud_stage;
 pub mod config;
 pub mod connectivity;
@@ -10,19 +13,27 @@ mod crash;
 mod demo;
 pub mod error;
 pub mod events;
+mod integrations;
 mod host_stream;
 mod live;
+mod machines;
 pub mod provider_login;
 pub mod providers;
 pub mod rpc;
 pub mod runtime;
 pub mod session;
 pub mod subagents;
+pub mod team;
 pub mod terminal;
 pub mod workspace;
 
+pub use agent_edit::{AgentDraft, AgentGroupDraft, AgentHome, AgentsError, AgentsResult, MainChatContinued};
+pub use agents::{RequestOutcome, RequestStatus};
+pub use integrations::{IntegrationAppView, IntegrationState, IntegrationsView, McpServerInfo, McpServerState};
+pub use machines::{AddedServer, SandboxAction, SandboxRunState, SandboxView, SandboxesView, ServerInfo};
 pub use client::{Client, NewSession, PRELOAD_CAP, PushPrefs, SessionTarget, WARM_SESSION_CAP};
 pub use cloud::CloudRepoRef;
+pub use cloud_agents::{CloudAgentMachine, CloudAgentModel, CloudAgentOffer, CloudCommand};
 pub use config::{
     AuthTokens, ClientConfig, Credentials, DemoFixture, DemoOptions, StreamSpeed, TranscriptScale,
 };
@@ -37,17 +48,24 @@ pub use session::{
     SendRequest, SessionHandle, SessionSnapshot, SnapshotDelta, SnapshotWatch, TranscriptLoad,
 };
 pub use subagents::{SubagentInfo, SubagentOrigin, SubagentSink, SubagentState, SubagentWatch};
+pub use team::{
+    TeamAccess, TeamAgentView, TeamChatReadOnly, TeamChatView, TeamError, TeamReach, TeamRefusal, TeamRight,
+    TeamView, TeamsView,
+};
 pub use terminal::{TerminalInfo, TerminalLink, TerminalReplies, TerminalSink, TerminalUpdate};
 pub use workspace::{
-    DeviceView, FrontPage, ProjectRef, ProjectView, PullRequestGroups, SearchField, SearchHit,
-    SectionView, SessionRow, WorkspaceSnapshot, project_color_index, relative_time_label,
+    AgentChangeKind, AgentGroupView, AgentSandbox, McpChangeKind, McpRequestDetail, McpServerKind, AgentMood, AgentStatus, AgentTask, AgentView, AgentsView,
+    ComputerNode, DeviceKind, DeviceNode, DeviceTree, DeviceView, FrontPage, NeedsYou,
+    NeedsYouItem, NeedsYouKind, ProjectRef, ProjectView, PullRequestGroups, RequestLine,
+    RequestView, SearchField, SearchHit, SectionView, SessionRow, WorkspaceSnapshot,
+    project_color_index, relative_time_label,
 };
 pub use wavex_term_link::remote::TerminalPath;
 
 pub use wavex_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
 pub use wavex_proto::{
-    ChangeRequestState, ChangeRequestSummary, ChatConfig, ChatIndicator, ContextUsage,
-    UserInputAnswer, UserInputQuestion, WorktreeSpec,
+    AgentPlace, ChangeRequestState, ChangeRequestSummary, ChatConfig, ChatIndicator, ContextUsage,
+    DevicePlacement, TaskLane, UserInputAnswer, UserInputQuestion, WorktreeSpec,
 };
 
 pub(crate) fn now_ms() -> i64 {
