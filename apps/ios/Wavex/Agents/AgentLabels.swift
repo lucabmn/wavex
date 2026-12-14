@@ -166,7 +166,7 @@ enum AgentLabels {
         }
     }
 
-    static func badge(_ urgent: UInt32) -> UIBarButtonItem.Badge? {
+    @MainActor static func badge(_ urgent: UInt32) -> UIBarButtonItem.Badge? {
         guard urgent > 0 else { return nil }
         var badge = UIBarButtonItem.Badge.count(Int(urgent))
         badge.backgroundColor = Palette.warning
