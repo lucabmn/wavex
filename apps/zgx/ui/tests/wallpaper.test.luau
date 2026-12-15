@@ -73,6 +73,29 @@ local function layer(app: any): (string, boolean)
 	return "", false
 end
 
+test("wallpaper: quick session switches keep one plugin slot without a second fade", function()
+	local app = mount("composer_place_fixture.luau")
+	app:resize(900, 360)
+	app:frames(30)
+	local function slot(): string
+		for line in app:tree():gmatch("[^\n]+") do
+			if line:find(" #wallpaper-layer", 1, true) then return line:match("@(%d+)") or "" end
+		end
+		return ""
+	end
+	local node = slot()
+	expect(node).never.to_be("")
+	for _ = 1, 3 do
+		app:set_state("test_place_art", false)
+		app:frames(2)
+		app:set_state("test_place_art", true)
+		app:frames(2)
+		expect(app:count("#wallpaper-layer")).to_be(1)
+		expect(slot()).to_be(node)
+	end
+	expect(app:error()).to_be_nil()
+end)
+
 test("wallpaper: a new chat's picture stays built while a session shows, and is back at once", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1400, 900)

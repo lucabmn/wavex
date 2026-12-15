@@ -240,6 +240,16 @@ impl NativeHost {
     }
 }
 
+/// The transport is up when the helper opens the microphone and speaker: a helper that then answers nonsense, or
+/// quits (as it does where the system keeps the microphone from desktop apps, or no device is there), failed at the
+/// audio, not at the connection.
+fn devices_failed(reason: VoiceRejection) -> VoiceRejection {
+    match reason {
+        VoiceRejection::Protocol => VoiceRejection::DeviceUnavailable,
+        reason => reason,
+    }
+}
+
 fn helper_device_selection(path: &Path) -> Result<bool, VoiceRejection> {
     let root = path
         .parent()
@@ -277,14 +287,48 @@ const HELPER: &str = if cfg!(windows) {
     "bin/codex-voice-host"
 };
 
+/// Where Codex's own installer keeps the release it runs: `$CODEX_HOME/packages/standalone/current`.
+fn standalone_release() -> Option<PathBuf> {
+    let home = std::env::var_os("CODEX_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .filter(|home| !home.is_empty())
+                .map(|home| PathBuf::from(home).join(".codex"))
+        })?;
+    Some(home.join("packages/standalone/current"))
+}
+
+/// The package a Codex launcher belongs to. On Windows the installer's launcher
+/// (`%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`) can be a hard link
+/// to the release's `bin\codex.exe`: no link to follow, and no package beside
+/// it. The installer's current release is that package when its entry point is
+/// the same program.
+fn package_root(binary: &Path, standalone: Option<PathBuf>) -> Option<PathBuf> {
+    let beside = binary.parent().and_then(Path::parent)?;
+    if beside.join("codex-package.json").is_file() {
+        return Some(beside.to_owned());
+    }
+    let release = standalone?.canonicalize().ok()?;
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(release.join("codex-package.json")).ok()?).ok()?;
+    let expected = if cfg!(windows) { "bin/codex.exe" } else { "bin/codex" };
+    if manifest["entrypoint"].as_str()? != expected {
+        return None;
+    }
+    // A copy may have identical size and timestamps. Only a genuine hard
+    // link (or a canonicalized symlink) identifies this exact package.
+    same_file::is_same_file(release.join(expected), binary).ok()?.then_some(release)
+}
+
 pub fn installed_helper(codex_executable: &Path) -> Result<PathBuf, VoiceRejection> {
     let binary = codex_executable
         .canonicalize()
         .map_err(|_| VoiceRejection::NativeRuntimeUnavailable)?;
-    let root = binary
-        .parent()
-        .and_then(Path::parent)
+    let root = package_root(&binary, standalone_release())
         .ok_or(VoiceRejection::NativeRuntimeUnavailable)?;
+    let root = root.as_path();
     let manifest: Value = std::fs::read(root.join("codex-package.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -518,6 +562,62 @@ mod tests {
     }
 
     #[test]
+    fn a_launcher_hard_linked_to_the_installers_release_finds_its_helper() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        // The installer's release, as `~/.codex/packages/standalone/current` names it.
+        let release = base.join("releases/0.177.3-x86_64-pc-windows-msvc");
+        let codex = codex_package(&release, "0.177.3", true);
+        std::fs::write(&codex, "the codex program").unwrap();
+        let mut manifest: Value =
+            serde_json::from_slice(&std::fs::read(release.join("codex-package.json")).unwrap()).unwrap();
+        manifest["entrypoint"] = json!(if cfg!(windows) { "bin/codex.exe" } else { "bin/codex" });
+        std::fs::write(release.join("codex-package.json"), manifest.to_string()).unwrap();
+        // The launcher on PATH: a hard link in a folder with no package beside it.
+        let launcher = base.join("Programs/OpenAI/Codex/bin").join(codex.file_name().unwrap());
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::hard_link(&codex, &launcher).unwrap();
+        let launcher = launcher.canonicalize().unwrap();
+        assert_eq!(package_root(&launcher, Some(release.clone())), Some(release.canonicalize().unwrap()));
+        // No release, or a release running some other program: nothing is borrowed.
+        assert_eq!(package_root(&launcher, None), None);
+        assert_eq!(package_root(&launcher, Some(base.join("missing"))), None);
+        let other = base.join("Programs/Other/bin").join(codex.file_name().unwrap());
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, "another program").unwrap();
+        assert_eq!(package_root(&other.canonicalize().unwrap(), Some(release.clone())), None);
+        // A launcher inside its own package keeps it.
+        assert_eq!(package_root(&codex.canonicalize().unwrap(), None), Some(release.canonicalize().unwrap()));
+    }
+
+    /// The Codex this computer has installed, through the launcher on PATH: `cargo test -p wavex-voice-media -- --ignored installed_codex`.
+    #[tokio::test]
+    #[ignore = "initializes the installed Codex voice host without opening audio devices"]
+    async fn installed_codex_launcher_resolves_its_voice_helper() {
+        let launcher = std::env::var_os("CODEX_EXECUTABLE").map(PathBuf::from).unwrap_or_else(|| {
+            let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+            std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|dir| dir.join(name))
+                .find(|path| path.is_file())
+                .expect("a codex launcher on PATH")
+        });
+        let helper = installed_helper(&launcher).unwrap();
+        assert!(helper.is_file(), "{}", helper.display());
+        let host = NativeHost::open(&helper, Default::default()).await.unwrap();
+        host.close();
+    }
+
+    #[test]
+    fn devices_that_fail_to_open_are_an_audio_failure_not_a_lost_connection() {
+        assert_eq!(devices_failed(VoiceRejection::Protocol), VoiceRejection::DeviceUnavailable);
+        assert_eq!(devices_failed(VoiceRejection::Overflow), VoiceRejection::Overflow);
+        assert_eq!(
+            devices_failed(VoiceRejection::MicrophonePermissionDenied),
+            VoiceRejection::MicrophonePermissionDenied
+        );
+    }
+
+    #[test]
     fn malformed_helper_metadata_is_not_treated_as_a_legacy_runtime() {
         let dir = tempfile::tempdir().unwrap();
         let codex = codex_package(dir.path(), "0.161.0", true);
@@ -606,7 +706,7 @@ impl wavex_voice_session::VoiceMediaEndpoint for DesktopMedia {
             20,
         )
         .await?;
-        host.open_devices().await?;
+        host.open_devices().await.map_err(devices_failed)?;
         host.expect(json!({"type":"setAudioControls","controls":{"microphoneMuted":true,"speakerSuppressed":true}}),"audioControlsApplied",5).await
     }
     async fn set_muted(&self, muted: bool) -> Result<(), VoiceRejection> {

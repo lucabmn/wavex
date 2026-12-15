@@ -120,8 +120,7 @@ local chat_messages = ui.shared("chat.messages", {} :: { any })
 
 -- The chat the panel asks for, served: what its agent's conversation holds.
 local function serve()
-	local a = dock.open_agent()
-	local id = if a then a.mainChatId else nil
+	local id = dock.open_chat()
 	if not id then
 		return
 	end
@@ -135,6 +134,7 @@ local function serve()
 end
 ui.effect(function()
 	dock.opened:get()
+	dock.task:get()
 	ui.after(0, serve)
 end)
 
@@ -196,6 +196,13 @@ command("nobody_to_call", function()
 end)
 command("left", function()
 	window("left", true)
+end)
+-- The sidebar as the person left it: folded to its rail, or made small.
+command("collapsed", function()
+	dock.window:patch({ collapsed = true })
+end)
+command("small", function()
+	dock.window:patch({ width = 100, height = 100 })
 end)
 command("whole", function()
 	window("right", false)

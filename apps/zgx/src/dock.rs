@@ -1,7 +1,10 @@
-//! The agent dock: a narrow window at the screen's edge with the person's
-//! agents in it, how each is doing and what waits for the person, which
-//! opens the app where a click says. Off until the person turns it on
-//! (Settings → General): then there is no window and nothing runs for it.
+//! The agent dock: a floating sidebar beside the screen's edge with the
+//! person's agents in it, how each is doing, what waits for the person and
+//! what the agents are at; a row opens that chat in the sidebar, or the app
+//! where a click says. The person moves it, resizes it, folds it to a rail of
+//! faces or turns it off from it, and all of that is kept in `dock.json`.
+//! Off until the person turns it on (Settings → General): then there is no
+//! window and nothing runs for it.
 //! While it is on, closing the main window leaves the app running behind the
 //! dock, with an icon in the tray to open or quit it (`tray.rs`).
 //!
@@ -54,19 +57,34 @@ impl Edge {
     }
 }
 
-/// What the person chose for the dock: whether it shows, and where they left it.
+/// What the person chose for the dock: whether it shows, where they left it,
+/// whether it is folded to its rail, and how large they made the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub on: bool,
     pub edge: Edge,
     /// How far down its edge it stands: 0 at the top, 1 at the bottom.
     pub at: f64,
+    pub collapsed: bool,
+    /// The sidebar's size in points; 0 for the content's own default.
+    pub width: f64,
+    pub height: f64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { on: false, edge: Edge::Right, at: 0.5 }
+        Self { on: false, edge: Edge::Right, at: 0.5, collapsed: false, width: 0., height: 0. }
     }
+}
+
+/// The sizes a sidebar may be kept at, in points: smaller than the content
+/// allows is its smallest, larger than any screen is nonsense.
+const WIDTHS: (f64, f64) = (200., 900.);
+const HEIGHTS: (f64, f64) = (200., 4000.);
+
+/// A size as kept: 0 (the default) for anything that isn't one.
+fn size_kept(said: Option<f64>, (least, most): (f64, f64)) -> f64 {
+    said.filter(|n| n.is_finite() && *n > 0.).map_or(0., |n| n.clamp(least, most).round())
 }
 
 impl Settings {
@@ -81,15 +99,40 @@ impl Settings {
                 _ => default.edge,
             },
             at: kept["at"].as_f64().filter(|at| at.is_finite()).map_or(default.at, |at| at.clamp(0., 1.)),
+            collapsed: kept["collapsed"].as_bool().unwrap_or(default.collapsed),
+            width: size_kept(kept["width"].as_f64(), WIDTHS),
+            height: size_kept(kept["height"].as_f64(), HEIGHTS),
         }
     }
 
     fn written(&self) -> String {
-        serde_json::json!({ "on": self.on, "edge": self.edge.name(), "at": self.at }).to_string()
+        serde_json::json!({
+            "on": self.on,
+            "edge": self.edge.name(),
+            "at": self.at,
+            "collapsed": self.collapsed,
+            "width": self.width,
+            "height": self.height,
+        })
+        .to_string()
     }
 }
 
+/// How far the pointer went from `from` to `to`, in points at `scale` pixels a point.
+fn pulled(from: (i32, i32), to: (i32, i32), scale: f64) -> (f64, f64) {
+    let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
+    (f64::from(to.0 - from.0) / scale, f64::from(to.1 - from.1) / scale)
+}
+
+fn stretch_value(dx: f64, dy: f64, on: bool) -> Value {
+    Value::record([("dx", Value::from(dx)), ("dy", Value::from(dy)), ("on", Value::from(on))])
+}
+
 fn settings_file() -> Option<PathBuf> {
+    // Tests fold, resize and turn the dock off: none of that reaches the person's own dock.json.
+    if cfg!(test) {
+        return None;
+    }
     zgx_script::app_data_dir(crate::APP_ID).map(|dir| dir.join("dock.json"))
 }
 
@@ -285,6 +328,12 @@ struct Open {
     asked: Cell<Option<((i32, i32), (u32, u32))>>,
     /// The pointer and the strip's corner as a drag began.
     grab: Cell<Option<((i32, i32), (i32, i32))>>,
+    /// The pointer as a resize grip was pressed, while it is held.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    stretch_from: Cell<Option<(i32, i32)>>,
+    /// `dock.stretch`: how far the pointer went since, for the content to size itself by.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    stretch: Shared,
     /// Work area height and strip offset in points.
     metrics: Cell<(f64, f64)>,
     tray: RefCell<Option<Tray>>,
@@ -400,7 +449,36 @@ impl Dock {
             ("shaped", Value::from(SHAPED)),
             ("room", Value::from(room)),
             ("top", Value::from(top)),
+            ("collapsed", Value::from(settings.collapsed)),
+            ("width", Value::from(settings.width)),
+            ("height", Value::from(settings.height)),
         ])
+    }
+
+    /// The person folded the sidebar to its rail, or unfolded it: kept for the next start.
+    fn fold(&self, collapsed: bool) {
+        let mut settings = self.settings.get();
+        if settings.collapsed == collapsed {
+            return;
+        }
+        settings.collapsed = collapsed;
+        self.settings.set(settings);
+        save(&settings);
+        self.publish();
+    }
+
+    /// The person let go of a resize grip at this size, in points: kept for the next start.
+    fn sized(&self, said: &Value) {
+        let number = |key: &str| said.field(key).and_then(Value::as_f64);
+        let mut settings = self.settings.get();
+        let (width, height) = (size_kept(number("w"), WIDTHS), size_kept(number("h"), HEIGHTS));
+        if (width, height) == (0., 0.) || (settings.width, settings.height) == (width, height) {
+            return;
+        }
+        (settings.width, settings.height) = (width, height);
+        self.settings.set(settings);
+        save(&settings);
+        self.publish();
     }
 
     fn publish(&self) {
@@ -500,6 +578,8 @@ impl Dock {
             info: cx.window_info.clone(),
             asked: Cell::new(None),
             grab: Cell::new(None),
+            stretch_from: Cell::new(None),
+            stretch: host.shared("dock.stretch", stretch_value(0., 0., false)),
             metrics: Cell::new((ROOM, 0.)),
             tray: RefCell::new(None),
             #[cfg(windows)]
@@ -552,6 +632,34 @@ impl Dock {
             if let (Some(dock), Some(open)) = (me.upgrade(), at.upgrade()) {
                 dock.dragged(&open, &text(&phase));
             }
+        });
+        let (me, at) = (Rc::downgrade(self), Rc::downgrade(&open));
+        host.action("dock.resize", move |phase| {
+            if let (Some(dock), Some(open)) = (me.upgrade(), at.upgrade()) {
+                dock.stretched(&open, &text(&phase));
+            }
+        });
+        let me = Rc::downgrade(self);
+        host.action("dock.size", move |said| {
+            if let Some(dock) = me.upgrade() {
+                dock.sized(&said);
+            }
+        });
+        let me = Rc::downgrade(self);
+        host.action("dock.collapse", move |on| {
+            if let Some(dock) = me.upgrade() {
+                dock.fold(on.truthy());
+            }
+        });
+        // Turned off from the sidebar itself: as from the tray, a turn later, as it closes the window this runs in.
+        let (me, tasks) = (Rc::downgrade(self), cx.tasks.clone());
+        host.action("dock.off", move |_| {
+            let me = me.clone();
+            tasks.spawn(async move {
+                if let Some(dock) = me.upgrade() {
+                    dock.chosen(tray::Chosen::Off);
+                }
+            });
         });
         let (me, at) = (Rc::downgrade(self), Rc::downgrade(&open));
         host.action("dock.words", move |said| {
@@ -655,6 +763,10 @@ impl Dock {
                 let settings = self.settings.get();
                 let (x, y) = if open.grab.get().is_some() {
                     (frame.0, frame.1)
+                } else if open.stretch_from.get().is_some() {
+                    // While it is resized it stays against its edge with its top where it was: the foot is what moves.
+                    let (x, _) = geometry.place(work, settings.edge, settings.at);
+                    kept_inside(work, (x, frame.1, x + geometry.size.0, frame.1 + geometry.size.1))
                 } else {
                     geometry.place(work, settings.edge, settings.at)
                 };
@@ -726,6 +838,45 @@ impl Dock {
     #[cfg(not(windows))]
     fn dragged(&self, open: &Open, phase: &str) {
         let _ = (open, phase, dropped as fn(Edges, Edges) -> (Edge, f64));
+    }
+
+    /// A resize grip held: how far the pointer went is the content's to size the sidebar by. Let go, the sidebar
+    /// stays where its top was: that height down its edge is kept.
+    #[cfg(windows)]
+    fn stretched(&self, open: &Open, phase: &str) {
+        let Some(native) = open.native() else { return };
+        let Some(pointer) = crate::dock_win32::pointer() else { return };
+        match phase {
+            "start" => {
+                open.stretch_from.set(Some(pointer));
+                open.stretch.set(stretch_value(0., 0., true));
+            }
+            "move" => {
+                let Some(from) = open.stretch_from.get() else { return };
+                let (dx, dy) = pulled(from, pointer, native.scale());
+                open.stretch.set(stretch_value(dx, dy, true));
+            }
+            _ => {
+                if open.stretch_from.take().is_none() {
+                    return;
+                }
+                open.stretch.set(stretch_value(0., 0., false));
+                if let (Some(frame), Some(work)) = (native.frame(), native.work_area()) {
+                    let mut settings = self.settings.get();
+                    settings.at = dropped(work, frame).1;
+                    self.settings.set(settings);
+                    save(&settings);
+                    self.publish();
+                }
+            }
+        }
+    }
+
+    /// Without the desktop's pointer the window can't be resized by its content: the sidebar keeps its size, and
+    /// folds and unfolds as anywhere.
+    #[cfg(not(windows))]
+    fn stretched(&self, open: &Open, phase: &str) {
+        let _ = (open, phase, pulled as fn((i32, i32), (i32, i32), f64) -> (f64, f64));
     }
 
     fn chosen(self: &Rc<Self>, chosen: tray::Chosen) {
@@ -864,7 +1015,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_dock_is_off_until_the_person_turns_it_on() {
-        assert_eq!(Settings::default(), Settings { on: false, edge: Edge::Right, at: 0.5 });
+        assert_eq!(Settings::default(), Settings { on: false, edge: Edge::Right, at: 0.5, ..Settings::default() });
         assert_eq!(Settings::read(""), Settings::default());
         assert_eq!(Settings::read("not json"), Settings::default());
         assert_eq!(Settings::read(r#"{"on":"yes","edge":7,"at":"low"}"#), Settings::default());
@@ -872,9 +1023,9 @@ pub(crate) mod tests {
 
     #[test]
     fn where_the_dock_was_left_is_kept() {
-        let left = Settings { on: true, edge: Edge::Left, at: 0.25 };
+        let left = Settings { on: true, edge: Edge::Left, at: 0.25, ..Settings::default() };
         assert_eq!(Settings::read(&left.written()), left);
-        let right = Settings { on: false, edge: Edge::Right, at: 1. };
+        let right = Settings { on: false, edge: Edge::Right, at: 1., ..Settings::default() };
         assert_eq!(Settings::read(&right.written()), right);
         // A place outside the edge is the nearest one on it.
         assert_eq!(Settings::read(r#"{"on":true,"at":7}"#).at, 1.);
@@ -1056,7 +1207,7 @@ pub(crate) mod tests {
         let switch = "role:switch \"Show the agent dock\"";
         let mut app = settings_made(true);
         assert!(app.find(switch).is_some(), "{}", app.tree());
-        assert!(app.texts().iter().any(|t| t.starts_with("Your agents at the edge of the screen")), "{:?}", app.texts());
+        assert!(app.texts().iter().any(|t| t.starts_with("Show progress and questions in a floating sidebar")), "{:?}", app.texts());
         assert!(!asked_of_the_host(&app).iter().any(|call| call == "dock.set"));
         app.click(switch);
         app.frames(6);
@@ -1105,7 +1256,19 @@ pub(crate) mod tests {
                     ("room", Value::from(640.)),
                 ]),
             );
-            for name in ["dock.layout", "dock.open", "dock.drag", "dock.words", "dock.focus", "chat.open", "sessions.seen"] {
+            for name in [
+                "dock.layout",
+                "dock.open",
+                "dock.drag",
+                "dock.words",
+                "dock.focus",
+                "dock.resize",
+                "dock.size",
+                "dock.collapse",
+                "dock.off",
+                "chat.open",
+                "sessions.seen",
+            ] {
                 let told = told.clone();
                 host.action(name, move |said| told.borrow_mut().push((name.to_owned(), crate::plugins::value_json(&said))));
             }
@@ -1195,11 +1358,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_dock_shows_the_agents_in_use_chief_first_with_how_each_is_doing() {
+    fn the_dock_lists_the_agents_in_use_chief_first_in_the_sidebars_rows() {
         let told = Told::default();
         let mut app = dock_made(&told, true);
         // The chief is listed third and stands first; the one put away isn't there.
-        let rows = ["role:button \"Ada, Working\"", "role:button \"Scout, Needs you\"", "role:button \"Otto, Something went wrong\""];
+        let rows = ["#agent-row-ada", "#agent-row-scout", "#agent-row-otto"];
         let tops: Vec<f32> = rows
             .iter()
             .map(|row| {
@@ -1209,99 +1372,116 @@ pub(crate) mod tests {
             .collect();
         assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
         assert!(!app.tree().contains("Retired"), "{}", app.tree());
+        // Each says how it is doing, in the words its seat in the office has, and what it is at.
+        assert!(app.find("role:button \"Scout, Research, Needs you\"").is_some(), "{}", app.tree());
+        assert!(app.texts().iter().any(|t| t == "Needs you: Read the Q3 report"), "{:?}", app.texts());
         // An agent on a computer that is off is dimmed, whatever its task says.
-        assert!(app.opacity(rows[2]) < 0.6 && app.opacity(rows[0]) > 0.99);
+        assert!(app.opacity("#dock-agent-otto") < 0.6 && app.opacity("#dock-agent-ada") > 0.99);
         assert_eq!(warned(&app), Vec::<String>::new());
     }
 
     #[test]
-    fn the_dock_counts_what_needs_the_person_and_drops_the_count_when_nothing_does() {
+    fn the_inbox_heads_the_sidebar_and_goes_when_nothing_waits() {
         let told = Told::default();
         let mut app = dock_made(&told, true);
-        // One chat stopped on the person, one that went wrong.
-        assert!(app.find("#dock-needs").is_some(), "{}", app.tree());
+        // One chat stopped on the person, one that went wrong: both in the inbox, over the agents.
         assert!(app.find("role:button \"2 things need you\"").is_some(), "{}", app.tree());
-        let (count, first) = (app.bounds("#dock-needs").y, app.bounds("role:button \"Ada, Working\"").y);
-        assert!(count < first, "the count stands over the agents");
+        let inbox = app.bounds("#dock-inbox");
+        assert!(inbox.y < app.bounds("#agent-row-ada").y, "the inbox stands over the agents");
+        assert!(app.find("#dock-inbox >> role:button \"Read the Q3 report, Scout\"").is_some(), "{}", app.tree());
+        assert!(app.find("#dock-inbox >> role:button \"Cut the release, Otto\"").is_some(), "{}", app.tree());
+        // What the agents are at: Ada's notes, in progress.
+        assert!(app.find("#dock-tasks >> role:button \"Write the notes, Ada\"").is_some(), "{}", app.tree());
+        // Each a single row: its sign beside its two lines, not over them.
+        for (row, title) in [
+            ("#dock-inbox >> role:button \"Read the Q3 report, Scout\"", "#dock-inbox >> \"Read the Q3 report\""),
+            ("#dock-tasks >> role:button \"Write the notes, Ada\"", "#dock-tasks >> \"Write the notes\""),
+        ] {
+            let (row, title) = (app.bounds(row), app.bounds(title));
+            assert_eq!(row.height, 40., "{row:?}");
+            assert!(title.x >= row.x + 30. && title.y >= row.y && title.y + title.height <= row.y + row.height, "{title:?} in {row:?}");
+        }
+        // Its button opens the inbox in the main window.
+        app.click("#dock-needs");
+        app.frames(4);
+        assert_eq!(target_of(&crate::plugins::json_value(&last(&told, "dock.open"))), Some(Target::NeedsYou));
         app.host.run_command("dock_fixture.calm");
         app.frames(10);
-        assert!(app.find("#dock-needs").is_none(), "{}", app.tree());
-        assert!(app.find("role:button \"Scout, Idle\"").is_some(), "{}", app.tree());
+        assert!(app.find("#dock-inbox").is_none() && app.find("#dock-needs").is_none(), "{}", app.tree());
+        assert!(app.find("#dock-tasks").is_none(), "{}", app.tree());
+        assert!(app.find("role:button \"Scout, Research, Idle\"").is_some(), "{}", app.tree());
         assert_eq!(warned(&app), Vec::<String>::new());
     }
 
     #[test]
-    fn a_click_opens_chat_in_the_dock_until_the_person_asks_for_the_main_window() {
+    fn a_row_opens_its_chat_in_the_sidebar_and_back_goes_to_the_list() {
         let told = Told::default();
         let mut app = dock_made(&told, true);
-        app.click("role:button \"Scout, Needs you\"");
+        app.click("#agent-row-scout");
         app.frames(20);
         assert_eq!(last(&told, "dock.focus"), true);
         assert_eq!(last(&told, "chat.open"), "scout-main");
         assert_eq!(last(&told, "sessions.seen"), "scout-main");
         assert!(last(&told, "dock.open").is_null());
-        let panel = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
-        assert_eq!(panel.solid.len(), 2);
-        assert_eq!(panel.anchor, panel.solid[0]);
+        // The chat takes the sidebar's place: no strip beside it, nothing to pin.
+        assert!(app.find("#dock-list").is_none() && app.find("#dock-panel-pin").is_none(), "{}", app.tree());
+        let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
+        assert_eq!(layout.solid, vec![[0., 0., layout.size.0, layout.size.1]]);
+        // The main window, at this chat; the sidebar stays at it.
         app.click("#dock-panel-main");
         app.frames(10);
         assert_eq!(target_of(&crate::plugins::json_value(&last(&told, "dock.open"))), Some(Target::Chat("scout-main".into())));
+        assert_eq!(last(&told, "dock.focus"), true);
+        // Back to the list, and the keyboard goes back to where it was.
+        app.click("#dock-panel-back");
+        app.frames(10);
         assert_eq!(last(&told, "dock.focus"), false);
-        app.click("#dock-needs");
-        app.frames(4);
-        assert_eq!(target_of(&crate::plugins::json_value(&last(&told, "dock.open"))), Some(Target::NeedsYou));
-        assert_eq!(told.borrow().iter().filter(|(said, _)| said == "dock.open").count(), 2);
-    }
+        assert!(app.find("#dock-list").is_some(), "{}", app.tree());
 
-    #[test]
-    fn losing_activation_closes_only_an_unpinned_panel() {
-        let told = Told::default();
-        let app = dock_made(&told, true);
-        let active = app.host.shared("dock.active", false);
-        for (command, pinned) in [("dock_fixture.open", false), ("dock_fixture.pinned", true)] {
-            assert!(app.host.run_command(command));
-            app.frames(8);
-            assert_eq!(last(&told, "dock.focus"), true);
-            active.set(Value::Bool(true));
-            app.frames(4);
-            active.set(Value::Bool(false));
-            app.frames(8);
-            assert_eq!(last(&told, "dock.focus"), pinned);
-            let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
-            assert_eq!(layout.solid.len(), if pinned { 2 } else { 1 });
-        }
+        // A task in the inbox opens that task's chat, not its agent's own.
+        app.click("#dock-inbox >> role:button \"Cut the release, Otto\"");
+        app.frames(20);
+        assert_eq!(last(&told, "chat.open"), "t-release");
         assert_eq!(app.error(), None);
     }
 
     #[test]
-    fn the_dock_tells_its_window_how_large_it_is_and_what_of_it_is_there() {
+    fn losing_activation_keeps_the_chat_open_in_the_sidebar() {
+        let told = Told::default();
+        let mut app = dock_made(&told, true);
+        let active = app.host.shared("dock.active", false);
+        assert!(app.host.run_command("dock_fixture.open"));
+        app.frames(8);
+        assert_eq!(last(&told, "dock.focus"), true);
+        active.set(Value::Bool(true));
+        app.frames(4);
+        active.set(Value::Bool(false));
+        app.frames(8);
+        assert_eq!(last(&told, "dock.focus"), true, "the chat stays, ready to be written in again");
+        assert!(app.find("#dock-panel-head").is_some(), "{}", app.tree());
+        assert_eq!(app.error(), None);
+    }
+
+    #[test]
+    fn the_sidebar_tells_its_window_how_large_it_is() {
         let told = Told::default();
         let mut app = dock_made(&told, true);
         let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
         assert!(layout.shows());
         assert_eq!(layout.count, 3);
-        // A grip, the count, three agents, the call button and a foot, with room beside them for the card.
-        assert_eq!(layout.size, (314., 297.));
-        assert_eq!(layout.solid, vec![[242., 0., 64., 297.]], "the strip alone, against the right edge");
+        // 320 by 560 with 10 of air all round, all of it the window's.
+        assert_eq!(layout.size, (340., 580.));
+        assert_eq!(layout.solid, vec![[0., 0., 340., 580.]]);
         assert_eq!(layout.anchor, layout.solid[0]);
-        let strip = app.bounds("#dock-strip");
-        assert_eq!((strip.x, strip.y, strip.width, strip.height), (242., 0., 64., 297.));
+        let panel = app.bounds("#dock-panel");
+        assert_eq!((panel.x, panel.y, panel.width, panel.height), (10., 10., 320., 560.));
 
-        // At the other edge the strip is on the left and the card's room on its right.
-        app.host.run_command("dock_fixture.left");
+        // As small as the person made it, but never smaller than its rows need.
+        app.host.run_command("dock_fixture.small");
         app.frames(10);
         let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
-        assert_eq!(layout.solid, vec![[8., 0., 64., 297.]]);
-
-        // Where the window can't be cut to its content, it is the strip alone.
-        app.host.run_command("dock_fixture.whole");
-        app.frames(10);
-        let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
-        assert_eq!(layout.size, (72., 297.));
-        assert_eq!(layout.solid, vec![[0., 0., 64., 297.]]);
-        app.hover("role:button \"Scout, Needs you\"");
-        app.frames(6);
-        assert!(app.find("#dock-card").is_none(), "no room for a card: {}", app.tree());
+        assert_eq!(layout.size, (268., 280.));
+        assert!(app.find("#agent-row-ada").is_some(), "{}", app.tree());
 
         // Without agents there is nothing to show: the window stays hidden.
         app.host.run_command("dock_fixture.none");
@@ -1313,30 +1493,125 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_pointer_on_an_agent_shows_who_it_is_and_what_it_is_doing() {
+    fn the_sidebar_folds_to_a_rail_and_unfolds_at_an_agents_chat() {
         let told = Told::default();
         let mut app = dock_made(&told, true);
-        assert!(app.find("#dock-card").is_none(), "{}", app.tree());
-        app.hover("role:button \"Scout, Needs you\"");
-        app.frames(6);
-        assert!(app.shown("#dock-card"), "{}", app.tree());
-        let said = app.texts();
-        assert!(said.iter().any(|t| t == "Scout"), "{said:?}");
-        assert!(said.iter().any(|t| t == "Needs you: Read the Q3 report"), "{said:?}");
-        // The card is part of what the window is cut to, level with its row, beside the strip.
+        app.click("#dock-collapse");
+        app.frames(10);
+        assert_eq!(last(&told, "dock.collapse"), true);
         let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
-        assert_eq!(layout.solid.len(), 2, "{layout:?}");
-        let (card, row) = (app.bounds("#dock-card"), app.bounds("role:button \"Scout, Needs you\""));
-        assert_eq!(layout.solid[1], [f64::from(card.x), f64::from(card.y), 232., 60.]);
-        assert!(card.x + card.width <= 242. && card.y <= row.y && row.y + row.height <= card.y + card.height, "{card:?} {row:?}");
+        // The rail: its head, the inbox, three faces and the call, 44 each, with 10 of air all round.
+        assert_eq!(layout.size, (76., 292.));
+        assert!(app.find("#dock-list").is_none(), "{}", app.tree());
+        assert!(app.find("role:button \"Scout, Needs you\"").is_some(), "{}", app.tree());
+        assert!(app.find("#dock-needs").is_some() && app.find("#dock-call").is_some(), "{}", app.tree());
+        // A face unfolds it at that agent's chat.
+        app.click("role:button \"Scout, Needs you\"");
+        app.frames(20);
+        assert_eq!(last(&told, "dock.collapse"), false);
+        assert_eq!(last(&told, "chat.open"), "scout-main");
+        assert!(app.find("#dock-panel-head").is_some(), "{}", app.tree());
+        assert_eq!(Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout"))).size, (340., 580.));
 
-        // On the count it says how much waits.
-        app.hover("#dock-needs");
-        app.frames(6);
-        let said = app.texts();
-        assert!(said.iter().any(|t| t == "2 things are waiting for you"), "{said:?}");
+        // Folded as the window remembers it, from the start.
+        let told = Told::default();
+        let mut app = dock_made(&told, true);
+        app.host.run_command("dock_fixture.collapsed");
+        app.frames(10);
+        assert_eq!(Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout"))).size.0, 76.);
+        app.click("#dock-expand");
+        app.frames(10);
+        assert_eq!(last(&told, "dock.collapse"), false);
+        assert!(app.find("#dock-list").is_some(), "{}", app.tree());
         assert_eq!(warned(&app), Vec::<String>::new());
     }
+
+    #[test]
+    fn a_grip_resizes_the_sidebar_by_how_far_the_window_says_the_pointer_went() {
+        let told = Told::default();
+        let mut app = dock_made(&told, true);
+        let stretch = app.host.shared("dock.stretch", Value::Nil);
+        // At the right edge the inner side is the left: 80 to the left is 80 wider. (The corner, which TestApp's drag
+        // can take hold of: it presses 12 in, past a side grip's 6.)
+        stretch.set(stretch_value(-80., 0., true));
+        app.drag("#dock-resize-xy", "#dock-resize-xy");
+        app.frames(10);
+        let phases: Vec<serde_json::Value> = told.borrow().iter().filter(|(n, _)| n == "dock.resize").map(|(_, w)| w.clone()).collect();
+        assert_eq!(phases.first(), Some(&serde_json::json!("start")), "{phases:?}");
+        assert_eq!(phases.last(), Some(&serde_json::json!("end")), "{phases:?}");
+        let size = last(&told, "dock.size");
+        assert_eq!((size["w"].as_f64(), size["h"].as_f64()), (Some(400.), Some(560.)), "{size}");
+        assert_eq!(Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout"))).size, (420., 580.));
+
+        // Far the other way it is as narrow as it may be; down the foot it grows taller, inside the screen.
+        stretch.set(stretch_value(500., 0., true));
+        app.drag("#dock-resize-xy", "#dock-resize-xy");
+        app.frames(10);
+        assert_eq!(last(&told, "dock.size")["w"].as_f64(), Some(248.));
+        stretch.set(stretch_value(0., 400., true));
+        app.drag("#dock-resize-y", "#dock-resize-y");
+        app.frames(10);
+        assert_eq!(Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout"))).size, (268., 640.));
+
+        // Where the window can't be resized by its content there are no grips.
+        app.host.run_command("dock_fixture.whole");
+        app.frames(10);
+        assert!(app.find("#dock-resize-x").is_none() && app.find("#dock-resize-xy").is_none(), "{}", app.tree());
+        assert_eq!(warned(&app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_sidebar_turns_itself_off_and_opens_wavex() {
+        let told = Told::default();
+        let mut app = dock_made(&told, true);
+        app.click("#dock-open-main");
+        app.frames(4);
+        assert_eq!(target_of(&crate::plugins::json_value(&last(&told, "dock.open"))), None);
+        assert!(told.borrow().iter().all(|(n, _)| n != "dock.off"));
+        app.click("#dock-off");
+        app.frames(4);
+        assert_eq!(told.borrow().iter().filter(|(n, _)| n == "dock.off").count(), 1);
+        assert_eq!(app.error(), None);
+    }
+
+    #[test]
+    fn folding_resizing_and_turning_off_are_kept_for_the_next_start() {
+        let kept = Settings { on: true, edge: Edge::Left, at: 0.25, collapsed: true, width: 360., height: 480. };
+        assert_eq!(Settings::read(&kept.written()), kept);
+        // A file from before the sidebar is the sidebar at its default size, unfolded.
+        let old = Settings::read(r#"{"on":true,"edge":"right","at":0.5}"#);
+        assert_eq!((old.collapsed, old.width, old.height), (false, 0., 0.));
+        // Sizes that aren't ones are the default; ones out of reason are the nearest that is.
+        let odd = Settings::read(r#"{"width":-3,"height":"tall"}"#);
+        assert_eq!((odd.width, odd.height), (0., 0.));
+        let huge = Settings::read(r#"{"width":1e9,"height":12}"#);
+        assert_eq!((huge.width, huge.height), (WIDTHS.1, HEIGHTS.0));
+
+        // What the content says is kept, and published back to it.
+        let dock = Rc::new(Dock::new(Settings { on: true, ..Settings::default() }));
+        dock.fold(true);
+        assert!(dock.settings.get().collapsed);
+        assert!(dock.value().field("collapsed").is_some_and(Value::truthy));
+        dock.sized(&Value::from_json(r#"{"w":300.4,"h":500}"#).unwrap());
+        assert_eq!((dock.settings.get().width, dock.settings.get().height), (300., 500.));
+        assert_eq!(dock.value().field("width").and_then(Value::as_f64), Some(300.));
+        // Nothing said, nothing changed.
+        dock.sized(&Value::Nil);
+        assert_eq!(dock.settings.get().width, 300.);
+        // Turned off, it is off at the next start too; the size and fold stay for when it is turned on again.
+        dock.set(false);
+        assert!(!dock.settings.get().on && dock.settings.get().collapsed && dock.settings.get().width == 300.);
+    }
+
+    #[test]
+    fn the_pointer_is_measured_in_points_on_the_display_it_is_on() {
+        assert_eq!(pulled((100, 100), (40, 250), 1.5), (-40., 100.));
+        assert_eq!(pulled((0, 0), (10, 10), 0.), (10., 10.), "no scale is one pixel a point");
+        let s = stretch_value(-4., 2., true);
+        assert_eq!(s.field("dx").and_then(Value::as_f64), Some(-4.));
+        assert!(s.field("on").is_some_and(Value::truthy));
+    }
+
 
     #[test]
     fn the_dock_gives_the_tray_its_words() {
@@ -1347,17 +1622,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_dock_calls_the_chief_from_its_strip_and_ends_the_call_there() {
+    fn the_dock_calls_the_chief_from_its_foot_and_ends_the_call_there() {
         let told = Told::default();
         let mut app = dock_made(&told, true);
-        // The button takes a row of its own under the agents, and names who it reaches. It is there whether or not
+        // The call is the sidebar's foot, under every agent, and names who it reaches. It is there whether or not
         // the app's own window is open beside the dock: the call is the app's (`voice_call.rs`).
-        assert_eq!(Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout"))).size, (314., 297.));
         assert!(app.find("role:button \"Call Ada\"").is_some(), "{}", app.tree());
-        let (call, lowest) = (app.bounds("#dock-call"), app.bounds("role:button \"Otto, Something went wrong\""));
+        let (call, lowest, panel) = (app.bounds("#dock-call"), app.bounds("#agent-row-otto"), app.bounds("#dock-panel"));
         assert!(call.y >= lowest.y + lowest.height, "{call:?} {lowest:?}");
-        let strip = app.bounds("#dock-strip");
-        assert!(call.y + call.height <= strip.y + strip.height, "inside the strip: {call:?} {strip:?}");
+        assert!(call.y + call.height <= panel.y + panel.height, "inside the sidebar: {call:?} {panel:?}");
+        // One line: its sign beside its words, all of it inside the button.
+        assert_eq!(call.height, 40., "{call:?}");
+        let words = app.bounds("#dock-call >> \"Call Ada\"");
+        assert!(words.x >= call.x + 24. && words.y >= call.y && words.y + words.height <= call.y + call.height, "{words:?} in {call:?}");
 
         // A click calls, by the request the agents pages make, without the window having the keyboard.
         assert!(told.borrow().iter().all(|(said, _)| said != "voice.call"));
@@ -1365,15 +1642,6 @@ pub(crate) mod tests {
         app.frames(6);
         let asked = last(&told, "voice.call");
         assert_eq!((asked["op"].as_str(), asked["agent"].as_str(), asked["host"].as_str()), (Some("start"), Some("ada"), Some("mac")), "{asked}");
-        // The pointer on it says who and what, in the card beside the strip.
-        app.hover("#dock-call");
-        app.frames(6);
-        assert!(app.shown("#dock-card"), "{}", app.tree());
-        let said = app.texts();
-        assert!(said.iter().any(|t| t == "Ada") && said.iter().any(|t| t == "Start a call"), "{said:?}");
-        let layout = Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout")));
-        let card = app.bounds("#dock-card");
-        assert_eq!(layout.solid.get(1), Some(&[f64::from(card.x), f64::from(card.y), 232., 60.]), "{layout:?}");
 
         // While the call is on, the button says so and how it stands, and a click ends it.
         app.host.run_command("dock_fixture.in_call");
@@ -1391,7 +1659,6 @@ pub(crate) mod tests {
         app.host.run_command("dock_fixture.nobody_to_call");
         app.frames(10);
         assert!(app.find("#dock-call").is_none(), "{}", app.tree());
-        assert_eq!(Layout::read(&crate::plugins::json_value(&last(&told, "dock.layout"))).size, (314., 243.));
         assert_eq!(app.error(), None);
         assert_eq!(warned(&app), Vec::<String>::new());
     }

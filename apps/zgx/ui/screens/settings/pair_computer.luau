@@ -1,0 +1,191 @@
+-- Personal server enrollment. Only fixed commands can go to the clipboard.
+local ds = require("@ds")
+local toast = require("@ds/toast")
+local auth = require("@account/auth")
+local roster = require("@account/roster")
+
+local M = {}
+
+local function command_line(id: string, command: string, label: string): Node
+	local copied = ui.use_state(false)
+	return ui.row {
+		id = id,
+		w_full = true,
+		gap = "$space.2",
+		items = "center",
+		pl = "$space.3",
+		pr = "$space.1",
+		py = "$space.1",
+		rounded = "$radius.lg",
+		bg = "$wavex.secondary.bg",
+		ds.Text { command, style = "mono", grow = 1, min_w = 0, wrap = true, selectable = true, literal = true },
+		ds.IconButton {
+			icon = function(): any
+				return if copied:get() then "check" else "copy"
+			end,
+			label = ui.t(label),
+			size = "sm",
+			tone = "quiet",
+			on_click = function()
+				ui.clipboard.write(command)
+				copied:set(true)
+				ui.after(1400, function()
+					copied:set(false)
+				end)
+			end,
+		},
+	}
+end
+
+function M.Dialog(open: State<boolean>, code: () -> string, words: () -> string): Node
+	return ds.Dialog {
+		open = open,
+		title = ui.t("agents.devices.servers.code_title"),
+		body = ui.t("settings.devices.pair_trust"),
+		size = "lg",
+		cancel = false,
+		confirm = { label = ui.t("agents.devices.servers.done") },
+		ds.Text { ui.t("settings.devices.pair_linux"), style = "caption", wrap = true },
+		command_line("server-install", "curl -fsS https://wavex.codes/install.sh | sh -s -- --pair", "settings.devices.copy_install"),
+		ds.Text { ui.t("settings.devices.pair_existing"), style = "caption", wrap = true },
+		command_line("server-command", "wavex pair", "agents.devices.servers.copy"),
+		ui.row {
+			w_full = true,
+			justify = "center",
+			py = "$space.2",
+			ui.text {
+				code,
+				id = "server-code",
+				font = "$font.mono",
+				text_size = "$font.size.xxl",
+				line_height = "$font.line.xxl",
+				weight = "$font.weight.semibold",
+				color = "$text.primary",
+				literal = true,
+			},
+		},
+		ds.Text { words, id = "server-code-state", style = "caption", tone = "secondary", wrap = true, literal = true },
+	}
+end
+
+local function owner(): string?
+	local a = auth.account:get()
+	if a.state == "signed_in" and a.user then
+		return `{a.env}/{a.user.id}/{a.organization_id or ""}`
+	end
+	return nil
+end
+
+function M.Section(): Node
+	local open = ui.use_state(false)
+	local busy = ui.use_state(false)
+	local added = ui.use_state(nil :: roster.AddedServer?)
+	local clock = ui.use_state(os.time())
+	local enrolled = ui.use_state(false)
+	local generation = 0
+	local function reset()
+		generation += 1
+		open:set(false)
+		added:set(nil)
+		busy:set(false)
+		enrolled:set(false)
+	end
+	ui.on_cleanup(reset)
+	local active = owner()
+	ui.effect(function()
+		local current = owner()
+		if current ~= active then
+			active = current
+			reset()
+		end
+	end)
+	ui.effect(function()
+		if not open:get() then
+			added:set(nil)
+		end
+	end)
+	local function add()
+		if busy:peek() or not owner() then
+			return
+		end
+		local run = generation
+		busy:set(true)
+		roster.add_server(nil):after(function(server: any)
+			if generation ~= run then
+				return
+			end
+			busy:set(false)
+			if type(server) ~= "table" or type(server.code) ~= "string" or type(server.expires) ~= "number"
+				or type(server.deviceId) ~= "string" or not roster.is_server(server.deviceId) then
+				toast.show { title = ui.t("agents.devices.servers.add_failed"):get(), tone = "danger" }
+				return
+			end
+			enrolled:set(false)
+			clock:set(os.time())
+			added:set(server)
+			open:set(true)
+		end, function(err: any)
+			if generation == run then
+				busy:set(false)
+				toast.show {
+					title = ui.t("agents.devices.servers.add_failed"):get(),
+					body = if type(err) == "table" then err.message else ui.t("settings.devices.try_later"):get(),
+					tone = "danger",
+				}
+			end
+		end)
+	end
+	ui.every(5000, function()
+		local a = added:peek()
+		if a and open:peek() and not enrolled:peek() then
+			clock:set(os.time())
+			if a.expires > clock:peek() then
+				roster.servers():after(function(list: any)
+					for _, server in list or {} do
+						local current = added:peek()
+						if server.deviceId == a.deviceId and server.enrolled and current and current.deviceId == a.deviceId then
+							enrolled:set(true)
+						end
+					end
+				end, function() end)
+			end
+		end
+		return true
+	end)
+	local function code(): string
+		local a = added:get()
+		return if a and a.expires > clock:get() and not enrolled:get() then a.code else ""
+	end
+	local function words(): string
+		local a = added:get()
+		if not a then
+			return ""
+		elseif enrolled:get() then
+			return ui.t("agents.devices.servers.signed_in"):get()
+		elseif a.expires <= clock:get() then
+			return ui.t("agents.devices.servers.expired"):get()
+		end
+		return ui.t("agents.devices.servers.expires", { n = math.ceil((a.expires - clock:get()) / 60) }):get()
+	end
+	return ui.show(function(): boolean
+		return owner() ~= nil
+	end, ds.Settings.Group {
+		ds.Settings.Row {
+			label = ui.t("settings.devices.pair"),
+			description = ui.t("settings.devices.pair_hint"),
+			icon = "remote-server",
+			control = ds.Button {
+				ui.t("agents.devices.servers.get_code"),
+				tone = "secondary",
+				size = "sm",
+				busy = function(): boolean
+					return busy:get()
+				end,
+				on_click = add,
+			},
+		},
+		M.Dialog(open, code, words),
+	})
+end
+
+return M

@@ -668,7 +668,7 @@ fn a_tab_carried_near_an_end_of_its_strip_scrolls_it() {
         .map(|(i, id)| format!(r#"{{"kind":"row","key":"{id}","children":[{{"kind":"leaf","id":"{id}"}},{{"kind":"leaf","id":"p{}"}}]}}"#, i + 1))
         .collect();
     let tabs = zgx_script::Value::from_json(&format!("[{}]", rows.join(","))).unwrap();
-    app.host.set_state("screens/shell/split.luau::inset_split_trees", tabs).unwrap();
+    app.host.set_state(&crate::split_tests::split_trees_key(&app), tabs).unwrap();
     app.frames(60);
     let room = app.bounds("#session-tabs-scroll");
     let first = app.bounds("#session-tab-a1").x;

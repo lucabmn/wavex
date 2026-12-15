@@ -10706,11 +10706,21 @@ mod tests {
         rig.feed.send(done(DoneStatus::Interrupted)).unwrap();
         let _ = settled(&rig).await;
         let client = wavex_rpc::memory_client(rig.core.rpc_service());
+        // A progressive report returns the turns we already recorded before
+        // the one-time snapshot scan completes. A legacy read still waits.
+        let partial = client.call(wavex_rpc::methods::USAGE_REPORT,
+            serde_json::json!({"from":0,"to":now_ms()+1,"progressive":true})).await.unwrap();
+        assert_eq!(partial["importing"], true);
+        assert_eq!(partial["rows"].as_array().unwrap().len(), 2);
         let report = client.call(wavex_rpc::methods::USAGE_REPORT,
             serde_json::json!({"from":0,"to":now_ms()+1})).await.unwrap();
         assert_eq!(report["rows"].as_array().unwrap().len(), 2);
         assert_eq!(report["rows"][0]["input"], 10);
         assert!(report["rows"][1]["input"].is_null());
+        let next = client.call(wavex_rpc::methods::USAGE_REPORT,
+            serde_json::json!({"from":0,"to":now_ms()+1,"progressive":true})).await.unwrap();
+        assert!(next.get("importing").is_none());
+        assert_eq!(next["rows"], report["rows"]);
         rig.core.sessions.shutdown().await;
     }
 

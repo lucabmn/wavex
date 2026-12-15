@@ -6,6 +6,7 @@ local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
 local projects = require("@account/projects")
+local git = require("@app/screens/settings/project_git")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
 local look = require("@app/screens/shell/project_look")
@@ -18,6 +19,7 @@ M.ID = "projects"
 M.TITLE = "Projects"
 
 search.index(M.ID, ui.t("settings.projects.title"), ui.t("settings.projects.terms"), {
+	{ key = "projects", title = ui.t("settings.projects.git.title"), terms = ui.t("settings.projects.git.terms") },
 	{ key = "projects", title = ui.t("settings.projects.yours.label"), terms = ui.t("settings.projects.yours.terms") },
 	{ key = "projects", title = ui.t("settings.projects.rename_one.label"), terms = ui.t("settings.projects.rename_one.terms") },
 	{ key = "projects", title = ui.t("settings.projects.remove_one.label"), terms = ui.t("settings.projects.remove_one.terms") },
@@ -493,7 +495,19 @@ local function project_row(_p: Row, _i: number, p: State<Row>): Node
 			end,
 			lead = tile(),
 			truncate = true,
-			control = ui.div { ref = trigger, menu },
+			control = ui.row {
+				items = "center",
+				gap = "$space.1",
+				if not merged then ds.Button {
+					ui.t("settings.projects.git.title"),
+					size = "sm",
+					tone = "secondary",
+					on_click = function()
+						git.open(p:peek())
+					end,
+				} else nil,
+				ui.div { ref = trigger, menu },
+			},
 		},
 		lead = face,
 		editing = function(): boolean
@@ -631,6 +645,7 @@ function M.view(): Node
 				})
 			),
 		},
+		git.dialog(),
 		ds.Dialog {
 			open = removing_open,
 			title = (function(): string

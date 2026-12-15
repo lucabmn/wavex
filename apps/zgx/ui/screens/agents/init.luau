@@ -9,6 +9,7 @@ local route = require("@app/screens/shell/route")
 local model = require("@app/screens/agents/model")
 local parts = require("@app/screens/agents/parts")
 local head = require("@app/screens/agents/head")
+local work = require("@app/screens/agents/work")
 local stage = require("@app/screens/agents/stage")
 local board = require("@app/screens/agents/board")
 local inbox = require("@app/screens/agents/inbox")
@@ -65,7 +66,7 @@ local function empty_view(): Node
 		icon = "users-group-rounded",
 		title = ui.t("agents.empty.title"),
 		body = ui.t("agents.empty.body"),
-		action = { label = ui.t("agents.empty.action"), on_click = new_agent, icon = "plus" },
+		action = { label = ui.t("agents.empty.action"), on_click = function() new_agent("chief") end, icon = "plus" },
 		fill = true,
 	}
 end
@@ -124,10 +125,11 @@ local function when_ready(ready: () -> Node, empty: (() -> Node)?): Node
 end
 
 -- The office: the agents at work, with what needs the person beside them, edge to edge. What makes agents and groups is in its menu.
-local function office(): Node
+local function actions(in_header: boolean?): Node
 	local menu_open = ui.use_state(false)
 	local more = ds.IconButton {
 		id = "office-more",
+		w = if in_header then 40 else nil, h = if in_header then 40 else nil,
 		icon = "more-horizontal",
 		label = ui.t("common.more"),
 		size = "md",
@@ -136,12 +138,22 @@ local function office(): Node
 			menu_open:set(not menu_open:peek())
 		end,
 	}
-	local menu = ui.menu(Menu.panel {
+	return ui.menu(Menu.panel {
 		open = menu_open,
 		anchor = more,
 		placement = { side = "bottom", align = "start", offset = 6 },
 		w = 220,
 		Menu.Group {
+			Menu.Row {
+				icon = "users-group-rounded",
+				label = function()
+					return if work.office:get() then ui.t("agents.work.overview"):get() else ui.t("agents.tabs.stage"):get()
+				end,
+				on_click = function()
+					menu_open:set(false)
+					work.office:set(not work.office:peek())
+				end,
+			},
 			Menu.Row {
 				icon = "plus",
 				label = ui.t("agents.new"),
@@ -174,6 +186,9 @@ local function office(): Node
 			end),
 		},
 	})
+end
+
+local function office(): Node
 	return ui.column {
 		id = "office-page",
 		w_full = true,
@@ -181,11 +196,20 @@ local function office(): Node
 		min_h = 0,
 		relative = true,
 		when_ready(function(): Node
-			return needs.Beside {
-				office = stage.Stage { on_open = route.agent, on_task = head.hand_over, on_hire = new_agent },
-				on_review = route.needs_you,
-				on_open = open_chat,
-			}
+			return ui.presence(function() return if work.office:get() then "studio" else "work" end, function(mode: string)
+				return needs.Beside {
+					plain = mode == "work",
+					office = if mode == "studio"
+						then ui.div {
+							w_full = true, h_full = true, relative = true,
+							stage.Stage { on_open = route.agent, on_task = head.hand_over, on_hire = new_agent },
+							ui.div { absolute = true, left = "$space.4", top = "$space.3", actions() },
+						}
+						else work.Overview(actions(true)),
+					on_review = route.needs_you,
+					on_open = open_chat,
+				}
+			end, { w_full = true, h_full = true, min_h = 0 })
 		end, function(): Node
 			return ui.column {
 				w_full = true,
@@ -196,14 +220,6 @@ local function office(): Node
 				empty_view(),
 			}
 		end),
-		ui.show(function(): boolean
-			return page_kind() == "ready"
-		end, ui.div {
-			absolute = true,
-			left = "$space.4",
-			top = "$space.3",
-			menu,
-		}),
 		dialogs(),
 	}
 end

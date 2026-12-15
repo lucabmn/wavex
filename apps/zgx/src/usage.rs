@@ -18,7 +18,7 @@ pub fn install(host: &ScriptHost) {
             let period = Period::new(&range, day.as_deref(), Utc::now().timestamp_millis(), &Local)
                 .ok_or("invalid")?;
             let mut params = json!({
-                "from":period.previous, "to":period.end,
+                "progressive":true, "from":period.previous, "to":period.end,
                 "mapFrom":period.map_start, "mapTo":period.map_end,
             });
             if let Some(id) = device { params["targetDeviceId"] = json!(id); }
@@ -278,7 +278,7 @@ fn report(p: Period, data: &Json, local: impl Fn(i64) -> NaiveDateTime) -> Json 
     let busiest = hours.into_iter().max_by_key(|(_,s)| (s.turns,s.active))
         .map(|(start,s)| json!({"start":seconds(start),"turns":s.turns,"active_ms":s.active}));
     json!({
-        "available":true, "range":p.range, "unit":if hourly {"hour"} else {"day"},
+        "available":true, "importing":data["importing"].as_bool().unwrap_or(false), "range":p.range, "unit":if hourly {"hour"} else {"day"},
         "from":seconds(p.start),"to":seconds(p.end),"generated":seconds(p.end),
         "tracked_since":data["tracked_since"].as_i64().map(seconds),
         "totals":{"turns":total.turns,"input":total.input,"output":total.output,"tokens":total.tokens(),

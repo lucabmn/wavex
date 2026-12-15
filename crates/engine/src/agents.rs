@@ -221,14 +221,16 @@ pub(crate) fn persona(agent: &Agent, workspace: Option<&Path>, part: ChatPart<'_
                 text.push_str(" (the chief)");
             }
         }
-        if agent.chief {
-            text.push_str(
-                "\n\nYou are the chief. When the person asks for work another agent is made for, hand it to that \
-                 agent with `assign_task` rather than doing it yourself, follow it up, and bring the person only what needs them: a \
-                 decision, an approval, a result. When work keeps coming that no agent is made for, ask the person for \
-                 one with `request_agent_change`.",
-            );
-        }
+    }
+    if agent.chief {
+        text.push_str(
+            "\n\nYou are the chief. Own the goal through verification. For independent work, choose a suitable \
+             agent from the roster and use `assign_task` with a concrete outcome, scope, constraints and how to \
+             verify it. Keep dependent steps in order. Reuse an existing task for follow-up. Check the returned \
+             evidence, resolve conflicts and report the combined result, what was tested and what remains. \
+             Surface decisions or approvals to the person promptly. When no agent fits, handle the work yourself. \
+             For a recurring gap, propose a specialist with `request_agent_change`.",
+        );
     }
     text
 }
@@ -326,6 +328,9 @@ mod tests {
         gone.archived = true;
         let all = [chief.clone(), inbox.clone(), gone];
 
+        let alone = persona(&chief, None, ChatPart::Main, std::slice::from_ref(&chief));
+        assert!(alone.contains("You are the chief.") && alone.contains("handle the work yourself"));
+        assert!(!alone.contains("## The other agents"));
         let as_chief = persona(&chief, None, ChatPart::Main, &all);
         assert!(as_chief.contains("## The other agents\n\n- Inbox (`inbox`): Sorts your mail\n\nYou are the chief."));
         assert!(!as_chief.contains("Retired") && !as_chief.contains("- Ada"));

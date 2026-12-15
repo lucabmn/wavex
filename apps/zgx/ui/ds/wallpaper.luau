@@ -93,15 +93,37 @@ end
 
 local FADE = 320
 
-function M.Wallpaper(props: Props): Node
+local Wallpaper = ui.component(function(props: Props): Node
 	local function effect(): string
 		return read(props.effect, "none")
 	end
 	local function shown(): boolean
 		return props.shown == nil or props.shown()
 	end
+	-- A quick session round trip must not recreate a plugin slot while its
+	-- previous copy is still fading out. Hide immediately, then release the
+	-- plugin once navigation settles. Photos remain cached as before.
+	local warm = ui.use_state(false)
+	local cancel: (() -> ())? = nil
+	ui.effect(function()
+		if cancel then
+			cancel()
+			cancel = nil
+		end
+		if shown() then
+			warm:set(true)
+		elseif warm:peek() then
+			cancel = ui.after(FADE + 80, function()
+				cancel = nil
+				warm:set(false)
+			end)
+		end
+	end)
+	ui.on_cleanup(function()
+		if cancel then cancel() end
+	end)
 	local function what(): string
-		if shown() or (props.picture and props.picture()) then
+		if shown() or warm:get() or (props.picture and props.picture()) then
 			return props.key()
 		end
 		return ""
@@ -173,6 +195,10 @@ function M.Wallpaper(props: Props): Node
 			exit = { opacity = 0, duration = FADE, ease = "in(3)" },
 		}),
 	}
+end)
+
+function M.Wallpaper(props: Props): Node
+	return Wallpaper(props)
 end
 
 return M

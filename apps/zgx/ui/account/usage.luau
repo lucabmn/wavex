@@ -36,6 +36,7 @@ export type Lane = {
 export type Map = { day: string, start: number, now: number?, lanes: { Lane } }
 export type Chat = { chat: string, title: string?, harness: string?, model: string?, agent: string?, turns: number, tokens: number, active_ms: number, last: number? }
 export type Report = {
+	importing: boolean?,
 	available: boolean,
 	reason: string?,
 	range: string?,

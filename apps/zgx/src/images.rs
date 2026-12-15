@@ -111,6 +111,7 @@ mod tests {
     #[test]
     fn only_absolute_paths_are_files_here() {
         assert!(path_of(&Value::record([("path", Value::from("assets/x.png"))])).is_err());
-        assert!(path_of(&Value::record([("path", Value::from("/tmp/x.png"))])).is_ok());
+        let absolute = std::env::temp_dir().join("x.png");
+        assert!(path_of(&Value::record([("path", Value::from(absolute.to_string_lossy().as_ref()))])).is_ok());
     }
 }

@@ -397,6 +397,7 @@ fn page(w: f32, h: f32, commands: &[&str]) -> TestApp {
     for command in commands {
         assert!(app.host.run_command(command), "no command {command}");
     }
+    assert!(app.host.run_command("agents_page.use_office"));
     app.host.run_command("agents_page.open");
     app.frames(40);
     assert_eq!(app.error(), None);
@@ -635,7 +636,7 @@ fn the_tally_says_less_as_the_bar_narrows_and_never_cuts_itself() {
     // The test's letters run wider than the app's (Hire 106 here, 99 there): the routine due next, at 1680 in the app, needs 1920 here.
     for (w, h) in [(1920., 1080.), (1440., 900.), (1280., 720.), (1100., 720.), (980., 700.), (860., 700.)] {
         let mut app = mount("agents_page_fixture.luau", w, h);
-        for command in ["agents_page.studio_team", "agents_page.studio_next", "agents_page.open"] {
+        for command in ["agents_page.studio_team", "agents_page.studio_next", "agents_page.use_office", "agents_page.open"] {
             assert!(app.host.run_command(command), "no command {command}");
         }
         // The bar doesn't jump: what fits stands from the first frame it shows, what gives way is gone from it.

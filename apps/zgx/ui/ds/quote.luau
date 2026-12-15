@@ -41,7 +41,11 @@ function M.line(q: Quote): string
 	return `> {q.who}: {M.excerpt(q.text)}`
 end
 
+-- `draft` with `line` set apart at its end; a passage quoted twice stays once.
 function M.add(draft: string, line: string): string
+	if string.find(draft, line, 1, true) then
+		return draft
+	end
 	local base = string.gsub(draft, "%s+$", "")
 	if base == "" then
 		return `{line}\n\n`
@@ -74,6 +78,29 @@ end
 
 function M.chip(q: Quote, id: string): { [string]: any }
 	return { id = id, kind = "annotation", name = q.who, meta = M.flat(q.text), quote = q.text, from = q.from }
+end
+
+-- Whether a chip of a draft's cargo is a passage quoted from the conversation (not a picked element).
+function M.is_chip(item: any): boolean
+	return type(item) == "table" and item.kind == "annotation" and type(item.quote) == "string" and item.element == nil
+end
+
+-- The lines a preview of `text` shows: its non-blank lines, each trimmed of trailing space, at most `most`; how many lines it leaves out comes second.
+function M.preview(text: string, most: number?): ({ string }, number)
+	local limit = most or 6
+	local out: { string } = {}
+	local hidden = 0
+	for line in string.gmatch(string.gsub(text, "\r\n", "\n") .. "\n", "([^\n]*)\n") do
+		local trimmed = string.gsub(line, "%s+$", "")
+		if string.find(trimmed, "%S") then
+			if #out < limit then
+				table.insert(out, trimmed)
+			else
+				hidden += 1
+			end
+		end
+	end
+	return out, hidden
 end
 
 M.HEADER = "Selected from this conversation:"

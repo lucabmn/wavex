@@ -364,7 +364,9 @@ stub_usage.report = function(range: string, day: string?, device: string?): any
 					elseif how == "empty" then
 						ok(empty(range, day))
 					else
-						ok(full(range, day))
+						local result = full(range, day);
+						(result :: any).importing = how == "importing"
+						ok(result)
 					end
 				end
 			end)
@@ -384,7 +386,7 @@ end
 ui.command { id = "usage.open", title = "usage.open", run = function()
 	require("@app/screens/shell/route").usage()
 end }
-for _, how in { "full", "loading", "empty", "failed", "unavailable" } do
+for _, how in { "full", "importing", "loading", "empty", "failed", "unavailable" } do
 	ui.command { id = `usage.{how}`, title = `usage.{how}`, run = function()
 		variant(how)
 	end }

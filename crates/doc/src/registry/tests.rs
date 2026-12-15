@@ -3672,6 +3672,95 @@ fn pushed_ops(doc: &mut RegistryDoc) -> Vec<RowOp> {
 }
 
 #[test]
+fn https_ack_keeps_agents_linked_chats_and_tasks_until_their_rows_arrive() {
+    let mut doc = RegistryDoc::new("desktop");
+    doc.apply_state(10, true, 0, vec![]);
+    let base = doc.to_bytes().unwrap();
+    doc.mark_saved();
+    doc.save_agent(agent("research", "desktop")).unwrap();
+    doc.upsert_chat(&chat("task", "desktop")).unwrap();
+    doc.set_chat_agent("task", Some("research")).unwrap();
+    doc.set_chat_task("task", &wavex_proto::ChatTask {
+        assigned_by: Some("main".into()),
+        lane: Some(wavex_proto::TaskLane::Blocked),
+        rank: Some("8".into()),
+        needs: None,
+    }).unwrap();
+    let mut child = chat("kid", "desktop");
+    child.parent_chat_id = Some("task".into());
+    child.child_kind = Some(wavex_proto::ChildKind::Subagent);
+    doc.upsert_chat(&child).unwrap();
+    let expected = doc.read_chats().unwrap();
+    let mut seq = 10;
+    let mut server = HashMap::new();
+    for batch in doc.take_pushable_over_https() {
+        seq += 1;
+        for op in batch.ops {
+            let key = (op.kind.clone(), op.id.clone());
+            let mut row = apply_op(server.get(&key), &op).0.unwrap();
+            row.seq = seq;
+            server.insert(key, row);
+        }
+        assert!(doc.ack_batch(&batch.batch, seq));
+        assert_eq!(doc.read_chats().unwrap(), expected);
+        assert_eq!(doc.read_agents().len(), 1);
+    }
+    assert_eq!(doc.pending_len(), 0);
+    assert_eq!(doc.cursor(), 10);
+    doc.apply_state(10, false, 0, vec![]);
+    let delta = doc.delta_bytes().unwrap().unwrap();
+    let (mut restored, clean) = RegistryDoc::from_saved(&base, &[delta], &[], "desktop").unwrap();
+    assert!(clean);
+    assert_eq!(restored.read_chats().unwrap(), expected);
+    assert_eq!(restored.read_agents().len(), 1);
+    assert!(restored.take_pushable().is_empty());
+    let mut restored = RegistryDoc::from_bytes(&restored.to_bytes().unwrap(), "desktop").unwrap();
+    assert_eq!(restored.read_chats().unwrap(), expected);
+    restored.apply_state(seq, false, 0, server.into_values().collect());
+    assert!(restored.awaiting_rows.is_empty());
+    assert_eq!(restored.read_chats().unwrap(), expected);
+    assert_eq!(restored.read_agents().len(), 1);
+    let stale = restored.authoritative[KIND_CHATS]["kid"].clone();
+    assert!(restored.delete_agent("research"));
+    restored.delete_chat("kid").unwrap();
+    let mut deleted = Vec::new();
+    for batch in restored.take_pushable_over_https() {
+        seq += 1;
+        for op in batch.ops {
+            let old = restored.authoritative.get(&op.kind).and_then(|rows| rows.get(&op.id));
+            let mut row = apply_op(old, &op).0.unwrap();
+            row.seq = seq;
+            deleted.push(row);
+        }
+        restored.ack_batch(&batch.batch, seq);
+    }
+    assert!(restored.read_agents().is_empty());
+    assert!(restored.chat_deleted("kid"));
+    restored.apply_state(seq, false, 0, deleted);
+    assert!(restored.awaiting_rows.is_empty());
+    assert!(restored.apply_rows(stale.seq, vec![stale]));
+    assert!(restored.read_agents().is_empty());
+    assert!(restored.chat_deleted("kid"));
+    assert_eq!(restored.read_chats().unwrap().len(), 1);
+}
+
+#[test]
+fn https_ack_never_keeps_a_refused_row_or_overrides_a_newer_pull() {
+    let mut doc = RegistryDoc::new("desktop");
+    doc.save_agent(agent("research", "desktop")).unwrap();
+    let batch = doc.take_pushable_over_https().pop().unwrap();
+    assert!(doc.ack_batch_where(&batch.batch, 3, |_| false));
+    assert!(doc.read_agents().is_empty());
+    doc.upsert_chat(&chat("kid", "desktop")).unwrap();
+    let batch = doc.take_pushable_over_https().pop().unwrap();
+    let tombstone = RegistryRow::tombstone(KIND_CHATS, "kid", encode_hlc(i64::MAX, 0, "peer"));
+    doc.apply_state(5, false, 0, vec![tombstone]);
+    assert!(doc.ack_batch(&batch.batch, 4));
+    assert!(doc.awaiting_rows.is_empty());
+    assert!(doc.chat_deleted("kid"));
+}
+
+#[test]
 fn an_agent_is_made_once_and_later_saves_write_only_what_changed() {
     let mut doc = RegistryDoc::new("desktop");
     let saved = doc.save_agent(agent("research", "desktop")).unwrap();

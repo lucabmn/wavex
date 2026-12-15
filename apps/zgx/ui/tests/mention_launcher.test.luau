@@ -67,7 +67,7 @@ local function boxes(app: any): { [string]: string }
 	return out
 end
 
-test("mention list: `@` opens one quiet list, its groups headed in order, with no tabs, count or key legend", function()
+test("mention list: `@` opens one quiet list, its groups headed in order, with keyboard hints and no tabs or count", function()
 	local app = chat()
 	app:command("drop_pictures")
 	settle(app)
@@ -80,7 +80,9 @@ test("mention list: `@` opens one quiet list, its groups headed in order, with n
 	expect(shown).to_contain("zgx.png")
 	local tree = app:tree("#mention-launcher")
 	expect(tree).never.to_contain(" tab ")
-	for _, words in { "results", "Navigate", "Insert", "Switch tab" } do
+	expect(tree).to_contain("Navigate")
+	expect(tree).to_contain("Insert")
+	for _, words in { "results", "Switch tab" } do
 		expect(tree).never.to_contain(words)
 	end
 end)
@@ -126,9 +128,27 @@ test("mention list: what's typed narrows every group at once, and a group left w
 	expect(shown).never.to_contain("# Attachments")
 end)
 
-test("mention list: typing past every match closes it and leaves the words; Esc closes it and leaves them too", function()
+test("mention list: late results preserve a keyboard selection", function()
+	local app = chat("composer_chat_fixture.luau")
+	app:type(BOX, "@")
+	settle(app)
+	app:key("ArrowDown")
+	settle(app)
+	app:command("composer.agent_arrives")
+	settle(app)
+	expect(rows(app)[2]).to_contain("Ada")
+	app:key("Enter")
+	settle(app)
+	expect(app:text(BOX)).to_be("Jonas ")
+end)
+
+test("mention list: an empty search keeps the query visible and Escape dismisses it without changing the draft", function()
 	local app = chat()
 	app:type(BOX, "@zzzz")
+	settle(app)
+	expect(open_now(app)).to_be(true)
+	expect(field_has_keys(app)).to_be(true)
+	app:key("Escape")
 	settle(app)
 	expect(open_now(app)).to_be(false)
 	expect(app:text(BOX)).to_be("@zzzz")

@@ -1256,6 +1256,7 @@ mod tests {
         fn main(calls: &Rc<Calls>) -> Self {
             let window = Self::open(calls, |wire| pages_with(move |host| wire(host)));
             window.app.host.run_command("agents_page.team");
+            window.app.host.run_command("agents_page.use_office");
             window.app.host.run_command("agents_page.open");
             window.app.frames(30);
             assert_eq!(window.app.error(), None);
@@ -1449,6 +1450,7 @@ mod tests {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let (mut app, state) = pages(asked.clone());
         app.host.run_command("agents_page.team");
+        app.host.run_command("agents_page.use_office");
         app.host.run_command("agents_page.open");
         app.frames(30);
         assert_eq!(app.error(), None);

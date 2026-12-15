@@ -74,6 +74,7 @@ end
 
 function M.look(props: { [any]: any }, tall: boolean?): { [any]: any }
 	props.w_full = true
+	props.m = props.m or 0
 	props.px = "$space.2"
 	props.gap = "$space.2"
 	props.rounded = M.row_radius()

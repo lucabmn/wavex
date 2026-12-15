@@ -1,4 +1,5 @@
--- The list a mention's trigger opens in the composer (`@`, `/`, `$`): one quiet list, its groups under small headings, a row of one fixed height for each thing (its sign or face, its name with what the query took in it, a grey word on where it is), and nothing else.
+-- The list a mention's trigger opens in the composer (`@`, `/`, `$`): one quiet list, its groups under small headings, a row of one fixed height for each thing (its sign or face, its name with what the query took in it, a grey word on where it is), keyboard hints below the results.
+local Kbd = require("@self/kbd")
 local Icon = require("@self/icon")
 local FileIcon = require("@self/file_icons")
 local Menu = require("@self/menu")
@@ -294,6 +295,8 @@ function M.Panel(props: Props): Node
 						function(): string
 							return props.empty() or ""
 						end,
+						literal = true,
+						truncate = true,
 						text_size = "$font.size.sm",
 						color = "$text.tertiary",
 					},
@@ -306,6 +309,27 @@ function M.Panel(props: Props): Node
 			offset = props.offset,
 			role = "listbox",
 			label = locale.t("ds.mention_launcher.results_label"),
+		},
+		ui.row {
+			id = "mention-keys", w_full = true, h = 32, px = "$space.2", shrink = 0,
+			items = "center", gap = "$space.1", pointer_events = "none",
+			ui.show(function() return props.empty() == nil and props.entries:get()[1] ~= nil end, function()
+				return ui.row {
+					items = "center", gap = "$space.1",
+					Kbd { keys = "enter" },
+					ui.text { locale.t("ds.mention_launcher.insert"), color = "$text.secondary", text_size = "$font.size.xs" },
+					ui.show(function() return M.width() >= 320 end, function()
+						return ui.row {
+							pl = "$space.3", gap = "$space.1", items = "center",
+							Kbd { keys = "up" }, Kbd { keys = "down" },
+							ui.text { locale.t("ds.command_palette.navigate"), color = "$text.tertiary", text_size = "$font.size.xs" },
+						}
+					end),
+				}
+			end),
+			ui.div { grow = 1 },
+			Kbd { text = "esc" },
+			ui.text { locale.t("ds.command_palette.close"), color = "$text.tertiary", text_size = "$font.size.xs" },
 		},
 	}
 end

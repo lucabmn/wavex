@@ -24,6 +24,8 @@ local function range_options(): { any }
 end
 
 local function updated_words(): string
+	local report = model.report:get()
+	if report and report.importing then return ui.t("usage.head.importing"):get() end
 	local at = model.fetched:get()
 	local s = model.status:get()
 	if s == "loading" and not at then
@@ -199,6 +201,24 @@ function M.Page(): Node
 		model.day:get()
 		model.device:get()
 		model.load()
+	end)
+	-- Refresh a partial report only while this page is mounted.
+	local again_import: (() -> ())? = nil
+	ui.effect(function()
+		if again_import then
+			again_import()
+			again_import = nil
+		end
+		local report = model.report:get()
+		if report and report.importing and model.status:get() == "ready" then
+			again_import = ui.after(2500, function()
+				again_import = nil
+				model.load(true)
+			end)
+		end
+	end)
+	ui.on_cleanup(function()
+		if again_import then again_import() end
 	end)
 	local tick = ui.every(30000, function()
 		model.clock:set(os.time())

@@ -1766,12 +1766,30 @@ return function(props: Props): Node
 			return shows
 		end
 		judges[at] = judge
+		local leave: (() -> ())? = nil
+		ui.on_cleanup(function()
+			if leave then leave() end
+		end)
 		return ui.div {
 			ref = r,
 			w_full = true,
 			min_w = 0,
 			visible_margin = OVERSCAN,
 			on_visible = function(visible: boolean)
+				if leave then
+					leave()
+					leave = nil
+				end
+				-- A sync can move a visible run out of the viewport for a frame.
+				-- Keep its blocks until the list settles, preserving measured height.
+				if not visible and near:peek() then
+					leave = ui.after(100, function()
+						leave = nil
+						seen = false
+						judge()
+					end)
+					return
+				end
 				seen = visible
 				judge()
 			end,

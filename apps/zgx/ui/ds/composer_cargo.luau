@@ -5,6 +5,7 @@ local FileIcon = require("@self/file_icons")
 local FadeText = require("@self/fade_text")
 local control = require("@self/control")
 local locale = require("@self/locale")
+local Quote = require("@self/quote")
 
 local M = {}
 
@@ -352,6 +353,48 @@ local function comment_card(c: any): Node?
 	}
 end
 
+local QUOTE_LINES = 6
+
+-- A quoted passage as it will go with the message: who said it and when, then its first lines beside the conversation's quote rail.
+local function quote_card(item: any): Node?
+	if not Quote.is_chip(item) then
+		return nil
+	end
+	local lines, hidden = Quote.preview(item.quote, QUOTE_LINES)
+	local body: { any } = {}
+	for _, line in lines do
+		table.insert(body, ui.text { line, literal = true, wrap = true, w_full = true, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.primary" })
+	end
+	if hidden > 0 then
+		table.insert(body, ui.text { locale.t("ds.composer_cargo.quote_more", { n = hidden }), text_size = "$font.size.xs", color = "$text.tertiary" })
+	end
+	return HoverCard.Card {
+		id = "quote-preview",
+		w = CARD_W,
+		p = 0,
+		gap = 0,
+		ui.row {
+			w_full = true,
+			h = 30,
+			px = "$space.3",
+			gap = "$space.2",
+			items = "center",
+			ui.div { color = "$text.tertiary", shrink = 0, Icon { name = "quote", size = 14 } },
+			FadeText { Quote.where({ text = item.quote, who = item.name, from = item.from }), literal = true, grow = 1, text_size = "$font.size.sm", weight = "$font.weight.semibold", color = "$text.primary" },
+		},
+		ui.row {
+			w_full = true,
+			px = "$space.3",
+			py = "$space.2",
+			gap = "$space.2",
+			border_sides = { 1, 0, 0, 0 },
+			border_color = "$border.subtle",
+			ui.div { w = 2, shrink = 0, rounded = "$radius.full", bg = "$wavex.prose.quote_rail" },
+			ui.column { grow = 1, min_w = 0, gap = "$wavex.space.hair", table.unpack(body) },
+		},
+	}
+end
+
 local function page_of(url: any): string?
 	if type(url) ~= "string" or url == "" then
 		return nil
@@ -381,8 +424,11 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 		return row:get().failed ~= nil
 	end
 	local glyph: Node
+	local quoted = Quote.is_chip(item)
 	if item.kind == "file" then
 		glyph = FileIcon { name = item.name, size = glyph_size }
+	elseif quoted then
+		glyph = Icon { name = "quote", size = glyph_size - 2 }
 	elseif item.kind == "annotation" then
 		glyph = Icon { name = "cursor", size = glyph_size - 2 }
 	elseif item.kind == "comment" then
@@ -421,7 +467,8 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 		end
 		else nil
 	local pick = item.kind == "annotation" and item.element ~= nil
-	local opens = props.on_open ~= nil and not pick
+	-- A quote has nothing to open: its passage shows on hover.
+	local opens = props.on_open ~= nil and not pick and not quoted
 	local slot = ui.div {
 		w = if item.kind == "appshot" then APPSHOT_W else SLOT,
 		h = if item.kind == "appshot" then APPSHOT_H else SLOT,
@@ -446,7 +493,7 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 		end
 		return now.meta or ""
 	end
-	local card: Node? = if pick then pick_card(item.annotation) elseif item.kind == "comment" then comment_card(item) else nil
+	local card: Node? = if pick then pick_card(item.annotation) elseif item.kind == "comment" then comment_card(item) elseif quoted then quote_card(item) else nil
 	local function title(): string
 		local now = row:get()
 		if pick then
@@ -462,6 +509,9 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 		label = function(): string
 			if pick then
 				return locale.s("ds.composer_cargo.annotation", { n = row:get().index or 0, note = `{title()}: {meta()}` })
+			elseif quoted then
+				local now = row:get()
+				return locale.s("ds.composer_cargo.quote", { name = now.name, text = Quote.excerpt(now.quote or "") })
 			end
 			return row:get().name
 		end,

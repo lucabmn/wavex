@@ -60,6 +60,7 @@ ui.command {
 	id = "stage.office",
 	title = "stage.office",
 	run = function()
+		require("@app/screens/agents/work").office:set(true)
 		agents, groups, chats = AGENTS, GROUPS, CHATS
 		show()
 		route.agents()
@@ -111,6 +112,7 @@ ui.command {
 	id = "stage.crowd",
 	title = "stage.crowd",
 	run = function()
+		require("@app/screens/agents/work").office:set(true)
 		local many: { any } = { AGENTS[1] }
 		local talk: { any } = { CHATS[1] }
 		local rooms = { "lab", "lab", "lab", "desk", "desk", "annex" }

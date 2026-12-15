@@ -341,10 +341,11 @@ fn while_the_files_are_searched_the_menu_says_so() {
 
 // M5
 #[test]
-fn typing_past_every_match_closes_the_menu_and_keys_go_on_to_the_field() {
+fn no_results_explains_the_empty_list_and_leaves_keys_to_the_field() {
     let mut app = in_session();
     type_in(&mut app, "@zzzq");
-    assert_eq!(menu(&mut app), None, "nothing matches: no menu");
+    assert!(menu(&mut app).is_some());
+    assert!(app.texts().iter().any(|text| text.contains("zzzq") && text.contains("Nothing matches")), "expected a scoped empty state: {:?}", app.texts());
     app.key_with(Key::Enter, Modifiers { shift: true, ..Default::default() });
     assert_eq!(draft(&mut app), "@zzzq\n", "shift+enter breaks the line, nothing swallowed");
 }
@@ -392,7 +393,8 @@ fn every_trigger_opens_one_quiet_list() {
         assert!(menu(&mut app).is_some(), "{trigger} opens");
         assert!(app.find("#mention-launcher").is_some(), "{trigger}: the one launcher");
         assert!(app.find("#mention-popover >> role:tab").is_none(), "{trigger}: no tabs");
-        assert!(!app.texts().iter().any(|t| t == "Navigate" || t.ends_with(" results")), "{trigger}: no legend or count");
+        assert!(app.find("#mention-keys").is_some(), "{trigger}: keyboard hints");
+        assert!(!app.texts().iter().any(|t| t.ends_with(" results")), "{trigger}: no count");
     }
 }
 
@@ -800,4 +802,17 @@ fn maya_shots() {
         app.frames(40);
         crate::audit_shots::picture(&mut app, (900., 760.), 1., dark, None, &out.join(format!("maya-dock-{tone}.png"))).unwrap();
     }
+}
+
+#[test]
+fn quote_luau_suite_passes() {
+    // Every test of `ui/tests/quote.test.luau` is named "quote: …".
+    let report = zgx_script::test_runner::run(&ui_dir(), Some("quote: "), |outcome| {
+        if let Some(failure) = &outcome.failure {
+            eprintln!("{}: {failure}", outcome.name);
+        }
+    })
+    .expect("quote test runs");
+    assert!(report.outcomes.len() >= 7, "the quote tests ran: {report:?}");
+    assert_eq!(report.failed(), 0, "{report:?}");
 }

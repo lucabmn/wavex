@@ -293,6 +293,8 @@ type Props = {
 	call: () -> (),
 	call_state: () -> CallState,
 	call_label: () -> string,
+	-- Shown inside the sidebar rather than beside a strip: a way back to the list in place of a close and a pin.
+	inline: boolean?,
 }
 
 function M.Panel(props: Props): Node
@@ -501,11 +503,19 @@ function M.Panel(props: Props): Node
 		w_full = true,
 		h = M.HEAD,
 		shrink = 0,
-		pl = "$space.4",
+		pl = if props.inline then "$space.2" else "$space.4",
 		pr = "$space.3",
-		gap = "$space.3",
+		gap = if props.inline then "$space.2" else "$space.3",
 		items = "center",
-		parts.Face { agent = props.agent, size = 34 },
+		ui.show(function(): boolean
+			return props.inline == true
+		end, head_button {
+			id = "dock-panel-back",
+			icon = "arrow-left",
+			label = ui.t("dock.back"),
+			on_click = props.close,
+		}),
+		parts.Face { agent = props.agent, size = if props.inline then 28 else 34 },
 		ui.column {
 			grow = 1,
 			min_w = 0,
@@ -529,7 +539,10 @@ function M.Panel(props: Props): Node
 			shrink = 0,
 			gap = "$space.1",
 			items = "center",
-			head_button {
+			-- In the sidebar the chat is part of it: nothing to keep open, and leaving it goes back to the list.
+			ui.show(function(): boolean
+				return props.inline ~= true
+			end, head_button {
 				id = "dock-panel-pin",
 				icon = "pin",
 				label = function(): string
@@ -541,7 +554,7 @@ function M.Panel(props: Props): Node
 				on_click = function()
 					dock.pinned:set(not dock.pinned:peek())
 				end,
-			},
+			}),
 			-- Built again as its tooltip changes: a tooltip is given once.
 			ui.presence(function(): string
 				return `{props.call_state()}|{props.call_label()}`
@@ -552,12 +565,14 @@ function M.Panel(props: Props): Node
 				label = ui.t("dock.panel.open_main"),
 				on_click = props.main,
 			},
-			head_button {
+			ui.show(function(): boolean
+				return props.inline ~= true
+			end, head_button {
 				id = "dock-panel-close",
 				icon = "close",
 				label = ui.t("dock.panel.close"),
 				on_click = props.close,
-			},
+			}),
 		},
 	}
 

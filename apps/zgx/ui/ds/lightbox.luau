@@ -143,6 +143,10 @@ type Stage = {
 }
 
 local probe: (() -> any)? = nil
+function M._lifted(): string?
+	return LIFTED:peek()
+end
+
 function M._view(): any
 	return if probe then (probe :: () -> any)() else nil
 end

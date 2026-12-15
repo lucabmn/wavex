@@ -247,3 +247,16 @@ fn the_activity_map_reads_a_square_by_keys() {
     let line = deep_tree(&app).lines().find(|l| l.contains("usage-map-readout")).unwrap_or_default().to_owned();
     assert!(line.contains("arrow keys"), "Escape didn't let the square go: {line}");
 }
+
+#[test]
+fn partial_history_keeps_the_report_visible_and_marks_it_as_incomplete() {
+    let mut app = opened();
+    assert!(app.host.run_command("usage.importing"));
+    app.frames(20);
+    assert!(deep_tree(&app).contains("Totals are partial"));
+    assert_eq!(text(&state(&app, "usage_status")).as_deref(), Some("ready"));
+    assert!(app.host.run_command("usage.full"));
+    app.frames(20);
+    assert!(!deep_tree(&app).contains("Totals are partial"));
+    assert_eq!(app.error(), None);
+}

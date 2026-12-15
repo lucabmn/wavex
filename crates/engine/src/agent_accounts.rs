@@ -1785,6 +1785,7 @@ impl AgentAccounts {
                 LoginFlow::Task { port: Some(p), .. } => *p == port,
                 LoginFlow::Spawned {
                     harness: HarnessId::Codex,
+                    requester: None,
                     ..
                 } => port == oauth::OPENAI_LOOPBACK_PORT,
                 _ => false,
@@ -1854,7 +1855,9 @@ impl AgentAccounts {
         requester: Option<&str>,
     ) -> Result<AgentLoginStart, EngineError> {
         self.reap_spawned_flows(HarnessId::Codex);
-        self.reap_port_flows(oauth::OPENAI_LOOPBACK_PORT);
+        if requester.is_none() {
+            self.reap_port_flows(oauth::OPENAI_LOOPBACK_PORT);
+        }
         let login_id = new_id();
         let home = self.login_home(&login_id)?;
         let mut command = match wavex_harness::codex::login_command(&home) {
@@ -1871,6 +1874,11 @@ impl AgentAccounts {
                 }));
             }
         };
+        // A forwarded login runs the selected computer's own CLI. Keep
+        // its credentials there and show only the verification challenge.
+        if requester.is_some() {
+            command.arg("--device-auth");
+        }
         command
             .stdin(wavex_harness::process::Stdio::null())
             .stdout(wavex_harness::process::Stdio::piped())
@@ -1885,7 +1893,11 @@ impl AgentAccounts {
             command,
             home,
             SpawnedCompletion::CredentialFile,
-            scan_openai_url,
+            if requester.is_some() {
+                scan_codex_device_url
+            } else {
+                scan_openai_url
+            },
             requester,
         )
         .await
@@ -3143,9 +3155,13 @@ impl AgentAccounts {
                 callback_port: None,
             });
         }
+        let remote_codex = harness == HarnessId::Codex && requester.is_some();
         if let Some(code) = exited {
             self.cancel_login(login_id);
-            let message = if code == Some(0) {
+            let message = if remote_codex {
+                // Never send the remote CLI's diagnostics or code to logs.
+                "Codex device sign-in failed. Check device code access and retry.".to_owned()
+            } else if code == Some(0) {
                 "The sign-in finished without credentials.".to_string()
             } else {
                 let output = lock(&output);
@@ -3166,12 +3182,16 @@ impl AgentAccounts {
                 callback_port: None,
             });
         }
-        let (url, message) = {
+        let (url, message, pairing) = {
             let output = lock(&output);
+            let url = scan_url(&output);
+            let pairing = (remote_codex && url.is_some())
+                .then(|| scan_device_code(&output))
+                .flatten();
             let code = matches!(harness, HarnessId::Grok | HarnessId::Hermes)
                 .then(|| scan_device_code(&output))
                 .flatten();
-            (scan_url(&output), code)
+            (url, code, pairing)
         };
         let callback_port = url.as_deref().and_then(loopback_port);
         if let (Some(requester), Some(port)) = (&requester, callback_port)
@@ -3182,7 +3202,7 @@ impl AgentAccounts {
                 .register(login_id, port, requester, FLOW_TTL);
         }
         Ok(AgentLoginPoll {
-                code: None,
+            code: pairing,
             status: AgentLoginStatus::Pending,
             message: message.map(|code| format!("Enter the code {code} when asked.")),
             url,
@@ -5812,6 +5832,10 @@ fn json_ms(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
 
 fn scan_openai_url(output: &str) -> Option<String> {
     scan_https_url(output, &["auth.openai.com"])
+}
+
+fn scan_codex_device_url(output: &str) -> Option<String> {
+    scan_openai_url(output).filter(|url| url == "https://auth.openai.com/codex/device")
 }
 
 fn strip_ansi(text: &str) -> String {
@@ -9035,6 +9059,25 @@ sys.exit(0)
                 .as_deref(),
             Some("cursor login failed: boom")
         );
+    }
+
+    #[test]
+    fn codex_device_prompt_only_exposes_the_official_page_and_short_code() {
+        let prompt = "\x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\n\
+            2. Enter this one-time code (expires in 15 minutes)\n   \x1b[94mABCD-2345\x1b[0m\n";
+        assert_eq!(
+            scan_codex_device_url(prompt).as_deref(),
+            Some("https://auth.openai.com/codex/device")
+        );
+        assert_eq!(scan_device_code(prompt).as_deref(), Some("ABCD-2345"));
+        for bad in [
+            "https://auth.openai.com/authorize",
+            "https://auth.openai.com/codex/device?redirect=evil",
+            "https://auth.openai.com.evil.example/codex/device",
+        ] {
+            assert_eq!(scan_codex_device_url(bad), None);
+        }
+        assert_eq!(scan_device_code("Enter this code:\nABCD-2345;evil"), None);
     }
 
     #[test]

@@ -32,7 +32,7 @@ local Menu = require("@ds/menu")
 local OWN = "::wavex"
 local plugin_pages = ui.shared("plugins.pages", {} :: { any })
 local OWN_PAGES = {
-	{ id = "office", key = "agents.tabs.stage", icon = "users-group-rounded" },
+	{ id = "office", key = "agents.work.overview", icon = "users-group-rounded" },
 	{ id = "tasks", key = "agents.nav.tasks", icon = "checklist" },
 	{ id = "devices", key = "agents.tabs.devices", icon = "laptop" },
 }

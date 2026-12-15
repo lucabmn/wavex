@@ -2,6 +2,12 @@
 set -eu
 
 BASE="${WAVEX_BASE_URL:-https://wavex.codes}"
+pair=0
+case "$#:${1:-}" in
+  0:) ;;
+  1:--pair) pair=1 ;;
+  *) echo "usage: install.sh [--pair]" >&2; exit 2 ;;
+esac
 
 os="$(uname -s)"
 arch="$(uname -m)"
@@ -155,6 +161,16 @@ if ! "$dest/wavex" --version >/dev/null; then
   exit 1
 fi
 
+# The shell may be reading this installer from a pipe. Never consume a
+# line of script as a code. Claim before switching versions or starting
+# a service, so an invalid code or an active engine leaves both alone.
+if [ "$pair" = 1 ]; then
+  "$dest/wavex" pair </dev/tty || {
+    echo "wavex install: pairing failed. Use an interactive terminal, stop any running engine and retry with a valid code." >&2
+    exit 1
+  }
+fi
+
 ln -sfn "$dest" "$app_root/current"
 mkdir -p "$HOME/.local/bin"
 ln -sf "$app_root/current/wavex" "$HOME/.local/bin/wavex"
@@ -273,6 +289,17 @@ esac
 echo ""
 echo "✓ wavex $ver installed$path_hint"
 echo ""
+if [ "$pair" = 1 ]; then
+  case "$service" in
+    running) echo "Paired. Open Settings > Devices on your main computer to manage providers." ;;
+    manual)
+      echo "Paired. Running in the foreground. Keep this terminal open."
+      "$dest/wavex" headless </dev/null
+      ;;
+    preserved) echo "Paired. Kept your service settings. Start your engine to connect (wavex headless)." ;;
+  esac
+  exit 0
+fi
 case "$service" in
   running)
     echo "the engine is running with the new version (local-only unless sync is enabled)."

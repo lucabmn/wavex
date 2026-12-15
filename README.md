@@ -23,13 +23,37 @@ curl -fsSL https://wavex.codes/install.sh | sh
 wavex status
 ```
 
-The installer starts the engine as a background service that survives reboots.
+On a fresh installation with a systemd user session, the installer enables a background service. Otherwise follow the instructions it prints.
 
 ```bash
 wavex status      # local/synced mode and engine status
 wavex update      # update to the latest release
 wavex daemon start|stop|restart|status
 ```
+
+## Pair a personal server
+
+On the signed-in desktop, open **Settings → Devices → Pair a computer → Get a code**. On a new Linux server you trust, run the following command as the user who will run Wavex.
+
+```sh
+curl -fsS https://wavex.codes/install.sh | sh -s -- --pair
+```
+
+Enter the one-time code at the terminal prompt within ten minutes. Keep it private. The server creates its own device key and gains access to your workspace. Your account can run commands on the server. With no systemd user session, keep the terminal open for the foreground engine. Existing custom services are preserved. Start them yourself if needed.
+
+Already installed? Stop the engine, run `wavex pair`, then start the engine again. Use **Agents → Devices** to revoke a server or remove an unused pairing. A team device has a separate enrollment flow.
+
+Once the server is online, choose **Providers** next to it in **Settings → Devices**. Check the target name, install a supported provider, then sign in. For Codex, enter the device code on the [official verification page](https://auth.openai.com/codex/device) only for a login you started. You may need to enable [device code access](https://developers.openai.com/codex/auth). Other providers use their existing browser or code flows. Credentials stay on the selected computer. For key-only providers, configure the key directly there. Changing devices cancels a pending login. An installation already running can finish on the original device.
+
+## Use one project on several computers
+
+Open **Settings → Projects → Git & devices** on a project with an origin. From there you can manage each of your online computers.
+
+1. Make sure Git is installed on the destination. For a private GitHub repository, install GitHub CLI (`gh`) there, choose **Sign in with GitHub** and authorize the displayed code from the desktop. This configures HTTPS access for the destination user. SSH and other hosts use credentials configured on that computer.
+2. Enter an existing parent directory on the destination (or `~` for the home directory) and choose **Clone & link**. This checks out the default branch. For an existing copy, enter its repository root and choose **Attach existing**. Wavex checks the repository identity before linking it. Repeat for each device.
+3. Commit changes on the working computer and choose **Push**. On each other computer choose **Fetch**, review the branch and counts, then **Fast-forward**. Use the same branch tracking the same name on origin. Resolve divergent histories and unfinished Git operations in your checkout.
+
+Each computer keeps its own files. Uncommitted edits, ignored files and local credentials stay on that computer.
 
 ## Multi-device sync (optional)
 

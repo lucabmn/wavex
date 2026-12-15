@@ -58,6 +58,8 @@ struct Agents {
     versions: RefCell<HashMap<String, String>>,
     update_status: RefCell<HashMap<String, Update>>,
     target: RefCell<Option<String>>,
+    target_epoch: Cell<u64>,
+    login_sequence: Cell<u64>,
     device_accounts: RefCell<BTreeMap<String, DeviceAccounts>>,
     device_shared: RefCell<Vec<Shared>>,
     installing: RefCell<Vec<String>>,
@@ -238,6 +240,7 @@ pub fn install(host: &ScriptHost) {
     let a = agents.clone();
     host.async_action("agents.sign_in", move |args| {
         let a = a.clone();
+        let epoch = a.target_epoch.get();
         let field = |key: &str| args.field(key).map(text).filter(|m| !m.is_empty());
         let (id, method, provider) = match args.field("id") {
             Some(id) => (text(&id), field("method"), field("provider")),
@@ -245,6 +248,9 @@ pub fn install(host: &ScriptHost) {
         };
         { let allowed = crate::plugins::preview::refuse("agents.sign_in"); async move {
             allowed?;
+            if a.target_epoch.get() != epoch {
+                return Err("cancelled".to_owned());
+            }
             a.sign_in(id, method, provider).await.map_err(String::from)
         } }
     });
@@ -331,12 +337,22 @@ pub fn install(host: &ScriptHost) {
     let a = agents.clone();
     host.async_action("agents.install", move |id| {
         let a = a.clone();
-        { let allowed = crate::plugins::preview::refuse("agents.install"); async move { allowed?; a.install(text(&id)).await.map_err(String::from) } }
+        let epoch = a.target_epoch.get();
+        let allowed = crate::plugins::preview::refuse("agents.install");
+        async move {
+            allowed?;
+            if a.target_epoch.get() != epoch {
+                return Err("cancelled".to_owned());
+            }
+            a.install(text(&id)).await.map_err(String::from)
+        }
     });
     let a = agents.clone();
     host.action("agents.cancel_install", move |id| {
         let id = text(&id);
-        a.spawn_call("CancelInstall", json!({ "harness": id }));
+        if a.installing.borrow().contains(&id) && crate::plugins::preview::refuse("agents.install").is_ok() {
+            a.spawn_call("CancelInstall", json!({ "harness": id }));
+        }
     });
     let a = agents.clone();
     host.async_action("agents.use_reset", move |args| {
@@ -552,6 +568,8 @@ impl Agents {
             versions: RefCell::default(),
             update_status: RefCell::default(),
             target: RefCell::default(),
+            target_epoch: Cell::new(0),
+            login_sequence: Cell::new(0),
             device_accounts: RefCell::default(),
             device_shared: RefCell::default(),
             installing: RefCell::default(),
@@ -761,6 +779,8 @@ impl Agents {
             return;
         }
         *self.target.borrow_mut() = target;
+        self.target_epoch.set(self.target_epoch.get() + 1);
+        self.loading.set(self.loading.get() + 1);
         let leaving: Vec<(Option<String>, String)> = self
             .logins
             .borrow()
@@ -869,6 +889,9 @@ impl Agents {
     }
 
     async fn set_key(self: Rc<Self>, id: String, var: String, value: String) -> Result<Value, Outcome> {
+        if self.target.borrow().is_some() {
+            return Err("remote");
+        }
         let Some(registry_id) = id.strip_prefix("acp.").map(str::to_owned) else { return Err("failed") };
         let params = json!({ "id": registry_id, "var": var, "value": value.trim() });
         match engine::get().call("SetAcpAgentKey", self.addressed(params)).await {
@@ -908,9 +931,9 @@ impl Agents {
 
     async fn load_accounts(&self, fresh_usage: bool) {
         let params = self.addressed(json!({ "forceUsage": fresh_usage }));
-        let asked_of = self.target.borrow().clone();
+        let epoch = self.target_epoch.get();
         match engine::get().call("ListAgentAccounts", params).await {
-            Ok(_) if *self.target.borrow() != asked_of => {}
+            Ok(_) if self.target_epoch.get() != epoch => {}
             Ok(snapshot) => self.take_accounts(&snapshot),
             Err(error) => eprintln!("wavex-zgx: agents: accounts unavailable: {error}"),
         }
@@ -1055,6 +1078,8 @@ impl Agents {
             login.waiting = false;
             login.failed = failed;
             login.code = false;
+            login.pairing = None;
+            login.page = None;
         }
         self.publish();
     }
@@ -1095,7 +1120,11 @@ impl Agents {
         let generation = {
             let mut logins = self.logins.borrow_mut();
             let login = logins.entry(id.clone()).or_default();
-            login.generation += 1;
+            // The map is cleared on retarget. A delayed response must never
+            // attach to the same provider on a subsequently selected device.
+            self.login_sequence.set(self.login_sequence.get() + 1);
+            login.generation = self.login_sequence.get();
+            login.login_id = None;
             login.waiting = true;
             login.failed = false;
             login.code = false;
@@ -1184,6 +1213,7 @@ impl Agents {
                 Ok(poll) => poll,
                 Err(error) => {
                     eprintln!("wavex-zgx: agents: lost {id}'s sign-in: {error}");
+                    self.spawn_call_to(device, "CancelAgentLogin", json!({ "loginId": login_id }));
                     self.settle(&id, generation, true);
                     return Err(fail(&error));
                 }
@@ -1242,7 +1272,8 @@ impl Agents {
                     && (login.note.as_deref() != note || login.command.as_deref() != command) =>
             {
                 login.note = note.map(Into::into);
-                login.command = command.map(Into::into);
+                // A peer's diagnostic is never a terminal command.
+                login.command = command.filter(|_| login.target.is_none()).map(Into::into);
                 true
             }
             _ => false,
@@ -1260,6 +1291,8 @@ impl Agents {
         login.waiting = false;
         login.failed = false;
         login.code = false;
+        login.pairing = None;
+        login.page = None;
         let login_id = login.login_id.take();
         let device = login.target.clone();
         drop(logins);
@@ -1270,6 +1303,7 @@ impl Agents {
     }
 
     async fn set_enabled(&self, id: String, enabled: bool) -> Result<Value, Outcome> {
+        let epoch = self.target_epoch.get();
         match engine::get()
             .call(
                 "SetHarnessEnabled",
@@ -1277,6 +1311,7 @@ impl Agents {
             )
             .await
         {
+            _ if self.target_epoch.get() != epoch => Err("cancelled"),
             Ok(Json::Array(list)) => {
                 remember_icons(&list);
                 *self.harnesses.borrow_mut() = list;
@@ -1424,19 +1459,28 @@ impl Agents {
             return Err("failed");
         }
         self.installing.borrow_mut().push(id.clone());
+        let epoch = self.target_epoch.get();
         self.publish();
         let result = engine::get().call("InstallHarness", self.addressed(json!({ "harness": id }))).await;
+        if self.target_epoch.get() != epoch {
+            return Err("cancelled");
+        }
         self.installing.borrow_mut().retain(|i| *i != id);
         match result {
             Ok(Json::Array(list)) => {
                 remember_icons(&list);
                 *self.harnesses.borrow_mut() = list;
                 self.publish();
+                self.load_accounts(false).await;
                 Ok(Value::Nil)
             }
             Ok(_) => {
                 self.publish();
                 Ok(Value::Nil)
+            }
+            Err(error) if error.contains("installation cancelled") => {
+                self.publish();
+                Err("cancelled")
             }
             Err(error) => {
                 eprintln!("wavex-zgx: agents: {id} didn't install: {error}");
@@ -2053,6 +2097,29 @@ mod tests {
         assert_eq!(a.len(), 36);
         assert_eq!(&a[14..15], "4");
         assert!(matches!(&a[19..20], "8" | "9" | "a" | "b"));
+    }
+
+    #[test]
+    fn managed_logins_stay_on_the_selected_peer_and_never_run_a_peer_note() {
+        let agents = Agents::new();
+        *agents.target.borrow_mut() = Some("srv-box".into());
+        assert_eq!(
+            agents.addressed(json!({ "harness": "codex" })),
+            json!({ "targetDeviceId": "srv-box", "harness": "codex" }),
+        );
+        agents.logins.borrow_mut().insert("codex".into(), Login {
+            target: Some("srv-box".into()),
+            generation: 2,
+            waiting: true,
+            pairing: Some("ABCD-2345".into()),
+            ..Default::default()
+        });
+        agents.note("codex", 1, Some("stale"));
+        assert!(agents.logins.borrow()["codex"].note.is_none());
+        agents.note("codex", 2, Some("Sign in failed. Run it there: untrusted"));
+        assert!(agents.logins.borrow()["codex"].command.is_none());
+        agents.settle("codex", 2, true);
+        assert!(agents.logins.borrow()["codex"].pairing.is_none());
     }
 
     #[test]

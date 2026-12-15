@@ -3336,7 +3336,7 @@ mod menu_tests {
     fn the_host_s_menu_always_has_a_way_back_to_wavex_s_template() {
         let menus = format!("{:?}", crate::menu_bar::Bar::of(&[], &[], &[], None).menus);
         assert!(menus.contains("View"), "{menus}");
-        assert!(menus.contains("Use Wavex v3"), "{menus}");
+        assert!(menus.contains("Use Wavex v4"), "{menus}");
         assert!(menus.contains(super::USE_WAVEX_TEMPLATE), "{menus}");
     }
 
@@ -3356,7 +3356,7 @@ mod menu_tests {
         let shown = format!("{bar:?}");
         assert!(zgx_desktop::app_menu_bar(bar, |_| {}).is_ok(), "the platform takes the bar: {shown}");
         assert_eq!(shown.matches(super::USE_WAVEX_TEMPLATE).count(), 1, "{shown}");
-        assert!(shown.contains("Use Wavex v3") && !shown.contains("Stay Here") && !shown.contains("Keep Me"), "{shown}");
+        assert!(shown.contains("Use Wavex v4") && !shown.contains("Stay Here") && !shown.contains("Keep Me"), "{shown}");
         assert!(!shown.contains("wavex.anything") && shown.contains("New Chat"), "{shown}");
     }
 }

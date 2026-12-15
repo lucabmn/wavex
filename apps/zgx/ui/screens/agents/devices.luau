@@ -6,6 +6,7 @@ local roster = require("@account/roster")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local device_words = require("@app/screens/settings/devices")
+local pair = require("@app/screens/settings/pair_computer")
 local model = require("@app/screens/agents/model")
 local parts = require("@app/screens/agents/parts")
 local machine = require("@app/screens/agents/machine")
@@ -87,11 +88,6 @@ local function add()
 		adding_busy:set(false)
 		toast.show { title = ui.t("agents.devices.servers.add_failed"):get(), body = parts.why(err), tone = "danger" }
 	end)
-end
-
-local function command(): string
-	local a = added:get()
-	return if a then `wavex login --code {a.code}` else ""
 end
 
 -- Whether the server whose code is open has traded it.
@@ -481,40 +477,13 @@ local function waiting_row(_s: roster.Server, _i: number, now: State<roster.Serv
 	}
 end
 
--- The line the person runs on the server, with a button that copies it.
-local function command_line(): Node
-	local copied = ui.use_state(false)
-	return ui.row {
-		id = "server-command",
-		w_full = true,
-		gap = "$space.2",
-		items = "center",
-		pl = "$space.3",
-		pr = "$space.1",
-		py = "$space.1",
-		rounded = "$radius.lg",
-		bg = "$wavex.secondary.bg",
-		ds.Text { command, style = "mono", grow = 1, min_w = 0, selectable = true, literal = true },
-		ds.IconButton {
-			icon = function(): any
-				return if copied:get() then "check" else "copy"
-			end,
-			label = ui.t("agents.devices.servers.copy"),
-			size = "sm",
-			tone = "quiet",
-			on_click = function()
-				ui.clipboard.write(command())
-				copied:set(true)
-				ui.after(1400, function()
-					copied:set(false)
-				end)
-			end,
-		},
-	}
-end
-
 -- Adding a server, its code once it is added, and sending one that signed in away.
 local function dialogs(): Node
+	ui.effect(function()
+		if not code_open:get() then
+			added:set(nil)
+		end
+	end)
 	return ui.column {
 		ds.Dialog {
 			open = adding_open,
@@ -544,35 +513,10 @@ local function dialogs(): Node
 				w_full = true,
 			},
 		},
-		ds.Dialog {
-			open = code_open,
-			title = ui.t("agents.devices.servers.code_title"),
-			body = ui.t("agents.devices.servers.code_body"),
-			size = "sm",
-			cancel = false,
-			confirm = { label = ui.t("agents.devices.servers.done") },
-			ui.row {
-				w_full = true,
-				justify = "center",
-				py = "$space.2",
-				ui.text {
-					function(): string
-						local a = added:get()
-						return if a then a.code else ""
-					end,
-					id = "server-code",
-					font = "$font.mono",
-					text_size = "$font.size.xxl",
-					line_height = "$font.line.xxl",
-					weight = "$font.weight.semibold",
-					color = "$text.primary",
-					selectable = true,
-					literal = true,
-				},
-			},
-			ui.component(command_line)({}),
-			ds.Text { code_words, id = "server-code-state", style = "caption", tone = "secondary", wrap = true, literal = true },
-		},
+		pair.Dialog(code_open, function(): string
+			local a = added:get()
+			return if a and a.expires > code_clock:get() and not added_signed_in() then a.code else ""
+		end, code_words),
 		ds.Dialog {
 			open = removing_open,
 			title = (function(): string

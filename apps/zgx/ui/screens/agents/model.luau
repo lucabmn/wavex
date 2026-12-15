@@ -105,11 +105,32 @@ M.archived = ui.computed(function(): { roster.Agent }
 	return out
 end)
 
+-- A linked chat stays under its parent in the sidebar. Include it here
+-- when it also carries a task. A cloud subagent may have the parent's
+-- agent id for routing alone, which does not make it a board card.
+local agent_chats = ui.computed(function(): { Chat }
+	local now = sessions.now:get()
+	local out: { Chat } = {}
+	for _, c in now.chats do
+		if c.agent_id then
+			table.insert(out, c)
+		end
+	end
+	for _, children in now.children or {} do
+		for _, c in children do
+			if c.agent_id and (c.assigned_by or c.task_lane or c.task_rank or M.note(c)) then
+				table.insert(out, c)
+			end
+		end
+	end
+	return out
+end)
+
 -- Every agent's standing, by its id.
 M.standing = ui.computed(function(): { [string]: Standing }
 	local now = sessions.now:get()
 	local by: { [string]: { Chat } } = {}
-	for _, c in now.chats do
+	for _, c in agent_chats:get() do
 		local of = (c :: any).agent_id
 		if of then
 			by[of] = by[of] or {}
@@ -163,7 +184,7 @@ local cards = ui.computed(function(): { Card }
 		agents[a.id] = a
 	end
 	local out: { Card } = {}
-	for _, c in sessions.now:get().chats do
+	for _, c in agent_chats:get() do
 		local a = agents[(c :: any).agent_id or ""]
 		if a then
 			table.insert(out, { chat = c, agent = a, main = c.id == a.mainChatId })

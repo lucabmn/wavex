@@ -8,14 +8,14 @@ use serde_json::{Value as Json, json};
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::auth::text;
-use crate::engine::{self, rpc::{Rpc, Watch}};
+use crate::engine::{self, lists::{WorkspaceWatch, valid_rows}, rpc::{Rpc, Watch}};
 use crate::plugins::{json_value, value_json};
 
 #[derive(Default)]
 struct Roster {
     shared: RefCell<Vec<Shared>>,
     now: RefCell<Json>,
-    watch: RefCell<Option<Watch>>,
+    watch: RefCell<Option<Rc<WorkspaceWatch>>>,
     /// The routines of the one agent a page has open: who it is, what the
     /// pages read, and the watch that keeps it.
     routines_of: RefCell<Option<String>>,
@@ -300,15 +300,25 @@ impl Roster {
         json_value(&shown(&self.now.borrow()))
     }
 
-    fn heard(&self, item: Json) {
+    fn heard(&self, item: Json) -> bool {
+        // An older engine can omit groups. Only a complete agents array
+        // (including an explicitly empty one) replaces the current roster.
+        if !item["error"].is_null() || !item["err"].is_null()
+            || item.get("state").is_some_and(|state| state != "ready")
+            || !valid_rows(&item["agents"], "id")
+            || item.get("groups").is_some_and(|groups| !valid_rows(groups, "id"))
+        {
+            return false;
+        }
         if *self.now.borrow() == item {
-            return;
+            return true;
         }
         *self.now.borrow_mut() = item;
         let value = self.value();
         for shared in self.shared.borrow().iter() {
             shared.set(value.clone());
         }
+        true
     }
 }
 
@@ -505,10 +515,8 @@ pub fn install(host: &ScriptHost) {
         engine::get().on_connect(move |rpc| {
             let Some(roster) = weak.upgrade() else { return };
             let heard = Rc::downgrade(&roster);
-            let watch = rpc.watch("WatchAgents", json!({}), move |item| {
-                if let Some(roster) = heard.upgrade() {
-                    roster.heard(item);
-                }
+            let watch = WorkspaceWatch::start(rpc, "WatchAgents", json!({}), move |item| {
+                heard.upgrade().is_some_and(|roster| roster.heard(item))
             });
             *roster.watch.borrow_mut() = Some(watch);
             // An engine from before requests answers with an error and no
@@ -745,6 +753,23 @@ pub(crate) mod tests {
     mod sidebar_switch;
 
     #[test]
+    fn an_interrupted_watch_keeps_the_roster_until_a_complete_snapshot_including_a_delete() {
+        let roster = Roster::default();
+        let full = json!({"agents":[{"id":"a","name":"Ada","mainChatId":"main"}],"groups":[{"id":"g"}]});
+        assert!(roster.heard(full.clone()));
+        for bad in [
+            Json::Null, json!({}), json!([]), json!({"agents":null}),
+            json!({"agents":[],"state":"loading"}), json!({"agents":[],"error":"offline"}),
+            json!({"agents":[{}]}), json!({"agents":[],"groups":{}}),
+        ] {
+            assert!(!roster.heard(bad));
+            assert_eq!(*roster.now.borrow(), full);
+        }
+        assert!(roster.heard(json!({"agents":[],"groups":[]})));
+        assert_eq!(shown(&roster.now.borrow()), json!({"state":"ready","agents":[],"groups":[]}));
+    }
+
+    #[test]
     fn the_pages_see_loading_until_the_engine_has_said_who_there_is() {
         assert_eq!(shown(&Json::Null), json!({ "state": "loading", "agents": [], "groups": [] }));
         let heard = json!({ "agents": [{ "id": "a", "name": "Ada" }], "groups": [] });
@@ -843,6 +868,7 @@ pub(crate) mod tests {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let mut app = pages(asked.clone());
         app.host.run_command("agents_page.boxed");
+        app.host.run_command("agents_page.use_office");
         app.host.run_command("agents_page.open");
         app.frames(30);
         // An agent that runs on the computer itself has no such row.
@@ -1261,6 +1287,7 @@ pub(crate) mod tests {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let mut app = pages(asked.clone());
         app.host.run_command("agents_page.none");
+        app.host.run_command("agents_page.use_office");
         app.host.run_command("agents_page.open");
         app.frames(30);
         assert_eq!(app.error(), None);
@@ -1271,7 +1298,7 @@ pub(crate) mod tests {
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
-        for words in ["Core team", "No group", "Ada", "Scout", "Otto", "Chief of staff", "Office", "Tasks", "Devices", "Needs you"] {
+        for words in ["Core team", "No group", "Ada", "Scout", "Otto", "Chief of staff", "Overview", "Tasks", "Devices", "Needs you"] {
             assert!(texts.iter().any(|t| t == words), "missing {words}: {texts:?}");
         }
         assert!(!texts.iter().any(|t| t == "Retired"), "an archived agent has no desk: {texts:?}");
@@ -1671,6 +1698,7 @@ pub(crate) mod tests {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let mut app = pages(asked.clone());
         app.host.run_command("agents_page.raised");
+        app.host.run_command("agents_page.use_office");
         app.host.run_command("agents_page.open");
         app.frames(30);
         assert_eq!(app.error(), None);
@@ -1845,7 +1873,7 @@ pub(crate) mod tests {
         count_in(app, OFFICE_ROW)
     }
 
-    const OFFICE_ROW: &str = "role:button \"Office\"";
+    const OFFICE_ROW: &str = "role:button \"Overview\"";
 
     fn count_in(app: &mut zgx_script::testing::TestApp, selector: &str) -> Option<u32> {
         let at = app.find(selector)?;
@@ -2360,13 +2388,16 @@ pub(crate) mod tests {
         for words in [
             "Sign in on the server",
             "ABCD-EFGH",
-            "wavex login --code ABCD-EFGH",
+            "wavex pair",
+            "curl -fsS https://wavex.codes/install.sh | sh -s -- --pair",
             "The code works once and runs out in 10 minutes.",
         ] {
             assert!(has(&mut app, words), "missing {words}: {:?}", app.texts());
         }
         app.click("role:button \"Copy the command\"");
-        assert!(app.wait_until(|_| desktop.clipboard() == "wavex login --code ABCD-EFGH"), "{:?}", desktop.clipboard());
+        assert!(app.wait_until(|_| desktop.clipboard() == "wavex pair"));
+        app.click("role:button \"Copy Linux installer\"");
+        assert!(app.wait_until(|_| desktop.clipboard() == "curl -fsS https://wavex.codes/install.sh | sh -s -- --pair"));
         app.click("role:dialog >> role:button \"Done\"");
         app.frames(30);
         assert_eq!(app.error(), None);
@@ -3217,6 +3248,7 @@ pub(crate) mod tests {
             });
         });
         app.host.run_command("agents_page.team");
+        app.host.run_command("agents_page.use_office");
         app.host.run_command("agents_page.open");
         app.frames(30);
         app.click("role:button \"Scout, Needs you\"");
@@ -3255,6 +3287,7 @@ pub(crate) mod tests {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let mut app = pages(asked.clone());
         app.host.run_command("agents_page.boxed_running");
+        app.host.run_command("agents_page.use_office");
         app.host.run_command("agents_page.open");
         app.frames(30);
         app.click("role:button \"Boxed, Idle\"");
@@ -3314,6 +3347,7 @@ pub(crate) mod tests {
         let mut app = pages(asked.clone());
         app.host.run_command("agents_page.server_up");
         app.host.run_command("agents_page.boxed_away");
+        app.host.run_command("agents_page.use_office");
         app.host.run_command("agents_page.open");
         app.frames(30);
         // Far and Lost rest, on the one line those at rest share: it rolls out into their rows under the pointer.
@@ -3370,7 +3404,7 @@ pub(crate) mod tests {
         assert!(app.host.run_command("agents_page.studio_no_chief"));
         app.host.run_command("agents_page.open");
         app.frames(40);
-        app.click("#agents-office-invite >> role:button \"Create your chief\"");
+        app.click("role:button \"Create your chief\"");
         app.frames(30);
         assert_eq!(app.error(), None);
         let text = editor_text(&mut app);
@@ -3382,7 +3416,7 @@ pub(crate) mod tests {
         assert!(app.host.run_command("agents_page.studio_solo"));
         app.host.run_command("agents_page.open");
         app.frames(40);
-        app.click("#agents-office-invite >> role:button \"Hire\"");
+        app.click("#add-agent");
         app.frames(30);
         let text = editor_text(&mut app);
         assert!(!text.contains("Runs the team and hands out work"), "{text}");

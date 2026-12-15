@@ -421,7 +421,7 @@ fn wavex_v2_is_installed_as_wavex_s_and_runs_one_page() {
     let listed = live::installed(&t);
     let ids: Vec<&str> = listed.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(&ids[..2], [live::BUILTIN, "wavex-v2"]);
-    assert_eq!((listed[0].name.as_str(), listed[1].name.as_str()), ("Wavex v3", "Wavex v2"));
+    assert_eq!((listed[0].name.as_str(), listed[1].name.as_str()), ("Wavex v4", "Wavex v2"));
     assert_eq!(listed[1].description, "The single-page layout from before Wavex v3.");
     assert!(listed[1].official.is_some() && !listed[1].out_of_date);
     assert!(preview::trusted_at(&t, "wavex-v2", &root.join("approvals.json")), "no consent asked of Wavex's own");
@@ -781,7 +781,7 @@ fn the_side_opened_wins_in_a_split() {
         let mut app = mount(&scratch(&format!("wins-{}", ids.len())));
         app.ui.scene.borrow_mut().resize(1100., H);
         app.frames(30);
-        app.host.set_state("screens/shell/split.luau::inset_split_trees", row(ids)).unwrap();
+        app.host.set_state(&split_trees_key(&app), row(ids)).unwrap();
         open(&mut app, "Fix the build");
         app.frames(40);
         let when = format!("{} panes at 1100", ids.len());
@@ -820,7 +820,7 @@ fn a_side_giving_way_steps_nothing() {
     let mut app = mount(&scratch("no-steps"));
     app.ui.scene.borrow_mut().resize(1100., H);
     app.frames(30);
-    app.host.set_state("screens/shell/split.luau::inset_split_trees", tree).unwrap();
+    app.host.set_state(&split_trees_key(&app), tree).unwrap();
     open(&mut app, "Fix the build");
     app.frames(60);
     const MOST: f32 = 80.;
@@ -960,6 +960,14 @@ fn two_hundred_random_steps_keep_every_pane_its_own_chat() {
     }
     let panel = log.iter().filter(|w| w.starts_with("panel ")).count();
     assert!(panel >= 20, "the panel got its share: {panel} of {}", log.len());
+}
+
+// Zgx qualifies persistent states with the platform's module path.
+pub(crate) fn split_trees_key(app: &TestApp) -> String {
+    app.host.states().into_iter()
+        .find(|(name, _)| name.ends_with("::inset_split_trees") || name == "inset_split_trees")
+        .map(|(name, _)| name)
+        .expect("split trees are registered")
 }
 
 fn state_of(app: &TestApp, name: &str) -> zgx_script::Value {
@@ -1191,7 +1199,7 @@ fn costs(fixture: &Path, count: usize) -> String {
         let leaf = |id: &str| Value::record([("kind", Value::from("leaf")), ("id", Value::from(id))]);
         let kids: Vec<Value> = ids.iter().map(|id| leaf(id)).collect();
         let tree = Value::record([("kind", Value::from("row")), ("children", Value::List(std::rc::Rc::from(kids)))]);
-        let set = app.host.set_state("screens/shell/split.luau::inset_split_trees", Value::List(std::rc::Rc::from(vec![tree])));
+        let set = app.host.set_state(&split_trees_key(&app), Value::List(std::rc::Rc::from(vec![tree])));
         assert!(set.is_ok(), "{set:?}");
     }
     open(&mut app, "Fix the build");
@@ -1295,7 +1303,7 @@ fn a_dragged_edge_reflows_the_page_live_keeping_the_reading_place() {
             use zgx_script::Value;
             let kids: Vec<Value> = IDS[..panes].iter().map(|id| Value::record([("kind", Value::from("leaf")), ("id", Value::from(*id))])).collect();
             let tree = Value::record([("kind", Value::from("row")), ("children", Value::List(std::rc::Rc::from(kids)))]);
-            app.host.set_state("screens/shell/split.luau::inset_split_trees", Value::List(std::rc::Rc::from(vec![tree]))).unwrap();
+            app.host.set_state(&split_trees_key(&app), Value::List(std::rc::Rc::from(vec![tree]))).unwrap();
         }
         open(&mut app, "Fix the build");
         app.frames(30);
@@ -1638,7 +1646,7 @@ fn split_of(app: &mut TestApp, ids: &[&str]) {
         use zgx_script::Value;
         let kids: Vec<Value> = ids.iter().map(|id| Value::record([("kind", Value::from("leaf")), ("id", Value::from(*id))])).collect();
         let tree = Value::record([("kind", Value::from("row")), ("children", Value::List(std::rc::Rc::from(kids)))]);
-        app.host.set_state("screens/shell/split.luau::inset_split_trees", Value::List(std::rc::Rc::from(vec![tree]))).unwrap();
+        app.host.set_state(&split_trees_key(&app), Value::List(std::rc::Rc::from(vec![tree]))).unwrap();
     }
 }
 

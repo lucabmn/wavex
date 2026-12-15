@@ -3,6 +3,7 @@ mod member_gate;
 mod peer_gate;
 mod device_stats;
 mod remote_plugins;
+mod project_git;
 mod agent_requests;
 mod cloud_agents;
 mod sandboxes;
@@ -2541,7 +2542,7 @@ fn forward_deadline(method: &str) -> std::time::Duration {
     }
     use std::time::Duration;
     match method {
-        methods::CLONE_REPO | methods::FETCH_ALL | methods::APPLY_UPDATE => {
+        methods::CLONE_REPO | methods::PROJECT_GIT | methods::FETCH_ALL | methods::APPLY_UPDATE => {
             Duration::from_secs(15 * 60)
         }
         methods::INSTALL_HARNESS | methods::ADD_ACP_AGENT => Duration::from_secs(15 * 60),
@@ -2650,6 +2651,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_REPOS
             | methods::ADD_REPO
             | methods::CLONE_REPO
+            | methods::PROJECT_GIT
             | methods::LIST_GITHUB_REPOS
             | methods::CREATE_REPO
             | methods::LIST_BRANCHES
@@ -5277,6 +5279,7 @@ impl RpcService for EngineRpc {
                 };
                 RpcReply::value(&serde_json::json!({ "repos": repos }))
             }
+            methods::PROJECT_GIT => Box::pin(self.project_git(parse_params(params)?)).await,
             methods::CLONE_REPO => {
                 #[derive(Deserialize)]
                 struct P {

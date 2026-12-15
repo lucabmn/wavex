@@ -438,11 +438,12 @@ const fn view(name: &'static str, fixture: &'static str, steps: &'static [&'stat
 }
 
 const VIEWS: &[View] = &[
-    view("office", AGENTS, &["agents_page.studio", "agents_page.studio_next", "agents_page.open"]),
-    view("office, a card row pointed at", AGENTS, &["agents_page.studio", "agents_page.open", "*#agents-stage >> .office-card >> role:button \"Theo, Working\""]),
-    view("office, no chief", AGENTS, &["agents_page.studio_no_chief", "agents_page.open"]),
-    view("office, the chief answered", AGENTS, &["agents_page.studio_answered", "agents_page.open"]),
-    View { name: "office, narrow", fixture: AGENTS, size: (960., 680.), steps: &["agents_page.studio", "agents_page.open", "^role:button \"Show Needs you\""], scope: None, skip: SCENE },
+    view("overview", AGENTS, &["agents_page.studio", "agents_page.open"]),
+    view("office", AGENTS, &["agents_page.studio", "agents_page.studio_next", "agents_page.use_office", "agents_page.open"]),
+    view("office, a card row pointed at", AGENTS, &["agents_page.studio", "agents_page.use_office", "agents_page.open", "*#agents-stage >> .office-card >> role:button \"Theo, Working\""]),
+    view("office, no chief", AGENTS, &["agents_page.studio_no_chief", "agents_page.use_office", "agents_page.open"]),
+    view("office, the chief answered", AGENTS, &["agents_page.studio_answered", "agents_page.use_office", "agents_page.open"]),
+    View { name: "office, narrow", fixture: AGENTS, size: (960., 680.), steps: &["agents_page.studio", "agents_page.use_office", "agents_page.open", "^role:button \"Show Needs you\""], scope: None, skip: SCENE },
     view("needs", AGENTS, &["agents_page.studio", "agents_page.nav_page_needs"]),
     view("agent chat", AGENTS, &["agents_page.studio", "agents_page.nav_chat"]),
     view("agent tasks", AGENTS, &["agents_page.studio", "agents_page.nav_tasks"]),
@@ -501,7 +502,7 @@ fn check(names: &[&str]) {
 
 #[test]
 fn the_office_bar_cards_and_column_keep_to_the_steps() {
-    check(&["office", "office, a card row pointed at", "office, no chief", "office, the chief answered", "office, narrow"]);
+    check(&["overview", "office", "office, a card row pointed at", "office, no chief", "office, the chief answered", "office, narrow"]);
 }
 
 #[test]
@@ -588,7 +589,7 @@ fn one_action_is_one_size_everywhere() {
         }
     }
     let mut bad = Vec::new();
-    for place in ["office", "dock, open", "composer"] {
+    for place in ["overview", "office", "dock, open", "composer"] {
         if !sends.iter().any(|(v, _)| *v == place) {
             bad.push(format!("Send: none measured in {place}"));
         }

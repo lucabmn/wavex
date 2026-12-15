@@ -300,7 +300,7 @@ fixtures show one with made-up data.
 - Allowing happens in a window of its own with no plugins (`ui/consent.luau`).
 
 **Templates are whole interfaces**, like WordPress themes. Each is a folder, `<data>/templates/<id>/`, holding `wavex-template.json` and any part of Wavex's UI (`app.luau`, `screens/`, `ds/`, `assets/`…). A file it leaves out is Wavex's own.
-- One template is in use at a time. The default, "Wavex v3" (id `wavex`), is always there. "Wavex v2" (id `wavex-v2`), the single-page layout from before v3, is Wavex's too: its files are `ui/templates/wavex-v2/`, installed into `<data>/templates/wavex-v2/` and kept current with each version, built in and trusted only while exactly as this build wrote it (`src/plugins/official.rs`). A test fails when a default file v2 replaces changes, until v2's copy is brought in step (`wavex_v2_is_in_step_with_the_default`).
+- One template is in use at a time. The default, "Wavex v4" (id `wavex`), is always there. "Wavex v2" (id `wavex-v2`), the single-page layout from before v3, is Wavex's too: its files are `ui/templates/wavex-v2/`, installed into `<data>/templates/wavex-v2/` and kept current with each version, built in and trusted only while exactly as this build wrote it (`src/plugins/official.rs`). A test fails when a default file v2 replaces changes, until v2's copy is brought in step (`wavex_v2_is_in_step_with_the_default`).
 - Settings → Templates lists them as Plugins lists plugins: Installed (the default and Wavex v2, built in, first) and Yours, a row each with Use and a ⋯ menu (its folder, Duplicate, Delete), and New template (a copy of Wavex's own).
 - One is out of date when it was made for another version of Wavex: its manifest's `wavex_version` against this build's (the root workspace's version, which `build.rs` hands zgx as `WAVEX_VERSION`). A save to Wavex's own while developing never makes one out of date; `template_status` still names the files whose Wavex original changed.
 - Agents make and change them through Wavex's MCP server: `list_templates`, `create_template`, `use_template`, `template_status`, `delete_template` and `describe_app`.
@@ -322,7 +322,7 @@ fixtures show one with made-up data.
 - A file that fails (at load, at build or later) falls back to Wavex's own for that module alone, with one notice.
 - If its `app.luau` fails, the whole window goes back to Wavex's own and the template shows as broken.
 - Saving the file again retries it.
-- **The way back from any template:** View → **Use Wavex v3** (the host's own menu item, which no template can remove; on Windows and Linux, which have no menu bar, it's "Use Wavex v3" in the command palette, and Revert in a preview's toast), `wavex template use wavex`, or launching with `--wavex-template`.
+- **The way back from any template:** View → **Use Wavex v4** (the host's own menu item, which no template can remove; on Windows and Linux, which have no menu bar, it's "Use Wavex v4" in the command palette, and Revert in a preview's toast), `wavex template use wavex`, or launching with `--wavex-template`.
 
 **Plugins layer on whatever template is in use.** One that aims at an element the template dropped (its id or class) says "Not shown in this template" on the Plugins page. That check is static: only literal selectors are seen. A placed node that needs what its place doesn't give draws nothing, and its row says why.
 

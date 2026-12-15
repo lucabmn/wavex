@@ -996,6 +996,20 @@ async fn an_https_pull_older_than_what_the_socket_applied_meanwhile_puts_nothing
     .expect("transport clients construct immediately");
     wait_until(|| pulls.load(std::sync::atomic::Ordering::SeqCst) == 1).await;
     assert_eq!(doc.lock().unwrap().pending_len(), 0);
+    // The push has been retired, but the pull is still in flight. A
+    // sidebar refresh or a restart in this window must keep the chat.
+    let bytes = {
+        let d = doc.lock().unwrap();
+        assert!(d.chat("chat-1").unwrap().is_some());
+        d.to_bytes().unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = DocsStore::open(dir.path()).unwrap();
+    store.save_snapshot(REGISTRY_DOC_ID, &bytes).unwrap();
+    let bytes = store.load_snapshot(REGISTRY_DOC_ID).unwrap().unwrap();
+    let mut restarted = RegistryDoc::from_bytes(&bytes, "dev-a").unwrap();
+    assert!(restarted.chat("chat-1").unwrap().is_some());
+    assert!(restarted.take_pushable().is_empty());
 
     // The socket joins meanwhile, and the chat is renamed over it: rows
     // applied, batch acked.

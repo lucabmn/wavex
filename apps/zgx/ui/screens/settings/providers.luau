@@ -128,7 +128,7 @@ local function device_name(): string
 			return if d.here then ui.t("settings.providers.this_mac"):get() else d.name
 		end
 	end
-	return ui.t("settings.providers.this_mac"):get()
+	return id or ui.t("settings.providers.this_mac"):get()
 end
 local function choose_device(id: string)
 	agents.target(if id == here() then nil else id)
@@ -300,6 +300,9 @@ local function card(row: State<agents.Agent>): Node
 		sign_in_only = from_registry,
 		fixed = cloud_card,
 		login_note = function(): string?
+			if id == "codex" and now().target and not on_cloud() and row:get().login == "failed" then
+				return ui.t("settings.providers.device_failed"):get()
+			end
 			return (row:get() :: any).login_note
 		end,
 		terminal = function(): boolean
@@ -518,7 +521,18 @@ local function more(): Node
 							ds.ProviderCard.InstallRow({ name = a.name, mark = a.mark :: string, manual = not a.can_install }, function()
 								return row:get().installing
 							end, function()
-								agents.install(a.id)
+								local target, name = now().target, device_name()
+								agents.install(a.id, function(err: any)
+									local reason = if type(err) == "table" or type(err) == "userdata" then err.message else err
+									if now().target == target and reason ~= "cancelled" then
+										toast.show {
+											title = ui.t("settings.providers.install_failed", { name = a.name, device = name }):get(),
+											tone = "danger",
+										}
+									end
+								end)
+							end, function()
+								agents.cancel_install(a.id)
 							end),
 						}
 					end, { key = by_id }),
@@ -672,6 +686,9 @@ local function settings_dialog(): Node
 	local kept = ""
 	local typed = 0
 	local function registry_id(): string?
+		if now().target then
+			return nil
+		end
 		local a = agent()
 		local l = if a and (a :: any).registry then registry.of_harness(a.id) else nil
 		return if l then l.id else nil
@@ -698,7 +715,7 @@ local function settings_dialog(): Node
 		typed += 1
 		local mine = typed
 		ui.after(700, function()
-			if mine ~= typed or env:peek() ~= text then
+			if mine ~= typed or env:peek() ~= text or registry_id() ~= id then
 				return
 			end
 			registry.env_set(id, text):after(function(saved: string)
@@ -851,7 +868,9 @@ local function settings_dialog(): Node
 						end,
 					},
 				}),
-				ds.Settings.Later(from_registry, ds.Settings.Row {
+				ds.Settings.Later(function()
+					return not now().target and from_registry()
+				end, ds.Settings.Row {
 					label = ui.t("settings.providers.add.env.label"),
 					description = function(): string
 						return ui.t("settings.providers.add.env.description", { device = device_name() }):get()
@@ -892,7 +911,12 @@ end
 local function agents_page(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.providers.title"),
-		description = ui.t("settings.providers.description"),
+		description = function(): string
+			if now().target and not on_cloud() then
+				return ui.t("settings.providers.managed", { device = device_name() }):get()
+			end
+			return ui.t("settings.providers.description"):get()
+		end,
 		trail = devices_page.picker(shown_device, choose_device, cloud_choice),
 		trail_top = true,
 		ui.presence(kind, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),

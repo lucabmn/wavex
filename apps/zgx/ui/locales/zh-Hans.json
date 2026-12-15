@@ -760,10 +760,10 @@
       "several_messages": "多条消息",
       "two_names": "{first}和{final}",
       "n_messages": "{n} 条消息",
-      "mention": "提及",
+      "mention": "引用",
       "attach": "附加",
-      "mention_hint": "在草稿中提及所选内容",
-      "attach_hint": "将所选内容附加到消息",
+      "mention_hint": "在回复中引用所选内容",
+      "attach_hint": "将所选内容作为上下文附加到消息",
       "conversation": "对话",
       "jump_to_latest": "跳至最新",
       "new_reply": "新回复",
@@ -851,7 +851,9 @@
       "show_more": "再显示 {n} 个附件",
       "show_less": "显示更少",
       "more": "另有 {n} 个",
-      "comment_from": "来自 {plugin}"
+      "comment_from": "来自 {plugin}",
+      "quote": "引用 {name}：{text}",
+      "quote_more": "还有 {n} 行"
     },
     "composer_dock": {
       "fold": "折叠{title}",
@@ -907,7 +909,8 @@
         "skills": "技能"
       },
       "none_available": "没有可用的{what}",
-      "none_matching": "没有匹配的{what}"
+      "none_matching": "没有匹配的{what}",
+      "nothing_matches": "没有与“{query}”匹配的内容"
     },
     "model_picker": {
       "starred": "已加星标",
@@ -1013,6 +1016,7 @@
       "signed_in_hint": "它的聊天使用此登录。",
       "sign_out": "退出登录",
       "code_check": "请确认此代码与打开的页面上的代码一致，然后在页面上确认。",
+      "code_enter": "仅在你发起了此次登录时，才在提供商页面输入此代码。",
       "use_key": "使用 {method}",
       "use_key_hint": "为 {name} 粘贴密钥。它保存在此设备上，作为 {var}。",
       "paste_key": "粘贴你的 {method}",
@@ -1138,6 +1142,7 @@
       "first_weekday": "2"
     },
     "mention_launcher": {
+      "insert": "插入",
       "results_label": "结果",
       "loading": "正在查找…",
       "empty": {
@@ -1260,9 +1265,9 @@
       },
       "dock": {
         "label": "Show the agent dock",
-        "on": "Your agents stay at the edge of the screen. Wavex keeps running when you close its window.",
-        "off": "Your agents at the edge of the screen, with how each is doing and what needs you.",
-        "terms": "dock agents floating bar tray edge screen always on top window background needs you"
+        "on": "可调整侧栏大小或折叠为图标。关闭主窗口后，Wavex 会继续运行。",
+        "off": "在其他应用旁的浮动侧栏中查看进度和问题。",
+        "terms": "dock agents floating sidebar resize collapse bar tray edge screen always on top window background needs you"
       },
       "autostart": {
         "label": "Start Wavex when you sign in",
@@ -1582,6 +1587,9 @@
       }
     },
     "providers": {
+      "managed": "在 {device} 上安装和登录。凭据保存在该电脑上。请仅在官方页面输入你刚申请的设备代码。",
+      "install_failed": "无法在 {device} 上安装 {name}。请检查连接并重试。",
+      "device_failed": "设备登录失败。请检查 Codex 是否为最新版本，以及是否已启用设备代码登录。",
       "title": "提供方",
       "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse install enable disable accounts sign in login",
       "agent_settings": "智能体设置",
@@ -1738,6 +1746,14 @@
     },
     "devices": {
       "title": "设备",
+      "pair": "配对电脑",
+      "pair_hint": "添加你信任的个人服务器，然后在此管理提供商。",
+      "pair_terms": "配对 服务器 安装 设备 代码",
+      "pair_trust": "仅在你信任的电脑上输入此一次性代码。它能访问你的工作区，你也能在上面运行命令。",
+      "pair_linux": "全新 Linux 安装。运行此命令，然后在提示时输入代码。",
+      "pair_existing": "已安装 Wavex？请先停止引擎，运行此命令，然后重新启动引擎。",
+      "copy_install": "复制 Linux 安装命令",
+      "manage_providers": "管理 {name} 的提供商",
       "terms": "设备 电脑远程 此设备 其他设备 重命名 移除 删除 machines computers remote this device other devices rename remove delete forget",
       "yours": {
         "label": "你的设备",
@@ -1804,6 +1820,47 @@
     },
     "projects": {
       "title": "项目",
+      "git": {
+        "title": "Git 与设备",
+        "terms": "关联 电脑 传输 克隆 仓库 登录 同步 状态 GitHub 拉取 推送",
+        "intro": "每台电脑各自保留工作副本。克隆会从 origin 获取默认分支。推送已提交的更改后，在其他电脑上获取并快进。",
+        "done": "完成",
+        "offline": "离线",
+        "linked": "已关联",
+        "unlinked": "尚未关联工作副本",
+        "status": "刷新",
+        "fetch": "获取",
+        "push": "推送",
+        "pull": "快进",
+        "clone": "克隆并关联",
+        "attach": "关联现有目录",
+        "auth": "检查 GitHub",
+        "login": "登录 GitHub",
+        "confirm": "确认",
+        "cancel": "取消",
+        "working": "正在处理…",
+        "failed": "无法访问此电脑。请检查连接和 Wavex 版本。",
+        "clean": "干净",
+        "dirty": "有本地更改",
+        "counts": "领先 {ahead} · 落后 {behind}",
+        "upstream": "同步需要 origin 上的同名分支，且获取和推送地址必须一致。",
+        "noorigin": "没有可共享的 origin。请使用不含凭据的 HTTPS 或 Git SSH 地址。",
+        "wait": "刷新源工作副本以启用关联。",
+        "destination": "目标文件夹",
+        "folder": "此电脑上的绝对路径。克隆时输入父目录或用 ~ 表示主目录。关联时输入工作副本根目录。",
+        "login_review": "授权 {device} 上的 GitHub CLI 并将其设为该电脑的 GitHub HTTPS 凭据助手？请仅授权你信任的电脑。",
+        "login_started": "请在 10 分钟内到 GitHub 输入此代码以授权 {device}。保持此窗口打开，切勿分享代码。",
+        "ready": "已验证 GitHub 登录并配置 Git HTTPS。",
+        "expired": "无法验证 GitHub 登录和设置。请检查电脑后重试。",
+        "signed": "GitHub CLI 已登录。",
+        "unsigned": "GitHub CLI 尚未登录。",
+        "push_review": "将 {device} 上的 {branch}（{head}）推送至 {origin}？",
+        "pull_review": "从 {origin} 获取并快进 {device} 上的 {branch}？",
+        "clone_review": "在 {device} 上将 {origin} 克隆到 {path} 下并关联？",
+        "attach_review": "关联 {device} 上 {path} 的现有工作副本？",
+        "updated": "已完成。状态已刷新。",
+        "diverged": "分支已分叉，请在此电脑上解决。"
+      },
       "description": "你的会话所在的文件夹，按设备列出。",
       "terms": "项目 文件夹 仓库 重命名 移除 删除 访达 文件管理器 资源管理器 projects folders repositories repos rename remove delete forget finder file manager explorer 图标 表情 颜色 icon emoji color picture",
       "yours": {
@@ -2940,7 +2997,7 @@
         "shell_palette": "搜索",
         "shell_check_updates": "检查更新…",
         "shell_settings": "设置",
-        "shell_office": "Office",
+        "shell_office": "概览",
         "shell_tasks": "Tasks",
         "shell_devices": "Devices",
         "shell_find": "查找",
@@ -2998,7 +3055,7 @@
       "reload_interface": "重新加载界面",
       "commands": "命令",
       "run": "运行",
-      "default_interface": "使用 Wavex v3",
+      "default_interface": "使用 Wavex v4",
       "copy_markdown": "将对话拷贝为 Markdown",
       "clear_history": "清除提示词历史",
       "history_cleared": "已清除提示词历史"
@@ -3355,7 +3412,7 @@
     },
     "dock": {
       "title": "Keep your agents in view",
-      "body": "The dock is a small strip at the edge of your screen. It shows how each agent is doing and what needs you, and a click opens Wavex right there.",
+      "body": "在浮动侧栏中查看进度、回答问题或打开任务。拖动边缘可调整宽度，也可以折叠为图标。",
       "picture": "The agent dock at the edge of a screen, with three agents in it",
       "show": "Wavex keeps running when you close its window. You can move the dock or turn it off at any time.",
       "autostart": "Wavex starts in the background, so your routines run after a restart."
@@ -4464,7 +4521,7 @@
       "tasks_line": "Every task handed to an agent, by where it stands.",
       "needs_line": "What agents asked you, what went wrong and what finished.",
       "devices_line": "Where your agents live and run.",
-      "back_to_office": "Back to the office",
+      "back_to_office": "返回概览",
       "empty": "No agents yet.",
       "working_on": "Working on {title}",
       "needs_n": "{n, plural, one {Needs you once} other {Needs you # times}}",
@@ -4490,6 +4547,20 @@
     "chief": "Chief",
     "offline_title": "Agents aren't available right now",
     "archive_failed": "Couldn't archive the agent",
+    "work": {
+      "overview": "概览",
+      "stalled": "等待或受阻",
+      "delegated": "已委派",
+      "recent": "最近完成",
+      "start": "给团队设定目标",
+      "hint": "负责人可以分配任务、跟进进度，并把需要你决定的问题带回来。",
+      "goal": "让团队做什么？",
+      "lead": "团队负责人",
+      "brief": "任务说明（可选）",
+      "brief_hint": "填写说明后立即开始，留空则打开草稿。",
+      "send": "开始任务",
+      "retry": "任务已创建。请在对话中重新发送说明。"
+    },
     "tabs": {
       "stage": "Office",
       "inbox": "Needs you",
@@ -5100,6 +5171,19 @@
     "label": "Agent dock",
     "move": "Move the dock",
     "doing": "{state}: {task}",
+    "title": "智能体",
+    "back": "返回智能体列表",
+    "collapse": "收起",
+    "expand": "展开",
+    "off": "关闭停靠栏",
+    "open_main": "打开 Wavex",
+    "resize": "调整停靠栏大小",
+    "requests": "{n, plural, other {# 个请求待回复}}",
+    "sections": {
+      "needs": "需要你处理",
+      "agents": "智能体",
+      "tasks": "进行中"
+    },
     "needs": {
       "label": "{n, plural, one {# thing needs you} other {# things need you}}",
       "waiting": "{n, plural, one {# thing is waiting for you} other {# things are waiting for you}}"
@@ -5112,6 +5196,7 @@
     },
     "call": {
       "start": "Start a call",
+      "with": "呼叫 {name}",
       "end": "End the call",
       "end_with": "End the call with {name}"
     },
@@ -5139,6 +5224,7 @@
   "usage": {
     "title": "活动与用量",
     "head": {
+      "importing": "正在导入之前的活动，当前仅显示部分统计。",
       "reading": "正在读取运行记录…",
       "line": "你的套餐额度，以及运行了什么",
       "updated": "更新于{ago}",

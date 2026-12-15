@@ -363,6 +363,15 @@ pub enum StateOutcome {
 
 const CURRENT_RESYNC_EPOCH: u32 = 1;
 
+/// HTTPS can acknowledge a write before we have the room's copy of its
+/// rows. Keep it visible across a failed pull and restart, but never push
+/// it again or advance the read cursor past other devices' changes.
+#[derive(Clone, Serialize, Deserialize)]
+struct AwaitingRows {
+    seq: u64,
+    ops: Vec<RowOp>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedState {
@@ -380,6 +389,8 @@ struct PersistedState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guest: Option<String>,
     rows: Vec<RegistryRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    awaiting_rows: Vec<AwaitingRows>,
     pending: Vec<PendingBatch>,
 }
 
@@ -393,6 +404,8 @@ struct PersistedDelta {
     clock: HlcClock,
     local_writes: bool,
     rows: Vec<RegistryRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    awaiting_rows: Vec<AwaitingRows>,
     pending: Vec<PendingBatch>,
 }
 
@@ -402,6 +415,7 @@ pub struct RegistryDoc {
     server_seq: u64,
     gc_floor: u64,
     clock: HlcClock,
+    awaiting_rows: Vec<AwaitingRows>,
     pending: Vec<PendingBatch>,
     local_only: bool,
     local_writes: bool,
@@ -424,6 +438,7 @@ impl RegistryDoc {
             server_seq: 0,
             gc_floor: 0,
             clock: HlcClock::default(),
+            awaiting_rows: Vec::new(),
             pending: Vec::new(),
             local_only: false,
             local_writes: false,
@@ -506,6 +521,12 @@ impl RegistryDoc {
         }
         self.local_only = local_only;
         if local_only {
+            for batch in std::mem::take(&mut self.awaiting_rows) {
+                for op in &batch.ops {
+                    self.fold_op(op);
+                }
+                self.generation += 1;
+            }
             let pending = std::mem::take(&mut self.pending);
             if pending.is_empty() {
                 return;
@@ -586,6 +607,7 @@ impl RegistryDoc {
             local_writes: self.local_writes,
             guest: self.guest.as_ref().map(|guest| guest.member.clone()),
             rows,
+            awaiting_rows: self.awaiting_rows.clone(),
             pending: self.pending.clone(),
         };
         Ok(serde_json::to_vec(&state)?)
@@ -607,6 +629,7 @@ impl RegistryDoc {
             clock: self.clock.clone(),
             local_writes: self.local_writes,
             rows,
+            awaiting_rows: self.awaiting_rows.clone(),
             pending: self.pending.clone(),
         };
         Ok(Some(serde_json::to_vec(&delta)?))
@@ -674,6 +697,7 @@ impl RegistryDoc {
         self.gc_floor = delta.gc_floor;
         self.clock = delta.clock;
         self.local_writes = delta.local_writes;
+        self.awaiting_rows = delta.awaiting_rows;
         self.pending = delta.pending;
         for row in delta.rows {
             self.put_authoritative(row);
@@ -709,6 +733,7 @@ impl RegistryDoc {
         doc.clock = state.clock;
         doc.local_writes = state.local_writes;
         doc.guest = state.guest.map(|member| guest::Guest { member });
+        doc.awaiting_rows = state.awaiting_rows;
         doc.pending = state.pending;
         for row in state.rows {
             doc.authoritative
@@ -845,6 +870,7 @@ impl RegistryDoc {
         rows: Vec<RegistryRow>,
     ) -> StateOutcome {
         self.generation += 1;
+        self.retire_delivered(seq);
         if !full {
             for row in rows {
                 self.put_authoritative(row);
@@ -916,6 +942,10 @@ impl RegistryDoc {
 
     #[must_use]
     pub fn apply_rows(&mut self, seq: u64, rows: Vec<RegistryRow>) -> bool {
+        // A concurrent HTTPS pull can already have passed this broadcast.
+        if seq < self.server_seq {
+            return true;
+        }
         self.generation += 1;
         for row in rows {
             self.put_authoritative(row);
@@ -925,26 +955,46 @@ impl RegistryDoc {
         }
         if seq > self.server_seq {
             self.server_seq = seq;
+            self.retire_delivered(seq);
         }
         true
     }
 
-    pub fn ack_batch(&mut self, batch: &str, _seq: u64) -> bool {
-        let before = self.pending.len();
-        let acked: Vec<RowOp> = self
-            .pending
-            .iter()
-            .filter(|b| b.batch == batch)
-            .flat_map(|b| b.ops.iter().cloned())
-            .collect();
-        self.pending.retain(|b| b.batch != batch);
-        self.touch_ops(&acked);
-        if self.pending.len() != before {
-            self.generation += 1;
-            true
-        } else {
-            false
+    fn retire_delivered(&mut self, seq: u64) {
+        if self.awaiting_rows.is_empty() {
+            return;
         }
+        for batch in std::mem::take(&mut self.awaiting_rows) {
+            if batch.seq <= seq {
+                self.touch_ops(&batch.ops);
+            } else {
+                self.awaiting_rows.push(batch);
+            }
+        }
+    }
+
+    pub fn ack_batch(&mut self, batch: &str, seq: u64) -> bool {
+        self.ack_batch_where(batch, seq, |_| true)
+    }
+
+    pub fn ack_batch_where(&mut self, batch: &str, seq: u64, accepted: impl Fn(&RowOp) -> bool) -> bool {
+        let Some(at) = self.pending.iter().position(|b| b.batch == batch) else {
+            return false;
+        };
+        let mut acked = self.pending.remove(at);
+        self.touch_ops(&acked.ops);
+        // The socket delivers rows before the ack. Guest views are always
+        // replaced by the room, including when access has been withdrawn.
+        if acked.over_https && self.guest.is_none() && seq > self.server_seq {
+            acked.ops.retain(|op| {
+                matches!(op.kind.as_str(), KIND_CHATS | KIND_AGENTS | KIND_AGENT_GROUPS) && accepted(op)
+            });
+            if !acked.ops.is_empty() {
+                self.awaiting_rows.push(AwaitingRows { seq, ops: acked.ops });
+            }
+        }
+        self.generation += 1;
+        true
     }
 
     pub fn take_pushable(&mut self) -> Vec<PendingBatch> {
@@ -1269,7 +1319,7 @@ impl RegistryDoc {
     }
 
     fn pending_ops(&self) -> impl Iterator<Item = &RowOp> {
-        self.pending.iter().flat_map(|b| &b.ops)
+        self.awaiting_rows.iter().flat_map(|b| &b.ops).chain(self.pending.iter().flat_map(|b| &b.ops))
     }
 
     fn overlay_row_or_tombstone(&self, kind: &str, id: &str) -> Option<RegistryRow> {

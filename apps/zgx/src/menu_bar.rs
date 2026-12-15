@@ -34,7 +34,7 @@ pub const HOST_COMMANDS: &str = "wavex.";
 
 pub const DEFAULT_INTERFACE_KEY: &str = "cmd+alt+shift+home";
 
-const USE_WAVEX_TITLE: &str = "Use Wavex v3";
+const USE_WAVEX_TITLE: &str = "Use Wavex v4";
 
 pub fn is_plugins(command: &Command) -> bool {
     command.id.contains('/')

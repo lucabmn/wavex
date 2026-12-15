@@ -21,6 +21,8 @@ pub(crate) struct Query {
     to: i64,
     map_from: Option<i64>,
     map_to: Option<i64>,
+    #[serde(default)]
+    progressive: bool,
 }
 
 pub(crate) struct Ledger {
@@ -223,8 +225,16 @@ impl Ledger {
 
     // Read snapshots without starting sync, creating missing docs or retaining
     // every transcript in the live cache. Only hold the writer per imported chat.
-    fn backfill(&self, chats: &[Chat], docs: &DocHost) -> rusqlite::Result<()> {
-        let _guard = self.backfill.lock().unwrap_or_else(|e| e.into_inner());
+    fn backfill(&self, chats: &[Chat], docs: &DocHost, background: bool) -> rusqlite::Result<()> {
+        let _guard = if background {
+            match self.backfill.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+                Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
+            }
+        } else {
+            self.backfill.lock().unwrap_or_else(|e| e.into_inner())
+        };
         let (done, cutoff): (bool, i64) = self.db().query_row(
             "SELECT imported,cutoff FROM meta WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
         if done { return Ok(()); }
@@ -235,8 +245,11 @@ impl Ledger {
                 raw.import(&bytes)?;
                 Ok(SessionDoc::from_doc(raw).read_entries()?)
             })();
+            // A corrupt transcript is isolated. A database write failure must
+            // remain retryable and must never commit a false completion marker.
             match entries {
-                Ok(entries) => self.import(chat, docs.device_id(), cutoff, entries)?,
+                Ok(entries) if !entries.is_empty() => self.import(chat, docs.device_id(), cutoff, entries)?,
+                Ok(_) => {}
                 Err(error) => tracing::warn!(%error, chat = %chat.id, "could not import usage"),
             }
         }
@@ -265,9 +278,16 @@ impl Ledger {
         Ok(json!({"tracked_since": since, "rows": rows}))
     }
 
-    pub fn report(&self, query: Query, workspace: &WorkspaceHost, docs: &DocHost) -> Result<Value, String> {
+    pub fn report(self: &std::sync::Arc<Self>, query: Query, workspace: &WorkspaceHost, docs: &DocHost) -> Result<Value, String> {
         let chats = workspace.read_chats().map_err(|e| e.to_string())?;
-        self.backfill(&chats, docs).map_err(|e| e.to_string())?;
+        // Older callers expect a complete report. The desktop can show recorded
+        // turns immediately and refresh while the one-time snapshot scan runs.
+        let importing = query.progressive && !self.db()
+            .query_row("SELECT imported FROM meta WHERE id=1", [], |row| row.get::<_, bool>(0))
+            .map_err(|e| e.to_string())?;
+        if !query.progressive {
+            self.backfill(&chats, docs, false).map_err(|e| e.to_string())?;
+        }
         let mut data = self.rows(query).map_err(|e| e.to_string())?;
         let titles: std::collections::HashMap<_, _> = chats.iter().map(|c| (&*c.id, &c.title)).collect();
         let agents: std::collections::HashMap<_, _> = workspace.read_agents().into_iter()
@@ -275,6 +295,18 @@ impl Ledger {
         for row in data["rows"].as_array_mut().unwrap() {
             row["title"] = json!(row["chat"].as_str().and_then(|id| titles.get(id)));
             row["agent_name"] = json!(row["agent"].as_str().and_then(|id| agents.get(id)));
+        }
+        if importing {
+            data["importing"] = json!(true);
+            if self.backfill.try_lock().is_ok() {
+                let ledger = self.clone();
+                let docs = docs.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) = ledger.backfill(&chats, &docs, true) {
+                        tracing::warn!(%error, "could not finish importing usage");
+                    }
+                });
+            }
         }
         Ok(data)
     }
@@ -305,7 +337,7 @@ mod tests {
     }
 
     fn all() -> Query {
-        Query { from: 0, to: now_ms()+1, map_from: None, map_to: None }
+        Query { from: 0, to: now_ms()+1, map_from: None, map_to: None, progressive: false }
     }
 
     #[test]

@@ -45,7 +45,7 @@ pub(crate) fn moved(before: &[(String, f32)], after: &[(String, f32)]) -> (Optio
 }
 
 fn texts() -> std::collections::HashMap<String, String> {
-    let source = std::fs::read_to_string(ui().join("long_chat_fixture.luau")).unwrap();
+    let source = std::fs::read_to_string(ui().join("long_chat_fixture.luau")).unwrap().replace("\r\n", "\n");
     let mut out = std::collections::HashMap::new();
     let mut rest = source.as_str();
     while let Some(at) = rest.find(" = [[") {

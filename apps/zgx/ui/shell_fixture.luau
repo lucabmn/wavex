@@ -642,6 +642,19 @@ end
 projects_stub.icon_file = function(url: string): any
 	return answer(uploaded[url] or "assets/favicons/wavex.png")
 end
+projects_stub.git = function(device: string, action: string, args: any): any
+	note(`project_git:{device}:{action}:{args.space or ""}:{args.path or ""}`)
+	if action == "login" then return answer({ code = "TEST-1234", flow = "fixture" }) end
+	if action == "loginStatus" then return answer({ signedIn = args.flow == "fixture" }) end
+	if action == "auth" then return answer({ signedIn = true }) end
+	return answer({
+		space = if device == "mac" then "atlas" else "atlas-clone",
+		path = if device == "mac" then "/work/atlas" else "/srv/atlas-clone",
+		repository = "commit:atlas", origin = "https://github.com/example/atlas.git",
+		branch = "main", head = "0123456789", dirty = device == "box",
+		tracking = true, ahead = if device == "mac" then 1 else 0, behind = if device == "box" then 1 else 0,
+	})
+end
 projects_stub.delete = function(id: string): any
 	note(`delete_project:{id}`)
 	for i, p in model.projects do

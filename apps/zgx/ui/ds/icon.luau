@@ -9,6 +9,7 @@ export type Name =
 	| "copy"
 	| "more-horizontal"
 	| "pen"
+	| "quote"
 	| "refresh"
 	| "settings-minimalistic"
 	| "settings"

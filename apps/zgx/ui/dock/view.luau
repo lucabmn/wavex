@@ -1,4 +1,4 @@
--- The dock's content: a dark, softly rounded strip of the person's agents against the screen's edge, the chief first, each a round face with how it is doing, the count of what needs the person above them and a call button under them. A click on a seat opens that agent's chat beside the strip (dock/chat); a click on it again closes it, on another seat swaps it. While no chat is open, the pointer on a seat shows a card with its name and what it is doing. It tells its window (src/dock.rs) which parts of it are there to see and press; the rest of the window is air the pointer goes through.
+-- The dock's content: a floating sidebar of the person's agents beside the screen's edge, in the look of the main window's sidebar. At its head what waits for the person, then each agent in a quiet row with how it is doing, then what the agents are at; at its foot the call. A click on a row opens that chat in the sidebar itself (dock/chat), with a way back to the list. The person resizes it by its inner side and its foot, folds it to a rail of faces, or turns it off; the window (src/dock.rs) keeps all of that in dock.json and is told here how large the sidebar is.
 
 local ds = require("@ds")
 local motion = require("@ds/motion")
@@ -13,7 +13,7 @@ local M = {}
 ui.theme.tokens {
 	dock = {
 		strip = { radius = 24 },
-		panel = { radius = 24 },
+		panel = { radius = 16 },
 		field = { radius = 20 },
 		bubble = { radius = 18, mine = "{wavex.secondary.hover}", theirs = "{wavex.secondary.bg}" },
 	},
@@ -24,80 +24,38 @@ local function tell(name: string, arg: any)
 	pcall(ui.invoke, name, arg)
 end
 
--- What the pointer is on: an agent's id, "needs" for the count, "call" for the call button, or nothing.
-local over = ui.state("dock_over", "")
-local pressed = ui.state("dock_pressed", "")
-local dragging = ui.state("dock_dragging", false)
--- How far the list of seats is scrolled, and how far it was as the open panel's seat was clicked.
-local scrolled = ui.state("dock_scrolled", 0)
-local opened_at = ui.state("dock_opened_at", 0)
--- Why the last call couldn't be started, for a moment: the strip has no room for a notice, so its card says it.
+-- Why the last call couldn't be started, for a moment.
 local call_said = ui.state("dock_call_said", "")
+-- Folded to the rail, as last chosen here until the window says so too.
+local folded_said = ui.state("dock_folded_said", nil :: boolean?)
+-- The size while a grip is held, and the size it was let go at until the window has kept it.
+local live_size = ui.state("dock_live_size", nil :: { w: number, h: number }?)
+local kept_size = ui.state("dock_kept_size", nil :: { w: number, h: number }?)
+local grip_axes = ui.state("dock_grip", "")
+local grip_from = { w = dock.W, h = dock.H }
+local dragging = ui.state("dock_dragging", false)
 
 local function needs(): boolean
 	return dock.needing() > 0
 end
 
--- The open panel's place among the seats.
-local function open_index(): number?
-	local id = dock.opened:get()
-	if id == "" then
-		return nil
+function M.collapsed(): boolean
+	local said = folded_said:get()
+	if said ~= nil then
+		return said
 	end
-	for i, a in dock.agents:get() do
-		if a.id == id then
-			return i
-		end
-	end
-	return nil
+	return dock.window:get().collapsed == true
 end
 
 local laid = ui.computed(function(): dock.Layout
-	local at = open_index()
-	local open: dock.Open? = if at then { index = at, scrolled = opened_at:get() } else nil
-	return dock.layout(#dock.agents:get(), needs(), dock.window:get(), dock.can_call(), open)
+	local win = dock.window:get()
+	local size = live_size:get() or kept_size:get()
+	return dock.layout(win, M.collapsed(), size, { count = #dock.agents:get(), needs = needs(), call = dock.can_call() })
 end)
-
-local function panel_open(): boolean
-	return laid:get().panel ~= nil
-end
-
-local function on_call(): boolean
-	return over:get() == "call" and not dragging:get() and dock.can_call()
-end
-
--- The row the pointer is on: 0 for the count, an agent's place from 1, nothing otherwise.
-local function over_index(): number?
-	local id = over:get()
-	if id == "" or dragging:get() then
-		return nil
-	elseif id == "needs" then
-		return if needs() then 0 else nil
-	end
-	for i, a in dock.agents:get() do
-		if a.id == id then
-			return i
-		end
-	end
-	return nil
-end
-
--- The card shows while the pointer is on a row and no chat is open beside the strip, where the window has room for it.
-local function card_shown(): boolean
-	return (over_index() ~= nil or on_call()) and dock.window:get().shaped and not panel_open()
-end
-
-local function card_y(): number
-	if on_call() then
-		return dock.call_card_y(laid:get())
-	end
-	return dock.card_y(laid:get(), over_index() or 1, scrolled:get())
-end
 
 ui.effect(function()
 	local l = laid:get()
-	local card: dock.Rect? = if card_shown() then { x = l.card_x, y = card_y(), w = dock.CARD_W, h = dock.CARD_H } else nil
-	tell("dock.layout", { count = #dock.agents:get(), w = l.w, h = l.h, solid = dock.solid(l, card), anchor = l.strip })
+	tell("dock.layout", { count = #dock.agents:get(), w = l.w, h = l.h, solid = dock.solid(l), anchor = { x = 0, y = 0, w = l.w, h = l.h } })
 end)
 
 -- The tray's menu is the host's to draw, in the words of the language shown here.
@@ -110,26 +68,43 @@ ui.effect(function()
 	})
 end)
 
+-- The pointer went on while a grip is held: the size follows it.
+ui.effect(function()
+	local s = dock.stretch:get()
+	local axes = grip_axes:get()
+	if axes == "" or not s.on then
+		return
+	end
+	live_size:set(dock.stretched(grip_from, s.dx, s.dy, dock.window:peek().edge, axes))
+end)
+
 function M.close()
 	ui.batch(function()
 		dock.opened:set("")
+		dock.task:set({ agent = "", chat = "" })
 		dock.pinned:set(false)
 	end)
 end
 
--- Opens an agent's chat beside the strip, or closes it when it is the one open.
-function M.toggle(id: string)
-	if dock.opened:peek() == id then
-		M.close()
-		return
-	end
-	ui.batch(function()
-		opened_at:set(scrolled:peek())
-		dock.opened:set(id)
-	end)
+-- Folds the sidebar to its rail, or unfolds it.
+function M.fold(on: boolean)
+	folded_said:set(on)
+	tell("dock.collapse", on)
 end
 
--- The panel takes the keyboard while it is open, to be written in, and gives it back as it closes. An agent that leaves the strip takes its panel with it.
+-- Opens an agent's chat in the sidebar, or the main window where the sidebar can't show it.
+function M.go(a: roster.Agent, task: string?)
+	if dock.chats_here(a) then
+		if M.collapsed() then
+			M.fold(false)
+		end
+		dock.open(a, task)
+	else
+		tell("dock.open", { agent = a.id, chat = task })
+	end
+end
+
+-- The open chat takes the keyboard, to be written in, and gives it back as it closes. An agent that leaves the list takes its chat with it.
 local was_open = false
 ui.effect(function()
 	local open = dock.opened:get() ~= ""
@@ -139,98 +114,46 @@ ui.effect(function()
 	end
 end)
 ui.effect(function()
-	if dock.opened:get() ~= "" and open_index() == nil and #dock.agents:get() > 0 then
+	if dock.opened:get() ~= "" and dock.open_agent() == nil and #dock.agents:get() > 0 then
 		ui.after(0, function()
-			if open_index() == nil then
+			if dock.open_agent() == nil then
 				M.close()
 			end
 		end)
 	end
 end)
--- The person went to another window: the panel closes unless it is kept open.
-local was_active = false
-ui.effect(function()
-	local active = dock.active:get()
-	if active then
-		was_active = true
-	elseif was_active then
-		was_active = false
-		if dock.opened:peek() ~= "" and not dock.pinned:peek() then
-			M.close()
+
+local function failed_call(err: any)
+	local why = parts.why(err)
+	call_said:set(why)
+	ui.after(6000, function()
+		if call_said:peek() == why then
+			call_said:set("")
 		end
+	end)
+end
+
+local function who_called(): string
+	local a = if dock.calling() then dock.called() else dock.callee()
+	return if a then a.name else ""
+end
+
+local function call_label(): string
+	if not dock.calling() then
+		return ui.t("agents.call.tooltip", { name = who_called() }):get()
 	end
-end)
-
-local function hover(id: string)
-	return function(inside: boolean)
-		if inside then
-			over:set(id)
-		elseif over:peek() == id then
-			over:set("")
-		end
-	end
+	local who = who_called()
+	return if who ~= "" then ui.t("dock.call.end_with", { name = who }):get() else ui.t("dock.call.end"):get()
 end
 
-local function cell(props: { [any]: any }): Node
-	props.w = dock.STRIP
-	props.h = dock.ROW
-	props.shrink = 0
-	props.items = "center"
-	props.justify = "center"
-	return ui.row(props)
-end
-
--- How much a seat grows: opened, pressed, under the pointer, at rest.
-local function seat_scale(id: string): () -> number
-	return function(): number
-		if pressed:get() == id then
-			return 0.92
-		elseif dock.opened:get() == id then
-			return 1.12
-		elseif over:get() == id and not dragging:get() then
-			return 1.06
-		end
-		return 1
-	end
-end
-
-local function grown(id: string): any
-	return motion.spring(ui.computed(seat_scale(id)), { stiffness = 420, damping = 26 })
-end
-
-local function press(id: string): { [string]: any }
+-- The handle the sidebar is moved by: along its edge, or across to the other one.
+local function drag_handlers(): { [string]: any }
 	return {
 		on_press = function()
-			pressed:set(id)
-		end,
-		on_release = function()
-			if pressed:peek() == id then
-				pressed:set("")
+			if dock.window:peek().shaped then
+				dragging:set(true)
+				tell("dock.drag", "start")
 			end
-		end,
-	}
-end
-
--- The handle the dock is moved by: along its edge, or across to the other one.
-local function grip(): Node
-	return ui.row {
-		id = "dock-grip",
-		w = dock.STRIP,
-		h = dock.GRIP,
-		shrink = 0,
-		items = "end",
-		justify = "center",
-		color = "$text.tertiary",
-		cursor = "grab",
-		label = ui.t("dock.move"),
-		role = "img",
-		-- Where the window can't be moved by its content there is nothing to hold, only the room it keeps.
-		invisible = function(): boolean
-			return not dock.window:get().shaped
-		end,
-		on_press = function()
-			dragging:set(true)
-			tell("dock.drag", "start")
 		end,
 		on_pointer_move = function()
 			if dragging:peek() then
@@ -243,268 +166,373 @@ local function grip(): Node
 				tell("dock.drag", "end")
 			end
 		end,
-		ds.Icon { name = "grip-horizontal", size = 14 },
 	}
 end
 
--- A round button of the strip's: the count, the call.
-local function round(props: { [any]: any }): Node
-	props.interactive = true
-	props.w = dock.SEAT
-	props.h = dock.SEAT
-	props.items = "center"
-	props.justify = "center"
-	props.rounded = "$radius.full"
-	props.cursor = "pointer"
-	props.hover = { bg = "$hover" }
-	props.active = { bg = "$pressed" }
-	return parts.pressable(props)
+local function head_button(props: { [any]: any }): Node
+	props.size = "md"
+	props.tone = props.tone or "quiet"
+	return ds.IconButton(props)
 end
 
-local function needing(): Node
+-- The fold points at the screen's edge the sidebar folds towards, the unfold away from it.
+local function fold_icon(folding: boolean): () -> any
+	return function(): any
+		local right = dock.window:get().edge ~= "left"
+		return if folding == right then "alt-arrow-right" else "alt-arrow-left"
+	end
+end
+
+local function head(): Node
+	local drag = drag_handlers()
+	return ui.row {
+		id = "dock-head",
+		w_full = true,
+		h = dock.HEAD,
+		shrink = 0,
+		pl = "$space.4",
+		pr = "$space.2",
+		gap = "$space.1",
+		items = "center",
+		ui.row {
+			id = "dock-grip",
+			grow = 1,
+			min_w = 0,
+			h_full = true,
+			items = "center",
+			gap = "$space.2",
+			cursor = "grab",
+			on_press = drag.on_press,
+			on_pointer_move = drag.on_pointer_move,
+			on_release = drag.on_release,
+			ds.Text { ui.t("dock.title"), style = "body", weight = "$font.weight.semibold", truncate = true },
+			ui.show(needs, ds.Count { n = dock.needing, tone = "warning", solid = true }),
+		},
+		head_button {
+			id = "dock-open-main",
+			icon = "arrow-up-right",
+			label = ui.t("dock.open_main"),
+			on_click = function()
+				tell("dock.open", {})
+			end,
+		},
+		head_button {
+			id = "dock-collapse",
+			icon = fold_icon(true),
+			label = ui.t("dock.collapse"),
+			on_click = function()
+				M.fold(true)
+			end,
+		},
+		head_button {
+			id = "dock-off",
+			icon = "close",
+			label = ui.t("dock.off"),
+			on_click = function()
+				tell("dock.off", true)
+			end,
+		},
+	}
+end
+
+-- A section's title over its rows.
+local function section(id: string, title: () -> string, trail: Node?): Node
+	return ui.row {
+		id = id,
+		w_full = true,
+		h = ui.raw(28, "a section title's line"),
+		shrink = 0,
+		px = "$space.3",
+		pt = "$space.2",
+		items = "center",
+		ds.SectionTitle { title, trail = trail },
+	}
+end
+
+-- A quiet row of two lines: what, then whose and what it says. Pressed like the sidebar's own rows.
+local function line_row(props: { id: string?, label: () -> string, icon: Node, title: () -> string, sub: () -> string, on_click: () -> () }): Node
+	return parts.pressable {
+		id = props.id,
+		class = "dock-row",
+		direction = "row",
+		interactive = true,
+		role = "button",
+		label = props.label,
+		w_full = true,
+		h = ui.raw(40, "a two-line row, a step of the buttons"),
+		shrink = 0,
+		px = "$space.3",
+		gap = "$space.3",
+		items = "center",
+		rounded = "$radius.lg",
+		cursor = "pointer",
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
+		on_click = props.on_click,
+		ui.row { w = ui.raw(20, "the status sign's column"), shrink = 0, justify = "center", props.icon },
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			gap = 0,
+			ds.Text { props.title, style = "body", truncate = true, literal = true },
+			ds.Text { props.sub, style = "caption", tone = "tertiary", truncate = true, literal = true },
+		},
+	}
+end
+
+local function card_title(card: model.Card): string
+	if card.main or card.chat.title == "" then
+		return card.agent.name
+	end
+	return card.chat.title
+end
+
+local function inbox(): Node
+	local function shown(): boolean
+		return #dock.inbox:get() > 0 or dock.requests() > 0
+	end
 	return ui.show(
-		needs,
-		cell {
-			on_hover = hover("needs"),
-			round {
-				id = "dock-needs",
-				class = "dock-needs",
-				relative = true,
-				color = "$text.secondary",
+		shown,
+		ui.column {
+			id = "dock-inbox",
+			w_full = true,
+			shrink = 0,
+			gap = 0,
+			section(
+				"dock-inbox-title",
+				function(): string
+					return ui.t("dock.sections.needs"):get()
+				end,
+				head_button {
+					id = "dock-needs",
+					icon = "inbox",
+					label = function(): string
+						return ui.t("dock.needs.label", { n = dock.needing() }):get()
+					end,
+					on_click = function()
+						tell("dock.open", { needs = true })
+					end,
+				}
+			),
+			ui.each(dock.inbox :: any, function(_c: model.Card, _i: number, now: State<model.Card>): Node
+				return line_row {
+					label = function(): string
+						local c = now:get()
+						return `{card_title(c)}, {c.agent.name}`
+					end,
+					icon = ds.StatusIcon {
+						kind = function(): any
+							return if now:get().chat.status == "failed" then "failed" else "input"
+						end,
+						size = 16,
+					},
+					title = function(): string
+						return card_title(now:get())
+					end,
+					sub = function(): string
+						local c = now:get()
+						local said = model.note(c.chat)
+						return if said then `{c.agent.name} · {said}` else c.agent.name
+					end,
+					on_click = function()
+						local c = now:peek()
+						M.go(c.agent, if c.main then nil else c.chat.id)
+					end,
+				}
+			end, {
+				key = function(c: model.Card): string
+					return c.chat.id
+				end,
+			}),
+			-- What only the main window answers: a line that opens it there.
+			ui.show(function(): boolean
+				return dock.requests() > 0
+			end, line_row {
+				id = "dock-requests",
 				label = function(): string
-					return ui.t("dock.needs.label", { n = dock.needing() }):get()
+					return ui.t("dock.requests", { n = dock.requests() }):get()
+				end,
+				icon = ds.Icon { name = "inbox", size = 16 },
+				title = function(): string
+					return ui.t("dock.requests", { n = dock.requests() }):get()
+				end,
+				sub = function(): string
+					return ui.t("dock.open_main"):get()
 				end,
 				on_click = function()
 					tell("dock.open", { needs = true })
 				end,
-				ds.Icon { name = "inbox", size = 20 },
-				ui.div {
-					absolute = true,
-					right = 0,
-					top = 2,
-					ds.Count { n = dock.needing, solid = true },
+			}),
+		}
+	)
+end
+
+local function agents(): Node
+	return ui.column {
+		id = "dock-agents",
+		w_full = true,
+		shrink = 0,
+		gap = 0,
+		section("dock-agents-title", function(): string
+			return ui.t("dock.sections.agents"):get()
+		end),
+		ui.each(dock.agents :: any, function(_a: roster.Agent, _i: number, now: State<roster.Agent>): Node
+			local id = now:peek().id
+			return ui.div {
+				id = `dock-agent-{id}`,
+				w_full = true,
+				px = "$space.1",
+				opacity = function(): number
+					return if model.standing_of(id).offline then 0.55 else 1
+				end,
+				ds.AgentRow.Row {
+					agent = function(): any
+						return dock.row(now:get())
+					end,
+					compact = function(): boolean
+						return true
+					end,
+					selected = function(): boolean
+						return dock.opened:get() == id
+					end,
+					says = function(_a: any): string
+						return dock.mood(now:get())
+					end,
+					on_click = function()
+						M.go(now:peek())
+					end,
+				},
+			}
+		end, {
+			key = function(a: roster.Agent): string
+				return a.id
+			end,
+		}),
+	}
+end
+
+local function tasks(): Node
+	return ui.show(
+		function(): boolean
+			return #dock.working:get() > 0
+		end,
+		ui.column {
+			id = "dock-tasks",
+			w_full = true,
+			shrink = 0,
+			gap = 0,
+			section("dock-tasks-title", function(): string
+				return ui.t("dock.sections.tasks"):get()
+			end),
+			ui.each(dock.working :: any, function(_c: model.Card, _i: number, now: State<model.Card>): Node
+				return line_row {
+					label = function(): string
+						local c = now:get()
+						return `{card_title(c)}, {c.agent.name}`
+					end,
+					icon = ds.StatusIcon { kind = "working", size = 16 },
+					title = function(): string
+						return card_title(now:get())
+					end,
+					sub = function(): string
+						return now:get().agent.name
+					end,
+					on_click = function()
+						local c = now:peek()
+						M.go(c.agent, c.chat.id)
+					end,
+				}
+			end, {
+				key = function(c: model.Card): string
+					return c.chat.id
+				end,
+			}),
+		}
+	)
+end
+
+-- The call: whoever the dock reaches, and while there is a call how it stands, and a click ends it.
+local function foot(): Node
+	return ui.show(
+		dock.can_call,
+		ui.row {
+			id = "dock-foot",
+			w_full = true,
+			h = dock.FOOT,
+			shrink = 0,
+			px = "$space.2",
+			items = "center",
+			border_sides = { 1, 0, 0, 0 },
+			border_color = "$border.subtle",
+			parts.pressable {
+				id = "dock-call",
+				class = "dock-call",
+				direction = "row",
+				interactive = true,
+				role = "button",
+				w_full = true,
+				h = ui.raw(40, "the call's row, a step of the buttons"),
+				px = "$space.3",
+				gap = "$space.3",
+				items = "center",
+				rounded = "$radius.lg",
+				cursor = "pointer",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				color = function(): string
+					return if dock.calling() then "$danger" else "$text.secondary"
+				end,
+				label = call_label,
+				on_click = function()
+					call_said:set("")
+					dock.toggle_call(failed_call)
+				end,
+				ui.show(dock.calling, ds.Icon { name = "phone-down", size = 18 }, ds.Icon { name = "waveform", size = 18 }),
+				ds.Text {
+					function(): string
+						if call_said:get() ~= "" then
+							return call_said:get()
+						elseif dock.calling() then
+							return dock.call_status()
+						end
+						return ui.t("dock.call.with", { name = who_called() }):get()
+					end,
+					style = "body",
+					tone = "secondary",
+					truncate = true,
+					literal = true,
+					grow = 1,
 				},
 			},
 		}
 	)
 end
 
-local function seat(_a: roster.Agent, _i: number, now: State<roster.Agent>): Node
-	local id = now:peek().id
-	local function open(): boolean
-		return dock.opened:get() == id
-	end
-	local p = press(id)
-	return cell {
-		on_hover = hover(id),
-		parts.pressable {
-			class = "dock-agent",
-			interactive = true,
-			w = dock.SEAT,
-			h = dock.SEAT,
-			items = "center",
-			justify = "center",
-			rounded = "$radius.full",
-			cursor = "pointer",
-			-- Open: a grey fill around the face and a firmer edge, as anything chosen shows.
-			bg = function(): string
-				return if open() then "$selection.item" else "#00000000"
-			end,
-			border = 1,
-			border_color = function(): string
-				return if open() then "$border.strong" else "#00000000"
-			end,
-			scale = grown(id),
-			on_press = p.on_press,
-			on_release = p.on_release,
-			label = function(): string
-				local a = now:get()
-				return `{a.name}, {dock.mood(a)}`
-			end,
-			opacity = function(): number
-				return if model.standing_of(id).offline then 0.55 else 1
-			end,
-			on_click = function()
-				pressed:set("")
-				local a = now:peek()
-				if dock.chats_here(a) then
-					M.toggle(id)
-				else
-					tell("dock.open", { agent = id })
-				end
-			end,
-			parts.Face {
-				size = dock.FACE,
-				agent = function(): roster.Agent?
-					return now:get()
-				end,
-			},
-		},
-	}
-end
-
--- The call button: it calls whoever the dock reaches, and while there is a call it says so and ends it. Like every row it is pressed without the window taking the keyboard.
-local function failed_call(err: any)
-	local why = parts.why(err)
-	call_said:set(why)
-	ui.after(6000, function()
-		if call_said:peek() == why then
-			call_said:set("")
-		end
-	end)
-end
-
-local function calling(): Node
-	local function who(): string
-		local a = if dock.calling() then dock.called() else dock.callee()
-		return if a then a.name else ""
-	end
-	return ui.show(
-		dock.can_call,
-		cell {
-			on_hover = hover("call"),
-			round {
-				id = "dock-call",
-				class = "dock-call",
-				color = function(): string
-					return if dock.calling() then "$danger" else "$text.secondary"
-				end,
-				label = function(): string
-					if not dock.calling() then
-						return ui.t("agents.call.tooltip", { name = who() }):get()
-					end
-					return if who() ~= "" then ui.t("dock.call.end_with", { name = who() }):get() else ui.t("dock.call.end"):get()
-				end,
-				on_click = function()
-					call_said:set("")
-					dock.toggle_call(failed_call)
-				end,
-				ui.show(dock.calling, ds.Icon { name = "phone-down", size = 20 }, ds.Icon { name = "waveform", size = 20 }),
-			},
-		}
-	)
-end
-
--- Who or what the pointer is on, and what it is doing.
-local function card(): Node
-	local function agent(): roster.Agent?
-		if over:get() == "call" then
-			return if dock.calling() then dock.called() else dock.callee()
-		end
-		return roster.agent(over:get())
-	end
+local function list(): Node
 	return ui.column {
-		id = "dock-card",
-		absolute = true,
-		left = function(): number
-			return laid:get().card_x
-		end,
-		top = card_y,
-		w = dock.CARD_W,
-		h = dock.CARD_H,
-		px = "$space.4",
-		justify = "center",
-		gap = "$wavex.space.hair",
-		rounded = "$radius.xl",
-		bg = "$wavex.menu.solid",
-		border = 1,
-		border_color = "$border",
-		ui.row {
+		w_full = true,
+		h_full = true,
+		head(),
+		ui.scroll {
+			id = "dock-list",
 			w_full = true,
-			items = "center",
-			gap = "$space.1",
-			ui.show(function(): boolean
-				local a = agent()
-				return a ~= nil and a.chief == true
-			end, ui.div { color = "$text.tertiary", shrink = 0, ds.Icon { name = "star-bold", size = 12 } }),
-			ds.Text {
-				function(): string
-					if over:get() == "needs" then
-						return ui.t("agents.tabs.inbox"):get()
-					end
-					local a = agent()
-					if a then
-						return a.name
-					end
-					return if over:get() == "call" then ui.t("shell.voice.title"):get() else ""
-				end,
-				style = "body",
-				weight = "$font.weight.medium",
-				truncate = true,
-				literal = true,
+			grow = 1,
+			overscroll = "contain",
+			fade = { 12, 24 },
+			ui.column {
+				w_full = true,
+				pb = "$space.2",
+				gap = "$space.1",
+				inbox(),
+				agents(),
+				tasks(),
 			},
 		},
-		ds.Text {
-			function(): string
-				if over:get() == "needs" then
-					return ui.t("dock.needs.waiting", { n = dock.needing() }):get()
-				end
-				if over:get() == "call" then
-					if call_said:get() ~= "" then
-						return call_said:get()
-					end
-					return if dock.calling() then dock.call_status() else ui.t("dock.call.start"):get()
-				end
-				local a = agent()
-				return if a then dock.doing(a) else ""
-			end,
-			style = "caption",
-			tone = "secondary",
-			truncate = true,
-			literal = true,
-		},
+		foot(),
 	}
 end
 
-local function strip(): Node
-	return ui.column {
-		id = "dock-strip",
-		absolute = true,
-		left = function(): number
-			return laid:get().strip.x
-		end,
-		top = function(): number
-			return laid:get().strip.y
-		end,
-		w = dock.STRIP,
-		h = function(): number
-			return laid:get().strip.h
-		end,
-		rounded = "$dock.strip.radius",
-		bg = "$wavex.menu.solid",
-		border = 1,
-		border_color = "$border",
-		overflow = "hidden",
-		role = "toolbar",
-		label = ui.t("dock.label"),
-		grip(),
-		needing(),
-		-- More seats than it shows: the list scrolls, and fades out at its ends.
-		ui.presence(function(): boolean
-			return #dock.agents:get() > dock.MOST
-		end, function(many: boolean): Node
-			return ui.scroll {
-				id = "dock-seats",
-				w = dock.STRIP,
-				h = function(): number
-					return laid:get().list_h
-				end,
-				shrink = 0,
-				offset = scrolled,
-				overscroll = "contain",
-				fade = if many then { 18, 30 } else nil,
-				ui.each(dock.agents :: any, seat, {
-					key = function(a: roster.Agent): string
-						return a.id
-					end,
-				}),
-			}
-		end, { w = dock.STRIP, shrink = 0 }),
-		calling(),
-	}
-end
-
-local function panel(): Node
+local function opened_chat(): Node
 	local function agent(): roster.Agent?
 		return dock.open_agent()
 	end
@@ -513,21 +541,236 @@ local function panel(): Node
 		local with = dock.called()
 		return dock.calling() and a ~= nil and with ~= nil and with.id == a.id
 	end
-	return ui.div {
-		id = "dock-panel-frame",
+	return chat.Panel {
+		inline = true,
+		agent = agent,
+		chat = dock.open_chat,
+		close = M.close,
+		main = function()
+			local a = agent()
+			if a then
+				tell("dock.open", { agent = a.id, chat = dock.open_chat() })
+			end
+		end,
+		call = function()
+			local a = agent()
+			if not a or (dock.calling() and not calling_this()) then
+				return
+			end
+			dock.toggle_call(failed_call, a)
+		end,
+		call_state = function(): chat.CallState
+			if not dock.calling() then
+				return "idle"
+			end
+			return if calling_this() then "this" else "other"
+		end,
+		call_label = function(): string
+			local a = agent()
+			local name = if a then a.name else ""
+			if not dock.calling() then
+				return ui.t("dock.panel.call", { name = name }):get()
+			elseif calling_this() then
+				return ui.t("dock.call.end_with", { name = name }):get()
+			end
+			local with = dock.called()
+			return ui.t("dock.panel.call_busy", { name = if with then with.name else "" }):get()
+		end,
+	}
+end
+
+-- The folded sidebar: a rail of faces with how each is doing, what waits, and the call; a click unfolds it at that agent's chat.
+local function rail(): Node
+	local function round(props: { [any]: any }): Node
+		props.interactive = true
+		props.role = props.role or "button"
+		props.w = ui.raw(40, "a rail seat")
+		props.h = ui.raw(40, "a rail seat")
+		props.items = "center"
+		props.justify = "center"
+		props.rounded = "$radius.full"
+		props.cursor = "pointer"
+		props.hover = { bg = "$hover" }
+		props.active = { bg = "$pressed" }
+		return ui.row { w_full = true, h = dock.RAIL_ROW, shrink = 0, items = "center", justify = "center", parts.pressable(props) }
+	end
+	local drag = drag_handlers()
+	return ui.column {
+		w_full = true,
+		h_full = true,
+		items = "center",
+		ui.column {
+			id = "dock-grip",
+			w_full = true,
+			h = dock.HEAD,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			on_press = drag.on_press,
+			on_pointer_move = drag.on_pointer_move,
+			on_release = drag.on_release,
+			head_button {
+				id = "dock-expand",
+				icon = fold_icon(false),
+				label = ui.t("dock.expand"),
+				on_click = function()
+					M.fold(false)
+				end,
+			},
+		},
+		ui.show(
+			needs,
+			round {
+				id = "dock-needs",
+				relative = true,
+				color = "$text.secondary",
+				label = function(): string
+					return ui.t("dock.needs.label", { n = dock.needing() }):get()
+				end,
+				on_click = function()
+					tell("dock.open", { needs = true })
+				end,
+				ds.Icon { name = "inbox", size = 18 },
+				ui.div { absolute = true, right = 0, top = 0, ds.Count { n = dock.needing, tone = "warning", solid = true } },
+			}
+		),
+		ui.scroll {
+			id = "dock-seats",
+			w_full = true,
+			grow = 1,
+			overscroll = "contain",
+			ui.each(dock.agents :: any, function(_a: roster.Agent, _i: number, now: State<roster.Agent>): Node
+				local id = now:peek().id
+				return round {
+					class = "dock-agent",
+					label = function(): string
+						local a = now:get()
+						return `{a.name}, {dock.mood(a)}`
+					end,
+					opacity = function(): number
+						return if model.standing_of(id).offline then 0.55 else 1
+					end,
+					on_click = function()
+						M.go(now:peek())
+					end,
+					parts.Face {
+						size = 32,
+						agent = function(): roster.Agent?
+							return now:get()
+						end,
+						status = function(): any
+							return parts.status(id)
+						end,
+					},
+				}
+			end, {
+				key = function(a: roster.Agent): string
+					return a.id
+				end,
+			}),
+		},
+		ui.show(
+			dock.can_call,
+			round {
+				id = "dock-call",
+				class = "dock-call",
+				color = function(): string
+					return if dock.calling() then "$danger" else "$text.secondary"
+				end,
+				label = call_label,
+				on_click = function()
+					call_said:set("")
+					dock.toggle_call(failed_call)
+				end,
+				ui.show(dock.calling, ds.Icon { name = "phone-down", size = 18 }, ds.Icon { name = "waveform", size = 18 }),
+			}
+		),
+	}
+end
+
+-- A grip at the sidebar's inner side, its foot, or their corner: held, the window measures the pointer and the size follows it.
+local function grip(axes: string): Node
+	local inner_left = function(): boolean
+		return dock.window:get().edge ~= "left"
+	end
+	local props: { [string]: any } = {
+		id = `dock-resize-{axes}`,
+		absolute = true,
+		cursor = "col_resize",
+		label = ui.t("dock.resize"),
+		on_press = function()
+			local p = laid:peek().panel
+			grip_from = { w = p.w, h = p.h }
+			grip_axes:set(axes)
+			tell("dock.resize", "start")
+		end,
+		on_pointer_move = function()
+			if grip_axes:peek() ~= "" then
+				tell("dock.resize", "move")
+			end
+		end,
+		on_release = function()
+			if grip_axes:peek() == "" then
+				return
+			end
+			tell("dock.resize", "end")
+			local size = live_size:peek()
+			ui.batch(function()
+				grip_axes:set("")
+				if size then
+					kept_size:set(size)
+					live_size:set(nil)
+				end
+			end)
+			if size then
+				tell("dock.size", size)
+			end
+		end,
+	}
+	if axes == "x" then
+		props.top = 0
+		props.bottom = dock.GRIP
+		props.w = dock.GRIP
+		props.left = function(): number
+			return if inner_left() then 0 else laid:get().panel.w - dock.GRIP
+		end
+	elseif axes == "y" then
+		props.left = dock.GRIP
+		props.right = dock.GRIP
+		props.bottom = 0
+		props.h = dock.GRIP
+		props.cursor = "row_resize"
+	else
+		props.bottom = 0
+		props.w = dock.CORNER
+		props.h = dock.CORNER
+		props.left = function(): number
+			return if inner_left() then 0 else laid:get().panel.w - dock.CORNER
+		end
+	end
+	-- Folded, or where the window can't be resized by its content, there is nothing to hold.
+	return ui.show(function(): boolean
+		return not M.collapsed() and dock.window:get().shaped
+	end, function(): Node
+		return ui.div(props)
+	end)
+end
+
+local function sidebar(): Node
+	return ui.column {
+		id = "dock-panel",
 		absolute = true,
 		left = function(): number
-			local p = laid:get().panel
-			return if p then p.x else 0
+			return laid:get().panel.x
 		end,
 		top = function(): number
-			local p = laid:get().panel
-			return if p then p.y else 0
+			return laid:get().panel.y
 		end,
-		w = dock.PANEL_W,
+		w = function(): number
+			return laid:get().panel.w
+		end,
 		h = function(): number
-			local p = laid:get().panel
-			return if p then p.h else dock.PANEL_H
+			return laid:get().panel.h
 		end,
 		rounded = "$dock.panel.radius",
 		bg = "$wavex.menu.solid",
@@ -535,56 +778,30 @@ local function panel(): Node
 		border_color = "$border",
 		shadow = "$wavex.menu.shadow",
 		overflow = "hidden",
+		role = "group",
+		label = ui.t("dock.label"),
 		on_mount = function(el: any)
 			if not motion.reduced_now() then
-				anime.animate(el, { opacity = { 0, 1 }, scale = { 0.97, 1 }, duration = 180, ease = "out(3)" })
+				anime.animate(el, { opacity = { 0, 1 }, duration = 160, ease = "out(3)" })
 			end
 		end,
-		chat.Panel {
-			agent = agent,
-			chat = function(): string?
-				local a = agent()
-				return if a then a.mainChatId else nil
-			end,
-			close = M.close,
-			main = function()
-				local a = agent()
-				if a then
-					tell("dock.open", { agent = a.id, chat = a.mainChatId })
-					if not dock.pinned:peek() then
-						M.close()
-					end
-				end
-			end,
-			call = function()
-				local a = agent()
-				if not a then
-					return
-				end
-				if dock.calling() and not calling_this() then
-					-- Another call is on: this button doesn't end it from here.
-					return
-				end
-				dock.toggle_call(failed_call, a)
-			end,
-			call_state = function(): chat.CallState
-				if not dock.calling() then
-					return "idle"
-				end
-				return if calling_this() then "this" else "other"
-			end,
-			call_label = function(): string
-				local a = agent()
-				local name = if a then a.name else ""
-				if not dock.calling() then
-					return ui.t("dock.panel.call", { name = name }):get()
-				elseif calling_this() then
-					return ui.t("dock.call.end_with", { name = name }):get()
-				end
-				local with = dock.called()
-				return ui.t("dock.panel.call_busy", { name = if with then with.name else "" }):get()
-			end,
-		},
+		-- Folded, open at a chat, or the list: each built afresh, so a chat's field and scroll start anew.
+		ui.presence(function(): string
+			if M.collapsed() then
+				return "rail"
+			end
+			return if dock.open_agent() then `chat:{dock.opened:get()}:{dock.open_chat() or ""}` else "list"
+		end, function(what: string): Node
+			if what == "rail" then
+				return rail()
+			elseif what == "list" then
+				return list()
+			end
+			return opened_chat()
+		end),
+		grip("x"),
+		grip("y"),
+		grip("xy"),
 	}
 end
 
@@ -594,17 +811,7 @@ function M.Dock(): Node
 		w_full = true,
 		h_full = true,
 		relative = true,
-		strip(),
-		ui.show(card_shown, card),
-		-- The panel is built again for each agent opened: its field and its scroll start afresh.
-		ui.presence(function(): string
-			return if panel_open() then dock.opened:get() else ""
-		end, function(id: string): Node
-			if id == "" then
-				return ui.div {}
-			end
-			return panel()
-		end),
+		sidebar(),
 	}
 end
 

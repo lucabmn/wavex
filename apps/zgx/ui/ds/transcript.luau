@@ -1936,7 +1936,7 @@ local function Transcript(props: Props): Node
 		if props.on_mention then
 			table.insert(out, {
 				label = locale.s("ds.transcript.mention"),
-				icon = "chat-round-line",
+				icon = "quote",
 				on_select = function()
 					take(props.on_mention, q)
 				end,
@@ -1968,9 +1968,10 @@ local function Transcript(props: Props): Node
 			end
 			return true
 		end)
-		local function word(text: Label, label: Label, act: ((q: Quote.Quote) -> ())?): Node
+		local function word(text: Label, label: Label, act: ((q: Quote.Quote) -> ())?, hint: string): Node
 			return ui.button {
 				label = label,
+				tooltip = hint,
 				h = WORD,
 				px = "$wavex.space.snug",
 				rounded = "$radius.full",
@@ -2014,8 +2015,8 @@ local function Transcript(props: Props): Node
 			items = "center",
 			shadow = "$shadow.md",
 			selectable = false,
-			word(locale.t("ds.transcript.mention"), locale.t("ds.transcript.mention_hint"), props.on_mention),
-			word(locale.t("ds.transcript.attach"), locale.t("ds.transcript.attach_hint"), props.on_attach),
+			word(locale.t("ds.transcript.mention"), locale.t("ds.transcript.mention_hint"), props.on_mention, locale.s("ds.transcript.mention_hint")),
+			word(locale.t("ds.transcript.attach"), locale.t("ds.transcript.attach_hint"), props.on_attach, locale.s("ds.transcript.attach_hint")),
 		}
 		control.contain(glass.style(bar, "menu"), { radius = "$radius.full", inset = "$wavex.space.hair", border = 1 })
 		return ui.row(bar)
@@ -2335,6 +2336,14 @@ local function Transcript(props: Props): Node
 		w_full = true,
 		h_full = true,
 		Lightbox.Host(),
+		-- Escape puts the Quote / Attach pill away with the selection it stood for.
+		on_key = function(e: KeyEvent): boolean?
+			if e.key == "Escape" and not e.shift and not e.cmd and not e.alt and spot:peek() ~= nil then
+				take(nil, nil)
+				return true
+			end
+			return nil
+		end,
 		on_hover = function(inside: boolean)
 			if not inside then
 				hover:set("")

@@ -6,6 +6,8 @@ local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local status = require("@ds/status")
 local sessions = require("@account/sessions")
+local agents = require("@account/agents")
+local pair = require("@app/screens/settings/pair_computer")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
 local team_devices = require("@app/screens/settings/team_devices")
@@ -16,6 +18,7 @@ M.ID = "devices"
 M.TITLE = "Devices"
 
 search.index(M.ID, ui.t("settings.devices.title"), ui.t("settings.devices.terms"), {
+	{ key = "pair", title = ui.t("settings.devices.pair"), terms = ui.t("settings.devices.pair_terms") },
 	{ key = "devices", title = ui.t("settings.devices.yours.label"), terms = ui.t("settings.devices.yours.terms") },
 	{ key = "devices", title = ui.t("settings.devices.rename_one.label"), terms = ui.t("settings.devices.rename_one.terms") },
 	{ key = "devices", title = ui.t("settings.devices.remove_one.label"), terms = ui.t("settings.devices.remove_one.terms") },
@@ -278,7 +281,30 @@ local function device_row(_d: sessions.Device, _i: number, d: State<sessions.Dev
 			lead = rename.lead(icon),
 			badge = if d:peek().here then ds.Badge { ui.t("settings.devices.this_device"), size = "sm" } else nil,
 			truncate = true,
-			control = ui.div { ref = trigger, menu },
+			control = ui.row {
+				items = "center",
+				gap = "$space.1",
+				ui.show(function(): boolean
+					local platform = d:get().platform
+					return (d:get().here or online()) and (platform == "linux" or platform == "macos" or platform == "windows")
+						and not string.match(id, "^tdev%-")
+				end, ds.Button {
+					ui.t("settings.providers.title"),
+					label = function(): string
+						return ui.t("settings.devices.manage_providers", { name = name_of(d:get()) }):get()
+					end,
+					size = "sm",
+					tone = "secondary",
+					on_click = function()
+						local current = device(id)
+						if current and (current.here or current.online) then
+							agents.target(if current.here then nil else id)
+							require("@app/screens/shell/route").settings("providers")
+						end
+					end,
+				}),
+				ui.div { ref = trigger, menu },
+			},
 		},
 		lead = function(): Node
 			return rename.lead(icon)
@@ -361,6 +387,7 @@ function M.view(): Node
 					end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 				}
 			),
+			search.anchor("pair", pair.Section()),
 			-- The team's own devices, for its admins: beside the person's, never among them.
 			search.anchor("team-devices", team_devices.Section()),
 		},

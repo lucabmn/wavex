@@ -105,7 +105,7 @@ function M.kind(item: any): (string, string)
 	if item.kind == "comment" then
 		return "comment", "chat-round-line"
 	elseif item.kind == "annotation" and item.quote then
-		return "quote", "cursor"
+		return "quote", "quote"
 	elseif item.kind == "annotation" then
 		return "annotation", "cursor"
 	elseif item.kind == "chat" then
@@ -165,7 +165,7 @@ function M.shown(p: Pack): { any }
 		})
 	end
 	for _, q in p.quotes do
-		table.insert(out, { kind = "file", icon = "cursor", name = Quote.where(q), meta = Quote.excerpt(q.text) })
+		table.insert(out, { kind = "file", icon = "quote", name = Quote.where(q), meta = Quote.excerpt(q.text) })
 	end
 	for _, chip in Annotation.shown(p.picks) do
 		table.insert(out, chip)

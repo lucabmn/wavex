@@ -4,6 +4,15 @@ use zgx_script::{ScriptHost, Value};
 use crate::{auth::text, engine};
 
 pub fn install(host: &ScriptHost) {
+    host.async_action("projects.git", |arg| {
+        let allowed = crate::plugins::preview::refuse("projects.git");
+        async move {
+            allowed?;
+            let params = git_params(&arg)?;
+            let result = engine::get().call("ProjectGit", params).await?;
+            Ok(value(&result))
+        }
+    });
     host.async_action("projects.folders", |arg| async move {
         let mut params = json!({});
         if let Some(path) = field(&arg, "path") {
@@ -77,6 +86,20 @@ pub fn install(host: &ScriptHost) {
     } });
 }
 
+// Always name the owner, even for this computer. An unavailable device
+// must never turn a remote operation into one on the main desktop.
+fn git_params(arg: &Value) -> Result<Json, String> {
+    let device = field(arg, "device").ok_or("Choose a computer")?;
+    let action = field(arg, "action").ok_or("Choose a Git action")?;
+    let mut params = json!({ "targetDeviceId": device, "action": action });
+    for key in ["space", "path", "repository", "origin", "head", "branch", "flow"] {
+        if let Some(value) = field(arg, key) {
+            params[key] = Json::from(value);
+        }
+    }
+    Ok(params)
+}
+
 async fn call(method: &str, mut params: Json, arg: &Value) -> Result<Json, String> {
     if arg.field("remote").is_some_and(Value::truthy)
         && let Some(device) = field(arg, "device")
@@ -96,6 +119,13 @@ fn value(json: &Json) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn git_never_falls_back_to_this_computer_or_forwards_credentials() {
+        let arg = zgx_script::Value::from_json(r#"{"device":"box","action":"login","token":"ignored","remote":false}"#).unwrap();
+        assert_eq!(super::git_params(&arg).unwrap(), serde_json::json!({"targetDeviceId":"box","action":"login"}));
+        assert!(super::git_params(&zgx_script::Value::Nil).is_err());
+    }
+
     #[test]
     fn another_devices_calls_name_it() {
         let arg = |remote: bool| zgx_script::Value::from_json(&format!(r#"{{"device":"box","remote":{remote}}}"#)).unwrap();

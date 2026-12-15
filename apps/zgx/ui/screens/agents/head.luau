@@ -16,6 +16,7 @@ local M = {}
 local task_open = ui.state("agent_task_open", false)
 local task_agent = ui.state("agent_task_agent", "")
 local task_title = ui.state("agent_task_title", "")
+local task_brief = ui.state("agent_task_brief", "")
 local task_busy = ui.state("agent_task_busy", false)
 local deleting_open = ui.state("agent_delete_open", false)
 local deleting = ui.state("agent_delete_id", "")
@@ -33,6 +34,16 @@ function M.open_chat(id: string)
 	for _, chat in sessions.now:get().chats do
 		if chat.id == id and private.pending(roster.agent(chat.agent_id)) then
 			return
+		end
+	end
+	for parent, children in sessions.now:get().children or {} do
+		for _, child in children do
+			if child.id == id then
+				if private.pending(roster.agent(child.agent_id)) then return end
+				route.open_session(parent)
+				require("@app/screens/chat/lanes").open(parent, { kind = "side_chat", id = id, title = child.title })
+				return
+			end
 		end
 	end
 	route.open_session(id)
@@ -53,6 +64,7 @@ function M.hand_over(agent: string)
 	ui.batch(function()
 		task_agent:set(agent)
 		task_title:set("")
+		task_brief:set("")
 		task_busy:set(false)
 		task_open:set(true)
 	end)
@@ -64,14 +76,26 @@ local function create_task()
 	end
 	task_busy:set(true)
 	local title = string.match(task_title:peek(), "^%s*(.-)%s*$") or ""
+	local brief = string.match(task_brief:peek(), "^%s*(.-)%s*$") or ""
 	roster.create_task(task_agent:peek(), if title ~= "" then title else nil):after(function(chat: any)
 		ui.batch(function()
 			task_busy:set(false)
 			task_open:set(false)
 		end)
-		if type(chat) == "string" then
+		if type(chat) ~= "string" then return end
+		if brief == "" then
 			M.open_chat(chat)
+			return
 		end
+		-- The task already exists. On a send failure keep the text in
+		-- that chat for retry, never create a second task.
+		ui.call("chat.send", { session = chat, text = brief }):after(function()
+			M.open_chat(chat)
+		end, function(err: any)
+			require("@app/screens/chat/shared").set_draft_of(chat, "text", brief)
+			M.open_chat(chat)
+			toast.show { title = ui.t("agents.work.retry"):get(), body = parts.why(err), tone = "danger" }
+		end)
 	end, function(err: any)
 		task_busy:set(false)
 		toast.show { title = ui.t("agents.task.failed"):get(), body = parts.why(err), tone = "danger" }
@@ -189,10 +213,12 @@ local function dialogs(): Node
 				local a = roster.agent(task_agent:get())
 				return ui.t("agents.task.title", { name = if a then a.name else "" }):get()
 			end) :: any,
-			body = ui.t("agents.task.hint"),
+			body = ui.t("agents.work.brief_hint"),
 			size = "sm",
 			confirm = {
-				label = ui.t("agents.task.create"),
+				label = function()
+					return if string.match(task_brief:get(), "%S") then ui.t("agents.work.send"):get() else ui.t("agents.task.create"):get()
+				end,
 				keep_open = true,
 				busy = function(): boolean
 					return task_busy:get()
@@ -207,6 +233,13 @@ local function dialogs(): Node
 				end,
 				autofocus = true,
 				on_commit = create_task,
+				w_full = true,
+			},
+			ds.TextArea {
+				value = task_brief,
+				label = ui.t("agents.work.brief"),
+				rows = 3,
+				max_rows = 6,
 				w_full = true,
 			},
 		},
@@ -576,13 +609,13 @@ function M.ChatHead(props: { chat: () -> string? }): Node
 		if id == "" then
 			return ui.div {}
 		end
-		return M.Head {
-			agent = function(): string?
-				return id
-			end,
-			tab = function(): string
-				return "chat"
-			end,
+		return ui.column {
+			w_full = true, shrink = 0,
+			M.Head {
+				agent = function(): string? return id end,
+				tab = function(): string return "chat" end,
+			},
+			require("@app/screens/agents/work").Crew(props.chat),
 		}
 	end, { w_full = true, shrink = 0 })
 end

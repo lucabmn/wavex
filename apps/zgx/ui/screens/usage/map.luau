@@ -220,6 +220,12 @@ local function the_map(map: any, side: number, label_w: number, right_w: number)
 	local rows: { [any]: any } = { w_full = true, gap = "$wavex.space.hair" }
 	for li, lane in lanes do
 		local cells: { [any]: any } = { items = "center", gap = "$wavex.space.hair", shrink = 0 }
+		-- The square chosen in this lane (0: none here). Each square follows its lane's, not the choice itself: a pointer
+		-- moving over the map wakes the squares of the lanes it touches, not every square of every lane.
+		local chosen = ui.computed(function(): number
+			local s = selected:get()
+			return if s ~= nil and s.lane == li then s.cell else 0
+		end)
 		for ci = 1, CELLS do
 			local ms = lane.cells[ci] or 0
 			local at = start + (ci - 1) * HALF
@@ -251,20 +257,22 @@ local function the_map(map: any, side: number, label_w: number, right_w: number)
 				relative = true,
 				shrink = 0,
 				square(level, size(), extra, fill),
+				-- Built only where it shows: hundreds of squares otherwise each pay for an edge that one of them wears.
 				ui.show(function(): boolean
-					local s = selected:get()
-					return s ~= nil and s.lane == li and s.cell == ci
-				end, ui.div {
-					absolute = true,
-					left = -2,
-					top = -2,
-					right = -2,
-					bottom = -2,
-					rounded = "$radius.sm",
-					border = 1,
-					border_color = "$text.primary",
-					pointer_events = "none",
-				}),
+					return chosen:get() == ci
+				end, function(): Node
+					return ui.div {
+						absolute = true,
+						left = -2,
+						top = -2,
+						right = -2,
+						bottom = -2,
+						rounded = "$radius.sm",
+						border = 1,
+						border_color = "$text.primary",
+						pointer_events = "none",
+					}
+				end),
 			})
 		end
 		local name = ui.row {

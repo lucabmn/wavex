@@ -23,7 +23,7 @@ pub struct Official {
 pub const OFFICIAL: &[Official] =
     &[Official { id: "wavex-v2", name: "Wavex v2", description: "The single-page layout from before Wavex v3." }];
 
-pub const DEFAULT_NAME: &str = "Wavex v3";
+pub const DEFAULT_NAME: &str = "Wavex v4";
 pub const DEFAULT_DESCRIPTION: &str = "The default interface. Chats can sit side by side.";
 
 pub fn find(id: &str) -> Option<Official> {
@@ -382,7 +382,7 @@ mod tests {
         let listed = live::installed(&t);
         assert!(listed.iter().find(|i| i.id == "wavex-v2").unwrap().official.is_none());
         std::fs::remove_file(t.join("wavex-v2/.imported.json")).unwrap();
-        write(&t, ".wavex/wavex-template.json", r#"{"name":"Wavex v3","author":"Wavex"}"#);
+        write(&t, ".wavex/wavex-template.json", r#"{"name":"Wavex v4","author":"Wavex"}"#);
         let listed = live::installed(&t);
         assert_eq!(listed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [live::BUILTIN, "wavex-v2", "my-v2"], "the default, Wavex's, then the rest");
         assert_eq!(listed[1].official, Some(V2));

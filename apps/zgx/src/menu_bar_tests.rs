@@ -377,7 +377,7 @@ fn the_host_s_own_items_follow_a_preview_and_no_script_takes_their_ids() {
         vec![
             ("Toggle sidebar".into(), "shell.toggle_sidebar".into()),
             ("Keep Dusk…".into(), crate::plugins::KEEP_TEMPLATE.into()),
-            ("Use Wavex v3".into(), crate::plugins::USE_WAVEX_TEMPLATE.into()),
+            ("Use Wavex v4".into(), crate::plugins::USE_WAVEX_TEMPLATE.into()),
         ]
     );
     let none = crate::menu_bar::Bar::of(&commands, &[], &[], None);
@@ -395,7 +395,7 @@ fn the_default_interface_key_is_the_host_s_whatever_a_script_declares() {
     assert_eq!(held, vec![crate::plugins::USE_WAVEX_TEMPLATE.to_string()]);
     assert!(bar.reserved.contains(&key), "reserved: {:?}", bar.reserved);
     let why = bar.dropped.iter().find(|d| d.plugin == "thief").map(|d| d.why.clone());
-    assert_eq!(why, Some(crate::menu_bar::Why::Wavexs("Use Wavex v3".into())));
+    assert_eq!(why, Some(crate::menu_bar::Why::Wavexs("Use Wavex v4".into())));
     let own: Vec<String> = items(&bar.own).into_iter().filter(|(_, _, k)| k.as_ref() == Some(&key)).map(|(_, a, _)| a).collect();
     assert_eq!(own, vec![crate::plugins::USE_WAVEX_TEMPLATE.to_string()]);
 }

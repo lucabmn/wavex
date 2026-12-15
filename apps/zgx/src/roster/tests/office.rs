@@ -6,6 +6,7 @@ use zgx_script::testing::TestApp;
 fn studio(asked: Rc<RefCell<Vec<(String, Json)>>>, command: &str) -> TestApp {
     let mut app = pages(asked);
     assert!(app.host.run_command(command), "no command {command}");
+    app.host.set_state("agents_show_office", zgx_script::Value::Bool(true)).unwrap();
     app.host.run_command("agents_page.open");
     app.frames(40);
     assert_eq!(app.error(), None);
@@ -151,6 +152,7 @@ fn the_bar_under_the_office_sends_what_the_person_types_into_the_chiefs_own_chat
         });
     });
     assert!(app.host.run_command("agents_page.studio"));
+    app.host.set_state("agents_show_office", zgx_script::Value::Bool(true)).unwrap();
     app.host.run_command("agents_page.open");
     app.frames(40);
     assert_eq!(app.error(), None);
@@ -196,6 +198,7 @@ fn what_the_bar_could_not_send_stays_in_it_with_why_beside_it() {
         host.async_action("chat.send", |_| async { Err("The device is offline".to_owned()) });
     });
     assert!(app.host.run_command("agents_page.studio"));
+    app.host.set_state("agents_show_office", zgx_script::Value::Bool(true)).unwrap();
     app.host.run_command("agents_page.open");
     app.frames(40);
     app.fill("#agents-office-bar >> role:textbox \"Message to Maya\"", "Plan the offsite for May");
@@ -242,4 +245,72 @@ fn an_office_of_the_chief_alone_invites_a_first_hire_and_one_with_no_chief_a_chi
     let mut app = studio(asked, "agents_page.studio");
     assert!(app.find("#agents-office-invite").is_none(), "{}", app.tree());
     assert!(app.find("#agents-office-hire").is_some(), "{}", app.tree());
+}
+
+#[test]
+fn overview_dispatches_once_and_groups_only_this_leads_delegations() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = pages_at("ui/agents_page_fixture.luau", asked.clone(), json!({ "available": false, "apps": [] }), false, |host, asked| {
+        let asked = asked.clone();
+        host.async_action("chat.send", move |args| {
+            asked.borrow_mut().push(("chat.send".to_owned(), value_json(&args)));
+            async move { Ok(Value::Nil) }
+        });
+    });
+    app.host.run_command("agents_page.studio");
+    app.host.run_command("agents_page.open");
+    app.frames(36);
+    assert!(app.find("#agents-overview").is_some(), "{}", app.tree());
+    assert!(app.find("#agents-stage").is_none());
+    assert!(app.find("#work-thread-s-billing").is_some());
+    app.fill("#agents-overview >> role:textbox \"What should the team do?\"", "  Check this week's release  ");
+    app.frames(5);
+    app.click("#dispatch");
+    app.frames(32);
+    let sent = all(&asked, "chat.send");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["session"], json!("maya-main"));
+    assert_eq!(sent[0]["text"], json!("Check this week's release"));
+    app.click("#crew-toggle");
+    app.frames(16);
+    assert!(app.find("#work-thread-s-upload").is_some());
+    assert!(app.find("#work-thread-s-billing").is_none());
+    app.click("#work-thread-s-refund");
+    app.frames(24);
+    assert!(app.find("#crew-toggle").is_none());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn office_is_optional_and_switches_back_to_work() {
+    let mut app = pages(Default::default());
+    app.host.run_command("agents_page.studio");
+    app.host.run_command("agents_page.open");
+    app.frames(36);
+    for (name, view) in [("Office", "#agents-stage"), ("Overview", "#agents-overview")] {
+        app.click("#office-more");
+        app.frames(16);
+        menu_row(&mut app, name);
+        app.frames(36);
+        assert!(app.find(view).is_some(), "{}", app.tree());
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn assigned_child_is_also_visible_under_the_agent_that_delegated_it() {
+    let mut app = pages(Default::default());
+    app.host.run_command("agents_page.team");
+    app.host.run_command("agents_page.linked_work");
+    app.host.run_command("agents_page.open");
+    app.frames(36);
+    app.click("#open-lead");
+    app.frames(20);
+    app.click("#crew-toggle");
+    app.frames(20);
+    assert!(app.find("#work-thread-linked").is_some());
+    assert!(app.find("#work-thread-helper").is_none());
+    app.click("#work-thread-linked");
+    app.frames(20);
+    assert_eq!(app.error(), None);
 }

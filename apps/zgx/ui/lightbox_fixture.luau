@@ -18,6 +18,15 @@ local CARGO = ui.state("test_lightbox_cargo", {
 	{ id = "c3", kind = "image", name = "chip-tall.png", src = "assets/lightbox/tall.png" },
 } :: { cargo.Item })
 
+local is_open = ui.state("test_lightbox_open", false)
+local lifted = ui.state("test_lightbox_lifted", nil :: string?)
+ui.command {
+	id = "test.lightbox_motion",
+	title = "Toggle reduced motion",
+	run = function()
+		require("@ds/motion").reduce:toggle()
+	end,
+}
 local view = ui.state("test_lightbox_view", nil :: any)
 ui.command {
 	id = "test.lightbox_snapshots",
@@ -33,6 +42,8 @@ ui.command {
 	title = "Lightbox view",
 	run = function()
 		view:set(Lightbox._view())
+		lifted:set(Lightbox._lifted())
+		is_open:set(Lightbox.is_open())
 	end,
 }
 

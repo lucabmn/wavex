@@ -180,7 +180,7 @@ pub async fn login_with_code(config: EngineConfig, code: &str) -> anyhow::Result
         .map_err(|err| anyhow::anyhow!("{err}"))?;
     println!("Added this computer as your server ({}).", server.device_id());
     println!("Start or restart `wavex headless` to bring it online; it then shows up in Wavex under Agents, Devices.");
-    println!("Agents here use the logins found on this computer, so sign the ones you want in (for example `codex login`).");
+    println!("On your main computer, open Settings > Devices and choose Providers for this server to install agents and sign in.");
     Ok(())
 }
 

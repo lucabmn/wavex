@@ -35,19 +35,10 @@ export type Chat = {
 	preview: string?,
 }
 export type WaitingOn = { id: string, kind: string, label: string, chat: string?, device: string?, harness_name: string?, since: number? }
-export type Child = {
-	id: string,
+export type Child = Chat & {
 	parent: string,
-	title: string,
-	device: string,
-	status: string?,
-	updated: number,
-	created: number,
-	harness: string?,
-	agent: string?,
 	child_kind: string?,
 	harness_name: string?,
-	model: string?,
 	since: number?,
 }
 export type ProjectIcon = { emoji: string?, image: string?, hue: string? }

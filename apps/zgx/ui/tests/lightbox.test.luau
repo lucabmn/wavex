@@ -11,8 +11,14 @@ local function view(app: any): any
 	return app:state("test_lightbox_view")
 end
 
+local function is_open(app: any): boolean
+	app:command("test.lightbox_view")
+	return app:state("test_lightbox_open")
+end
+
 local function lifted(app: any): string?
-	return app:state("ds/lightbox.luau::lifted")
+	app:command("test.lightbox_view")
+	return app:state("test_lightbox_lifted")
 end
 
 local function line_of(app: any, needle: string): string
@@ -47,7 +53,7 @@ test("a thumbnail opens its picture fitted, its thumbnail lifted out; Escape clo
 	app:key("Escape")
 	app:frames(120)
 	expect(lifted(app)).to_be_nil()
-	expect(app:state("ds/lightbox.luau::open")).to_be_nil()
+	expect(is_open(app)).to_be(false)
 	expect(line_of(app, 'button "Open night.jpg"')).to_contain("focused")
 end)
 
@@ -125,12 +131,12 @@ test("a click on the picture doesn't close it; its Close does, focus back on the
 	app:frames(90)
 	app:click('"Image night.jpg"')
 	app:frames(30)
-	expect(app:state("ds/lightbox.luau::open")).never.to_be_nil()
+	expect(is_open(app)).to_be(true)
 	app:hover('"Image night.jpg"')
 	app:frames(5)
 	app:click('role:button "Close"')
 	app:frames(120)
-	expect(app:state("ds/lightbox.luau::open")).to_be_nil()
+	expect(is_open(app)).to_be(false)
 	expect(line_of(app, 'button "Open night.jpg"')).to_contain("focused")
 end)
 
@@ -146,7 +152,7 @@ end)
 
 test("with motion reduced (Wavex's own setting), it opens and closes as a short crossfade, nothing travelling", function()
 	local app = open_box()
-	app:set_state("ds/motion.luau::motion_reduce", true)
+	app:command("test.lightbox_motion")
 	app:frames(5)
 	app:click('"Open night.jpg"')
 	app:frames(2)
@@ -161,9 +167,9 @@ test("with motion reduced (Wavex's own setting), it opens and closes as a short 
 	app:frames(2)
 	expect(view(app).morphing).to_be(false)
 	app:frames(30)
-	expect(app:state("ds/lightbox.luau::open")).to_be_nil()
+	expect(is_open(app)).to_be(false)
 	expect(line_of(app, 'button "Open night.jpg"')).to_contain("focused")
-	app:set_state("ds/motion.luau::motion_reduce", false)
+	app:command("test.lightbox_motion")
 end)
 
 test("with motion as it is, it grows out of the thumbnail", function()

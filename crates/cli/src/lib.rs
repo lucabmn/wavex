@@ -45,6 +45,8 @@ enum Command {
         about = "The desktop app's background engine (`wavex-engine` where it ships separately): started by the app, it keeps sessions running with the app closed."
     )]
     Engine,
+    #[command(about = "Pair this computer with your personal account. Enter the one-time code from Settings > Devices at the prompt while the engine is stopped.")]
+    Pair,
     #[command(about = "Sign in and enable sync on the next engine start. On a server with no browser: `wavex login --code ABCD-EFGH`, with the code Wavex shows under Agents, Devices.")]
     Login {
         /// The code shown in Wavex when you add this computer as a server.
@@ -489,6 +491,14 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
     match cli.command {
         Some(Command::Headless) => engine(EngineCommand::Headless),
         Some(Command::Engine) => engine(EngineCommand::Engine),
+        Some(Command::Pair) => {
+            eprintln!("Only pair with your own account. Its owner can run commands on this computer.");
+            eprint!("One-time code from Wavex Settings > Devices: ");
+            match pairing_code(std::io::stdin().lock()) {
+                Ok(code) => engine(EngineCommand::Login(Some(code))),
+                Err(error) => Launch::Done(Err(error)),
+            }
+        }
         Some(Command::Login { code }) => engine(EngineCommand::Login(code)),
         Some(Command::Logout) => engine(EngineCommand::Logout),
         Some(Command::Status) => engine(EngineCommand::Status),
@@ -543,11 +553,33 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
     }
 }
 
+// Read after handing off to the engine helper. No code in argv, the installer,
+// shell history or the environment. Team enrollment uses a different format.
+fn pairing_code(input: impl std::io::BufRead) -> anyhow::Result<String> {
+    use std::io::BufRead;
+    let mut line = String::new();
+    input.take(32).read_line(&mut line)?;
+    let code = line.trim_end_matches(['\r', '\n']).to_ascii_uppercase();
+    anyhow::ensure!(
+        code.len() == 9
+            && code.bytes().enumerate().all(|(i, b)| {
+                if i == 4 {
+                    b == b'-'
+                } else {
+                    b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(&b)
+                }
+            }),
+        "Expected a personal pairing code like ABCD-EFGH from Settings > Devices."
+    );
+    Ok(code)
+}
+
 impl Command {
     fn runs_engine(&self) -> bool {
         match self {
             Self::Headless
             | Self::Engine
+            | Self::Pair
             | Self::Login { .. }
             | Self::Logout
             | Self::Status
@@ -628,6 +660,7 @@ mod tests {
         for expected in [
             &["headless"][..],
             &["engine"],
+            &["pair"],
             &["login"],
             &["logout"],
             &["status"],
@@ -662,6 +695,7 @@ mod tests {
         for args in [
             &["headless"][..],
             &["engine"],
+            &["pair"],
             &["login"],
             &["logout"],
             &["status"],
@@ -715,6 +749,15 @@ mod tests {
             Some(Command::Mcp { command }) => Ok(command),
             _ => panic!("not mcp"),
         }
+    }
+
+    #[test]
+    fn pair_accepts_only_a_personal_code_from_input() {
+        assert_eq!(pairing_code(&b"abcd-ef23\r\n"[..]).unwrap(), "ABCD-EF23");
+        for bad in ["", "ABCD-0000", "org.team.device.token", "ABCD-EFGH;echo", "ABCD-EFGH "] {
+            assert!(pairing_code(bad.as_bytes()).is_err());
+        }
+        assert!(command("0.0.0").try_get_matches_from(["wavex", "pair", "ABCD-EFGH"]).is_err());
     }
 
     #[test]

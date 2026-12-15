@@ -14,6 +14,17 @@ roster.now:set {
 	groups = {},
 }
 
+ui.command {
+	id = "composer.agent_arrives",
+	title = "Another teammate comes online",
+	run = function()
+		local now = table.clone(roster.now:peek())
+		now.agents = table.clone(now.agents)
+		table.insert(now.agents, 1, { id = "ada", name = "Ada", role = "Design", homeDeviceId = "mac" })
+		roster.now:set(now)
+	end,
+}
+
 local search = (files :: any).search
 ui.command {
 	id = "composer.search_hangs",

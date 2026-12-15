@@ -214,11 +214,23 @@ function M.use(opts: Use)
 	end)
 	local function empty(): string?
 		local t = token:get()
-		if not t or t.query ~= "" or #entries:get() > 0 then
+		if not t or #entries:get() > 0 then
 			return nil
 		end
 		local says = opts.empty or {}
 		local what = says[t.trigger]
+		if t.query ~= "" then
+			-- Something was typed and nothing answers it: say so, rather than the list vanishing as if the trigger had not been seen.
+			if what == nil and t.trigger == "@" and opts.sections and opts.sections["@"] then
+				return locale.s("ds.composer_mentions.nothing_matches", { query = t.query })
+			end
+			local kind = what or locale.s(
+				if t.trigger == "@" then "ds.composer_mentions.what.files"
+				elseif t.trigger == "/" then "ds.composer_mentions.what.commands"
+				else "ds.composer_mentions.what.skills"
+			)
+			return locale.s("ds.composer_mentions.none_matching", { what = kind })
+		end
 		if what == nil and t.trigger == "@" and opts.sections and opts.sections["@"] then
 			return locale.s("ds.mention_launcher.empty.all")
 		end
@@ -280,7 +292,8 @@ function M.use(opts: Use)
 		if t == nil or away_from() == t.from or not live() or place:get().from ~= t.from then
 			return false
 		end
-		return #entries:get() > 0 or t.query == ""
+		-- Open with nothing to show too: the list then says why (nothing available, nothing matching), and Escape puts it away.
+		return true
 	end
 	local offset = ui.use_state(0)
 	local function shape(list: { Launcher.Entry }): { string }
@@ -299,8 +312,36 @@ function M.use(opts: Use)
 			end
 		end
 	end
+	-- File search and roster changes can reorder a list while a key is held.
+	-- Keep the user's choice by identity until the query or the choice changes.
+	local picked: any = nil
+	local function mark(i: number)
+		local row = shown:peek()[i] :: any
+		picked = if row then { section = row.section, value = row.value, index = i } else nil
+		active:set(i)
+		reveal(i)
+	end
 	ui.effect(function()
 		token:get()
+		picked = nil
+		active:set(1)
+		offset:set(0)
+	end)
+	ui.effect(function()
+		local list = shown:get()
+		if not picked or active:peek() ~= picked.index then
+			picked = nil
+			return
+		end
+		for i, row in list do
+			if (row :: any).section == picked.section and row.value == picked.value then
+				picked.index = i
+				active:set(i)
+				reveal(i)
+				return
+			end
+		end
+		picked = nil
 		active:set(1)
 		offset:set(0)
 	end)
@@ -408,8 +449,16 @@ function M.use(opts: Use)
 			end
 			local step = if e.key == "ArrowDown" then 1 else -1
 			local i = (active:peek() - 1 + step) % #list + 1
-			active:set(i)
-			reveal(i)
+			mark(i)
+			return true
+		elseif e.key == "PageDown" or e.key == "PageUp" then
+			if #list == 0 then
+				return false
+			end
+			-- A page at a time, stopping at either end rather than wrapping.
+			local step = if e.key == "PageDown" then Launcher.ROWS else -Launcher.ROWS
+			local i = math.clamp(active:peek() + step, 1, #list)
+			mark(i)
 			return true
 		elseif (e.key == "Enter" and not e.shift) or (e.key == "Tab" and not e.shift) then
 			local item = list[active:peek()]

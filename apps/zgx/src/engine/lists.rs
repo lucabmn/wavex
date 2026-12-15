@@ -1,12 +1,78 @@
 use std::{
-    cell::RefCell,
-    collections::HashMap,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
 };
 
 use serde_json::{Value as Json, json};
 
 use super::rpc::{Rpc, Watch};
+
+/// A workspace stream can end independently of the connection. Keep its
+/// last complete view while asking for a fresh baseline. A replaced watch
+/// (including on reconnect) cannot start another subscription.
+pub(crate) struct WorkspaceWatch {
+    rpc: Rpc,
+    method: &'static str,
+    params: Json,
+    accept: Box<dyn Fn(Json) -> bool>,
+    current: RefCell<Option<Watch>>,
+    delay: Cell<u64>,
+}
+
+impl WorkspaceWatch {
+    pub(crate) fn start(rpc: &Rpc, method: &'static str, params: Json, accept: impl Fn(Json) -> bool + 'static) -> Rc<Self> {
+        let watch = Rc::new(Self {
+            rpc: rpc.clone(), method, params, accept: Box::new(accept),
+            current: RefCell::default(), delay: Cell::new(1),
+        });
+        watch.subscribe();
+        watch
+    }
+
+    fn subscribe(self: &Rc<Self>) {
+        let (heard, ended) = (Rc::downgrade(self), Rc::downgrade(self));
+        let mut first = true;
+        let watch = self.rpc.watch_ending(self.method, self.params.clone(), move |item| {
+            let Some(stream) = heard.upgrade() else { return };
+            // A keyed stream begins with a complete array, never a delta
+            // against whatever happened to survive the previous watch.
+            if (first && stream.params["changes"] == true && !item.is_array()) || !(stream.accept)(item) {
+                stream.retry();
+                return;
+            }
+            first = false;
+            stream.delay.set(1);
+        }, move |_| {
+            if let Some(stream) = ended.upgrade() {
+                stream.retry();
+            }
+        });
+        *self.current.borrow_mut() = Some(watch);
+    }
+
+    fn retry(self: &Rc<Self>) {
+        self.current.borrow_mut().take();
+        if self.rpc.is_closed() {
+            return;
+        }
+        let delay = self.delay.get();
+        self.delay.set((delay * 2).min(30));
+        let weak = Rc::downgrade(self);
+        super::get().spawn(async move {
+            zgx::timer::sleep(std::time::Duration::from_secs(delay)).await;
+            if let Some(stream) = weak.upgrade() && !stream.rpc.is_closed() {
+                stream.subscribe();
+            }
+        });
+    }
+}
+
+pub(crate) fn valid_rows(rows: &Json, key: &str) -> bool {
+    let Some(rows) = rows.as_array() else { return false };
+    let mut ids = HashSet::with_capacity(rows.len());
+    rows.iter().all(|row| row[key].as_str().is_some_and(|id| !id.is_empty() && ids.insert(id)))
+}
 
 pub struct Changes {
     pub changed: Vec<Json>,
@@ -185,7 +251,7 @@ struct List {
     list: Option<Rc<Json>>,
     index: Index,
     listeners: Vec<(u64, Rc<Listener>)>,
-    _watch: Option<Watch>,
+    _watch: Option<Rc<WorkspaceWatch>>,
 }
 
 thread_local! {
@@ -243,10 +309,8 @@ pub fn listen(rpc: &Rpc, method: &'static str, on_frame: impl Fn(&Frame) + 'stat
                 _watch: None,
             }));
             let weak = Rc::downgrade(&list);
-            let watch = rpc.watch(method, json!({ "changes": true }), move |item| {
-                if let Some(list) = weak.upgrade() {
-                    heard(&list, item);
-                }
+            let watch = WorkspaceWatch::start(rpc, method, json!({ "changes": true }), move |item| {
+                weak.upgrade().is_some_and(|list| heard(&list, item))
             });
             list.borrow_mut()._watch = Some(watch);
             LISTS.with(|lists| lists.borrow_mut().push(list.clone()));
@@ -256,8 +320,42 @@ pub fn listen(rpc: &Rpc, method: &'static str, on_frame: impl Fn(&Frame) + 'stat
     Listening { list: Rc::downgrade(&list), id }
 }
 
-fn heard(list: &Rc<RefCell<List>>, item: Json) {
+fn valid_frame(item: &Json, key: &str, previous: Option<&Json>) -> bool {
+    if item.is_array() {
+        return valid_rows(item, key);
+    }
+    let Some(rows) = previous.and_then(Json::as_array) else { return false };
+    let Some(removed) = item["removed"].as_array() else { return false };
+    if !item["error"].is_null() || !item["err"].is_null()
+        || item.get("state").is_some_and(|state| state != "ready")
+        || !valid_rows(&item["changed"], key)
+    {
+        return false;
+    }
+    let mut gone = HashSet::with_capacity(removed.len());
+    if !removed.iter().all(|id| id.as_str().is_some_and(|id| !id.is_empty() && gone.insert(id))) {
+        return false;
+    }
+    let changed = item["changed"].as_array().expect("validated rows");
+    if changed.iter().any(|row| gone.contains(row[key].as_str().unwrap())) {
+        return false;
+    }
+    // Ordering must never implicitly delete a row. Only scan the complete
+    // list on a reorder, not for individual chat or activity updates.
+    let Some(order) = item.get("order") else { return true };
+    let Some(order) = order.as_array() else { return false };
+    let mut expected: HashSet<_> = rows.iter().chain(changed)
+        .filter_map(|row| row[key].as_str())
+        .filter(|id| !gone.contains(id))
+        .collect();
+    order.len() == expected.len() && order.iter().all(|id| id.as_str().is_some_and(|id| expected.remove(id)))
+}
+
+fn heard(list: &Rc<RefCell<List>>, item: Json) -> bool {
     let key = list.borrow().key;
+    if !valid_frame(&item, key, list.borrow().list.as_deref()) {
+        return false;
+    }
     let changes = match item {
         Json::Array(_) => {
             let mut l = list.borrow_mut();
@@ -280,7 +378,7 @@ fn heard(list: &Rc<RefCell<List>>, item: Json) {
             };
             let mut l = list.borrow_mut();
             let l = &mut *l;
-            let Some(Json::Array(rows)) = l.list.as_mut().map(Rc::make_mut) else { return };
+            let Some(Json::Array(rows)) = l.list.as_mut().map(Rc::make_mut) else { return false };
             apply_rows(rows, &changes, key, &mut l.index);
             if let Some(order) = frame.get("order").and_then(Json::as_array) {
                 l.index.forget();
@@ -294,22 +392,37 @@ fn heard(list: &Rc<RefCell<List>>, item: Json) {
             }
             Some(changes)
         }
-        _ => return,
+        _ => return false,
     };
     let (now, listeners) = {
         let l = list.borrow();
         (l.list.clone(), l.listeners.iter().map(|(_, f)| f.clone()).collect::<Vec<_>>())
     };
-    let Some(now) = now else { return };
+    let Some(now) = now else { return false };
     let frame = Frame { list: &now, changes: changes.as_ref(), key };
     for listener in listeners {
         listener(&frame);
     }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partial_order_or_error_cannot_remove_a_linked_chat() {
+        let rows = json!([{"id":"task"}, {"id":"kid","parentChatId":"task"}]);
+        let accepts = |item: Json| valid_frame(&item, "id", Some(&rows));
+        assert!(!accepts(json!({"state":"loading","changed":[],"removed":["kid"]})));
+        assert!(!accepts(json!({"error":"offline","changed":[],"removed":["kid"]})));
+        assert!(!accepts(json!({"changed":[],"removed":[],"order":["task"]})));
+        assert!(!accepts(json!({"changed":[],"removed":[],"order":["task","task"]})));
+        assert!(!accepts(json!([{"id":"task"},{}])));
+        assert!(accepts(json!({"changed":[],"removed":[],"order":["kid","task"]})));
+        assert!(accepts(json!({"changed":[],"removed":["kid"],"order":["task"]})));
+        assert!(accepts(json!([])));
+    }
 
     fn frame_of(list: &Json, changes: Option<&Changes>) -> Frame<'static> {
         let list: &'static Json = Box::leak(Box::new(list.clone()));

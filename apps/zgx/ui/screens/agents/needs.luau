@@ -652,7 +652,7 @@ local function folded(unfold: () -> ()): Node
 	}
 end
 
-type BesideProps = { office: Node, on_review: () -> (), on_open: (chat: string) -> () }
+type BesideProps = { plain: boolean?, office: Node, on_review: () -> (), on_open: (chat: string) -> () }
 
 local function narrow_at(w: number): boolean
 	return w > 0 and w < M.ROOM + M.W
@@ -699,7 +699,7 @@ local Beside = ui.component(function(props: BesideProps): Node
 		relative = true,
 		rounded = "$radius.xl",
 		overflow = "hidden",
-		bg = function(): string
+		bg = if props.plain then nil else function(): string
 			return R(Office.ground())
 		end,
 		on_resize = function(to: Size)
@@ -709,7 +709,7 @@ local Beside = ui.component(function(props: BesideProps): Node
 			width:set(to.w)
 		end,
 		-- The floor under both, its light where the office has it.
-		Office.Room {
+		if props.plain then ui.div { w = 0 } else Office.Room {
 			center = function(): number
 				return office_w:get() / 2
 			end,

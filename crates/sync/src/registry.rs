@@ -966,19 +966,22 @@ impl Actor {
                                 .ok()
                                 .and_then(|v| {
                                     Some((
-                                        v["batch"].as_str()?.to_owned(),
+                                        v["batch"].as_str().filter(|id| *id == batch.batch)?.to_owned(),
                                         v["seq"].as_u64()?,
+                                        v["applied"].as_u64(),
                                         rejected_of(v.get("rejected")),
                                     ))
                                 });
                             match parsed {
-                                Some((b, seq, rejected)) => {
+                                Some((b, seq, applied, rejected)) => {
                                     // Said before the batch leaves the queue,
                                     // as over the socket.
-                                    say_rejected(&rejections, &b, rejected, false);
+                                    say_rejected(&rejections, &b, rejected.clone(), false);
                                     let mut d = lock(&doc);
                                     freed |= d.is_held(&b);
-                                    d.ack_batch(&b, seq);
+                                    d.ack_batch_where(&b, seq, |op| {
+                                        applied != Some(0) && !rejected.iter().any(|r| r.kind == op.kind && r.id == op.id)
+                                    });
                                     drop(d);
                                     stats.last_ack_ms.store(epoch_ms(), Relaxed);
                                     let _ = events.send(RegistryEvent::Applied);

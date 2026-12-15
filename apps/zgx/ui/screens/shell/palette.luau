@@ -470,7 +470,7 @@ local function root(): { Item }
 	-- The agents' pages, and each agent: its chat, or its profile while it has none.
 	local go = ui.t("agents.nav.go"):get()
 	for _, p in {
-		{ id = "g-office", key = "agents.tabs.stage", icon = "users-group-rounded", shortcut = "cmd+shift+o", words = "agents office team", run = route.office },
+		{ id = "g-office", key = "agents.work.overview", icon = "users-group-rounded", shortcut = "cmd+shift+o", words = "agents office team", run = route.office },
 		{ id = "g-needs", key = "agents.tabs.inbox", icon = "bell", words = "agents inbox review questions", run = route.needs_you },
 		{ id = "g-tasks", key = "agents.nav.tasks", icon = "checklist", words = "agents board kanban", run = route.tasks },
 		{ id = "g-devices", key = "agents.tabs.devices", icon = "laptop", words = "agents computers machines", run = route.devices },

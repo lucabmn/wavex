@@ -437,7 +437,24 @@ apis.invite = function(_org: string, emails: { string }): any
 	end
 	return settled({ sent = sent, failed = failed })
 end
+-- Only the settings pairing scenario replaces the host. Agents page
+-- tests share this shell and exercise the real roster action bridge.
+ui.command {
+	id = "settings_stub.pairing",
+	title = "settings_stub.pairing",
+	run = function()
+		local pairing = require("@account/roster") :: any
+		pairing.add_server = function()
+			log("roster.add_server")
+			return settled({ deviceId = "srv-new", code = "ABCD-EFGH", expires = os.time() + 600 })
+		end
+		pairing.servers = function()
+			return settled({})
+		end
+	end,
+}
 local agents = require("@account/agents")
+local missing_remote = ui.state("settings_stub_missing_remote", false)
 local function agents_of(target: string?): any
 	if target == "cloud" then
 		local function one(id: string, name: string, mark: string, group: any, accounts: { any }): any
@@ -478,7 +495,7 @@ local function agents_of(target: string?): any
 				id = id,
 				name = name,
 				mark = if target then "openai" else "claude",
-				installed = true,
+				installed = not (target == "box" and missing_remote:peek()),
 				can_install = true,
 				enabled = true,
 				version = "1.0.0",
@@ -490,6 +507,26 @@ local function agents_of(target: string?): any
 	}
 end
 local agent_stub = agents :: any
+agent_stub.install = function(id: string)
+	local target = agents.now:peek().target
+	log(`agents.install:{target or ""}:{id}`)
+	local now = agents_of(target)
+	now.list[1].installing = true
+	agents.now:set(now)
+end
+agent_stub.cancel_install = function(id: string)
+	local target = agents.now:peek().target
+	log(`agents.cancel_install:{target or ""}:{id}`)
+	agents.now:set(agents_of(target))
+end
+ui.command {
+	id = "settings_stub.install_complete",
+	title = "Fixture: provider ready",
+	run = function()
+		missing_remote:set(false)
+		agents.now:set(agents_of(agents.now:peek().target))
+	end,
+}
 agent_stub.load = function()
 	log("agents.load")
 	agents.now:set(agents_of(agents.now:peek().target))
@@ -502,9 +539,10 @@ local function set_login(id: string, login: string, account: any?)
 	local now = table.clone(agents.now:peek())
 	local list = {}
 	for _, a in now.list do
-		local one = table.clone(a)
+		local one: any = table.clone(a)
 		if one.id == id then
 			one.login = login
+			one.login_code = if login == "waiting" then "WXYZ-2345" else nil
 			if account then
 				one.accounts = { account }
 			end
@@ -529,7 +567,7 @@ agent_stub.sign_in_to = function(id: string, provider: string)
 end
 agent_stub.sign_in = function(id: string)
 	log(`agents.sign_in:{id}`)
-	set_login(id, "code")
+	set_login(id, if id == "codex" and agents.now:peek().target == "box" then "waiting" else "code")
 end
 agent_stub.cancel = function(id: string)
 	log(`agents.cancel:{id}`)

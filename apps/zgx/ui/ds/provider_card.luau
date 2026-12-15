@@ -589,7 +589,7 @@ local function method_rows(provider: Provider, c: CardProps, first: Node): Node
 		end
 		for _, m in list do
 			if m.kind == "env_var" then
-				if m.var then
+				if m.var and (not c.keys_here or c.keys_here()) then
 					table.insert(rows, rule())
 					table.insert(rows, key_row(provider, m, c))
 				end
@@ -685,7 +685,7 @@ local function waiting(provider: Provider, settle: (next: string) -> (), note: (
 		description = if note
 			then function(): string
 				if code() then
-					return locale.s("ds.provider_card.code_check")
+					return if provider.id == "codex" then locale.s("ds.provider_card.code_enter") else locale.s("ds.provider_card.code_check")
 				end
 				return note() or locale.s("ds.provider_card.signing_in_hint")
 			end
@@ -1363,7 +1363,7 @@ function M.Card(c: CardProps): Node
 	}
 end
 
-function M.InstallRow(p: { name: string, mark: string, manual: boolean? }, installing: (() -> boolean)?, on_install: (() -> ())?): Node
+function M.InstallRow(p: { name: string, mark: string, manual: boolean? }, installing: (() -> boolean)?, on_install: (() -> ())?, on_cancel: (() -> ())?): Node
 	local function busy(): boolean
 		return installing ~= nil and installing()
 	end
@@ -1377,6 +1377,7 @@ function M.InstallRow(p: { name: string, mark: string, manual: boolean? }, insta
 				color = "$text.tertiary",
 				progress.ProgressRing { size = 12, tone = "neutral", label = locale.s("ds.provider_card.installing_named", { name = p.name }) },
 				ui.text { locale.t("ds.provider_card.installing"), text_size = "$font.size.sm", line_height = "$font.line.sm" },
+				if on_cancel then Button { locale.t("ds.provider_card.cancel"), tone = "ghost", size = "sm", on_click = on_cancel } else nil,
 			}),
 			ui.show(function()
 				return not busy()

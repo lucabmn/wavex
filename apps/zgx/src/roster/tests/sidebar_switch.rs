@@ -62,7 +62,7 @@ fn the_switch_shows_the_chats_or_the_agents_and_keeps_the_page() {
     assert_eq!(state_of(&app, "shell_sidebar_side"), json!("agents"));
     assert!(agents_shown(&mut app) && !chats_shown(&mut app), "{}", app.tree());
     assert!(app.find("#agent-row-maya").is_some() && app.find("#team-agents").is_some());
-    assert!(app.find("role:button \"Office\"").is_some(), "the agents' pages head the view");
+    assert!(app.find("role:button \"Overview\"").is_some(), "the agents' pages head the view");
     // The section of the person's own agents doesn't fold; its groups do.
     let head = app.find("#sidebar-agents-head").expect("the agents' title");
     assert!(app.find("#sidebar-agents-head >> role:button \"Agents\"").is_none(), "{:?}", head);
@@ -78,7 +78,7 @@ fn the_switch_shows_the_chats_or_the_agents_and_keeps_the_page() {
     assert_eq!(state_of(&app, "shell_sidebar_side"), json!("chats"), "kept");
     assert!(chats_shown(&mut app) && !agents_shown(&mut app), "{}", app.tree());
     assert!(app.find("role:button \"Cobalt\"").is_some(), "the projects");
-    assert!(app.find("role:button \"Office\"").is_none(), "the agents' pages are the other view's");
+    assert!(app.find("role:button \"Overview\"").is_none(), "the agents' pages are the other view's");
     assert_eq!(state_of(&app, "shell_route_path"), path, "switching opens nothing");
     // New chat and Search stay where they were in both.
     assert!(app.find("role:button \"New chat\"").is_some() && app.find("role:button \"Search\"").is_some());
@@ -91,7 +91,7 @@ fn the_agents_segment_says_how_much_needs_the_person() {
     let mut app = full();
     let needing = under(&mut app, "#sidebar-switch-agents");
     assert!(needing.contains("\"3\""), "{needing}");
-    let office = under(&mut app, "role:button \"Office\"");
+    let office = under(&mut app, "role:button \"Overview\"");
     assert!(office.contains("\"3\""), "the office's number: {office}");
     assert!(app.find("#sidebar-switch >> role:radio \"Agents, 3 need you\"").is_some(), "{}", app.tree());
     let chats = under(&mut app, "#sidebar-switch-chats");

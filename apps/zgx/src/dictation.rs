@@ -33,10 +33,51 @@ enum Access {
     Asked(mpsc::Receiver<bool>),
     Refused(String),
 }
+#[cfg(not(windows))]
 const REFUSED: &str =
     "Allow Wavex microphone access in System Settings → Privacy & Security → Microphone.";
+#[cfg(windows)]
+const REFUSED: &str = "Allow microphone access in Windows Settings → Privacy & security → Microphone, \
+     with “Let desktop apps access your microphone” turned on.";
+
+/// Windows asks nobody: its switches under Privacy & security → Microphone keep every desktop app off the microphone,
+/// and the audio then fails to open with no word why. One for the device, one for the person, one for desktop apps.
+#[cfg_attr(not(windows), allow(dead_code))]
+const CONSENT_STORE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+
+/// Whether one of those switches is off, as `read(machine, subkey)` gives each switch's `Value`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn consent_refused(read: impl Fn(bool, &str) -> Option<String>) -> bool {
+    let nonpackaged = format!(r"{CONSENT_STORE}\NonPackaged");
+    [(true, CONSENT_STORE), (false, CONSENT_STORE), (false, nonpackaged.as_str())]
+        .into_iter()
+        .any(|(machine, key)| read(machine, key).is_some_and(|value| value.eq_ignore_ascii_case("deny")))
+}
+
+#[cfg(windows)]
+fn windows_microphone_refused() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    consent_refused(|machine, key| {
+        let (key, value) = (wide(key), wide("Value"));
+        let mut data = [0u16; 64];
+        let mut size = std::mem::size_of_val(&data) as u32;
+        let root = if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
+        let status = unsafe {
+            RegGetValueW(root, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), data.as_mut_ptr().cast(), &mut size)
+        };
+        (status == 0).then(|| {
+            let read = &data[..(size as usize / 2).min(data.len())];
+            String::from_utf16_lossy(read).trim_end_matches('\0').to_owned()
+        })
+    })
+}
 
 fn access() -> Access {
+    #[cfg(windows)]
+    if windows_microphone_refused() {
+        return Access::Refused(REFUSED.into());
+    }
     #[cfg(target_os = "macos")]
     match unsafe { wavex_microphone_permission() } {
         1 => (),
@@ -574,6 +615,26 @@ mod tests {
     use super::*;
     use std::{cell::Cell, collections::VecDeque};
     use wavex_voice::Event;
+
+    #[test]
+    fn any_windows_microphone_switch_turned_off_refuses_the_microphone() {
+        let nonpackaged = format!(r"{CONSENT_STORE}\NonPackaged");
+        let switches = |machine: &'static str, person: &'static str, desktop: Option<&'static str>| {
+            let nonpackaged = nonpackaged.clone();
+            move |at_machine: bool, key: &str| -> Option<String> {
+                let said = if at_machine { Some(machine) } else if key == nonpackaged { desktop } else { Some(person) };
+                said.map(str::to_owned)
+            }
+        };
+        assert!(!consent_refused(switches("Allow", "Allow", Some("Allow"))));
+        // An older Windows, or one that never asked, keeps no desktop switch.
+        assert!(!consent_refused(switches("Allow", "Allow", None)));
+        assert!(consent_refused(switches("Deny", "Allow", Some("Allow"))), "off for the whole device");
+        assert!(consent_refused(switches("Allow", "Deny", Some("Allow"))), "off for this person's apps");
+        assert!(consent_refused(switches("Allow", "Allow", Some("Deny"))), "off for desktop apps");
+        assert!(!consent_refused(|_, _| None), "nothing kept: nothing refused");
+    }
+
     struct Fake {
         events: Rc<RefCell<VecDeque<Event>>>,
         cancelled: Rc<Cell<bool>>,
@@ -797,12 +858,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         s.poll();
         assert_eq!(s.state["phase"], "failed");
-        assert!(
-            s.state["error"]
-                .as_str()
-                .unwrap()
-                .contains("System Settings")
-        );
+        assert_eq!(s.state["error"], REFUSED);
         assert_eq!(opened.get(), 0);
         assert!(!s.needs_poll());
         let (mut s, opened, _) = asked(&root, true, Duration::from_millis(50));

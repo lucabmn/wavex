@@ -516,7 +516,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         working_side_chats: 0,
         known_project: false,
         agent_icon: harness.and_then(crate::agents::registry_icon),
-        turn: None,
+        turn: finished_turn(session, at).0,
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -542,6 +542,12 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("agent", harness.and_then(crate::agents::glyph).map_or(Value::Nil, |g| Value::from(g.as_str()))),
         ("agent_icon", with.agent_icon.as_deref().map_or(Value::Nil, Value::from)),
         ("child_kind", opt(c["childKind"].as_str())),
+        ("agent_id", opt(c["agentId"].as_str().filter(|_| !id.starts_with(ORCHESTRATOR)))),
+        ("task_lane", opt(c["task"]["lane"].as_str())),
+        ("task_rank", opt(c["task"]["rank"].as_str())),
+        ("assigned_by", opt(c["task"]["assignedBy"].as_str())),
+        ("task_needs", opt(c["task"]["needs"].as_str())),
+        ("turn", opt(with.turn.as_deref())),
         ("harness_name", opt(harness.map(crate::chat::known_harness_name))),
         ("model", opt(c["config"]["model"].as_str())),
         ("since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
@@ -2274,6 +2280,32 @@ mod tests {
         chats.as_array_mut().unwrap().remove(2);
         s.heard(super::Slot::Chats, chats);
         assert!(!s.rows.borrow().contains_key("b"));
+    }
+
+    #[test]
+    fn a_linked_task_keeps_its_agent_and_board_fields_across_refills_and_leaves_on_delete() {
+        use crate::engine::lists::{Changes, Frame};
+        let s = Sessions::default();
+        let parent = json!({"id":"p","deviceId":"d"});
+        let kid = json!({"id":"kid","deviceId":"d","parentChatId":"p","childKind":"subagent","agentId":"a",
+            "task":{"lane":"blocked","rank":"8","assignedBy":"p","needs":"Choose"}});
+        for rows in [json!([kid]), json!([parent, kid])] {
+            s.heard_list(Slot::Chats, &Frame::for_tests(&rows, None, "id"));
+            let view = s.value();
+            let kids = view.field("children").unwrap().field("p").unwrap().list();
+            assert_eq!(kids.len(), 1);
+            for (key, expected) in [
+                ("agent_id", "a"), ("assigned_by", "p"), ("task_rank", "8"),
+                ("task_lane", "blocked"), ("task_needs", "Choose"), ("child_kind", "subagent"),
+            ] {
+                assert_eq!(kids[0].field(key).map(crate::auth::text).as_deref(), Some(expected));
+            }
+        }
+        let removed = Changes { changed: vec![], removed: vec!["kid".into()], reordered: false };
+        s.heard_list(Slot::Chats, &Frame::for_tests(&json!([parent]), Some(&removed), "id"));
+        let view = s.value();
+        assert!(view.field("children").unwrap().field("p").is_none());
+        assert_eq!(chat(&view, "p").field("side_chats").and_then(|n| n.as_f64()), Some(0.));
     }
 
     #[test]

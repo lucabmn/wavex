@@ -1,5 +1,12 @@
 -- The shell with a team of agents in it, for the agents pages' tests: a chief and a researcher in one group, a release agent in none, and one put away.
 
+local work = require("@app/screens/agents/work")
+ui.command {
+	id = "agents_page.use_office",
+	title = "agents_page.use_office",
+	run = function() work.office:set(true) end,
+}
+
 local integrations = require("@account/integrations")
 local mcp = require("@account/mcp")
 local roster = require("@account/roster")
@@ -61,6 +68,27 @@ ui.command {
 	title = "agents_page.team",
 	run = function()
 		show(AGENTS, GROUPS, CHATS)
+	end,
+}
+ui.command {
+	id = "agents_page.linked_work",
+	title = "agents_page.linked_work",
+	run = function()
+		sessions.now:set_key("children", {
+			["scout-main"] = {
+				{ id = "linked", parent = "scout-main", child_kind = "subagent", title = "Check references", device = "mac",
+					agent_id = "scout", task_lane = "blocked", assigned_by = "ada-main", updated = NOW, created = NOW },
+				{ id = "helper", parent = "scout-main", child_kind = "subagent", title = "Helper only", device = "mac",
+					agent_id = "scout", updated = NOW, created = NOW },
+			},
+		})
+	end,
+}
+ui.command {
+	id = "agents_page.clear_linked_work",
+	title = "agents_page.clear_linked_work",
+	run = function()
+		sessions.now:set_key("children", {})
 	end,
 }
 ui.command {

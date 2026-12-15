@@ -365,7 +365,7 @@ fn a_member_sees_the_teams_agents_in_a_list_under_their_own() {
     assert!(!section.contains("Showing the last saved state"), "{section}");
     assert!(app.find("role:button \"New team agent\"").is_none(), "making one is an admin's: {section}");
     // The office is the person's own: nobody of the team sits in it.
-    let office = tree_under(&mut app, "#agents-stage");
+    let office = tree_under(&mut app, "#agents-overview");
     assert!(!office.contains("Atlas"), "{office}");
     assert_eq!(warned(&app), Vec::<String>::new());
     assert!(asked_of_team(&asked).is_empty(), "looking asks nothing of the team: {:?}", asked.borrow());

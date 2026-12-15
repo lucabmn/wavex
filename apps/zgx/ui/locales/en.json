@@ -760,10 +760,10 @@
       "several_messages": "Several messages",
       "two_names": "{first} and {final}",
       "n_messages": "{n} messages",
-      "mention": "Mention",
+      "mention": "Quote",
       "attach": "Attach",
-      "mention_hint": "Mention the selection in the draft",
-      "attach_hint": "Attach the selection to the message",
+      "mention_hint": "Quote the selection in your reply",
+      "attach_hint": "Attach the selection to your message as context",
       "conversation": "Conversation",
       "jump_to_latest": "Jump to latest",
       "new_reply": "New reply",
@@ -851,7 +851,9 @@
       "show_more": "Show {n} more attachments",
       "show_less": "Show less",
       "more": "+{n} more",
-      "comment_from": "From {plugin}"
+      "comment_from": "From {plugin}",
+      "quote": "Quote from {name}: {text}",
+      "quote_more": "{n} more lines"
     },
     "composer_dock": {
       "fold": "Fold {title}",
@@ -907,7 +909,8 @@
         "skills": "skills"
       },
       "none_available": "No {what} available",
-      "none_matching": "No matching {what}"
+      "none_matching": "No matching {what}",
+      "nothing_matches": "Nothing matches “{query}”"
     },
     "model_picker": {
       "starred": "Starred",
@@ -1013,6 +1016,7 @@
       "signed_in_hint": "Its chats use this sign-in.",
       "sign_out": "Sign out",
       "code_check": "Check this code matches the one on the page that opened, then confirm there.",
+      "code_enter": "Enter this code on the provider’s page only if you started this sign-in.",
       "use_key": "Use {method}",
       "use_key_hint": "Paste a key for {name}. It's kept on this device, as {var}.",
       "paste_key": "Paste your {method}",
@@ -1138,6 +1142,7 @@
       "first_weekday": "1"
     },
     "mention_launcher": {
+      "insert": "Insert",
       "results_label": "Results",
       "loading": "Looking…",
       "empty": {
@@ -1260,9 +1265,9 @@
       },
       "dock": {
         "label": "Show the agent dock",
-        "on": "Your agents stay at the edge of the screen. Wavex keeps running when you close its window.",
-        "off": "Your agents at the edge of the screen, with how each is doing and what needs you.",
-        "terms": "dock agents floating bar tray edge screen always on top window background needs you"
+        "on": "Resize the sidebar or collapse it to icons. Wavex keeps running when you close the main window.",
+        "off": "Show progress and questions in a floating sidebar beside your other apps.",
+        "terms": "dock agents floating sidebar resize collapse bar tray edge screen always on top window background needs you"
       },
       "autostart": {
         "label": "Start Wavex when you sign in",
@@ -1582,6 +1587,9 @@
       }
     },
     "providers": {
+      "managed": "Install and sign in on {device}. Credentials stay there. Only enter a device code you requested on the provider’s official page.",
+      "install_failed": "Couldn’t install {name} on {device}. Check the connection and try again.",
+      "device_failed": "Device sign-in failed. Check that Codex is up to date and device code access is enabled.",
       "title": "Providers",
       "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse install enable disable accounts sign in login",
       "agent_settings": "Agent settings",
@@ -1738,6 +1746,14 @@
     },
     "devices": {
       "title": "Devices",
+      "pair": "Pair a computer",
+      "pair_hint": "Add a trusted personal server, then manage its providers here.",
+      "pair_terms": "pair connect server linux install code",
+      "pair_trust": "Enter this one-time code only on a computer you trust. It gets access to your workspace and you can run commands on it.",
+      "pair_linux": "New Linux server? Run this command and enter the code at the prompt.",
+      "pair_existing": "Already installed? Stop the engine, run this command, then restart the engine.",
+      "copy_install": "Copy Linux installer",
+      "manage_providers": "Manage providers on {name}",
       "terms": "machines computers remote this device other devices rename remove delete forget",
       "yours": {
         "label": "Your devices",
@@ -1804,6 +1820,47 @@
     },
     "projects": {
       "title": "Projects",
+      "git": {
+        "title": "Git & devices",
+        "terms": "link attach computer transfer clone repository GitHub sign in sync status fetch pull push",
+        "intro": "Each computer keeps its own checkout. Clone gets the default branch from origin. Push committed work, then fetch and fast-forward on the other computers.",
+        "done": "Done",
+        "offline": "Offline",
+        "linked": "Linked",
+        "unlinked": "No checkout linked",
+        "status": "Refresh",
+        "fetch": "Fetch",
+        "push": "Push",
+        "pull": "Fast-forward",
+        "clone": "Clone & link",
+        "attach": "Attach existing",
+        "auth": "Check GitHub",
+        "login": "Sign in with GitHub",
+        "confirm": "Confirm",
+        "cancel": "Cancel",
+        "working": "Working…",
+        "failed": "Could not reach this computer. Check its connection and Wavex version.",
+        "clean": "Clean",
+        "dirty": "Local changes",
+        "counts": "{ahead} ahead · {behind} behind",
+        "upstream": "Sync needs a same-name branch on origin with matching fetch and push addresses.",
+        "noorigin": "No shareable origin. Use a credential-free HTTPS or Git SSH address.",
+        "wait": "Refresh the source checkout to enable linking.",
+        "destination": "Target folder",
+        "folder": "Absolute path on this computer. For cloning, enter the parent folder or ~ for home. For attaching, enter the checkout root.",
+        "login_review": "Authorize GitHub CLI on {device} and make it the GitHub HTTPS credential helper there? Only continue for a computer you trust.",
+        "login_started": "Enter this code at GitHub to authorize {device} within 10 minutes. Keep this window open. Never share the code.",
+        "ready": "GitHub sign-in verified and Git HTTPS configured.",
+        "expired": "Could not verify GitHub sign-in and setup. Check the computer and try again.",
+        "signed": "GitHub CLI is signed in.",
+        "unsigned": "GitHub CLI is not signed in.",
+        "push_review": "Push {branch} at {head} from {device} to {origin}?",
+        "pull_review": "Fetch and fast-forward {branch} on {device} from {origin}?",
+        "clone_review": "Clone {origin} under {path} on {device} and link it?",
+        "attach_review": "Link the existing checkout at {path} on {device}?",
+        "updated": "Completed. Status refreshed.",
+        "diverged": "Branches have diverged. Resolve on this computer."
+      },
       "description": "The folders your sessions work in, on each of your devices.",
       "terms": "projects folders repositories repos rename remove delete forget finder file manager explorer icon emoji color picture",
       "yours": {
@@ -2940,7 +2997,7 @@
         "shell_palette": "Search",
         "shell_check_updates": "Check for Updates…",
         "shell_settings": "Settings",
-        "shell_office": "Office",
+        "shell_office": "Overview",
         "shell_tasks": "Tasks",
         "shell_devices": "Devices",
         "shell_find": "Find",
@@ -2998,7 +3055,7 @@
       "reload_interface": "Reload interface",
       "commands": "Commands",
       "run": "Run",
-      "default_interface": "Use Wavex v3",
+      "default_interface": "Use Wavex v4",
       "copy_markdown": "Copy conversation as Markdown",
       "clear_history": "Clear prompt history",
       "history_cleared": "Prompt history cleared"
@@ -3355,7 +3412,7 @@
     },
     "dock": {
       "title": "Keep your agents in view",
-      "body": "The dock is a small strip at the edge of your screen. It shows how each agent is doing and what needs you, and a click opens Wavex right there.",
+      "body": "Use the floating sidebar to see progress, answer questions and jump into a task. Drag its edge to resize it or collapse it to icons.",
       "picture": "The agent dock at the edge of a screen, with three agents in it",
       "show": "Wavex keeps running when you close its window. You can move the dock or turn it off at any time.",
       "autostart": "Wavex starts in the background, so your routines run after a restart."
@@ -4464,7 +4521,7 @@
       "tasks_line": "Every task handed to an agent, by where it stands.",
       "needs_line": "What agents asked you, what went wrong and what finished.",
       "devices_line": "Where your agents live and run.",
-      "back_to_office": "Back to the office",
+      "back_to_office": "Back to overview",
       "empty": "No agents yet.",
       "working_on": "Working on {title}",
       "needs_n": "{n, plural, one {Needs you once} other {Needs you # times}}",
@@ -4490,6 +4547,20 @@
     "chief": "Chief",
     "offline_title": "Agents aren't available right now",
     "archive_failed": "Couldn't archive the agent",
+    "work": {
+      "overview": "Overview",
+      "stalled": "Waiting or blocked",
+      "delegated": "Delegated",
+      "recent": "Recently finished",
+      "start": "Give your team a goal",
+      "hint": "Your lead can split the work, follow up with agents and bring decisions back here.",
+      "goal": "What should the team do?",
+      "lead": "Team lead",
+      "brief": "Instructions (optional)",
+      "brief_hint": "Add instructions to start work immediately, or leave them blank to open a draft.",
+      "send": "Start task",
+      "retry": "Your task was created. Send the instructions again in its chat."
+    },
     "tabs": {
       "stage": "Office",
       "inbox": "Needs you",
@@ -5100,6 +5171,19 @@
     "label": "Agent dock",
     "move": "Move the dock",
     "doing": "{state}: {task}",
+    "title": "Agents",
+    "back": "Back to your agents",
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "off": "Turn off the dock",
+    "open_main": "Open Wavex",
+    "resize": "Resize the dock",
+    "requests": "{n, plural, one {# request to answer} other {# requests to answer}}",
+    "sections": {
+      "needs": "Needs you",
+      "agents": "Agents",
+      "tasks": "In progress"
+    },
     "needs": {
       "label": "{n, plural, one {# thing needs you} other {# things need you}}",
       "waiting": "{n, plural, one {# thing is waiting for you} other {# things are waiting for you}}"
@@ -5112,6 +5196,7 @@
     },
     "call": {
       "start": "Start a call",
+      "with": "Call {name}",
       "end": "End the call",
       "end_with": "End the call with {name}"
     },
@@ -5139,6 +5224,7 @@
   "usage": {
     "title": "Activity & usage",
     "head": {
+      "importing": "Importing earlier activity… Totals are partial.",
       "reading": "Reading what ran…",
       "line": "What your plans allow, and what ran",
       "updated": "Updated {ago}",

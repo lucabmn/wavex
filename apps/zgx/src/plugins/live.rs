@@ -394,7 +394,7 @@ pub fn named(error: &str, templates: &Path) -> Vec<String> {
         Some(at) => &error[at + ": runtime error: ".len()..],
         None => error,
     };
-    let is_path = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | '@');
+    let is_path = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | '@' | '~');
     let mut out: Vec<String> = Vec::new();
     let mut from = 0;
     while let Some(at) = body[from..].find(".luau:") {

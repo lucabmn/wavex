@@ -8,40 +8,72 @@ local prefs = require("@app/screens/settings/prefs")
 
 local M = {}
 
--- The window (src/dock.rs): which edge it stands at, how tall the free part of the screen is (`room`), how far the strip's top stands below that part's top (`top`), and whether it can be cut to its content, which is what leaves room beside the strip for the card and the panel.
-export type Window = { on: boolean, available: boolean, edge: string, shaped: boolean, room: number, top: number? }
+-- The window (src/dock.rs): which edge it stands at, how tall the free part of the screen is (`room`), whether it can be cut to its content, and what the person chose of the sidebar: folded to its rail (`collapsed`), and its size in points (`width`, `height`; 0 for the default).
+export type Window = {
+	on: boolean,
+	available: boolean,
+	edge: string,
+	shaped: boolean,
+	room: number,
+	top: number?,
+	collapsed: boolean?,
+	width: number?,
+	height: number?,
+}
 M.window = ui.shared("dock", { on = false, available = false, edge = "right", shaped = false, room = 640 } :: Window)
--- Whether the dock's window is the one the person is in: the panel lets go of the keyboard when it isn't.
+-- Whether the dock's window is the one the person is in.
 M.active = ui.shared("dock.active", false)
+-- How far the pointer went since a resize grip was pressed, in points, as the host measures it on the desktop (src/dock.rs): the window moves under the pointer as it grows, so its own coordinates can't say.
+M.stretch = ui.shared("dock.stretch", { dx = 0, dy = 0, on = false } :: { dx: number, dy: number, on: boolean })
 
 -- Everything is laid out in whole points the window can be told.
-M.MARGIN = 8
-M.STRIP = 64
--- A seat, the count and the call are the lg step, 40 round; a face sits in its seat with a 2 ring for the open one's edge.
-M.SEAT = 40
-M.FACE = 36
-M.ROW = 54
-M.GRIP = 22
-M.FOOT = 5
--- Seats the strip shows before its list scrolls.
+-- Air around the sidebar: its shadow, and a gap to the screen's edge so it floats.
+M.HALO = 10
+M.W = 320
+M.W_MIN = 248
+M.W_MAX = 520
+M.H = 560
+M.H_MIN = 260
+-- The folded rail: as wide as a face and its ring, a row per agent.
+M.RAIL = 56
+M.RAIL_ROW = 44
+M.HEAD = 44
+M.FOOT = 48
+-- Faces the rail shows before its list scrolls.
 M.MOST = 8
-M.GAP = 10
-M.CARD_W = 232
-M.CARD_H = 60
-M.PANEL_W = 380
-M.PANEL_H = 560
-M.PANEL_GAP = 18
--- Room around the panel for its shadow, inside what the window is cut to.
-M.HALO = 14
--- Where the panel's head is level with the seat it belongs to: the middle of its avatar.
-M.PANEL_ALIGN = 32
+-- The grips the sidebar is resized by: its side towards the middle of the screen, its foot, and their corner.
+M.GRIP = 6
+M.CORNER = 16
 
 -- The agents in use, the chief first: the order of the office.
 M.agents = model.live
 
--- Whose chat is open beside the strip (an agent's id, "" for none), and whether it stays open when the person clicks elsewhere.
+-- Whose chat is open in the sidebar (an agent's id, "" for none). `pinned` is the strip's old "keep open", which the sidebar has no use for: it stays for the panel beside a strip.
 M.opened = ui.state("dock_opened", "")
 M.pinned = ui.state("dock_pinned", false)
+-- A task's chat opened from the inbox or the tasks, in place of the agent's own; it counts only while its agent is the one opened.
+M.task = ui.state("dock_task", { agent = "", chat = "" })
+
+-- Opens `a`'s chat in the sidebar: its own conversation, or the task `chat` of its.
+function M.open(a: roster.Agent, chat: string?)
+	ui.batch(function()
+		M.task:set({ agent = a.id, chat = chat or "" })
+		M.opened:set(a.id)
+	end)
+end
+
+-- The chat the sidebar shows for the agent opened.
+function M.open_chat(): string?
+	local a = M.open_agent()
+	if not a then
+		return nil
+	end
+	local t = M.task:get()
+	if t.agent == a.id and t.chat ~= "" then
+		return t.chat
+	end
+	return a.mainChatId
+end
 
 function M.needing(): number
 	return model.needing:get()
@@ -230,109 +262,119 @@ end
 
 export type Rect = { x: number, y: number, w: number, h: number }
 export type Layout = {
+	-- The window, in points.
 	w: number,
 	h: number,
-	strip: Rect,
-	list_h: number,
-	needs: boolean,
-	call: boolean,
-	card_x: number,
-	-- Where the panel is, while one is open.
-	panel: Rect?,
+	-- The sidebar, or its rail, inside the window's air.
+	panel: Rect,
+	collapsed: boolean,
 }
--- The open panel's seat: its place in the strip from 1, and how far the list is scrolled.
-export type Open = { index: number, scrolled: number }
 
--- The strip's height for `count` seats, and the list's within it, kept inside the room there is.
-local function heights(count: number, needs: boolean, win: Window, call: boolean): (number, number, number)
-	local head = M.GRIP + (if needs then M.ROW else 0)
-	local foot = M.FOOT + (if call then M.ROW else 0)
-	-- More than it shows, half a seat more says the list goes on.
-	local seats = if count > M.MOST then M.MOST * M.ROW + M.ROW // 2 else count * M.ROW
-	local want = head + seats + foot
-	local most = math.max(head + M.ROW + foot, win.room - 2 * M.MARGIN)
-	local strip_h = math.min(want, most)
-	return strip_h, head, strip_h - head - foot
+-- The sidebar's size as the person left it, kept inside what it may be and the room the screen has.
+function M.size(win: Window, live: { w: number, h: number }?): (number, number)
+	local w = if live then live.w elseif type(win.width) == "number" and win.width > 0 then win.width else M.W
+	local h = if live then live.h elseif type(win.height) == "number" and win.height > 0 then win.height else M.H
+	local tallest = math.max(M.H_MIN, (win.room or M.H) - 2 * M.HALO)
+	return math.floor(math.clamp(w, M.W_MIN, M.W_MAX)), math.floor(math.clamp(h, M.H_MIN, tallest))
 end
 
--- Where everything is for `count` agents, in the window's points. With a call button the foot is a row taller. With a panel open the window grows to hold it: beside the strip on the side towards the middle of the screen, level with its seat, kept inside the free part of the screen.
-function M.layout(count: number, needs: boolean, win: Window, call: boolean?, open: Open?): Layout
-	local strip_h, head, list_h = heights(count, needs, win, call == true)
-	local left = win.edge == "left"
-	if open == nil then
-		local w = M.MARGIN + M.STRIP + (if win.shaped then M.GAP + M.CARD_W else 0)
-		local h = if win.shaped then math.max(strip_h, M.CARD_H) else strip_h
-		local strip_x = if left then M.MARGIN else w - M.MARGIN - M.STRIP
-		return {
-			w = w,
-			h = h,
-			strip = { x = strip_x, y = (h - strip_h) // 2, w = M.STRIP, h = strip_h },
-			list_h = list_h,
-			needs = needs,
-			call = call == true,
-			card_x = if left then strip_x + M.STRIP + M.GAP else strip_x - M.GAP - M.CARD_W,
-			panel = nil,
-		}
+-- The size a resize grip asks for: `start` changed by how far the pointer went, towards the middle of the screen growing it.
+function M.stretched(start: { w: number, h: number }, dx: number, dy: number, edge: string, axes: string): { w: number, h: number }
+	local w, h = start.w, start.h
+	if string.find(axes, "x", 1, true) then
+		w = start.w + (if edge == "left" then dx else -dx)
 	end
-	local room = math.max(win.room, strip_h)
-	local panel_h = math.max(200, math.min(M.PANEL_H, room - 2 * M.HALO))
-	-- Where the strip's top is below the free part's top; a window that doesn't say stands it in the middle.
-	local top = if type(win.top) == "number" then win.top else (room - strip_h) // 2
-	-- The seat's middle, from the strip's top, as far as the list shows it.
-	local seat = head + (open.index - 1) * M.ROW + M.ROW // 2 - open.scrolled
-	seat = math.clamp(seat, head + M.ROW // 2, head + math.max(M.ROW, list_h) - M.ROW // 2)
-	local lowest = -top + M.HALO
-	local highest = math.max(lowest, -top + room - M.HALO - panel_h)
-	local at = math.clamp(seat - M.PANEL_ALIGN, lowest, highest)
-	local from = math.min(0, at - M.HALO)
-	local to = math.max(strip_h, at + panel_h + M.HALO)
-	local strip_x, panel_x, w
-	if left then
-		strip_x = M.MARGIN
-		panel_x = M.MARGIN + M.STRIP + M.PANEL_GAP
-		w = panel_x + M.PANEL_W + M.HALO
+	if string.find(axes, "y", 1, true) then
+		h = start.h + dy
+	end
+	return { w = math.clamp(w, M.W_MIN, M.W_MAX), h = math.max(M.H_MIN, h) }
+end
+
+-- The rail's height for `count` faces: its head, the inbox, the faces up to the most it shows, and the call.
+function M.rail_h(count: number, needs: boolean, call: boolean, room: number): number
+	local rows = math.min(count, M.MOST) + (if needs then 1 else 0) + (if call then 1 else 0)
+	local want = M.HEAD + rows * M.RAIL_ROW + 8
+	return math.floor(math.clamp(want, M.HEAD + M.RAIL_ROW, math.max(M.HEAD + M.RAIL_ROW, room - 2 * M.HALO)))
+end
+
+-- Where everything is: the sidebar (or its rail) with air around it, the window just as large.
+function M.layout(win: Window, collapsed: boolean, size: { w: number, h: number }?, rail: { count: number, needs: boolean, call: boolean }?): Layout
+	local pw, ph
+	if collapsed then
+		local r = rail or { count = 0, needs = false, call = false }
+		pw, ph = M.RAIL, M.rail_h(r.count, r.needs, r.call, win.room or M.H)
 	else
-		panel_x = M.HALO
-		strip_x = M.HALO + M.PANEL_W + M.PANEL_GAP
-		w = strip_x + M.STRIP + M.MARGIN
+		pw, ph = M.size(win, size)
 	end
 	return {
-		w = w,
-		h = to - from,
-		strip = { x = strip_x, y = -from, w = M.STRIP, h = strip_h },
-		list_h = list_h,
-		needs = needs,
-		call = call == true,
-		card_x = if left then strip_x + M.STRIP + M.GAP else strip_x - M.GAP - M.CARD_W,
-		panel = { x = panel_x, y = at - from, w = M.PANEL_W, h = panel_h },
+		w = pw + 2 * M.HALO,
+		h = ph + 2 * M.HALO,
+		panel = { x = M.HALO, y = M.HALO, w = pw, h = ph },
+		collapsed = collapsed,
 	}
 end
 
--- What the window is cut to: the strip, and the panel with room for its shadow, or the card.
-function M.solid(l: Layout, card: Rect?): { Rect }
-	local out: { Rect } = { l.strip }
-	if l.panel then
-		local p = l.panel
-		local x, y = math.max(0, p.x - M.HALO), math.max(0, p.y - M.HALO)
-		table.insert(out, { x = x, y = y, w = math.min(l.w, p.x + p.w + M.HALO) - x, h = math.min(l.h, p.y + p.h + M.HALO) - y })
-	elseif card then
-		table.insert(out, card)
+-- What the window is cut to: the sidebar and its air, all of it, so its shadow is drawn and a grip at its side is reached.
+function M.solid(l: Layout): { Rect }
+	return { { x = 0, y = 0, w = l.w, h = l.h } }
+end
+
+-- What waits for the person, as the inbox lists it: what an agent stopped on them for, then what went wrong.
+M.inbox = ui.computed(function(): { model.Card }
+	local out: { model.Card } = {}
+	for _, card in model.inbox:get() do
+		if model.asks(card.chat) or card.chat.status == "failed" then
+			table.insert(out, card)
+		end
 	end
 	return out
+end)
+
+-- What the agents are at now, newest first: each task at work, not their own conversations.
+M.working = ui.computed(function(): { model.Card }
+	local out: { model.Card } = {}
+	for _, card in model.tasks:get() do
+		local s = card.chat.status
+		if not card.main and (s == "working" or s == "waiting") and not model.asks(card.chat) then
+			table.insert(out, card)
+		end
+	end
+	table.sort(out, function(x: model.Card, y: model.Card): boolean
+		if x.chat.updated ~= y.chat.updated then
+			return x.chat.updated > y.chat.updated
+		end
+		return x.chat.id < y.chat.id
+	end)
+	return out
+end)
+
+-- The requests the agents made that the inbox answers in the main window: what the dock can't answer itself.
+function M.requests(): number
+	return #model.requests:get() + #model.writes:get() + #model.servers:get()
 end
 
--- Where the card stands for the row `index` of the strip (0 is the count of what needs the person): level with its row, kept inside the window.
-function M.card_y(l: Layout, index: number, scrolled: number?): number
-	local head = l.strip.y + M.GRIP
-	local row_top = if l.needs and index == 0 then head else head + (if l.needs then M.ROW else 0) + (index - 1) * M.ROW - (scrolled or 0)
-	local y = row_top + (M.ROW - M.CARD_H) // 2
-	return math.clamp(y, 0, math.max(0, l.h - M.CARD_H))
-end
-
--- Where the card stands for the call button, which is the strip's last row.
-function M.call_card_y(l: Layout): number
-	local row_top = l.strip.y + l.strip.h - M.FOOT - M.ROW
-	return math.clamp(row_top + (M.ROW - M.CARD_H) // 2, 0, math.max(0, l.h - M.CARD_H))
+-- An agent as the main window's sidebar shows it (ds.AgentRow): its face, how it is doing and a line of what it is at.
+function M.row(a: roster.Agent): any
+	local st = model.standing_of(a.id)
+	local latest: number? = nil
+	for _, c in sessions.now:get().chats do
+		if (c :: any).agent_id == a.id and (latest == nil or c.updated > latest) then
+			latest = c.updated
+		end
+	end
+	return {
+		id = a.id,
+		name = a.name,
+		role = a.role,
+		hue = model.hue(a),
+		emoji = if a.icon then a.icon.emoji else nil,
+		image = if a.icon then a.icon.image else nil,
+		chief = a.chief,
+		status = parts.status(a.id),
+		time = latest,
+		line = M.doing(a),
+		needs = st.needs,
+	}
 end
 
 return M
