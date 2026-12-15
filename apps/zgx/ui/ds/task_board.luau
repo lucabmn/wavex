@@ -48,7 +48,7 @@ function M.TaskCard(props: CardProps): Node
 	local drag = props.drag
 	local on_drop, on_key = props.on_drop, props.on_key
 	local card: { [any]: any } = {
-		kind = "raised",
+		kind = "plain", depth = "flat", bg = "$surface.raised", rounded = "$radius.xl",
 		class = props.class or "task-card",
 		id = props.id,
 		w_full = true,
@@ -80,7 +80,7 @@ function M.TaskCard(props: CardProps): Node
 				}
 			end
 			else nil,
-		Text { props.title, style = "body", wrap = true, literal = true, w_full = true },
+		Text { props.title, style = "body", weight = "$font.weight.medium", wrap = true, literal = true, w_full = true },
 		ui.row {
 			w_full = true,
 			items = "center",
@@ -137,6 +137,7 @@ export type LaneProps = {
 	w: number?,
 	class: string?,
 	id: string?,
+	mark: Node?,
 	-- Its cards.
 	[number]: Child,
 }
@@ -145,25 +146,27 @@ M.Lane = ui.component(function(props: LaneProps): Node
 	local over = ui.use_state(false)
 	local on_drop = props.on_drop
 	local lane: { [any]: any } = {
-		kind = "sunken",
+		kind = "plain", depth = "flat",
 		id = props.id,
 		class = props.class or "task-lane",
 		w = props.w or M.LANE_W,
 		shrink = 0,
-		p = "$space.2",
+		p = 0,
 		gap = "$space.2",
 		role = "group",
 		label = props.title,
 		-- A lane that would take what is carried over it says so at its edge.
 		border_color = function(): string
-			return if over:get() then "$accent" else "$wavex.well.edge"
+			return if over:get() then "$accent" else "#00000000"
 		end,
 		ui.row {
 			w_full = true,
 			items = "center",
 			gap = "$space.2",
 			px = "$space.1",
-			Text { props.title, style = "label", tone = "secondary", grow = 1 },
+			h = 32,
+			props.mark,
+			Text { props.title, style = "body", weight = "$font.weight.semibold", grow = 1, min_w = 0, truncate = true },
 			Text {
 				function(): string
 					return tostring(props.count())

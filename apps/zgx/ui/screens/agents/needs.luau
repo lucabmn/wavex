@@ -186,6 +186,8 @@ end
 -- Which card is open: the first one until the person opens or closes one, then the one they opened, or none ("-").
 local opened = ui.state("agents_needs_opened", "")
 
+local expanded_item = ui.state("overview_review_item", "")
+
 local function is_open(key: string, peek: boolean?): boolean
 	local o = if peek then opened:peek() else opened:get()
 	if o == "" then
@@ -226,7 +228,7 @@ local function chat_pill(now: State<Item>): Node
 	}
 end
 
-type CardProps = { now: State<Item>, on_review: () -> (), on_open: (chat: string) -> () }
+type CardProps = { inline: boolean?, now: State<Item>, on_review: () -> (), on_open: (chat: string) -> () }
 
 local Card = ui.component(function(props: CardProps): Node
 	local now = props.now
@@ -241,10 +243,15 @@ local Card = ui.component(function(props: CardProps): Node
 		return now:get().title
 	end
 	local function open(): boolean
+		if props.inline then return expanded_item:get() == now:get().key end
 		return is_open(now:get().key)
 	end
 	local function toggle()
 		local key = now:peek().key
+		if props.inline then
+			expanded_item:set(if expanded_item:peek() == key then "" else key)
+			return
+		end
 		opened:set(if is_open(key, true) then "-" else key)
 	end
 	local function kind(): string
@@ -267,6 +274,112 @@ local Card = ui.component(function(props: CardProps): Node
 	end
 	local function busy(): boolean
 		return decision ~= nil and decision.busy:get()
+	end
+	-- What the person can do about it, in the card itself.
+	local actions = ui.show(open, ui.row {
+		class = "agents-needs-actions",
+		w_full = true,
+		justify = "end",
+		gap = "$space.2",
+		pt = "$space.1",
+		ui.show(function(): boolean
+			return kind() == "write"
+		end, ds.Button {
+			ui.t("agents.office.review") :: any,
+			tone = "primary",
+			size = "sm",
+			on_click = props.on_review,
+		}),
+		ui.show(function(): boolean
+			return kind() == "request" or kind() == "server"
+		end, ds.Button {
+			ui.t("agents.requests.decline") :: any,
+			tone = "secondary",
+			size = "sm",
+			disabled = busy,
+			on_click = function()
+				answer(false)
+			end,
+		}),
+		ui.show(function(): boolean
+			return (kind() == "request" or kind() == "server") and approvable(now:get())
+		end, ds.Button {
+			ui.t("agents.requests.approve") :: any,
+			tone = "primary",
+			size = "sm",
+			busy = busy,
+			on_click = function()
+				answer(true)
+			end,
+		}),
+		ui.show(
+			noted,
+			ds.Button {
+				ui.t("agents.inbox.put_away") :: any,
+				tone = "ghost",
+				size = "sm",
+				busy = putting,
+				on_click = function()
+					local id = now:peek().chat
+					if not id or putting:peek() then
+						return
+					end
+					putting:set(true)
+					roster.put_away(id):after(function()
+						putting:set(false)
+					end, function(err: any)
+						putting:set(false)
+						toast.show { title = ui.t("agents.inbox.put_away_failed"):get(), body = parts.why(err), tone = "danger" }
+					end)
+				end,
+			}
+		),
+		ui.show(function(): boolean
+			return kind() == "chat"
+		end, ds.Button {
+			ui.t("agents.detail.open_chat") :: any,
+			tone = "secondary",
+			size = "sm",
+			on_click = function()
+				local id = now:peek().chat
+				if id then
+					props.on_open(id)
+				end
+			end,
+		}),
+	})
+	-- The overview folds a request into the work list. Both presentations
+	-- share the same review, confirmation and dismissal actions.
+	if props.inline then
+		local item = ui.column {
+			class = "agents-needs-item", w_full = true, role = "group", label = title,
+			rounded = "$radius.lg", bg = function() return if open() then "$hover" else "#00000000" end,
+			parts.Activity {
+				id = "review-item-" .. first.key,
+				title = title, expanded = open, on_open = toggle,
+				status = function()
+					if kind() ~= "chat" then return "approval" end
+					return if now:get().status == "failed" then "failed" else "input"
+				end,
+				time = function() return ago(now:get().at) end,
+				who = function()
+					local i = now:get()
+					return if i.agent then i.agent.name else i.who or ""
+				end,
+				agent = function() return now:get().agent end,
+			},
+			ui.show(open, ui.column {
+				w_full = true, pl = "$space.6", pr = "$space.3", pb = "$space.3", gap = "$space.2",
+				ui.show(function() return (now:get().note or "") ~= "" end, function()
+					return ds.Text {
+						function() return now:get().note or "" end, w_full = true, style = "body",
+						tone = "secondary", wrap = true, literal = true, lines = 8, truncate = true,
+					}
+				end),
+				actions,
+			}),
+		}
+		return if decision then decision.wrap(item) else item
 	end
 	local card = ui.column {
 		class = "agents-needs-item",
@@ -405,79 +518,7 @@ local Card = ui.component(function(props: CardProps): Node
 					}
 				end,
 			})),
-			-- What the person can do about it, in the card itself.
-			ui.show(open, ui.row {
-				class = "agents-needs-actions",
-				w_full = true,
-				justify = "end",
-				gap = "$space.2",
-				pt = "$space.1",
-				ui.show(function(): boolean
-					return kind() == "write"
-				end, ds.Button {
-					ui.t("agents.office.review") :: any,
-					tone = "primary",
-					size = "sm",
-					on_click = props.on_review,
-				}),
-				ui.show(function(): boolean
-					return kind() == "request" or kind() == "server"
-				end, ds.Button {
-					ui.t("agents.requests.decline") :: any,
-					tone = "secondary",
-					size = "sm",
-					disabled = busy,
-					on_click = function()
-						answer(false)
-					end,
-				}),
-				ui.show(function(): boolean
-					return (kind() == "request" or kind() == "server") and approvable(now:get())
-				end, ds.Button {
-					ui.t("agents.requests.approve") :: any,
-					tone = "primary",
-					size = "sm",
-					busy = busy,
-					on_click = function()
-						answer(true)
-					end,
-				}),
-				ui.show(
-					noted,
-					ds.Button {
-						ui.t("agents.inbox.put_away") :: any,
-						tone = "ghost",
-						size = "sm",
-						busy = putting,
-						on_click = function()
-							local id = now:peek().chat
-							if not id or putting:peek() then
-								return
-							end
-							putting:set(true)
-							roster.put_away(id):after(function()
-								putting:set(false)
-							end, function(err: any)
-								putting:set(false)
-								toast.show { title = ui.t("agents.inbox.put_away_failed"):get(), body = parts.why(err), tone = "danger" }
-							end)
-						end,
-					}
-				),
-				ui.show(function(): boolean
-					return kind() == "chat"
-				end, ds.Button {
-					ui.t("agents.detail.open_chat") :: any,
-					tone = "secondary",
-					size = "sm",
-					on_click = function()
-						local id = now:peek().chat
-						if id then
-							props.on_open(id)
-						end
-					end,
-				}),
-			}),
+			actions,
 		},
 	}
 	return if decision then decision.wrap(card) else card
@@ -487,6 +528,12 @@ local function item_row(on_review: () -> (), on_open: (chat: string) -> ())
 	return function(_i: Item, _n: number, now: State<Item>): Node
 		return Card { now = now, on_review = on_review, on_open = on_open }
 	end
+end
+
+function M.Inline(on_review: () -> (), on_open: (id: string) -> ()): Node
+	return ui.each(M.items :: any, function(_item: Item, _index: number, now: State<Item>)
+		return Card { inline = true, now = now, on_review = on_review, on_open = on_open }
+	end, { key = function(item: Item) return item.key end, w_full = true })
 end
 
 local function header(fold: () -> ()): Node
@@ -652,7 +699,7 @@ local function folded(unfold: () -> ()): Node
 	}
 end
 
-type BesideProps = { plain: boolean?, office: Node, on_review: () -> (), on_open: (chat: string) -> () }
+type BesideProps = { office: Node, on_review: () -> (), on_open: (chat: string) -> () }
 
 local function narrow_at(w: number): boolean
 	return w > 0 and w < M.ROOM + M.W
@@ -699,7 +746,7 @@ local Beside = ui.component(function(props: BesideProps): Node
 		relative = true,
 		rounded = "$radius.xl",
 		overflow = "hidden",
-		bg = if props.plain then nil else function(): string
+		bg = function(): string
 			return R(Office.ground())
 		end,
 		on_resize = function(to: Size)
@@ -709,7 +756,7 @@ local Beside = ui.component(function(props: BesideProps): Node
 			width:set(to.w)
 		end,
 		-- The floor under both, its light where the office has it.
-		if props.plain then ui.div { w = 0 } else Office.Room {
+		Office.Room {
 			center = function(): number
 				return office_w:get() / 2
 			end,

@@ -54,11 +54,16 @@ fn go(app: &mut TestApp, command: &str) {
     assert_eq!(app.error(), None);
 }
 
-/// Each view has the whole sidebar under the switch: the chats their projects, the agents their pages, the person's agents and the team's. Choosing one keeps the page that is open, and is kept.
+/// The switch updates both the page and the sidebar. Each view retains its place.
 #[test]
-fn the_switch_shows_the_chats_or_the_agents_and_keeps_the_page() {
+fn the_switch_opens_the_workspace_and_restores_its_last_page() {
     let mut app = full();
-    // Something needs the person: the first opening shows the agents.
+    // Incoming requests must not take over a new chat.
+    assert_eq!(state_of(&app, "shell_sidebar_side"), json!("chats"));
+    app.click("#sidebar-switch-agents");
+    app.frames(30);
+    assert!(showing(&mut app, "#agents-overview"));
+    assert_eq!(state_of(&app, "shell_route_path"), json!("/office"));
     assert_eq!(state_of(&app, "shell_sidebar_side"), json!("agents"));
     assert!(agents_shown(&mut app) && !chats_shown(&mut app), "{}", app.tree());
     assert!(app.find("#agent-row-maya").is_some() && app.find("#team-agents").is_some());
@@ -72,6 +77,7 @@ fn the_switch_shows_the_chats_or_the_agents_and_keeps_the_page() {
     app.click("#sidebar-agents-group-group-eng >> role:button");
     app.frames(20);
 
+    go(&mut app, "agents_page.nav_page_tasks");
     let path = state_of(&app, "shell_route_path");
     app.click("#sidebar-switch-chats");
     app.frames(30);
@@ -79,20 +85,30 @@ fn the_switch_shows_the_chats_or_the_agents_and_keeps_the_page() {
     assert!(chats_shown(&mut app) && !agents_shown(&mut app), "{}", app.tree());
     assert!(app.find("role:button \"Cobalt\"").is_some(), "the projects");
     assert!(app.find("role:button \"Overview\"").is_none(), "the agents' pages are the other view's");
-    assert_eq!(state_of(&app, "shell_route_path"), path, "switching opens nothing");
-    // New chat and Search stay where they were in both.
+    assert_eq!(state_of(&app, "shell_route_path"), json!("/"));
     assert!(app.find("role:button \"New chat\"").is_some() && app.find("role:button \"Search\"").is_some());
+    go(&mut app, "agents_page.go_chat.d4");
+    app.click("#sidebar-switch-agents");
+    app.frames(30);
+    assert_eq!(state_of(&app, "shell_route_path"), path, "return to Tasks");
+    assert!(showing(&mut app, "#agents-board"));
+    app.click("#sidebar-switch-chats");
+    app.frames(30);
+    assert_eq!(state_of(&app, "shell_route_path"), json!("/session/d4"));
     assert_eq!(app.error(), None);
 }
 
-/// Beside Agents, grey, how much needs the person (the office's number), and the same in words for a reader; the chats have no number of their own to show.
+/// Requests are visible from either workspace, in words for a screen reader.
 #[test]
 fn the_agents_segment_says_how_much_needs_the_person() {
     let mut app = full();
     let needing = under(&mut app, "#sidebar-switch-agents");
     assert!(needing.contains("\"3\""), "{needing}");
+    app.click("#sidebar-switch-agents");
+    app.frames(30);
+    assert_eq!(needs_count(&mut app), Some(3));
     let office = under(&mut app, "role:button \"Overview\"");
-    assert!(office.contains("\"3\""), "the office's number: {office}");
+    assert!(!office.contains("\"3\""), "no duplicate badge: {office}");
     assert!(app.find("#sidebar-switch >> role:radio \"Agents, 3 need you\"").is_some(), "{}", app.tree());
     let chats = under(&mut app, "#sidebar-switch-chats");
     assert!(!(0..1000).any(|n| chats.contains(&format!("text \"{n}\""))), "no number: {chats}");
@@ -161,7 +177,7 @@ fn the_switch_takes_the_arrows_and_the_palette_names_both_views() {
     app.frames(20);
     assert_eq!(state_of(&app, "shell_sidebar_side"), json!("chats"));
 
-    // The palette names both, with no key of their own, and opens nothing.
+    // The palette takes the same route as the switch.
     go(&mut app, "agents_page.go_chat.d4");
     let path = state_of(&app, "shell_route_path");
     assert!(app.host.run_command("shell.palette"));
@@ -176,7 +192,7 @@ fn the_switch_takes_the_arrows_and_the_palette_names_both_views() {
     app.click(row);
     app.frames(30);
     assert_eq!(state_of(&app, "shell_sidebar_side"), json!("agents"));
-    assert_eq!(state_of(&app, "shell_route_path"), path, "the page stays");
+    assert_eq!(state_of(&app, "shell_route_path"), json!("/office"));
     assert!(app.host.run_command("shell.palette"));
     app.wait_until(|app| app.find("#palette-search").is_some());
     app.frames(20);
@@ -184,6 +200,7 @@ fn the_switch_takes_the_arrows_and_the_palette_names_both_views() {
     app.frames(20);
     app.click("role:option \"Show chats\"");
     app.frames(30);
+    assert_eq!(state_of(&app, "shell_route_path"), path);
     assert_eq!(state_of(&app, "shell_sidebar_side"), json!("chats"));
     assert_eq!(app.error(), None);
 }

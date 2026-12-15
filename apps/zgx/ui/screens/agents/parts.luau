@@ -124,4 +124,80 @@ function M.why(err: any): string
 	return ui.t("common.something_went_wrong"):get()
 end
 
+-- Shared by the inbox, delegated work and the activity list. At narrow
+-- widths move the assignee under the title so the action stays readable.
+local Status = require("@ds/status")
+local control = require("@ds/control")
+local STATUS: { [string]: ds.StatusKind } = {
+	doing = "working", blocked = "failed", waiting = "input", done = "done", todo = "idle",
+}
+
+function M.lane_status(lane: string): ds.StatusKind
+	return STATUS[lane] or "idle"
+end
+
+function M.LaneMark(lane: string): Node
+	if lane == "todo" then
+		return ui.div { w = 13, h = 13, shrink = 0, rounded = "$radius.full", border = 1, border_color = "$border.strong" }
+	end
+	return Status.StatusIcon { kind = M.lane_status(lane), size = 15 }
+end
+
+function M.Activity(p: {
+	id: string?, title: () -> string, who: () -> string, agent: () -> roster.Agent?,
+	status: () -> ds.StatusKind, time: () -> string, detail: ((narrow: boolean) -> string)?,
+	expanded: (() -> boolean)?, on_open: () -> (), label: (() -> string)?,
+}): Node
+	local narrow = ui.use_state(false)
+	local function small(): boolean return narrow:get() end
+	local function wide(): boolean return not narrow:get() end
+	return ui.button {
+		id = p.id, class = if p.expanded then "agents-needs-head" else "activity-thread",
+		w_full = true, shrink = 0, items = "center", gap = "$space.3",
+		px = "$space.2", py = "$space.2", min_h = 44, rounded = "$radius.lg",
+		bg = "#00000000", hover = { bg = "$hover" }, active = { bg = "$pressed" },
+		focus = control.ring, cursor = "pointer", expanded = p.expanded, label = p.label or p.title,
+		on_click = p.on_open,
+		on_resize = function(size)
+			if (size.w < 480) ~= narrow:peek() then narrow:set(size.w < 480) end
+		end,
+		ui.div {
+			w = 18, h = 20, shrink = 0, items = "center", justify = "center",
+			ui.show(function() return p.status() == "idle" end,
+				ui.div { w = 13, h = 13, rounded = "$radius.full", border = 1, border_color = "$border.strong" },
+				Status.StatusIcon { kind = p.status, size = 16 }),
+		},
+		ui.column {
+			grow = 1, min_w = 0, gap = "$wavex.space.hair",
+			ds.Text { p.title, style = "body", weight = "$font.weight.medium", literal = true, w_full = true, truncate = true },
+			ui.show(function() return small() or (p.detail ~= nil and p.detail(false) ~= "") end, function()
+				return ds.Text {
+					function()
+						return if p.detail then p.detail(small()) else p.who()
+					end,
+					style = "caption", tone = "tertiary", literal = true, w_full = true, truncate = true,
+				}
+			end),
+		},
+		ui.show(wide, function()
+			return ui.row {
+				w = 96, items = "center", gap = "$space.2", shrink = 0,
+				ui.show(function() return p.agent() ~= nil end, function()
+					return M.Face { agent = p.agent, size = 20, mood = false }
+				end),
+				ds.Text { p.who, style = "caption", tone = "secondary", literal = true, min_w = 0, truncate = true },
+			}
+		end),
+		ui.row {
+			w = 42, shrink = 0, justify = "end",
+			ds.Text { p.time, style = "caption", tone = "tertiary", tabular = true, truncate = true },
+		},
+		ui.div {
+			w = 14, shrink = 0, color = "$text.tertiary",
+			if p.expanded then ds.Icon { name = function() return if (p.expanded :: any)() then "alt-arrow-up" else "alt-arrow-down" end, size = 14 }
+				else ds.Icon { name = "alt-arrow-right", size = 13 },
+		},
+	}
+end
+
 return M

@@ -1868,12 +1868,12 @@ pub(crate) mod tests {
         assert_eq!(warned(&app), Vec::<String>::new());
     }
 
-    /// The number the sidebar's "Office" row shows, none when it shows none.
+    /// Requests are counted once on the Agents tab, including when a chat is open.
     fn needs_count(app: &mut zgx_script::testing::TestApp) -> Option<u32> {
-        count_in(app, OFFICE_ROW)
+        count_in(app, AGENTS_SWITCH)
     }
 
-    const OFFICE_ROW: &str = "role:button \"Overview\"";
+    const AGENTS_SWITCH: &str = "#sidebar-switch-agents";
 
     fn count_in(app: &mut zgx_script::testing::TestApp, selector: &str) -> Option<u32> {
         let at = app.find(selector)?;
@@ -1888,7 +1888,7 @@ pub(crate) mod tests {
         let mut app = pages(Default::default());
         app.host.run_command("agents_page.open");
         app.frames(30);
-        let row = OFFICE_ROW;
+        let row = AGENTS_SWITCH;
         assert!(app.shown(row));
         assert_eq!(count_in(&mut app, row), None);
         for (command, total) in [("team", 2), ("requests", 4), ("writes", 6), ("mcp_asked", 8), ("requests", 8)] {

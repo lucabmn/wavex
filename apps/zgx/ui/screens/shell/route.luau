@@ -853,7 +853,7 @@ function M.forward()
 	end
 end
 
--- Which of the sidebar's two views shows: "chats" (the projects and their chats) or "agents" (the agents' pages, the person's agents, the team's). Nothing until it was first set: the sidebar picks one then (shell/sidebar.luau).
+-- Retain the last sidebar while a saved chat is loading.
 M.side = ui.persist("shell_sidebar_side", nil :: string?)
 function M.show_side(which: string)
 	if M.side:peek() ~= which then
@@ -861,30 +861,50 @@ function M.show_side(which: string)
 	end
 end
 
--- The view follows what opens, however it opened (the sidebar, the palette, the dock, a link, back and forward): an agent's chat or page, the agents' pages and a team's agent's page show the agents; a chat of a project's shows the chats. Each opening decides once, so choosing the other view by hand keeps the page open as it is. The settings over a chat change nothing.
-local side_for: string? = nil
-ui.effect(function()
-	local c = M.chat:get()
-	local key = if c.name == "session" then `session/{c.session or ""}` else `{c.name}/{c.agent or ""}`
-	if key == side_for then
-		return
+-- Remember destinations for this window only. Landing back on the draft must
+-- not start a fresh chat, which would reset its text and chosen computer.
+local last_view: { [string]: Current } = {}
+local function mode_of(c: Current): string?
+	if AGENT_PAGES[c.name] then return "agents" end
+	if c.name == "home" then return "chats" end
+	if c.name == "session" and c.session then
+		local session = chat_of(c.session)
+		if session then return if session.agent_id then "agents" else "chats" end
+		if M.team_chat(c.session) then return "agents" end
 	end
-	local which: string? = nil
-	if AGENT_PAGES[c.name] then
-		which = "agents"
-	elseif c.name == "session" and c.session then
-		local chat = chat_of(c.session)
-		if chat then
-			which = if chat.agent_id then "agents" else "chats"
-		elseif M.team_chat(c.session) then
-			which = "agents"
+	return nil
+end
+
+function M.switch_view(which: string)
+	if which ~= "agents" and which ~= "chats" then return end
+	local current = M.chat:peek()
+	local target = last_view[which]
+	ui.batch(function()
+		M.show_side(which)
+		if mode_of(current) == which and where:peek().name ~= "settings" then return end
+		if target and target.session and mode_of(target) == which then
+			M.open_session(target.session)
+		elseif which == "chats" then
+			page("home")
+		elseif target and target.name == "agent" and target.agent and roster.agent(target.agent) then
+			M.agent(target.agent, target.page)
+		elseif target and target.name == "team_agent" and target.agent and team.agent(target.agent) then
+			M.team_agent(target.agent)
+		elseif target and (target.name == "tasks" or target.name == "devices" or target.name == "needs") then
+			page(target.name)
 		else
-			-- Not known yet: decided once the chat is.
-			return
+			M.office()
 		end
-	end
-	side_for = key
+	end)
+end
+
+-- Links, history and the dock also establish a return destination. If a
+-- session has not arrived yet, wait for the workspace before classifying it.
+ui.effect(function()
+	local current = M.chat:get()
+	local which = mode_of(current)
 	if which then
+		last_view[which] = current
 		M.show_side(which)
 	end
 end)

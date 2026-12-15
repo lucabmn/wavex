@@ -355,7 +355,7 @@ end
 local function place_words(a: roster.Agent): string
 	local where = if private.pending(a) then nil else model.device_name(a.runDeviceId or a.homeDeviceId)
 	local place = ui.t(`agents.place.{if a.place == "sandbox" or a.place == "cloud" then a.place else "host"}`):get()
-	return if where then `{where} · {place}` else place
+	return if not where then place elseif a.place == "sandbox" or a.place == "cloud" then `{where} · {place}` else where
 end
 M.place_words = place_words
 
@@ -504,13 +504,12 @@ function M.Head(props: { agent: () -> string?, tab: () -> string }): Node
 					ui.show(function(): boolean
 						local a = agent()
 						return a ~= nil and a.role ~= nil and a.role ~= ""
-					end, ds.Badge {
+					end, ds.Text {
 						function(): string
 							local a = agent()
 							return if a and a.role then a.role else ""
 						end,
-						size = "md",
-						shape = "pill",
+						style = "caption", tone = "secondary", truncate = true, literal = true,
 					}),
 					ui.show(function(): boolean
 						local a = agent()
@@ -545,7 +544,7 @@ function M.Head(props: { agent: () -> string?, tab: () -> string }): Node
 			},
 			ds.Button {
 				id = "agent-call",
-				tone = "secondary",
+				tone = "ghost",
 				size = "md",
 				disabled = function(): boolean
 					return main() == nil or archived()

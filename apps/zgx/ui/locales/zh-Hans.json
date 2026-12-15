@@ -4549,12 +4549,19 @@
     "archive_failed": "Couldn't archive the agent",
     "work": {
       "overview": "概览",
+      "title": "团队概览",
+      "add": "添加智能体",
+      "people": "你的智能体",
       "stalled": "等待或受阻",
       "delegated": "已委派",
       "recent": "最近完成",
-      "start": "给团队设定目标",
-      "hint": "负责人可以分配任务、跟进进度，并把需要你决定的问题带回来。",
+      "start": "从这些任务开始",
+      "tour": "介绍一下这个项目的结构和入手点。",
+      "review": "检查我最近的改动，指出可能出问题的地方。",
+      "report": "总结本周的提交并起草更新日志。",
       "goal": "让团队做什么？",
+      "choose": "选择智能体",
+      "message": "向 {name} 发送消息",
       "lead": "团队负责人",
       "brief": "任务说明（可选）",
       "brief_hint": "填写说明后立即开始，留空则打开草稿。",
@@ -4567,9 +4574,9 @@
       "devices": "Devices"
     },
     "empty": {
-      "title": "No agents yet",
-      "body": "An agent keeps its own instructions, folder and memory, and takes on tasks while you do something else.",
-      "action": "Create an agent"
+      "title": "还没有智能体",
+      "body": "先创建一位团队负责人。你可以在这里分配任务、跟进进度并回答问题。",
+      "action": "创建智能体"
     },
     "mood": {
       "needs": "Needs you",

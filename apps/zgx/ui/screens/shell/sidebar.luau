@@ -32,27 +32,17 @@ local Menu = require("@ds/menu")
 local OWN = "::wavex"
 local plugin_pages = ui.shared("plugins.pages", {} :: { any })
 local OWN_PAGES = {
-	{ id = "office", key = "agents.work.overview", icon = "users-group-rounded" },
+	{ id = "office", key = "agents.work.overview", icon = "widget" },
 	{ id = "tasks", key = "agents.nav.tasks", icon = "checklist" },
 	{ id = "devices", key = "agents.tabs.devices", icon = "laptop" },
 }
--- Which of the two views the sidebar shows (route.side): as last chosen or opened, and before either, the agents where something needs the person, else the chats.
+-- Route changes and the switch establish the same view.
 local function side(): string
-	local s = route.side:get()
-	if s == "chats" or s == "agents" then
-		return s
-	end
-	return if agents.needing:get() > 0 then "agents" else "chats"
+	return if route.side:get() == "agents" then "agents" else "chats"
 end
 local function on_agents(): boolean
 	return side() == "agents"
 end
--- The first opening after the update keeps what it picked, once what it picks by is known.
-ui.effect(function()
-	if route.side:get() == nil and roster.now:get().state == "ready" and sessions.state:get() == "ready" then
-		route.show_side(side())
-	end
-end)
 local pages = ui.computed(function(): { any }
 	local out: { any } = {}
 	-- Wavex's own pages are the agents' view's; a plugin's stand in both.
@@ -62,7 +52,7 @@ local pages = ui.computed(function(): { any }
 			id = p.id,
 			title = ui.t(p.key):get(),
 			icon = p.icon,
-			count = if p.id == "office" then agents.needing:get() else 0,
+			count = 0,
 		})
 	end
 	for _, p in plugin_pages:get() or {} do
@@ -132,7 +122,7 @@ local function agent_item(a: roster.Agent, chats: { sessions.Chat }): ds.AgentRo
 	if asking then
 		line = one_line(agents.note(asking)) or one_line(asking.preview) or one_line(asking.title)
 	elseif busy and busy ~= main then
-		line = ui.t("agents.nav.working_on", { title = one_line(busy.title) or "" }):get()
+		line = one_line(busy.title)
 	end
 	line = line or one_line((latest and latest.preview) or nil) or one_line((main and main.preview) or nil)
 	line = line or agent_parts.mood_words(st.mood, st.offline)
@@ -273,7 +263,7 @@ local function agent_menu(id: string): { any }?
 end
 local agent_words = {
 	title = function(): string
-		return ui.t("agents.title"):get()
+		return ui.t("agents.work.people"):get()
 	end,
 	new = function(): string
 		return ui.t("agents.new"):get()
@@ -365,7 +355,6 @@ local function team_trail(): Node
 				id = "team-new-agent",
 				icon = "plus",
 				label = ui.t("agents.team.new"),
-				tooltip = ui.t("agents.team.new"):get(),
 				size = "md",
 				tone = "quiet",
 				on_click = team_pages.new_agent,
@@ -427,6 +416,11 @@ end
 -- The agents' view: the person's agents and the team's, scrolled on its own (the chats keep where they were), with the agent open in sight whenever another opens or the view comes back.
 local agents_offset = ui.state("shell_sidebar_agents_offset", 0)
 local function agents_view(): Node
+	-- When the first-agent invitation fills the page there is no second
+	-- invitation or empty heading to show in the sidebar.
+	local function show_personal(): boolean
+		return #agent_groups:get() > 0 or roster.now:get().state ~= "ready" or team_pages.shown()
+	end
 	local function compact(): boolean
 		return shared_compact:get()
 	end
@@ -466,6 +460,7 @@ local function agents_view(): Node
 	-- How tall both sections stand, for the fades at its edges: the team's under the person's own with a gap between.
 	local function tall(): number
 		local c = shared_compact:get()
+		if not show_personal() then return 0 end
 		local h = AgentRow.height(agent_groups:get(), c, agents_open:get(), roster.now:get().state ~= "ready", agents_folded:get(), false)
 		if team_pages.shown() then
 			h += ((ui.theme.get("space.3") :: number?) or 12)
@@ -496,7 +491,7 @@ local function agents_view(): Node
 			w_full = true,
 			shrink = 0,
 			pb = "$space.2",
-			agents_lead(compact),
+			ui.show(show_personal, function() return agents_lead(compact) end),
 			team_lead(compact),
 		},
 	}
@@ -517,46 +512,69 @@ local function agents_rail(): Node
 	}
 end
 
--- The switch under New chat and Search: the chats or the agents, each with the whole sidebar under it. Beside Agents, grey, how much needs the person (the office's number), said in words to a reader; the chats have no such number of their own.
-local side_value = {
-	get = function(_): string
-		return side()
-	end,
-	peek = function(_): string
-		local s = route.side:peek()
-		return if s == "chats" or s == "agents" then s else (if agents.needing:peek() > 0 then "agents" else "chats")
-	end,
-	set = function(_, to: string)
-		route.show_side(to)
-	end,
-}
+-- Top-level navigation shared by both workspaces. The keyboard focus
+-- stays on the switch while the page and the sidebar change together.
 local function side_switch(): Node
-	return ui.div {
-		w_full = true,
-		shrink = 0,
-		py = "$space.1",
-		ds.Segmented {
-			id = "sidebar-switch",
-			label = ui.t("shell.sidebar.side.label"),
-			value = side_value :: any,
-			fill = true,
-			h = ds_session_row.SLOT,
-			options = {
-				{ value = "chats", id = "sidebar-switch-chats", label = ui.t("shell.sidebar.chats") },
-				{
-					value = "agents",
-					id = "sidebar-switch-agents",
-					label = ui.t("shell.sidebar.agents"),
-					count = function(): number
-						return agents.needing:get()
-					end,
-					said = function(): string
-						local n = agents.needing:get()
-						return if n > 0 then ui.t("shell.sidebar.side.agents_needing", { n = n }):get() else ui.t("shell.sidebar.agents"):get()
-					end,
-				},
+	local refs = { chats = ui.ref(), agents = ui.ref() } :: { [string]: any }
+	local function tab(which: string, icon: any, key: string): Node
+		local function selected(): boolean
+			return side() == which
+		end
+		local function ink(): string
+			return if selected() then "$text.primary" else "$text.secondary"
+		end
+		local function activate(to: string)
+			route.switch_view(to)
+			local el = refs[to]:peek()
+			if el then el:focus() end
+		end
+		return ui.div {
+			ref = refs[which], id = "sidebar-switch-" .. which, role = "radio",
+			checked = selected, focusable = true,
+			label = function(): string
+				local n = agents.needing:get()
+				return if which == "agents" and n > 0 then ui.t("shell.sidebar.side.agents_needing", { n = n }):get() else ui.t(key):get()
+			end,
+			grow = 1, min_w = 0, basis = 0, h = 40, relative = true, items = "center", justify = "center",
+			cursor = "pointer", rounded = "$radius.md", hover = { bg = "$hover" }, active = { bg = "$pressed" },
+			focus = control.ring,
+			on_click = function() activate(which) end,
+			on_key = function(e)
+				if e.key == "Enter" or e.key == " " then
+					activate(which)
+				elseif e.key == "Home" or e.key == "End" then
+					activate(if e.key == "Home" then "chats" else "agents")
+				elseif e.key == "ArrowRight" or e.key == "ArrowLeft" or e.key == "ArrowDown" or e.key == "ArrowUp" then
+					activate(if which == "chats" then "agents" else "chats")
+				else
+					return false
+				end
+				return true
+			end,
+			ui.row {
+				items = "center", justify = "center", gap = "$space.2", min_w = 0, w_full = true, color = ink,
+				ds.Icon { name = icon, size = 17 },
+				ui.text { ui.t(key), text_size = "$font.size.md", weight = "$font.weight.medium", color = ink, truncate = true, min_w = 0 },
+				if which == "agents" then ui.show(function() return agents.needing:get() > 0 end, function()
+					return ds.Count { n = function() return agents.needing:get() end, tone = "warning" }
+				end) else nil,
 			},
+			ui.div {
+				absolute = true, w_full = true, left = 0, bottom = 0,
+				h = 2, rounded = "$radius.full", pointer_events = "none",
+				bg = function() return if selected() then "$accent" else "#00000000" end,
+			},
+		}
+	end
+	return ui.column {
+		w_full = true, shrink = 0, pb = "$space.2",
+		ui.row {
+			id = "sidebar-switch", role = "radiogroup", label = ui.t("shell.sidebar.side.label"),
+			w_full = true, items = "center", gap = "$space.1",
+			tab("chats", "chat-round-line", "shell.sidebar.chats"),
+			tab("agents", "bot", "shell.sidebar.agents"),
 		},
+		ui.div { w_full = true, h = 1, bg = "$border" },
 	}
 end
 -- The rail's: one button for each view, the one showing lit.
@@ -573,7 +591,7 @@ local function rail_switch(): Node
 				return side() == which
 			end,
 			on_click = function()
-				route.show_side(which)
+				route.switch_view(which)
 			end,
 		}
 	end
@@ -583,7 +601,7 @@ local function rail_switch(): Node
 		role = "group",
 		label = ui.t("shell.sidebar.side.label"),
 		one("chats", "chat-round-line", "shell.sidebar.chats"),
-		one("agents", "users-group-rounded", "shell.sidebar.agents"),
+		one("agents", "bot", "shell.sidebar.agents"),
 	}
 end
 

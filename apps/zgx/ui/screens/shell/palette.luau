@@ -453,7 +453,7 @@ local function root(): { Item }
 			icon = "chat-round-line",
 			keywords = "sidebar projects view",
 			run = function()
-				route.show_side("chats")
+				route.switch_view("chats")
 			end,
 		},
 		{
@@ -463,7 +463,7 @@ local function root(): { Item }
 			icon = "users-group-rounded",
 			keywords = "sidebar office team view",
 			run = function()
-				route.show_side("agents")
+				route.switch_view("agents")
 			end,
 		},
 	}

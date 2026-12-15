@@ -4549,12 +4549,19 @@
     "archive_failed": "Couldn't archive the agent",
     "work": {
       "overview": "Overview",
+      "title": "Team overview",
+      "add": "Add agent",
+      "people": "Your agents",
       "stalled": "Waiting or blocked",
       "delegated": "Delegated",
       "recent": "Recently finished",
-      "start": "Give your team a goal",
-      "hint": "Your lead can split the work, follow up with agents and bring decisions back here.",
+      "start": "Try a first task",
+      "tour": "Show me how this project is organized and where to start.",
+      "review": "Review my latest changes and flag anything that could break.",
+      "report": "Summarize this week’s commits and draft release notes.",
       "goal": "What should the team do?",
+      "choose": "Choose agent",
+      "message": "Message {name}",
       "lead": "Team lead",
       "brief": "Instructions (optional)",
       "brief_hint": "Add instructions to start work immediately, or leave them blank to open a draft.",
@@ -4568,7 +4575,7 @@
     },
     "empty": {
       "title": "No agents yet",
-      "body": "An agent keeps its own instructions, folder and memory, and takes on tasks while you do something else.",
+      "body": "Start with a team lead. Give them a task, follow their progress and answer questions here.",
       "action": "Create an agent"
     },
     "mood": {

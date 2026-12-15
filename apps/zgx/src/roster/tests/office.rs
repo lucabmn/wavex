@@ -247,9 +247,7 @@ fn an_office_of_the_chief_alone_invites_a_first_hire_and_one_with_no_chief_a_chi
     assert!(app.find("#agents-office-hire").is_some(), "{}", app.tree());
 }
 
-#[test]
-fn overview_dispatches_once_and_groups_only_this_leads_delegations() {
-    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+fn overview(asked: Rc<RefCell<Vec<(String, Json)>>>) -> TestApp {
     let mut app = pages_at("ui/agents_page_fixture.luau", asked.clone(), json!({ "available": false, "apps": [] }), false, |host, asked| {
         let asked = asked.clone();
         host.async_action("chat.send", move |args| {
@@ -260,6 +258,81 @@ fn overview_dispatches_once_and_groups_only_this_leads_delegations() {
     app.host.run_command("agents_page.studio");
     app.host.run_command("agents_page.open");
     app.frames(36);
+    app
+}
+
+#[test]
+fn the_first_task_is_an_editable_draft_until_sent() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = overview(asked.clone());
+    app.host.run_command("agents_page.studio_solo");
+    app.frames(32);
+    app.click("#suggest-review");
+    app.frames(16);
+    assert!(all(&asked, "chat.send").is_empty());
+    assert!(app.find("#suggest-review").is_none());
+    app.fill("#agents-overview >> role:textbox \"What should the team do?\"", "Only check the UI");
+    app.frames(8);
+    app.click("#dispatch");
+    app.frames(32);
+    let sent = all(&asked, "chat.send");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["text"], json!("Only check the UI"));
+    assert_eq!(sent[0]["session"], json!("maya-main"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn the_overview_keeps_the_recipient_and_draft_across_view_changes() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = overview(asked.clone());
+    app.click("#choose-recipient");
+    app.frames(12);
+    app.click("#recipient-theo");
+    app.frames(12);
+    app.fill("#agents-overview >> role:textbox \"What should the team do?\"", "Check the build");
+    app.frames(8);
+    app.click("#sidebar-switch-chats");
+    app.frames(30);
+    assert!(app.find("#agents-overview").is_none());
+    app.click("#sidebar-switch-agents");
+    app.frames(30);
+    assert!(app.find("#choose-recipient >> \"Theo\"").is_some(), "{:?}", app.texts());
+    app.click("#dispatch");
+    app.frames(32);
+    let sent = all(&asked, "chat.send");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["session"], json!("theo-main"));
+    assert_eq!(sent[0]["text"], json!("Check the build"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn overview_shows_each_question_once_and_requires_confirmation_inline() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = overview(asked.clone());
+    assert!(app.find("#agents-overview >> \"Reply to the refund request\"").is_some());
+    assert!(app.find("#work-thread-s-refund").is_none());
+    assert!(app.find("#work-thread-s-invoices").is_none());
+    assert!(app.find("role:button \"Approve\"").is_none());
+    app.click(".agents-needs-head[1]");
+    app.frames(20);
+    app.click("role:button \"Approve\"");
+    app.frames(20);
+    assert!(all(&asked, "roster.answer_request").is_empty());
+    assert!(app.find("#agents-overview >> \"Keeps the calendar\"").is_some());
+    app.click("role:button \"Confirm approval\"");
+    app.frames(20);
+    let answered = all(&asked, "roster.answer_request");
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert!(answered[0].to_string().contains("q-scheduler"), "{answered:?}");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn overview_dispatches_once_and_groups_only_this_leads_delegations() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = overview(asked.clone());
     assert!(app.find("#agents-overview").is_some(), "{}", app.tree());
     assert!(app.find("#agents-stage").is_none());
     assert!(app.find("#work-thread-s-billing").is_some());

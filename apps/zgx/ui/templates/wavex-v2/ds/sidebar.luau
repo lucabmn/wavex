@@ -85,12 +85,12 @@ export type Props = {
 	-- How tall `lead` stands: the list lays its rows out before it builds them, so it is said, not measured.
 	lead_height: (() -> number)?,
 	rail_lead: (() -> Node)?,
-	-- What stands under New chat and Search, over the pages: a switch between the list and `alt` (shell/sidebar.luau's Chats and Agents). Not in the rail.
+	-- At the head of the expanded sidebar, a switch between the list and `alt` (shell/sidebar.luau's Chats and Agents). Not in the rail.
 	switch: (() -> Node)?,
 	-- What shows in the list's place while `alt_shown` says so; the list stays as it was under it, scrolled where it was.
 	alt: (() -> Node)?,
 	alt_shown: (() -> boolean)?,
-	-- The rail's own switch, under its actions; while `alt_shown`, the rail shows `rail_lead` and not the projects' tiles, else the other way round.
+	-- The rail's own switch, above its actions; while `alt_shown`, the rail shows `rail_lead` and not the projects' tiles, else the other way round.
 	rail_switch: (() -> Node)?,
 	on_archive: ((id: string) -> ())?,
 	activity: State<boolean>?,
@@ -1686,7 +1686,10 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		w_full = true,
 		gap = "$wavex.list.gap",
 		shrink = 0,
-		row {
+		if props.switch and not is_island then props.switch() else nil,
+		ui.show(function(): boolean
+			return not props.alt_shown or not props.alt_shown()
+		end, row {
 			name = function(): string
 				return locale.s("ds.sidebar.new_chat")
 			end,
@@ -1699,7 +1702,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					props.on_new(nil)
 				end
 			end,
-		},
+		}),
 		row {
 			name = function(): string
 				return locale.s("ds.sidebar.search")
@@ -1710,7 +1713,6 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end), hint(ui.shortcut_text("cmd+k"))),
 			on_click = props.on_search,
 		},
-		if props.switch and not is_island then props.switch() else nil,
 		if props.pages
 			then ui.each(props.pages, function(_: any, _i: number, now: State<any>): Node
 				local function title(): string
@@ -3940,8 +3942,8 @@ fn layer(input:LayerInput)->vec4<f32> {
 			pointer_events = function()
 				return if collapsed:get() then "auto" else "none"
 			end,
-			top,
 			if props.rail_switch then props.rail_switch() else nil,
+			top,
 			if props.rail_lead
 				then (if props.alt_shown
 					then ui.show(props.alt_shown, props.rail_lead)

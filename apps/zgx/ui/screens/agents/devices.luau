@@ -256,16 +256,16 @@ local function agent_row(on_open: (agent: string) -> (), cloud: boolean)
 				name = function(): string
 					return now:get().name
 				end,
+				label = function(): string
+					local a = now:get()
+					return a.name .. ", " .. place_of(a)
+				end,
 				line = function(): string
-					return place_of(now:get())
+					local a = now:get()
+					if a.place == "sandbox" or a.place == "cloud" then return place_of(a) end
+					return if a.role and a.role ~= "" then a.role else place_of(a)
 				end,
-				hue = function(): string?
-					return model.hue(now:get())
-				end,
-				emoji = function(): string?
-					local icon = now:get().icon
-					return if icon then icon.emoji else nil
-				end,
+				face = parts.Face { size = 28, agent = function() return now:get() end, mood = false },
 				-- As its seat in the office says it: away with its device, asleep with its machine, and how many things wait for the person.
 				status = function(): ds.StatusKind
 					return stage.status(id)
@@ -306,7 +306,8 @@ local function card(cloud: boolean, on_open: (agent: string) -> ())
 			end)
 		end
 		return ds.Surface {
-			kind = "raised",
+			kind = "plain", bg = "$surface.raised", rounded = "$radius.xl",
+			border = 1, border_color = "$border.subtle",
 			class = "agent-device",
 			id = `agent-device-{id}`,
 			w_full = true,

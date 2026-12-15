@@ -72,41 +72,24 @@ end
 
 local function rows(list: any): Node
 	return ui.each(list, function(t: Thread, _i: number, now: State<Thread>): Node
-		return ui.button {
+		return parts.Activity {
 			id = "work-thread-" .. t.id,
-			w_full = true, items = "center", gap = "$space.3",
-			px = "$space.2", py = "$space.2", rounded = "$radius.lg",
-			bg = "#00000000", hover = { bg = "$hover" }, active = { bg = "$pressed" },
-			focus = control.ring, cursor = "pointer",
-			label = function(): string
-				return now:get().who .. " · " .. now:get().title
+			title = function() return now:get().title end,
+			who = function() return now:get().who end,
+			agent = function() return now:get().agent end,
+			status = function() return parts.lane_status(now:get().lane) end,
+			time = function() return locale.ago_short(os.time() - now:get().at) end,
+			label = function()
+				local item = now:get()
+				return item.who .. " · " .. item.title
 			end,
-			on_click = function() open(now:peek()) end,
-			parts.Face { size = 30, mood = false, agent = function() return now:get().agent end },
-			ui.column {
-				grow = 1, min_w = 0, gap = "$wavex.space.hair",
-				ds.Text {
-					function() return now:get().title end,
-					style = "body", weight = "$font.weight.medium", literal = true, truncate = true, w_full = true,
-				},
-				ds.Text {
-					function(): string
-						local item = now:get()
-						local who = if item.sender then item.sender .. " → " .. item.who else item.who
-						local device = model.device_name(item.device)
-						return if device then who .. "  ·  " .. device else who
-					end,
-					style = "caption", tone = "tertiary", literal = true, truncate = true, w_full = true,
-				},
-			},
-			ds.Text {
-				function() return ui.t(`agents.board.lane.{now:get().lane}`):get() end,
-				style = "caption", tone = "secondary",
-			},
-			ds.Text {
-				function() return locale.ago_short(os.time() - now:get().at) end,
-				style = "caption", tone = "tertiary",
-			},
+			detail = function(narrow: boolean)
+				local item = now:get()
+				local device = model.device_name(item.device)
+				local handoff = if item.sender then item.sender .. " → " .. item.who elseif narrow then item.who else ""
+				return if device and handoff ~= "" then handoff .. "  ·  " .. device else device or handoff
+			end,
+			on_open = function() open(now:peek()) end,
 		}
 	end, { w_full = true, key = function(t: Thread) return t.id end })
 end
@@ -144,26 +127,59 @@ function M.Crew(chat: () -> string?): Node
 	end)
 end
 
-local function section(title: any, list: any): Node
+local needs = require("@app/screens/agents/needs")
+
+local function section(title: any, list: any, inbox: boolean?, footer: (() -> Node)?): Node
+	local closed = ui.use_state(false)
 	return ui.show(function() return #list:get() > 0 end, function()
 		return ui.column {
-			w_full = true, gap = "$space.2",
+			w_full = true, gap = "$space.1",
 			ui.row {
-				items = "center", gap = "$space.2", px = "$space.2",
-				ds.Text { title, style = "body", weight = "$font.weight.semibold" },
-				ds.Count { n = function() return #list:get() end },
+				w_full = true, items = "center", gap = "$space.2",
+				ui.button {
+					items = "center", gap = "$space.2", h = 32, px = "$space.2", label = title,
+					expanded = function() return not closed:get() end,
+					bg = "#00000000", rounded = "$radius.md", hover = { bg = "$hover" }, focus = control.ring,
+					cursor = "pointer", on_click = function() closed:set(not closed:peek()) end,
+					ds.Text { title, style = "body", weight = "$font.weight.semibold" },
+					ds.Text { function() return tostring(#list:get()) end, style = "caption", tone = "tertiary", tabular = true },
+					ds.Icon { name = function() return if closed:get() then "alt-arrow-right" else "alt-arrow-down" end, size = 12, color = "$text.tertiary" },
+				},
+				ui.div { grow = 1, h = 1, bg = "$border" },
+				if inbox then ds.IconButton {
+					id = "open-inbox", size = "md", tone = "quiet", icon = "arrow-up-right",
+					label = ui.t("agents.tabs.inbox"),
+					on_click = route.needs_you,
+				} else nil,
 			},
-			rows(list),
+			ui.show(function() return not closed:get() end, function()
+				return ui.column {
+					w_full = true,
+					if inbox then needs.Inline(route.needs_you, require("@app/screens/agents/head").open_chat) else rows(list),
+					if footer then footer() else nil,
+				}
+			end),
 		}
 	end)
 end
 
-function M.Feed(): Node
+local function feed(starters: () -> Node): Node
 	local list = ui.computed(function() return collect(nil) end)
+	local active = ui.computed(function()
+		local inbox: { [string]: boolean } = {}
+		for _, item in needs.items:get() do
+			if item.chat then inbox[item.chat] = true end
+		end
+		local out: { Thread } = {}
+		for _, t in list:get() do
+			if not inbox[t.id] then table.insert(out, t) end
+		end
+		return out
+	end)
 	local function filtered(lane: string)
 		return ui.computed(function()
 			local out = {}
-			for _, t in list:get() do
+			for _, t in active:get() do
 				if t.lane == lane or (lane == "waiting" and t.lane == "blocked") then
 					table.insert(out, t)
 				end
@@ -179,28 +195,23 @@ function M.Feed(): Node
 		table.move(done:get(), 1, n, 1, out)
 		return out
 	end)
-	return ui.scroll {
-		id = "team-feed", grow = 1, min_h = 0, w_full = true,
-		ui.column {
-			w_full = true, gap = "$space.5", pb = "$space.4",
-			section(ui.t("agents.board.lane.doing"), filtered("doing")),
-			section(ui.t("agents.work.stalled"), filtered("waiting")),
-			section(ui.t("agents.board.lane.todo"), filtered("todo")),
-			section(ui.t("agents.work.recent"), recent),
-			ui.show(function() return #done:get() > more:get() end, function()
+	return ui.column {
+		id = "team-feed", w_full = true, gap = "$space.5",
+		section(ui.t("agents.tabs.inbox"), needs.items, true),
+		section(ui.t("agents.board.lane.doing"), filtered("doing")),
+		section(ui.t("agents.work.stalled"), filtered("waiting")),
+		section(ui.t("agents.board.lane.todo"), filtered("todo")),
+		section(ui.t("agents.work.recent"), recent, false, function()
+			return ui.show(function() return #done:get() > more:get() end, function()
 				return ds.Button {
 					ui.t("common.more") :: any, tone = "ghost", size = "sm",
 					on_click = function() more:set(more:peek() + 25) end,
 				}
-			end),
-			ui.show(function() return #list:get() == 0 end, function()
-				return ds.EmptyState {
-					icon = "users-group-rounded", title = ui.t("agents.work.start"),
-					body = ui.t("agents.work.hint"), size = "sm",
-					action = { label = ui.t("agents.nav.tasks"), on_click = route.tasks },
-				}
-			end),
-		},
+			end)
+		end),
+		ui.show(function() return #list:get() == 0 and #needs.items:get() == 0 end, function()
+			return starters()
+		end),
 	}
 end
 
@@ -209,16 +220,29 @@ local toast = require("@ds/toast")
 local goal = ui.state("team_goal", "")
 local busy = ui.state("team_dispatching", false)
 
+local Menu = require("@ds/menu")
+local material = require("@ds/material")
+local recipient = ui.state("overview_recipient", "")
+local function target(): roster.Agent?
+	local selected = recipient:get()
+	if selected == "" then return stage.chief() end
+	local a = roster.agent(selected)
+	return if a and not a.archived then a else nil
+end
+
 local function dispatch()
-	local a = stage.chief()
+	local a = target()
 	local raw = goal:peek()
 	local text = string.match(raw, "^%s*(.-)%s*$") or ""
-	if not a or not a.mainChatId or busy:peek() or text == "" then return end
-	local id = a.mainChatId :: string
+	if not a or busy:peek() or text == "" then return end
+	local id = route.main_chat_of(a.id)
+	if not id then return end
 	busy:set(true)
 	ui.call("chat.send", { session = id, text = text }):after(function()
 		busy:set(false)
-		if goal:peek() == raw then goal:set("") end
+		local selected = target()
+		if not selected or selected.id ~= a.id or goal:peek() ~= raw then return end
+		goal:set("")
 		if route.current:peek().name == "office" and not M.office:peek() then
 			require("@app/screens/agents/head").open_chat(id)
 		end
@@ -228,65 +252,147 @@ local function dispatch()
 	end)
 end
 
+local function composer(input: Ref): Node
+	local menu = ui.use_state(false)
+	local focused = ui.use_state(false)
+	local function ready(): boolean
+		local a = target()
+		return a ~= nil and route.main_chat_of(a.id) ~= nil
+	end
+	local function name(): string
+		local a = target()
+		return if a then a.name else ui.t("agents.work.choose"):get()
+	end
+	local pick = ui.button {
+		id = "choose-recipient", label = name, expanded = menu, disabled = busy,
+		items = "center", gap = "$space.2", h = 28, px = "$space.2",
+		min_w = 0, rounded = "$radius.md", bg = "#00000000",
+		hover = { bg = "$hover" }, focus = control.ring, cursor = "pointer",
+		on_click = function() menu:set(not menu:peek()) end,
+		ui.show(function() return target() ~= nil end, function()
+			return parts.Face { size = 22, mood = false, agent = target }
+		end),
+		ds.Text { name, style = "caption", weight = "$font.weight.medium", literal = true, max_w = 112, truncate = true },
+		ds.Icon { name = "alt-arrow-down", size = 13, color = "$text.secondary" },
+	}
+	local choose = ui.menu(Menu.panel {
+		open = menu, anchor = pick, placement = { side = "bottom", align = "start", offset = 6 }, w = 224,
+		ui.scroll {
+			w_full = true, h = function() return math.min(9, #model.live:get()) * ((ui.theme.get("wavex.menu.row") :: number?) or 28) end,
+			ui.each(model.live :: any, function(a: roster.Agent, _i: number, now: State<roster.Agent>)
+				return Menu.Row {
+					id = "recipient-" .. a.id,
+					lead = parts.Face { size = 20, agent = function() return now:get() end, mood = false },
+					label = function() return now:get().name end,
+					disabled = route.main_chat_of(a.id) == nil,
+					checked = function()
+						local current = target()
+						return current ~= nil and current.id == a.id
+					end,
+					on_click = function()
+						if busy:peek() or not route.main_chat_of(a.id) then return end
+						recipient:set(a.id)
+						menu:set(false)
+					end,
+				}
+			end, { w_full = true, key = function(a: roster.Agent)
+				return if route.main_chat_of(a.id) then a.id else "pending:" .. a.id
+			end }),
+		},
+	})
+	return ui.column {
+		id = "team-composer", w_full = true, p = "$space.3", gap = "$space.4",
+		bg = material.pick("$wavex.composer.tint", "$wavex.composer.solid"),
+		border = 1, rounded = "$wavex.composer.radius",
+		border_color = function() return if focused:get() then "$border.strong" else "$wavex.composer.edge" end,
+		ds.TextField {
+			input_ref = input, value = goal, name = ui.t("agents.work.goal"), quiet = true,
+			placeholder = function()
+				local a = target()
+				if a and not a.chief then return ui.t("agents.work.message", { name = a.name }):get() end
+				return ui.t("agents.work.goal"):get()
+			end,
+			size = "lg", pl = 4, w_full = true, on_commit = dispatch,
+			on_focus_change = function(v) focused:set(v) end,
+		},
+		ui.row {
+			w_full = true, items = "center", gap = "$space.1",
+			choose,
+			ds.Button {
+				id = "open-lead", tone = "ghost", size = "sm", ui.t("agents.detail.open_chat") :: any,
+				disabled = function() return not ready() end,
+				on_click = function()
+					local a = target()
+					if a then route.agent(a.id) end
+				end,
+			},
+			ui.div { grow = 1 },
+			ds.Button {
+				id = "dispatch", label = ui.t("agents.office.send"), icon = true, shape = "pill",
+				tone = "primary", size = "sm", busy = busy,
+				disabled = function() return not ready() or not string.match(goal:get(), "%S") end,
+				on_click = dispatch, ds.Icon { name = "arrow-up", size = 17 },
+			},
+		},
+	}
+end
+
+-- Suggestions only fill the draft. The user can edit it and choose a
+-- recipient before sending, just like a message they typed themselves.
+local function starters(input: Ref): Node
+	local function idea(id: string, icon: string, text: any): Node
+		return ui.button {
+			id = id, label = text, w_full = true, min_h = 40, px = "$space.2", py = "$space.2",
+			gap = "$space.3", items = "center", cursor = "pointer", rounded = "$radius.lg",
+			bg = "#00000000", hover = { bg = "$hover" }, focus = control.ring,
+			on_click = function()
+				if goal:peek() ~= "" or busy:peek() then return end
+				goal:set(text:get())
+				local el = input:peek()
+				if el then el:focus() end
+			end,
+			ds.Icon { name = icon, size = 16, color = "$text.secondary" },
+			ds.Text { text, grow = 1, min_w = 0, wrap = true, tone = "secondary" },
+			ds.Icon { name = "arrow-up-right", size = 14, color = "$text.tertiary" },
+		}
+	end
+	return ui.show(function() return goal:get() == "" and not busy:get() end, function()
+		return ui.column {
+			w_full = true, gap = "$space.1",
+			ds.Text { ui.t("agents.work.start"), style = "caption", tone = "tertiary", px = "$space.2" },
+			idea("suggest-tour", "widget", ui.t("agents.work.tour")),
+			idea("suggest-review", "checklist", ui.t("agents.work.review")),
+			idea("suggest-report", "clock-circle", ui.t("agents.work.report")),
+		}
+	end)
+end
+
 function M.Overview(menu: Node): Node
+	local input = ui.ref()
 	local function hire()
 		require("@app/screens/agents/head").new_agent(if stage.chief() then nil else "chief")
 	end
-	return ui.column {
+	return ui.scroll {
 		id = "agents-overview", w_full = true, h_full = true, min_h = 0,
-		px = "$space.5", pt = "$space.3", gap = "$space.5",
-		ui.row {
-			w_full = true, items = "center", gap = "$space.2",
-			ds.Text { ui.t("agents.work.overview"), style = "heading", weight = "$font.weight.semibold", grow = 1, min_w = 0, truncate = true },
-			ds.Button {
-				id = "add-agent", size = "lg", tone = "secondary", on_click = hire,
-				ds.Icon { name = "plus", size = 14 }, ui.t("agents.office.hire") :: any,
-			},
-			ui.div { menu },
-		},
-		ui.presence(function(): string
-			local a = stage.chief()
-			return if a and a.mainChatId then a.id else ""
-		end, function(id: string): Node
-			if id == "" then
-				return ds.Button { ui.t("agents.office.create_chief") :: any, tone = "primary", on_click = hire }
-			end
-			return ds.Surface {
-				kind = "plain", depth = "flat", border = 1, border_color = "$border", rounded = "$radius.xl",
-				w_full = true, p = "$space.3", gap = "$space.3",
-				ui.row {
-					w_full = true, items = "center", gap = "$space.3",
-					parts.Face { size = 36, agent = stage.chief },
-					ui.column {
-						grow = 1, min_w = 0, gap = "$wavex.space.hair",
-						ds.Text { function()
-							local a = stage.chief()
-							return if a then a.name else ""
-						end, style = "body", weight = "$font.weight.semibold", literal = true, truncate = true },
-						ds.Text { ui.t("agents.work.lead"), style = "caption", tone = "secondary" },
-					},
-					ds.Button {
-						id = "open-lead", tone = "ghost", size = "sm", on_click = function() route.agent(id) end,
-						ui.t("agents.detail.open_chat") :: any, ds.Icon { name = "arrow-right", size = 14 },
-					},
-				},
+		ui.column {
+			w_full = true, items = "center", px = "$space.5", pt = "$space.6", pb = "$space.6",
+			ui.column {
+				w_full = true, max_w = 740, gap = "$space.5",
 				ui.row {
 					w_full = true, items = "center", gap = "$space.2",
-					ds.TextField {
-						value = goal, name = ui.t("agents.work.goal"),
-						placeholder = function() return ui.t("agents.work.goal"):get() end,
-						size = "sm", grow = 1, min_w = 0, on_commit = dispatch,
-					},
+					ds.Text { ui.t("agents.work.title"), style = "title", grow = 1, min_w = 0, truncate = true },
 					ds.Button {
-						id = "dispatch", tone = "primary", size = "sm", busy = busy,
-						disabled = function() return not string.match(goal:get(), "%S") end,
-						on_click = dispatch, ui.t("agents.office.send") :: any,
-						ds.Icon { name = "arrow-right", size = 14 },
+						id = "add-agent", size = "md", tone = "secondary", on_click = hire,
+						ds.Icon { name = "plus", size = 15 }, function()
+							return ui.t(if stage.chief() then "agents.work.add" else "agents.office.create_chief"):get()
+						end,
 					},
+					ui.div { menu },
 				},
-			}
-		end, { w_full = true, shrink = 0 }),
-		M.Feed(),
+				composer(input),
+				feed(function() return starters(input) end),
+			},
+		},
 	}
 end
 

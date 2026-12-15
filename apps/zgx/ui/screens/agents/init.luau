@@ -62,12 +62,31 @@ local function waiting_view(kind: string): Node
 end
 
 local function empty_view(): Node
-	return ds.EmptyState {
-		icon = "users-group-rounded",
-		title = ui.t("agents.empty.title"),
-		body = ui.t("agents.empty.body"),
-		action = { label = ui.t("agents.empty.action"), on_click = function() new_agent("chief") end, icon = "plus" },
-		fill = true,
+	local function portrait(hue: string, shape: number, x: number, size: number): Node
+		return ui.div {
+			absolute = true, left = x, bottom = 0,
+			ds.AgentCard.Face {
+				name = function() return "" end, seed = function() return hue end,
+				hue = function() return hue end, shape = shape, size = size,
+			},
+		}
+	end
+	return ui.column {
+		id = "agents-welcome", w_full = true, grow = 1, min_h = 0, items = "center", justify = "center",
+		gap = "$space.5",
+		ui.div {
+			relative = true, w = 134, h = 58, aria_hidden = true,
+			portrait("blue", 6, 0, 46), portrait("teal", 2, 88, 46), portrait("violet", 8, 38, 58),
+		},
+		ui.column {
+			items = "center", w_full = true, max_w = 360, gap = "$space.2",
+			ds.Text { ui.t("agents.empty.title"), style = "title", align = "center" },
+			ds.Text { ui.t("agents.empty.body"), tone = "secondary", wrap = true, align = "center", w_full = true },
+		},
+		ds.Button {
+			id = "first-agent", tone = "primary", size = "lg", on_click = function() new_agent("chief") end,
+			ds.Icon { name = "plus", size = 16 }, ui.t("agents.empty.action") :: any,
+		},
 	}
 end
 
@@ -82,7 +101,7 @@ local function page_head(title: any, line: any?, ...: Node?): Node
 			grow = 1,
 			min_w = 0,
 			gap = "$wavex.space.hair",
-			ds.Text { title, style = "heading", weight = "$font.weight.semibold", truncate = true },
+			ds.Text { title, style = "title", truncate = true },
 			if line then ds.Text { line, style = "caption", tone = "tertiary", truncate = true } else nil,
 		},
 	}
@@ -96,18 +115,22 @@ local function page_head(title: any, line: any?, ...: Node?): Node
 end
 
 -- A page that isn't the office: its head over what it holds, in the page's margins.
-local function framed(id: string, top: Node, body: Node): Node
+local function framed(id: string, top: Node?, body: Node): Node
 	return ui.column {
 		id = id,
 		w_full = true,
 		h_full = true,
 		min_h = 0,
 		px = "$space.6",
-		pt = "$space.5",
+		pt = "$space.6",
 		pb = "$space.4",
-		gap = "$space.5",
-		top,
-		body,
+		items = "center",
+		ui.column {
+			w_full = true, max_w = if id == "tasks-page" then nil else 740,
+			grow = 1, min_h = 0, gap = "$space.5",
+			top,
+			body,
+		},
 		dialogs(),
 	}
 end
@@ -129,7 +152,7 @@ local function actions(in_header: boolean?): Node
 	local menu_open = ui.use_state(false)
 	local more = ds.IconButton {
 		id = "office-more",
-		w = if in_header then 40 else nil, h = if in_header then 40 else nil,
+		w = if in_header then 32 else nil, h = if in_header then 32 else nil,
 		icon = "more-horizontal",
 		label = ui.t("common.more"),
 		size = "md",
@@ -197,15 +220,13 @@ local function office(): Node
 		relative = true,
 		when_ready(function(): Node
 			return ui.presence(function() return if work.office:get() then "studio" else "work" end, function(mode: string)
+				if mode == "work" then return work.Overview(actions(true)) end
 				return needs.Beside {
-					plain = mode == "work",
-					office = if mode == "studio"
-						then ui.div {
-							w_full = true, h_full = true, relative = true,
-							stage.Stage { on_open = route.agent, on_task = head.hand_over, on_hire = new_agent },
-							ui.div { absolute = true, left = "$space.4", top = "$space.3", actions() },
-						}
-						else work.Overview(actions(true)),
+					office = ui.div {
+						w_full = true, h_full = true, relative = true,
+						stage.Stage { on_open = route.agent, on_task = head.hand_over, on_hire = new_agent },
+						ui.div { absolute = true, left = "$space.4", top = "$space.3", actions() },
+					},
 					on_review = route.needs_you,
 					on_open = open_chat,
 				}
@@ -242,7 +263,7 @@ end
 local function tasks_page(): Node
 	return framed(
 		"tasks-page",
-		page_head(ui.t("agents.nav.tasks"), ui.t("agents.nav.tasks_line")),
+		nil,
 		when_ready(function(): Node
 			return board.Board { on_open = open_chat }
 		end)

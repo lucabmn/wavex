@@ -62,8 +62,8 @@ local function ago(t: number?): string
 	return Status.ago(Status.since(t))
 end
 
--- A role as a quiet chip beside the name.
-local function chip(text: () -> string): Node
+-- The role is secondary text alongside the name.
+local function role_label(text: () -> string): Node
 	return ui.show(
 		function(): boolean
 			return text() ~= ""
@@ -72,7 +72,7 @@ local function chip(text: () -> string): Node
 			class = "agent-role",
 			shrink = 1,
 			min_w = 0,
-			Badge.Badge { text, tone = "neutral", shape = "pill", size = "sm", max_w = 112 },
+			ui.text { text, literal = true, text_size = "$font.size.xs", color = "$text.tertiary", truncate = true, min_w = 0, max_w = 112 },
 		}
 	)
 end
@@ -138,10 +138,10 @@ function M.Row(props: RowProps): Node
 				shrink = 0,
 				max_w = "70%",
 				text_size = "$font.size.md",
-				weight = "$font.weight.semibold",
+				weight = "$font.weight.medium",
 				color = "$text.primary",
 			},
-			chip(function(): string
+			role_label(function(): string
 				return a().role or ""
 			end),
 			-- The chief's star after its role, so every name starts at one line.

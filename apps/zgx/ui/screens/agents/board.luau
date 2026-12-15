@@ -3,7 +3,7 @@
 local ds = require("@ds")
 local ContextMenu = require("@ds/context_menu")
 local TaskBoard = ds.TaskBoard
-local LANE_LEAST = 200
+local LANE_LEAST = 150
 local toast = require("@ds/toast")
 local roster = require("@account/roster")
 local sessions = require("@account/sessions")
@@ -278,7 +278,12 @@ M.Board = ui.component(function(props: Props): Node
 		end
 		local n = #model.LANES
 		local gap = (ui.theme.get("space.3") :: number?) or 12
-		return math.max(LANE_LEAST, math.floor((w - gap * (n - 1)) / n) - 1)
+		-- Keep the five states together on a laptop. At smaller sizes
+		-- distribute lanes evenly across rows, without a lone final lane.
+		if w < n * LANE_LEAST + (n - 1) * gap then
+			n = if w >= 3 * 188 + gap * 2 then 3 elseif w >= 2 * 166 + gap then 2 else 1
+		end
+		return math.max(1, math.floor((w - gap * (n - 1)) / n) - 1)
 	end
 	local function only(): string?
 		if props.agent then
@@ -323,6 +328,7 @@ M.Board = ui.component(function(props: Props): Node
 			id = `agents-lane-{name}`,
 			w = lane_w :: any,
 			class = "agent-lane",
+			mark = parts.LaneMark(name),
 			title = ui.t(`agents.board.lane.{name}`),
 			count = function(): number
 				return #cards:get()
@@ -362,12 +368,13 @@ M.Board = ui.component(function(props: Props): Node
 			then nil
 			else ui.row {
 				w_full = true,
-				items = "center",
+				items = "center", gap = "$space.3",
+				ds.Text { ui.t("agents.nav.tasks"), style = "title", min_w = 0, grow = 1, truncate = true },
 				ds.Select {
 					value = picked,
 					name = ui.t("agents.board.filter"),
 					size = "sm",
-					w = 220,
+					w = 164,
 					options = function(): { any }
 						local options: { any } = { { value = "", label = ui.t("agents.board.all") } }
 						for _, a in model.live:get() do
