@@ -5,7 +5,9 @@ local roster = require("@account/roster")
 local usage = require("@account/usage")
 local shell = require("@app/shell_fixture")
 
-local NOW = os.time()
+-- Keep this synthetic workday populated when CI runs before office hours.
+local day_of_run = os.date("*t") :: any
+local NOW = os.time({ year = day_of_run.year, month = day_of_run.month, day = day_of_run.day, hour = 16, min = 15 })
 local function midnight(at: number): number
 	local d = os.date("*t", at) :: any
 	return os.time({ year = d.year, month = d.month, day = d.day, hour = 0 })
@@ -366,6 +368,11 @@ stub_usage.report = function(range: string, day: string?, device: string?): any
 					else
 						local result = full(range, day);
 						(result :: any).importing = how == "importing"
+						if how == "tick" then
+							result.map.now += 60
+							result.generated += 60
+							result.to += 60
+						end
 						ok(result)
 					end
 				end
@@ -386,7 +393,7 @@ end
 ui.command { id = "usage.open", title = "usage.open", run = function()
 	require("@app/screens/shell/route").usage()
 end }
-for _, how in { "full", "importing", "loading", "empty", "failed", "unavailable" } do
+for _, how in { "full", "tick", "importing", "loading", "empty", "failed", "unavailable" } do
 	ui.command { id = `usage.{how}`, title = `usage.{how}`, run = function()
 		variant(how)
 	end }

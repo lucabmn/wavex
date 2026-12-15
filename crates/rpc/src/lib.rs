@@ -23,6 +23,7 @@ pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_li
 
 pub mod methods {
     pub use wavex_proto::voice::remote::methods::*;
+    pub const WATCH_PROJECT_SERVERS: &str = "WatchProjectServers";
     pub const WATCH_PREVIEWS: &str = "WatchPreviews";
     pub const LIST_HARNESSES: &str = "ListHarnesses";
     pub const CANCEL_INSTALL: &str = "CancelInstall";

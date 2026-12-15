@@ -2178,7 +2178,7 @@ mod tests {
         let mut rx = mgr.watch_snapshot();
         assert_eq!(rx.borrow().storage, McpStorage::Local);
         assert!(!rx.borrow().vault_available);
-        assert_eq!(rx.borrow().presets.len(), 10);
+        assert_eq!(rx.borrow().presets.len(), 14);
 
         let reply = mgr
             .handle_rpc(

@@ -4,22 +4,31 @@
 
 Open **Agents → Overview** to send a goal to the team lead. Follow work by status, open a delegated conversation and handle requests in **Needs you**. A new task can include instructions so work starts immediately. The office remains available in the overview menu.
 
-The floating desktop sidebar shows requests and progress alongside other apps. Resize it, collapse it to icons or turn it off. Re-enable it with **Show the agent dock** in Settings. Desktop platforms without dock support keep the in-app overview.
+Use **Pin to Chats** to keep up to three agents above your projects. The first open request is shown there too. Hide the shortcuts from their menu and bring them back from Overview.
+
+**Run in parallel** creates a task for each selected agent. Edit the shared goal, add separate instructions and start the tasks together. Retry a failed creation independently. A failed send leaves an editable draft in its task. Clicking another control no longer sends the goal.
+
+Open **Apps & plugins** to connect apps, configure MCP servers, browse plugins or start one of five workflows. Review changes, check releases, triage mail or issues, or check a deployment. Each workflow opens an editable task or schedule. **Manage** shows the selected agent’s app and MCP access, available skills and plugin tools. New MCP presets cover Neon, Prisma, Netlify and Render.
+
+The floating desktop sidebar shows requests and progress alongside other apps. Pin it to the primary display from its header or Settings. Resize it, collapse it to icons or turn it off. Re-enable it with **Show the agent dock** in Settings. Desktop platforms without dock support keep the in-app overview.
 
 A missing or invalid update no longer clears the last complete agent list. Wavex keeps acknowledged workspace changes visible until the server copy arrives, even across a restart. Assigned tasks are reachable from the coordinator and the assignee.
 
 ## Chats and usage
 
+- Open a subagent row to see its latest update and nested work. Follow up in linked chats or retry a failed task where supported. Provider-only subagents without a linked chat are read-only.
+- Recognized development servers running through Wavex appear next to the project. Open one from its port badge, or choose another server from the project menu.
+- Automatic delegation notices combine identical completed replies and limit successful previews to 4,000 characters each within a shared 12,000-character budget. Full replies remain in the original chats.
 - A quote shows its source and a preview. Hover to check the passage before sending.
 - The mention picker shows keyboard controls and explains empty searches. Page Up and Page Down move through results. A keyboard selection follows the same item when more results arrive.
 - Rapid chat changes reuse the wallpaper while the transition settles.
 - On Windows, voice startup finds the media helper alongside the installed Codex package even when the launcher is a hard link.
-- Usage displays recorded turns while older history loads. Figures are provisional until that import finishes.
+- Usage displays recorded turns while older history loads. Figures are provisional until that import finishes. Unchanged charts keep their state when the report refreshes.
 
 ## Connected computers
 
-Pair a trusted Linux server from **Settings → Devices**, then choose the computer when installing or signing into a supported provider. Each computer has its own credentials. Providers that only support API keys still need local configuration.
+Pair a trusted Linux or Windows x64 server from **Settings → Devices**, then choose the computer when installing or signing into a supported provider. Each computer has its own credentials. Providers that only support API keys still need local configuration.
 
 Use **Settings → Projects → Git & devices** to clone a project or link an existing checkout, sign in with GitHub CLI, and fetch, fast-forward or push from the desktop. Each computer keeps its own working tree. Only Git commits travel through the remote.
 
-Update both computers before using remote actions. The one-command installation needs the matching installer and command-line release. See the [setup instructions](README.md#pair-a-personal-server).
+Update both computers before using remote actions. The one-command installation needs the matching installer and command-line release. The Windows server runs while its terminal stays open. See the [setup instructions](README.md#pair-a-personal-server).

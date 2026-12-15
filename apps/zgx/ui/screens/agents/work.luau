@@ -216,6 +216,8 @@ local function feed(starters: () -> Node): Node
 end
 
 local stage = require("@app/screens/agents/stage")
+local runs = require("@app/screens/agents/runs")
+local routines = require("@app/screens/agents/routines")
 local toast = require("@ds/toast")
 local goal = ui.state("team_goal", "")
 local busy = ui.state("team_dispatching", false)
@@ -231,6 +233,7 @@ local function target(): roster.Agent?
 end
 
 local function dispatch()
+	if runs.active() or runs.busy() then return end
 	local a = target()
 	local raw = goal:peek()
 	local text = string.match(raw, "^%s*(.-)%s*$") or ""
@@ -254,6 +257,7 @@ end
 
 local function composer(input: Ref): Node
 	local menu = ui.use_state(false)
+	local small = ui.use_state(false)
 	local focused = ui.use_state(false)
 	local function ready(): boolean
 		local a = target()
@@ -302,6 +306,7 @@ local function composer(input: Ref): Node
 	})
 	return ui.column {
 		id = "team-composer", w_full = true, p = "$space.3", gap = "$space.4",
+		on_resize = function(size) if small:peek() ~= (size.w < 480) then small:set(size.w < 480) end end,
 		bg = material.pick("$wavex.composer.tint", "$wavex.composer.solid"),
 		border = 1, rounded = "$wavex.composer.radius",
 		border_color = function() return if focused:get() then "$border.strong" else "$wavex.composer.edge" end,
@@ -309,31 +314,69 @@ local function composer(input: Ref): Node
 			input_ref = input, value = goal, name = ui.t("agents.work.goal"), quiet = true,
 			placeholder = function()
 				local a = target()
-				if a and not a.chief then return ui.t("agents.work.message", { name = a.name }):get() end
+				if a and not a.chief and not runs.active() then return ui.t("agents.work.message", { name = a.name }):get() end
 				return ui.t("agents.work.goal"):get()
 			end,
-			size = "lg", pl = 4, w_full = true, on_commit = dispatch,
+			size = "lg", pl = 4, w_full = true,
+			-- A text field also commits on blur. Picking a recipient, opening
+			-- a schedule or leaving this page must never send a draft.
+			on_key = function(e)
+				if e.key ~= "Enter" or runs.active() then return false end
+				dispatch()
+				return true
+			end,
 			on_focus_change = function(v) focused:set(v) end,
 		},
 		ui.row {
 			w_full = true, items = "center", gap = "$space.1",
-			choose,
-			ds.Button {
+			ui.show(function() return not runs.active() end, choose),
+			ui.show(function() return not runs.active() and not small:get() end, ds.Button {
 				id = "open-lead", tone = "ghost", size = "sm", ui.t("agents.detail.open_chat") :: any,
 				disabled = function() return not ready() end,
 				on_click = function()
 					local a = target()
 					if a then route.agent(a.id) end
 				end,
-			},
-			ui.div { grow = 1 },
-			ds.Button {
+			}),
+			ui.show(runs.active, function()
+				return ui.row {
+					items = "center", grow = 1, min_w = 0, gap = "$space.2", px = "$space.1",
+					ds.Icon { name = "users-group-rounded", size = 15, color = "$accent" },
+					ds.Text { ui.t("agents.runs.parallel"), weight = "$font.weight.medium", truncate = true, min_w = 0 },
+				}
+			end),
+			ui.show(function() return #model.live:get() > 1 or runs.active() end, function()
+				return ds.Button {
+					id = "toggle-parallel", size = "sm", tone = "ghost",
+					disabled = function() return busy:get() or runs.busy() end,
+					on_click = function() runs.toggle(target()) end,
+					ui.show(function() return not runs.active() end, ds.Icon { name = "users-group-rounded", size = 14 }),
+					function() return ui.t(if runs.active() then "agents.runs.one" else "agents.runs.parallel"):get() end,
+				}
+			end),
+			ui.show(function() return not runs.active() end, ui.div { grow = 1 }),
+			ui.show(function() return not runs.active() end, function()
+				return ds.IconButton {
+					id = "schedule-goal", icon = "clock-circle", label = ui.t("agents.runs.schedule"),
+					size = "md", tone = "quiet", w = 28, h = 28, rounded = "$radius.full",
+					disabled = function()
+						local a = target()
+						return not a or not ready() or routines.unable(a.id) or busy:get()
+					end,
+					on_click = function()
+						local a = target()
+						if a then routines.open(a.id, nil, goal:peek()) end
+					end,
+				}
+			end),
+			ui.show(function() return not runs.active() end, ds.Button {
 				id = "dispatch", label = ui.t("agents.office.send"), icon = true, shape = "pill",
 				tone = "primary", size = "sm", busy = busy,
-				disabled = function() return not ready() or not string.match(goal:get(), "%S") end,
+				disabled = function() return runs.busy() or not ready() or not string.match(goal:get(), "%S") end,
 				on_click = dispatch, ds.Icon { name = "arrow-up", size = 17 },
-			},
+			}),
 		},
+		runs.Choices(goal),
 	}
 end
 
@@ -368,6 +411,7 @@ local function starters(input: Ref): Node
 end
 
 function M.Overview(menu: Node): Node
+	local narrow = ui.use_state(false)
 	local input = ui.ref()
 	local function hire()
 		require("@app/screens/agents/head").new_agent(if stage.chief() then nil else "chief")
@@ -380,7 +424,9 @@ function M.Overview(menu: Node): Node
 				w_full = true, max_w = 740, gap = "$space.5",
 				ui.row {
 					w_full = true, items = "center", gap = "$space.2",
-					ds.Text { ui.t("agents.work.title"), style = "title", grow = 1, min_w = 0, truncate = true },
+					on_resize = function(size) if narrow:peek() ~= (size.w < 414) then narrow:set(size.w < 414) end end,
+					ds.Text { function() return ui.t(if narrow:get() then "agents.work.overview" else "agents.work.title"):get() end,
+						style = "title", grow = 1, min_w = 0, truncate = true },
 					ds.Button {
 						id = "add-agent", size = "md", tone = "secondary", on_click = hire,
 						ds.Icon { name = "plus", size = 15 }, function()
@@ -390,6 +436,14 @@ function M.Overview(menu: Node): Node
 					ui.div { menu },
 				},
 				composer(input),
+				ui.presence(function()
+					local a = target()
+					return if a and not runs.active() then a.id else ""
+				end, function(id: string)
+					if id == "" then return ui.div { h = 0 } end
+					return require("@app/screens/agents/tools").Summary { agent = id }
+				end, { w_full = true }),
+				runs.Results(),
 				feed(function() return starters(input) end),
 			},
 		},

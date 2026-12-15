@@ -3,7 +3,7 @@
 use super::*;
 use zgx_script::testing::TestApp;
 
-fn state_of(app: &TestApp, name: &str) -> Json {
+pub(super) fn state_of(app: &TestApp, name: &str) -> Json {
     let found = app.host.states().into_iter().find(|(n, _)| n == name || n.ends_with(&format!("::{name}")));
     found.map(|(_, value)| value_json(&value)).unwrap_or(Json::Null)
 }

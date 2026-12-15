@@ -16,7 +16,7 @@ No account or network connection is needed; sessions stay on your device. The de
 
 ## Headless (CLI)
 
-For servers and other machines without a display, such as a VPS that keeps agents running after you close your laptop. Linux only:
+For servers and other machines without a display, such as a VPS that keeps agents running after you close your laptop. To install on Linux, run
 
 ```bash
 curl -fsSL https://wavex.codes/install.sh | sh
@@ -33,13 +33,29 @@ wavex daemon start|stop|restart|status
 
 ## Pair a personal server
 
-On the signed-in desktop, open **Settings → Devices → Pair a computer → Get a code**. On a new Linux server you trust, run the following command as the user who will run Wavex.
+On the signed-in desktop, open **Settings → Devices → Pair a computer → Get a code**. On a computer you trust, run the matching command as the user who will run Wavex. Use a dedicated machine or Windows account for a headless server. A normal desktop signed in to your account is already a connected computer.
+
+### Linux
 
 ```sh
 curl -fsS https://wavex.codes/install.sh | sh -s -- --pair
 ```
 
-Enter the one-time code at the terminal prompt within ten minutes. Keep it private. The server creates its own device key and gains access to your workspace. Your account can run commands on the server. With no systemd user session, keep the terminal open for the foreground engine. Existing custom services are preserved. Start them yourself if needed.
+With no systemd user session, keep the terminal open for the foreground engine. Existing custom services are preserved. Start them yourself if needed.
+
+### Windows x64
+
+Run this in PowerShell with a stable 4.0.0 or newer release available on the Wavex release feed.
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://wavex.codes/pair.ps1)))
+```
+
+The installer verifies the release ZIP against the manifest and extracts the console engine to `%LOCALAPPDATA%\Wavex\server\<version>`. Keep the terminal open. To start the engine again, use the `headless` command the installer prints. No startup task or service is added.
+
+### Finish setup
+
+Enter the one-time code at the terminal prompt within ten minutes. Keep it private. The server creates its own device key and gains access to your workspace. Your account can run commands on the server.
 
 Already installed? Stop the engine, run `wavex pair`, then start the engine again. Use **Agents → Devices** to revoke a server or remove an unused pairing. A team device has a separate enrollment flow.
 

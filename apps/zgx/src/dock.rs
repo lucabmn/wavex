@@ -23,7 +23,7 @@ use std::{
     rc::Rc,
 };
 
-use zgx_desktop::{TaskSpawner, WindowBounds, WindowContext, WindowFactory, WindowHandle, WindowInfo, WindowLevel, WindowOptions};
+use zgx_desktop::{DisplayInfo, TaskSpawner, WindowBounds, WindowContext, WindowFactory, WindowHandle, WindowInfo, WindowLevel, WindowOptions};
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::auth::text;
@@ -62,6 +62,8 @@ impl Edge {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub on: bool,
+    /// Follow the system's primary display, even when it changes.
+    pub primary: bool,
     pub edge: Edge,
     /// How far down its edge it stands: 0 at the top, 1 at the bottom.
     pub at: f64,
@@ -73,7 +75,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { on: false, edge: Edge::Right, at: 0.5, collapsed: false, width: 0., height: 0. }
+        Self { on: false, primary: false, edge: Edge::Right, at: 0.5, collapsed: false, width: 0., height: 0. }
     }
 }
 
@@ -94,6 +96,7 @@ impl Settings {
         let default = Self::default();
         Self {
             on: kept["on"].as_bool().unwrap_or(default.on),
+            primary: kept["primary"].as_bool().unwrap_or(default.primary),
             edge: match kept["edge"].as_str() {
                 Some("left") => Edge::Left,
                 _ => default.edge,
@@ -108,6 +111,7 @@ impl Settings {
     fn written(&self) -> String {
         serde_json::json!({
             "on": self.on,
+            "primary": self.primary,
             "edge": self.edge.name(),
             "at": self.at,
             "collapsed": self.collapsed,
@@ -151,14 +155,19 @@ fn save(settings: &Settings) {
 /// A rectangle in the desktop's pixels: left, top, right, bottom.
 type Edges = (i32, i32, i32, i32);
 
+fn target_display(displays: &[DisplayInfo], current: Option<usize>, pinned: bool) -> Option<&DisplayInfo> {
+    let here = current.and_then(|i| displays.get(i));
+    let primary = displays.iter().find(|d| d.primary).or_else(|| displays.iter().find(|d| d.position == (0, 0)));
+    if pinned { primary } else { here.or(primary) }
+}
+
 /// AppKit reports the usable frame in points from the lower left of the
 /// primary screen. winit uses the upper left and the target display's scale.
 #[cfg(target_os = "macos")]
 #[allow(unexpected_cfgs)]
-fn visible_frame(origin: (i32, i32), scale: f64) -> Option<Edges> {
+fn visible_frame(origin: Option<(i32, i32)>) -> Option<(Edges, f64)> {
     use core_graphics::geometry::CGRect;
     use objc::{class, msg_send, runtime::Object, sel, sel_impl};
-    let px = |points: f64| (points * scale).round() as i32;
     // Called on the AppKit thread as part of arranging the window.
     unsafe {
         let screens: *mut Object = msg_send![class!(NSScreen), screens];
@@ -168,17 +177,43 @@ fn visible_frame(origin: (i32, i32), scale: f64) -> Option<Edges> {
         }
         let primary: *mut Object = msg_send![screens, objectAtIndex: 0usize];
         let main: CGRect = msg_send![primary, frame];
-        let top = |r: CGRect| px(main.size.height - r.origin.y - r.size.height);
+        // screens[0] owns the menu bar. mainScreen follows keyboard focus.
         for i in 0..count {
             let screen: *mut Object = msg_send![screens, objectAtIndex: i];
+            let scale: f64 = msg_send![screen, backingScaleFactor];
+            let px = |points: f64| (points * scale).round() as i32;
+            let top = |r: CGRect| px(main.size.height - r.origin.y - r.size.height);
             let frame: CGRect = msg_send![screen, frame];
-            if (px(frame.origin.x), top(frame)) == origin {
+            if origin.is_none_or(|at| (px(frame.origin.x), top(frame)) == at) {
                 let free: CGRect = msg_send![screen, visibleFrame];
-                return Some((px(free.origin.x), top(free), px(free.origin.x + free.size.width), px(main.size.height - free.origin.y)));
+                let work = (px(free.origin.x), top(free), px(free.origin.x + free.size.width), px(main.size.height - free.origin.y));
+                return Some((work, scale));
             }
         }
     }
     None
+}
+
+/// A primary display change need not move or resize the window. Keep this
+/// observer only for the lifetime of the dock, on AppKit's main queue.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+fn watch_screens(cx: &mut WindowContext) {
+    use objc::{class, msg_send, runtime::Object, sel, sel_impl};
+    let tasks = cx.tasks.clone();
+    let changed = block::ConcreteBlock::new(move |_: *mut Object| {
+        tasks.spawn(async { refresh_pin() });
+    }).copy();
+    unsafe {
+        let center: *mut Object = msg_send![class!(NSNotificationCenter), defaultCenter];
+        let queue: *mut Object = msg_send![class!(NSOperationQueue), mainQueue];
+        let name: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c"NSApplicationDidChangeScreenParametersNotification".as_ptr()];
+        let any = std::ptr::null_mut::<Object>();
+        let token: *mut Object = msg_send![center, addObserverForName: name object: any queue: queue usingBlock: &*changed];
+        cx.on_closed(move || {
+            let _: () = msg_send![center, removeObserver: token];
+        });
+    }
 }
 
 /// Only deltas are used. AppKit's global y axis points up, our y axis down.
@@ -295,14 +330,23 @@ impl Geometry {
         kept_inside(work, (x, top, x + self.size.0, top + self.size.1))
     }
 
+    fn arranged(&self, work: Edges, settings: Settings, corner: Option<(i32, i32)>, dragging: bool, resizing: bool) -> (i32, i32) {
+        match corner {
+            Some((x, y)) if dragging => kept_inside(work, (x, y, x + self.size.0, y + self.size.1)),
+            Some((_, top)) if resizing => self.resize_at(work, settings.edge, top),
+            _ => self.place(work, settings.edge, settings.at),
+        }
+    }
+
     #[cfg(any(target_os = "macos", test))]
     fn dragged_by(&self, work: Edges, start: (i32, i32), delta: (f64, f64)) -> (i32, i32) {
         let (x, y) = start;
         self.corner(work, (x + (delta.0 * self.scale).round() as i32, y + (delta.1 * self.scale).round() as i32))
     }
 
-    fn metrics(&self, work: Edges, corner: (i32, i32)) -> (f64, f64) {
-        (f64::from(work.3 - work.1) / self.scale, f64::from(self.strip(corner).1 - work.1) / self.scale)
+    fn metrics(&self, work: Edges, corner: (i32, i32)) -> (f64, f64, f64) {
+        let points = |px| f64::from(px) / self.scale;
+        (points(work.3 - work.1), points(self.strip(corner).1 - work.1), points(work.2 - work.0))
     }
 }
 
@@ -348,6 +392,7 @@ struct Open {
     info: WindowInfo,
     /// The place and size last asked of zgx for it.
     asked: Cell<Option<((i32, i32), (u32, u32))>>,
+    observed: Cell<Option<WindowBounds>>,
     /// The pointer and the strip's corner as a drag began.
     grab: Cell<Option<((i32, i32), (i32, i32))>>,
     /// The pointer as a resize grip was pressed, while it is held.
@@ -356,8 +401,8 @@ struct Open {
     /// `dock.stretch`: how far the pointer went since, for the content to size itself by.
     #[cfg_attr(not(windows), allow(dead_code))]
     stretch: Shared,
-    /// Work area height and strip offset in points.
-    metrics: Cell<(f64, f64)>,
+    /// Work area height, strip offset and work area width in points.
+    metrics: Cell<(f64, f64, f64)>,
     tray: RefCell<Option<Tray>>,
     #[cfg(windows)]
     native: Cell<Option<crate::dock_win32::Native>>,
@@ -373,13 +418,18 @@ impl Open {
             && let Some(found) = crate::dock_win32::Native::find(TITLE)
         {
             let (tasks, active) = (self.tasks.clone(), self.active.clone());
-            found.float(move |on| {
-                // Leave the native message before running any Luau effects.
-                let active = active.clone();
-                tasks.spawn(async move {
-                    active.set(Value::from(on));
-                });
-            });
+            let display_tasks = tasks.clone();
+            found.float(
+                move |on| {
+                    // Leave the native message before running any Luau effects.
+                    let active = active.clone();
+                    tasks.spawn(async move {
+                        active.set(Value::from(on));
+                        refresh_pin();
+                    });
+                },
+                move || display_tasks.spawn(async { refresh_pin() }),
+            );
             self.native.set(Some(found));
         }
         self.native.get()
@@ -407,6 +457,23 @@ thread_local! {
     static DOCK: Rc<Dock> = Rc::new(Dock::new(load()));
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn refresh_pin() {
+    DOCK.with(|dock| {
+        let current = dock.open.borrow().clone();
+        if dock.settings.get().primary
+            && let Some(open) = current
+        {
+            // Screen changes can precede zgx's next bounds snapshot.
+            #[cfg(target_os = "macos")]
+            if open.grab.get().is_none() && open.stretch_from.get().is_none() {
+                open.asked.set(None);
+            }
+            dock.arrange(&open);
+        }
+    });
+}
+
 /// Whether this system has a dock. Linux has none: Wayland gives a window no
 /// place of its own choosing.
 const AVAILABLE: bool = cfg!(any(windows, target_os = "macos"));
@@ -425,6 +492,7 @@ fn install_transcript(host: &ScriptHost) {
 pub(crate) fn options() -> WindowOptions {
     WindowOptions {
         title: TITLE.into(),
+        display: DOCK.with(|dock| dock.settings.get().primary.then_some(zgx_desktop::DisplaySelector::Primary)),
         width: SIZE.0,
         height: SIZE.1,
         transparent: true,
@@ -463,19 +531,46 @@ impl Dock {
 
     fn value(&self) -> Value {
         let settings = self.settings.get();
-        let (room, top) = self.open.borrow().as_ref().map_or((ROOM, 0.), |open| open.metrics.get());
+        let (room, top, across) = self.open.borrow().as_ref().map_or((ROOM, 0., 0.), |open| open.metrics.get());
         Value::record([
             ("on", Value::from(settings.on)),
+            ("primary", Value::from(settings.primary)),
             ("available", Value::from(AVAILABLE)),
             ("edge", Value::from(settings.edge.name())),
             ("shaped", Value::from(SHAPED)),
             ("resizable", Value::from(AVAILABLE)),
             ("room", Value::from(room)),
+            ("across", Value::from(across)),
             ("top", Value::from(top)),
             ("collapsed", Value::from(settings.collapsed)),
             ("width", Value::from(settings.width)),
             ("height", Value::from(settings.height)),
         ])
+    }
+
+    fn install_pin(self: &Rc<Self>, host: &ScriptHost) {
+        let me = Rc::downgrade(self);
+        host.action("dock.primary", move |on| {
+            if let Some(dock) = me.upgrade() {
+                dock.pin(on.truthy());
+            }
+        });
+    }
+
+    fn pin(&self, primary: bool) {
+        let mut settings = self.settings.get();
+        if settings.primary == primary {
+            return;
+        }
+        settings.primary = primary;
+        self.settings.set(settings);
+        save(&settings);
+        let current = self.open.borrow().clone();
+        if let Some(open) = current {
+            open.asked.set(None);
+            self.arrange(&open);
+        }
+        self.publish();
     }
 
     /// The person folded the sidebar to its rail, or unfolded it: kept for the next start.
@@ -511,7 +606,7 @@ impl Dock {
         }
     }
 
-    fn measured(&self, open: &Open, metrics: (f64, f64)) {
+    fn measured(&self, open: &Open, metrics: (f64, f64, f64)) {
         if open.metrics.replace(metrics) != metrics {
             self.publish();
         }
@@ -600,10 +695,11 @@ impl Dock {
             shown: Cell::new(false),
             info: cx.window_info.clone(),
             asked: Cell::new(None),
+            observed: Cell::new(None),
             grab: Cell::new(None),
             stretch_from: Cell::new(None),
             stretch: host.shared("dock.stretch", stretch_value(0., 0., false)),
-            metrics: Cell::new((ROOM, 0.)),
+            metrics: Cell::new((ROOM, 0., 0.)),
             tray: RefCell::new(None),
             #[cfg(windows)]
             native: Cell::new(None),
@@ -612,10 +708,13 @@ impl Dock {
         });
         *self.open.borrow_mut() = Some(open.clone());
         self.shared.borrow_mut().push(host.shared("dock", self.value()));
+        self.install_pin(&host);
         *self.locale_shared.borrow_mut() = Some(host.shared("dock.locale", self.locale.borrow().as_str()));
 
         // The native window starts hidden. Track actual focus, including
         // activation of a pinned panel by a subsequent click.
+        #[cfg(target_os = "macos")]
+        watch_screens(cx);
         #[cfg(not(windows))]
         let activity = {
             cx.ui.set_window_active(false);
@@ -623,6 +722,8 @@ impl Dock {
             let state = host.shared("dock.active", false);
             cx.ui.runtime.effect(move || {
                 state.set(Value::from(active.get()));
+                #[cfg(target_os = "macos")]
+                refresh_pin();
             })
         };
         let at = Rc::downgrade(&open);
@@ -753,6 +854,7 @@ impl Dock {
         let layout = open.layout.borrow().clone();
         if !layout.shows() {
             if open.shown.replace(false) {
+                open.asked.set(None);
                 open.window.set_visible(false);
             }
             return;
@@ -765,7 +867,13 @@ impl Dock {
         if open.native().is_none() && !open.shown.get() {
             eprintln!("wavex-zgx: dock: its window wasn't found; it has a taskbar button and takes focus");
         }
-        if open.sized.replace(layout.size) != layout.size {
+        // A pinned Windows dock moves and resizes in one native operation.
+        // A queued logical resize could otherwise use the old monitor's DPI.
+        #[cfg(windows)]
+        let native_size = self.settings.get().primary && open.native().is_some();
+        #[cfg(not(windows))]
+        let native_size = false;
+        if open.sized.replace(layout.size) != layout.size && !native_size {
             open.window.set_inner_size(layout.size.0, layout.size.1);
         }
         self.place(open);
@@ -779,57 +887,66 @@ impl Dock {
     fn place(&self, open: &Open) {
         #[cfg(windows)]
         if let Some(native) = open.native() {
-            let scale = native.scale();
-            native.shape(&open.layout.borrow().solid_pixels(scale));
-            if let (Some(frame), Some(work)) = (native.frame(), native.work_area()) {
+            let settings = self.settings.get();
+            if let (Some(frame), Some((work, scale))) = (native.frame(), native.display(settings.primary)) {
                 let geometry = open.layout.borrow().pixels(scale);
-                let settings = self.settings.get();
-                let (x, y) = if open.grab.get().is_some() {
-                    (frame.0, frame.1)
-                } else if open.stretch_from.get().is_some() {
-                    // While it is resized it stays against its edge with its top where it was: the foot is what moves.
-                    geometry.resize_at(work, settings.edge, frame.1)
-                } else {
-                    geometry.place(work, settings.edge, settings.at)
-                };
-                if (x, y) != (frame.0, frame.1) {
+                let corner = (frame.0, frame.1);
+                let (x, y) = geometry.arranged(work, settings, Some(corner), open.grab.get().is_some(), open.stretch_from.get().is_some());
+                if settings.primary && ((x, y) != corner || geometry.size != (frame.2 - frame.0, frame.3 - frame.1)) {
+                    native.set_frame((x, y), geometry.size);
+                } else if (x, y) != corner {
                     native.move_to(x, y);
                 }
+                native.shape(&open.layout.borrow().solid_pixels(scale));
                 self.measured(open, geometry.metrics(work, (x, y)));
+                return;
             }
-            return;
         }
         self.place_by_zgx(open);
     }
 
-    fn display_geometry(open: &Open) -> Option<(Geometry, Edges)> {
+    fn display_geometry(&self, open: &Open) -> Option<(Geometry, Edges)> {
         let info = &open.info;
         let displays = info.displays.with_untracked(Clone::clone);
         let on = info.current_display.with_untracked(|on| *on);
-        let display = on.and_then(|on| displays.get(on)).or_else(|| displays.iter().find(|display| display.primary))?;
+        let pinned = self.settings.get().primary;
+        let display = target_display(&displays, on, pinned);
+        #[cfg(target_os = "macos")]
+        if let Some((work, scale)) = visible_frame(if pinned { None } else { Some(display?.position) }) {
+            return Some((open.layout.borrow().pixels(scale), work));
+        }
+        let display = display?;
         let geometry = open.layout.borrow().pixels(display.scale_factor);
         let (left, top) = display.position;
         let work = (left, top, left + display.size.0 as i32, top + display.size.1 as i32);
-        #[cfg(target_os = "macos")]
-        let work = visible_frame(display.position, display.scale_factor).unwrap_or(work);
         Some((geometry, work))
     }
 
     fn place_by_zgx(&self, open: &Open) {
-        let Some((geometry, work)) = Self::display_geometry(open) else { return };
+        let Some((geometry, work)) = self.display_geometry(open) else { return };
         let settings = self.settings.get();
-        let wanted = match open.asked.get() {
-            Some((corner, _)) if open.grab.get().is_some() => corner,
-            Some(((_, top), _)) if open.stretch_from.get().is_some() => geometry.resize_at(work, settings.edge, top),
-            _ => geometry.place(work, settings.edge, settings.at),
-        };
+        let corner = open.asked.get().map(|(corner, _)| corner);
+        let wanted = geometry.arranged(work, settings, corner, open.grab.get().is_some(), open.stretch_from.get().is_some());
         self.set_corner(open, &geometry, work, wanted);
     }
 
     fn set_corner(&self, open: &Open, geometry: &Geometry, work: Edges, wanted: (i32, i32)) {
         let size = (geometry.size.0 as u32, geometry.size.1 as u32);
-        // Asked once for each place: a system that stands the window elsewhere isn't argued with.
-        if open.asked.replace(Some((wanted, size))) != Some((wanted, size)) {
+        // A system move may leave our last request unchanged. Reassert a pin
+        // once per observed change, without spinning on a rejected request.
+        let actual = open.info.bounds.with_untracked(|bounds| *bounds);
+        let moved = open.observed.replace(Some(actual)) != Some(actual);
+        let changed = open.asked.replace(Some((wanted, size))) != Some((wanted, size));
+        if changed || (self.settings.get().primary && moved && (actual.position != Some(wanted) || actual.size != size)) {
+            #[cfg(target_os = "macos")]
+            let wanted = {
+                // winit converts the origin to points using the window's
+                // current scale before moving it to the target display.
+                let on = open.info.current_display.with_untracked(|on| *on);
+                let scale = open.info.displays.with_untracked(|ds| on.and_then(|i| ds.get(i)).map(|d| d.scale_factor));
+                let ratio = scale.unwrap_or(geometry.scale) / geometry.scale;
+                ((wanted.0 as f64 * ratio).round() as i32, (wanted.1 as f64 * ratio).round() as i32)
+            };
             open.window.set_bounds(WindowBounds { position: Some(wanted), size });
         }
         self.measured(open, geometry.metrics(work, wanted));
@@ -838,10 +955,11 @@ impl Dock {
     #[cfg(windows)]
     fn dragged(&self, open: &Open, phase: &str) {
         let Some(native) = open.native() else { return };
-        let (Some(pointer), Some(frame), Some(work)) = (crate::dock_win32::pointer(), native.frame(), native.work_area()) else {
+        let display = native.display(self.settings.get().primary);
+        let (Some(pointer), Some(frame), Some((work, scale))) = (crate::dock_win32::pointer(), native.frame(), display) else {
             return;
         };
-        let geometry = open.layout.borrow().pixels(native.scale());
+        let geometry = open.layout.borrow().pixels(scale);
         let strip = geometry.strip((frame.0, frame.1));
         match phase {
             "start" => open.grab.set(Some((pointer, (strip.0, strip.1)))),
@@ -875,7 +993,7 @@ impl Dock {
             }
             return;
         }
-        let Some((geometry, work)) = Self::display_geometry(open) else { return };
+        let Some((geometry, work)) = self.display_geometry(open) else { return };
         let pointer = appkit_pointer();
         if phase == "start" {
             let Some((corner, _)) = open.asked.get() else { return };
@@ -889,7 +1007,7 @@ impl Dock {
 
     #[cfg(target_os = "macos")]
     fn finish_gesture(&self, open: &Open, choose_edge: bool) {
-        let Some((geometry, work)) = Self::display_geometry(open) else { return };
+        let Some((geometry, work)) = self.display_geometry(open) else { return };
         let Some((corner, _)) = open.asked.get() else { return };
         let (edge, at) = dropped(work, geometry.strip(corner));
         let mut settings = self.settings.get();
@@ -921,7 +1039,8 @@ impl Dock {
             }
             "move" => {
                 let Some(from) = open.stretch_from.get() else { return };
-                let (dx, dy) = pulled(from, pointer, native.scale());
+                let Some((_, scale)) = native.display(self.settings.get().primary) else { return };
+                let (dx, dy) = pulled(from, pointer, scale);
                 open.stretch.set(stretch_value(dx, dy, true));
             }
             _ => {
@@ -929,12 +1048,13 @@ impl Dock {
                     return;
                 }
                 open.stretch.set(stretch_value(0., 0., false));
-                if let (Some(frame), Some(work)) = (native.frame(), native.work_area()) {
+                if let (Some(frame), Some((work, _))) = (native.frame(), native.display(self.settings.get().primary)) {
                     let mut settings = self.settings.get();
                     settings.at = dropped(work, frame).1;
                     self.settings.set(settings);
                     save(&settings);
                     self.publish();
+                    self.place(open);
                 }
             }
         }
@@ -1034,6 +1154,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let dock = DOCK.with(Rc::clone);
     dock.windows.borrow_mut().get_or_insert_with(|| cx.windows.clone());
     dock.shared.borrow_mut().push(host.shared("dock", dock.value()));
+    dock.install_pin(host);
     let me = dock.clone();
     host.action("dock.set", move |on| me.set(on.truthy()));
     if crate::dev::ON {
@@ -1109,6 +1230,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn primary_pin_is_opt_in_and_survives_folding_resizing_and_turning_off() {
+        assert!(!Settings::read(r#"{"on":true}"#).primary);
+        assert!(!Settings::read(r#"{"primary":"true"}"#).primary);
+        let dock = Rc::new(Dock::new(Settings { on: true, edge: Edge::Left, at: 0.25, ..Settings::default() }));
+        dock.pin(true);
+        assert!(dock.value().field("primary").is_some_and(Value::truthy));
+        dock.fold(true);
+        dock.sized(&Value::from_json(r#"{"w":380,"h":540}"#).unwrap());
+        dock.set(false);
+        let kept = Settings::read(&dock.settings.get().written());
+        assert_eq!(kept, Settings { on: false, primary: true, edge: Edge::Left, at: 0.25, collapsed: true, width: 380., height: 540. });
+        dock.pin(false);
+        assert!(!Settings::read(&dock.settings.get().written()).primary);
+    }
+
+    #[test]
+    fn pinned_display_ignores_focus_and_tracks_the_system_primary_after_a_change() {
+        let screen = |index, primary, position, scale_factor| DisplayInfo {
+            index, primary, position, scale_factor, size: (1920, 1080), name: None, refresh_rate_hz: None,
+        };
+        let mut displays = [screen(0, false, (-1920, 0), 1.), screen(1, true, (0, 0), 1.5)];
+        for current in [Some(0), Some(1), None, Some(99)] {
+            assert_eq!(target_display(&displays, current, true), Some(&displays[1]));
+        }
+        assert_eq!(target_display(&displays, Some(0), false), Some(&displays[0]));
+        displays[0] = screen(0, true, (0, 0), 2.);
+        displays[1] = screen(1, false, (1920, 0), 1.5);
+        assert_eq!(target_display(&displays, Some(1), true), Some(&displays[0]));
+        displays[0].primary = false;
+        assert_eq!(target_display(&displays, Some(1), true), Some(&displays[0]));
+        assert!(target_display(&[], Some(0), true).is_none());
+    }
+
+    #[test]
+    fn a_pinned_dock_stays_inside_the_target_work_area_during_drag_and_resize() {
+        let settings = Settings { primary: true, at: 0.25, ..Settings::default() };
+        let work = (0, 40, 1920, 1040);
+        let shape = Layout { size: (320., 400.), anchor: [0., 0., 320., 400.], ..Layout::default() }.pixels(1.5);
+        let other = Some((-1500, 1100));
+        assert_eq!(shape.arranged(work, settings, other, false, false), (1440, 140));
+        assert_eq!(shape.arranged(work, settings, other, true, false), (0, 440));
+        assert_eq!(shape.arranged(work, settings, other, false, true), (1440, 440));
+        assert_eq!(shape.arranged(work, settings, Some((2500, -80)), true, false), (1440, 40));
+    }
+
+    #[test]
     fn where_the_dock_was_left_is_kept() {
         let left = Settings { on: true, edge: Edge::Left, at: 0.25, ..Settings::default() };
         assert_eq!(Settings::read(&left.written()), left);
@@ -1155,7 +1322,7 @@ pub(crate) mod tests {
             let panel = layout.pixels(1.);
             let corner = panel.place(work, edge, 0.5);
             assert_eq!(panel.strip(corner), alone.strip(alone.place(work, edge, 0.5)));
-            assert_eq!(panel.metrics(work, corner), (1000., 400.));
+            assert_eq!(panel.metrics(work, corner), (1000., 400., 1600.));
             assert_eq!(panel.place(work, edge, 0.).1, 40);
             assert_eq!(panel.place(work, edge, 1.).1, 480);
         }
@@ -1170,7 +1337,7 @@ pub(crate) mod tests {
         assert!(dragged.0 + panel.size.0 / 2 < 1300);
         let (edge, at) = dropped(work, panel.strip(dragged));
         assert_eq!((edge, at), (Edge::Right, 0.25));
-        assert_eq!(panel.metrics(work, dragged), (1000., 200.));
+        assert_eq!(panel.metrics(work, dragged), (1000., 200., 1600.));
         assert_eq!(panel.place(work, edge, at), (1828, -1350));
         assert_eq!(panel.corner(work, (0, -1600)), (100, -1500));
         assert_eq!(panel.corner(work, (2600, 200)), (1828, -840));
@@ -1292,16 +1459,22 @@ pub(crate) mod tests {
     #[test]
     fn settings_turns_the_dock_on_where_there_is_one() {
         let switch = "role:switch \"Show the agent dock\"";
+        let pin = "role:switch \"Pin the dock to the primary display\"";
         let mut app = settings_made(true);
         assert!(app.find(switch).is_some(), "{}", app.tree());
         assert!(app.texts().iter().any(|t| t.starts_with("Show progress and questions in a floating sidebar")), "{:?}", app.texts());
         assert!(!asked_of_the_host(&app).iter().any(|call| call == "dock.set"));
+        assert!(app.find(pin).is_some(), "{}", app.tree());
+        app.click(pin);
+        app.frames(6);
+        assert_eq!(asked_of_the_host(&app).iter().filter(|call| *call == "dock.primary").count(), 1);
         app.click(switch);
         app.frames(6);
         assert_eq!(asked_of_the_host(&app).iter().filter(|call| *call == "dock.set").count(), 1, "{:?}", asked_of_the_host(&app));
         // A system without a dock has no switch for one.
         let mut app = settings_made(false);
         assert!(app.find(switch).is_none(), "{}", app.tree());
+        assert!(app.find(pin).is_none());
         assert!(app.find("role:switch \"Keep Wavex running after you quit\"").is_some(), "Settings didn't open: {}", app.tree());
     }
 
@@ -1352,6 +1525,7 @@ pub(crate) mod tests {
                 "dock.resize",
                 "dock.size",
                 "dock.collapse",
+                "dock.primary",
                 "dock.off",
                 "chat.open",
                 "sessions.seen",
@@ -1648,6 +1822,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_dock_pins_and_unpins_from_its_header() {
+        let told = Told::default();
+        let mut app = dock_made(&told, true);
+        app.click("#dock-pin-primary");
+        app.frames(4);
+        assert_eq!(last(&told, "dock.primary"), true);
+        app.host.run_command("dock_fixture.primary");
+        app.frames(4);
+        app.click("#dock-unpin-primary");
+        app.frames(4);
+        assert_eq!(last(&told, "dock.primary"), false);
+        assert_eq!(app.error(), None);
+    }
+
+    #[test]
     fn the_sidebar_turns_itself_off_and_opens_wavex() {
         let told = Told::default();
         let mut app = dock_made(&told, true);
@@ -1663,7 +1852,7 @@ pub(crate) mod tests {
 
     #[test]
     fn folding_resizing_and_turning_off_are_kept_for_the_next_start() {
-        let kept = Settings { on: true, edge: Edge::Left, at: 0.25, collapsed: true, width: 360., height: 480. };
+        let kept = Settings { on: true, primary: true, edge: Edge::Left, at: 0.25, collapsed: true, width: 360., height: 480. };
         assert_eq!(Settings::read(&kept.written()), kept);
         // A file from before the sidebar is the sidebar at its default size, unfolded.
         let old = Settings::read(r#"{"on":true,"edge":"right","at":0.5}"#);

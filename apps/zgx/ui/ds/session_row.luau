@@ -433,7 +433,7 @@ function M.pager_says(whole: () -> boolean, more: () -> number): () -> string
 	end
 end
 
-function M.header_words(name: () -> string, count: () -> string, folded: () -> boolean, trail: Node?, trail_shown: (() -> boolean)?): Node
+function M.header_words(name: () -> string, count: () -> string, folded: () -> boolean, trail: Node?, trail_shown: (() -> boolean)?, accessory: Node?): Node
 	return M.line(
 		FadeText {
 			name,
@@ -449,6 +449,7 @@ function M.header_words(name: () -> string, count: () -> string, folded: () -> b
 				return folded() and not (trail_shown ~= nil and trail_shown())
 			end, M.hint(count)),
 			if trail and trail_shown then ui.show(trail_shown, trail) else trail,
+			accessory,
 		}
 	)
 end

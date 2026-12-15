@@ -471,6 +471,7 @@
       "delete": "删除",
       "section_name": "分区名称",
       "project_actions": "项目操作",
+      "open_dev_server": "打开 {device} 上端口为 {port} 的开发服务器",
       "show_more": "再显示 {n} 项",
       "new_section": "新建分区",
       "settings": "设置",
@@ -897,7 +898,9 @@
       "show_finished": "显示 {n} 个已完成",
       "hide_finished": "隐藏 {n} 个已完成",
       "queued_messages": "队列中的消息",
-      "queued": "已加入队列"
+      "queued": "已加入队列",
+      "show_details": "显示 {name} 的详情",
+      "hide_details": "隐藏 {name} 的详情"
     },
     "composer_mentions": {
       "files": "文件",
@@ -1178,6 +1181,16 @@
     }
   },
   "settings": {
+    "agents": {
+      "title": "智能体权限",
+      "description": "你的每个智能体可以使用什么：应用、MCP 服务器、技能和插件工具。在各自的页面中设置；在这里决定谁可以使用。",
+      "terms": "agents access tools permissions apps integrations mcp servers skills plugins allow 智能体 权限 工具 应用 集成 服务器 技能 插件",
+      "list": "你的智能体",
+      "list_hint": "选择一个，查看它能用什么并更改它可以使用的内容。",
+      "go_office": "前往智能体",
+      "setup": "设置",
+      "setup_hint": "在这些页面中连接和开启应用、服务器与插件。"
+    },
     "general": {
       "language": {
         "label": "语言",
@@ -1265,6 +1278,9 @@
       },
       "dock": {
         "label": "Show the agent dock",
+        "primary": "将停靠栏固定在主显示器上",
+        "primary_description": "即使在其他屏幕上使用 Wavex，停靠栏也会留在系统的主显示器上。",
+        "primary_terms": "智能体 侧栏 显示器 屏幕 主屏 固定",
         "on": "可调整侧栏大小或折叠为图标。关闭主窗口后，Wavex 会继续运行。",
         "off": "在其他应用旁的浮动侧栏中查看进度和问题。",
         "terms": "dock agents floating sidebar resize collapse bar tray edge screen always on top window background needs you"
@@ -1751,6 +1767,8 @@
       "pair_terms": "配对 服务器 安装 设备 代码",
       "pair_trust": "仅在你信任的电脑上输入此一次性代码。它能访问你的工作区，你也能在上面运行命令。",
       "pair_linux": "全新 Linux 安装。运行此命令，然后在提示时输入代码。",
+      "pair_windows": "新 Windows x64 服务器？在 PowerShell 中运行，输入代码并保持窗口打开。",
+      "copy_windows": "复制 Windows 安装命令",
       "pair_existing": "已安装 Wavex？请先停止引擎，运行此命令，然后重新启动引擎。",
       "copy_install": "复制 Linux 安装命令",
       "manage_providers": "管理 {name} 的提供商",
@@ -3676,6 +3694,27 @@
       "failed": "无法回复该子代理",
       "stop_failed": "无法停止该子代理"
     },
+    "subagents": {
+      "details": "{name} 的详情",
+      "gone": "该子代理已不在列表中。",
+      "result": "结果",
+      "latest": "最新",
+      "stopped": "停止之处",
+      "nested": "{n, plural, other {它自己的 # 个子代理}}",
+      "nested_running": "{n, plural, other {它自己的 # 个子代理}} · {running} 个运行中",
+      "message_named": "继续问 {name}",
+      "send_named": "发送给 {name}",
+      "send_failed": "无法发送给该子代理",
+      "open": "打开",
+      "open_named": "打开 {name} 的聊天",
+      "retry": "重试",
+      "retry_named": "重试 {name}",
+      "retry_prompt": "你上次的运行因错误而停止。请从中断处继续，完成任务。",
+      "retry_failed": "无法重新启动该子代理",
+      "copy": "复制",
+      "copy_named": "复制 {name} 的回复",
+      "copied": "已复制"
+    },
     "export": {
       "copied": "已将对话拷贝为 Markdown",
       "empty": "此对话中尚无可拷贝的内容"
@@ -4516,6 +4555,91 @@
     }
   },
   "agents": {
+    "tools": {
+      "title": "工具与权限",
+      "line": "它在对话中能用什么、设置好后可以用什么、以及不能用什么。只有你在这里或在它的编辑器中允许后，它才能使用。",
+      "manage": "管理",
+      "dialog_title": "{name} 能用什么",
+      "save_failed": "无法更改它可以使用的内容",
+      "elsewhere": "{name} 在 {device} 上工作。这里列出的是这台电脑的内容；{device} 可能有自己的服务器和插件。",
+      "fixed": {
+        "archived": "它已被收起：恢复后才能更改它可以使用的内容。",
+        "cloud": "暂时无法连接它在 Wavex Cloud 中的机器，因此无法更改它可以使用的内容。"
+      },
+      "state": {
+        "ready": "可以使用",
+        "blocked": "需要设置",
+        "off": "未允许"
+      },
+      "summary": {
+        "none": "应用、工具和技能",
+        "ready": "{n, plural, other {可使用 # 项}}",
+        "blocked": "{n, plural, other {# 项需要设置}}",
+        "both": "{ready} · {blocked}"
+      },
+      "apps": {
+        "title": "应用",
+        "hint": "你已连接的账户。它会自行读取；任何更改操作都会先征求你的同意。",
+        "ready": "已连接。它可以在这里工作。",
+        "off": "未连接，也未允许。",
+        "off_connected": "已连接，但不允许它在这里工作。",
+        "blocked_none": "已允许，但尚未连接：连接之后它才能在这里工作。",
+        "blocked_pending": "已允许，但登录尚未完成。",
+        "blocked_broken": "已允许，但连接已失效：请重新连接。",
+        "blocked_sandbox": "已允许，但已连接的账户暂时无法进入沙盒。",
+        "blocked_cloud": "已允许，但已连接的账户暂时无法进入 Wavex Cloud。",
+        "sandbox": "它在沙盒中运行，已连接的账户暂时无法进入沙盒。你在这里允许的内容将在可用后生效。",
+        "cloud": "它在 Wavex Cloud 中运行，已连接的账户暂时无法进入。",
+        "none": "这里暂时没有可连接的应用",
+        "open": "打开集成"
+      },
+      "servers": {
+        "title": "MCP 服务器",
+        "hint": "它的对话可以调用的服务器。请在设置的 MCP 中添加服务器并登录。",
+        "every": "所有服务器",
+        "every_hint": "之后添加的服务器也包括在内。",
+        "every_on": "开启",
+        "every_off": "仅限下方允许的服务器",
+        "ready": "已连接。它的对话可以调用。",
+        "off": "它的对话不能调用。",
+        "missing": "已允许，但这台电脑上没有这个服务器。",
+        "blocked_off": "已允许，但已在设置中关闭。",
+        "blocked_auth": "已允许，但需要你登录。",
+        "blocked_authorizing": "已允许。正在登录…",
+        "blocked_error": "已允许，但无法正常工作：",
+        "needs_sign_in": "需要你登录：在设置的 MCP 中。",
+        "failing": "无法正常工作：",
+        "scopes": "范围：{list}",
+        "open": "打开 MCP 设置",
+        "sign_in": "登录",
+        "none_title": "还没有 MCP 服务器",
+        "none_body": "请先在设置中添加，再在这里允许。",
+        "add": "添加服务器"
+      },
+      "skills": {
+        "title": "技能",
+        "hint": "它的工具框架在其工作位置提供的内容。它的每个对话都可以使用这些技能：技能在框架自己的技能文件夹中添加和移除，而不是在这里。",
+        "no_chat": "它有了可以工作的对话后，技能会显示在这里。",
+        "none": "它的工具框架在其工作位置没有提供技能。",
+        "failed": "无法列出它的技能"
+      },
+      "plugins": {
+        "title": "插件工具",
+        "hint": "这台电脑上为智能体提供工具的 Wavex 插件。插件开启且其工具获得允许后，在这里工作的每个智能体都可以使用。",
+        "ready": "已开启。它的工具已就绪。",
+        "review": "等待你审核。",
+        "not_allowed": "已开启，但它的工具未获允许。",
+        "off": "已关闭。",
+        "broken": "无法加载：",
+        "unknown": "未在运行。",
+        "tools": "工具：{list}",
+        "review_action": "审核",
+        "open": "打开插件",
+        "none": "这里没有为智能体提供工具的插件。",
+        "browse": "浏览插件",
+        "settings": "插件"
+      }
+    },
     "nav": {
       "tasks": "Tasks",
       "tasks_line": "Every task handed to an agent, by where it stands.",
@@ -4547,6 +4671,76 @@
     "chief": "Chief",
     "offline_title": "Agents aren't available right now",
     "archive_failed": "Couldn't archive the agent",
+    "shortcuts": {
+      "together": "在对话上方显示智能体",
+      "hide": "在对话中隐藏智能体",
+      "pin": "固定到对话",
+      "unpin": "取消固定",
+      "manage": "选择固定的智能体",
+      "limit": "最多固定三个智能体。请先取消一个。",
+      "show": "打开 {name}",
+      "more": "查看所有智能体"
+    },
+    "runs": {
+      "parallel": "并行运行",
+      "one": "切换到单个智能体",
+      "hint": "给至少两个智能体分配同一目标。每个智能体只收到自己的任务和指示。",
+      "focus": "{name} 的工作重点（可选）",
+      "assign": "选择智能体",
+      "selected": "已选择 {n} 个",
+      "start": "开始 {n} 个任务",
+      "need": "至少选择两个智能体",
+      "schedule": "安排此任务",
+      "last": "上次并行运行",
+      "starting": "正在启动…",
+      "sent": "已发送",
+      "review": "审查",
+      "plan": "规划",
+      "test": "验证",
+      "reviewHint": "检查变更是否存在回归。报告文件位置、证据和修复建议。不要编辑。",
+      "planHint": "确定依赖和风险，然后提出简短的实施计划。不要编辑。",
+      "testHint": "运行相关检查。报告准确的命令、失败和覆盖缺口。不要编辑。",
+      "failed": "无法创建任务",
+      "unsent": "草稿已保存，打开后重试",
+      "retry": "重新创建",
+      "remove": "关闭运行摘要",
+      "missing": "智能体不可用",
+      "errors": "查看未启动的任务",
+      "save": "重复使用团队",
+      "collapse": "展开或收起结果",
+      "new_task": "新任务",
+      "taskHint": "为 {name} 开始新任务",
+      "results": "{n} 个任务",
+      "preview": "查看结果",
+      "tools": "应用与插件",
+      "apps": "已连接的应用",
+      "mcp": "MCP 服务器",
+      "plugins": "插件库"
+    },
+    "library": {
+      "workflows": "工作流",
+      "apps": "应用",
+      "plugins": "插件",
+      "desk": "启动工作流",
+      "choose": "选择智能体",
+      "hint": "开始任务或设置计划前请检查指令。每个智能体使用自己的目录和权限。",
+      "run": "新任务",
+      "repeatable": "设置计划",
+      "release": "发布检查",
+      "release_body": "审查此项目的最新改动，制作发布清单并运行相关检查。报告阻塞项、文件路径、命令和实际结果。不要修改或部署。",
+      "review": "审查未提交的改动",
+      "review_body": "检查工作区的回归问题和缺失的测试。按影响排序，提供文件、行号和复现步骤。不要修改文件。",
+      "inbox": "整理收件箱",
+      "inbox_body": "只读取已获授权的邮件或消息。列出需要我处理的决定、期限和原始会话链接，起草简短回复。不要发送或修改任何内容。",
+      "issues": "整理待办问题",
+      "issues_body": "读取已连接的问题跟踪器中的未解决问题，对重复项分组，标记阻塞项并建议负责人。为每组提供链接和下一步。不要修改或发布工单。",
+      "deploy": "检查部署状态",
+      "deploy_body": "用已连接的部署与错误跟踪工具检查最新版本。与上一版本比较故障，列出证据及后续步骤。不要部署、修改设置或包含密钥。",
+      "source": "使用智能体的项目",
+      "messages": "需要已连接的邮件或消息应用",
+      "tracker": "需要 Linear 或 Jira 等问题跟踪器",
+      "monitor": "需要部署或监控工具"
+    },
     "work": {
       "overview": "概览",
       "title": "团队概览",
@@ -5177,6 +5371,8 @@
   "dock": {
     "label": "Agent dock",
     "move": "Move the dock",
+    "pin_primary": "固定到主显示器",
+    "unpin_primary": "取消固定到主显示器",
     "doing": "{state}: {task}",
     "title": "智能体",
     "back": "返回智能体列表",

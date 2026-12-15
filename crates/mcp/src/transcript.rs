@@ -44,9 +44,51 @@ pub fn render_entries(
     entries: &[SessionMessageEntry],
     options: RenderOptions,
 ) -> Vec<RenderedMessage> {
+    render_window(entries, options, false)
+}
+
+/// Bound successful tool summaries across a whole read/wait, newest first.
+/// Explicit reads and other callers of render_entries retain the full ledger.
+pub(crate) fn render_context(
+    entries: &[SessionMessageEntry],
+    options: RenderOptions,
+) -> Vec<RenderedMessage> {
+    render_window(entries, options, true)
+}
+
+fn render_window(
+    entries: &[SessionMessageEntry],
+    options: RenderOptions,
+    compact: bool,
+) -> Vec<RenderedMessage> {
+    let mut budget = 2048usize;
+    let mut messages = Vec::with_capacity(entries.len());
+    for entry in entries.iter().rev() {
+        let mut eligible = Vec::new();
+        let mut message = render_one(entry, options, &mut eligible);
+        if compact && entry.role == MessageRole::Assistant {
+            let mut seen = std::collections::HashSet::new();
+            let mut omitted = 0;
+            for index in eligible.into_iter().rev() {
+                let line = &mut message.tools[index];
+                if line.len() > budget || !seen.insert(line.clone()) {
+                    line.clear();
+                    omitted += 1;
+                } else {
+                    budget -= line.len();
+                }
+            }
+            if omitted > 0 {
+                message.tools.retain(|line| !line.is_empty());
+                message.tools.insert(0, format!(
+                    "{omitted} tool rows omitted. read_chat with include_tools=true for all."
+                ));
+            }
+        }
+        messages.push(message);
+    }
     let mut rendered: Vec<RenderedMessage> = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let mut message = render_one(entry, options);
+    for (entry, mut message) in entries.iter().zip(messages.into_iter().rev()) {
         if let Some(parent_id) = &entry.continuation_of
             && let Some(parent) = rendered.iter_mut().find(|m| &m.id == parent_id)
         {
@@ -84,7 +126,7 @@ fn fold_into(parent: &mut RenderedMessage, child: RenderedMessage) {
     }
 }
 
-fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMessage {
+fn render_one(entry: &SessionMessageEntry, options: RenderOptions, eligible: &mut Vec<usize>) -> RenderedMessage {
     let mut text_parts: Vec<&str> = Vec::new();
     let mut reasoning_parts: Vec<&str> = Vec::new();
     let mut tools = Vec::new();
@@ -109,9 +151,18 @@ fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMe
                 is_error,
                 resolved,
                 output,
+                chats,
+                subagent_ref,
+                subagent_status,
+                exit_code,
                 ..
             } => {
                 if options.include_tools {
+                    if *resolved && !*is_error && chats.is_empty() && subagent_ref.is_none() && subagent_status.is_none()
+                        && exit_code.is_none_or(|code| code == 0)
+                    {
+                        eligible.push(tools.len());
+                    }
                     tools.push(tool_line(call, *is_error, *resolved, output.as_deref()));
                 }
             }
@@ -222,6 +273,41 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
         }
+    }
+
+    #[test]
+    fn context_bounds_successes_and_preserves_user_messages_and_diagnostics() {
+        let tool = |id: usize, failed: bool, resolved: bool| {
+            serde_json::from_value::<MessagePart>(json!({
+                "kind": "tool", "id": id.to_string(), "isError": failed, "resolved": resolved,
+                "call": {"kind":"exec", "command":"check"},
+                "output": format!("{} {}", id % 32, "detail ".repeat(24))
+            })).unwrap()
+        };
+        let mut parts: Vec<_> = (0..128).map(|id| tool(id, false, true)).collect();
+        parts.push(tool(128, true, true));
+        parts.push(tool(129, false, false));
+        parts.push(MessagePart::Error { id: "err".into(), message: "lost link".into() });
+        parts.push(MessagePart::Input {
+            id: "i".into(), request_id: "req-1".into(), questions: vec![], resolved: false, answers: None,
+        });
+        let user = MessagePart::Text { id: "u".into(), text: "repeat verbatim ".repeat(100) };
+        let entries = [
+            entry("u1", MessageRole::User, vec![user.clone(), user]),
+            entry("a1", MessageRole::Assistant, parts),
+        ];
+        let full = render_entries(&entries, RenderOptions::default());
+        let compact = render_context(&entries, RenderOptions::default());
+        assert_eq!(compact[0], full[0]);
+        assert_eq!(compact[1].id, "a1");
+        assert_eq!(compact[1].pending_input.as_ref().unwrap()["requestId"], "req-1");
+        assert_eq!(compact[1].errors, ["lost link"]);
+        assert_eq!(full[1].tools.len(), 130);
+        assert!(compact[1].tools.ends_with(&full[1].tools[127..]));
+        assert!(compact[1].tools[0].contains("include_tools=true"));
+        let before = serde_json::to_vec(&full).unwrap().len();
+        let after = serde_json::to_vec(&compact).unwrap().len();
+        assert!(after * 4 < before, "{before} -> {after} bytes");
     }
 
     #[test]

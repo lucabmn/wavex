@@ -9,6 +9,7 @@ local T = require("@ds/transcript")
 local prefs = require("@app/screens/settings/prefs")
 local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
+local Subagents = require("@app/screens/chat/subagents")
 local route = require("@app/screens/shell/route")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
@@ -521,6 +522,9 @@ local function Composer(): Node
 		end,
 	}
 	local ask, queue = asks.ask, asks.queue
+	local subagent_source = Subagents.live(function(): string?
+		return session_id:get()
+	end)
 	local tasks = ui.computed(function(): { any }
 		local out: { any } = {}
 		local shown = store.session:get()
@@ -1486,6 +1490,9 @@ local function Composer(): Node
 				if id then
 					lanes.open_task(id, ref)
 				end
+			end,
+			task_detail = function(ref: string, row: any): Node
+				return Subagents.Detail { id = ref, row = row, source = subagent_source }
 			end,
 			on_answer_task = function(ref: string, answer: string)
 				local id = session_id:peek()

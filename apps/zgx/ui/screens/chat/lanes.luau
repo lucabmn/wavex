@@ -160,7 +160,19 @@ function M.tasks(session: string?): { any }
 		end
 	end
 	table.move(active, 1, #active, #asking + 1, asking)
-	table.move(finished, 1, #finished, #asking + 1, asking)
+	-- Of the finished, the failed come first: they are the ones left to do something about (see screens/chat/subagents.luau).
+	local ended = {}
+	for _, t in finished do
+		if t.failed then
+			table.insert(ended, t)
+		end
+	end
+	for _, t in finished do
+		if not t.failed then
+			table.insert(ended, t)
+		end
+	end
+	table.move(ended, 1, #ended, #asking + 1, asking)
 	return asking
 end
 

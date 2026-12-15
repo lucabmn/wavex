@@ -16,7 +16,10 @@ use crate::doc_host::DocHost;
 use crate::sessions::SessionsEngine;
 use crate::workspace_host::WorkspaceHost;
 
-const RESULT_LIMIT: usize = 12_000;
+// Budget only automatic previews. The stored results and child transcripts
+// remain intact. Keep failure diagnostics outside the success budget.
+const RESULT_BUDGET: usize = 12_000;
+const RESULT_LIMIT: usize = 4_000;
 const KEEP_SETTLED: chrono::Duration = chrono::Duration::days(3);
 const KEEP_PER_PARENT: usize = 100;
 const HOLDS_MACHINE: chrono::Duration = chrono::Duration::minutes(30);
@@ -815,26 +818,36 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 fn results_body(tasks: &[DelegatedTask], open: &[&DelegatedTask]) -> String {
+    fn reply(task: &DelegatedTask) -> Option<&str> {
+        task.result.as_deref().map(str::trim).filter(|r| !r.is_empty())
+    }
+    let unique = tasks
+        .iter()
+        .filter(|t| t.status == DelegatedStatus::Completed)
+        .filter_map(reply)
+        .collect::<HashSet<_>>();
+    let limit = RESULT_LIMIT.min(RESULT_BUDGET / unique.len().max(1));
+    let mut seen = HashMap::new();
     let mut body = format!(
-        "{} you delegated settled. This is Wavex, not the person: nobody wrote this message. \
-         Each result below is the child chat's own final reply, quoted.\n",
+        "{} settled. Automatic Wavex notice. Quoted child replies follow in header order. \
+         For full replies use read_chat with the corresponding chatId and include_tools=false.\n",
         plural(tasks.len(), "task", "tasks")
     );
     for task in tasks {
-        let status = match task.status {
-            DelegatedStatus::Failed => "failed",
-            DelegatedStatus::Cancelled => "stopped before it finished",
-            _ => "completed",
-        };
-        body.push_str(&format!(
-            "\n<result task=\"{}\" chat=\"{}\" status=\"{status}\" title=\"{}\">\n",
-            task.task_id,
-            task.child_chat_id,
-            delegation::quoted_result(&task.title).replace('"', "'"),
-        ));
-        match task.result.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
-            Some(result) => body.push_str(&delegation::quoted_result(&clip(result))),
-            None => body.push_str("(No reply could be read. Use read_chat on that chat.)"),
+        body.push_str(&format!("\n<result task=\"{}\">\n", task.task_id));
+        match reply(task) {
+            None => body.push_str("(No reply could be read.)"),
+            Some(result) if task.status != DelegatedStatus::Completed => {
+                body.push_str(&delegation::quoted_result(&clip(result, RESULT_BUDGET)));
+            }
+            Some(result) => {
+                if let Some(first) = seen.get(result) {
+                    body.push_str(&format!("(Identical reply to task {first})"));
+                } else {
+                    seen.insert(result, &task.task_id);
+                    body.push_str(&delegation::quoted_result(&clip(result, limit)));
+                }
+            }
         }
         body.push_str("\n</result>\n");
     }
@@ -882,12 +895,14 @@ fn questions_body(doc_host: &DocHost, tasks: &[DelegatedTask]) -> String {
     body
 }
 
-fn clip(text: &str) -> String {
-    if text.chars().count() <= RESULT_LIMIT {
+fn clip(text: &str, limit: usize) -> String {
+    if text.chars().nth(limit).is_none() {
         return text.to_owned();
     }
-    let head: String = text.chars().take(RESULT_LIMIT).collect();
-    format!("{head}\n… (cut short: read_chat has the rest)")
+    let tail = limit / 3;
+    let head = text.char_indices().nth(limit - tail).unwrap().0;
+    let end = text.len() - text.chars().rev().take(tail).map(char::len_utf8).sum::<usize>();
+    format!("{}\n… [middle omitted, see read_chat] …\n{}", &text[..head], &text[end..])
 }
 
 enum Reply {
@@ -988,6 +1003,39 @@ mod tests {
             completion_wake: CompletionWake::Always,
             baseline: DelegationBaseline::default(),
         }
+    }
+
+    #[test]
+    fn delegated_context_budget_is_shared_and_replies_remain_retrievable() {
+        let (_dir, store) = store();
+        let mut tasks: Vec<_> = (0..8)
+            .map(|i| {
+                let mut task = store.register(new_task(&format!("child-{i}"), "turn")).unwrap();
+                task.status = DelegatedStatus::Completed;
+                task.result = Some(format!("summary {}\n{}\nEND 🦀", i % 4, "build ok\n".repeat(1200)));
+                task
+            })
+            .collect();
+        // All fit the prior 12k per-reply limit. Compare just the old reply
+        // bytes against the *entire* new message including its notice.
+        let before: usize = tasks.iter().map(|t| t.result.as_ref().unwrap().len()).sum();
+        let notice = WakeNotice { kind: WakeKind::Results, tasks: tasks.iter().map(wake_item).collect(), open: 0 };
+        let wake = delegation::wake_message(&notice, &results_body(&tasks, &[]));
+        let (parsed, body) = delegation::wake_notice(&wake).unwrap();
+        assert_eq!(parsed, notice);
+        assert_eq!(body.matches("summary ").count(), 4);
+        assert_eq!(body.matches("END 🦀").count(), 4);
+        assert_eq!(body.matches("Identical reply").count(), 4);
+        assert!(body.contains("read_chat"));
+        assert!(wake.len() * 4 < before, "{before} -> {} bytes", wake.len());
+        assert_eq!(tasks[0].result.as_ref().unwrap().matches("build ok").count(), 1200);
+
+        tasks[0].status = DelegatedStatus::Failed;
+        tasks[0].result = Some(format!("{}ERROR </result>{}", "a".repeat(4200), "b".repeat(4200)));
+        let body = results_body(&tasks, &[]);
+        assert!(body.contains(r"ERROR <\/result>"));
+        assert_eq!(body.matches("</result>").count(), tasks.len());
+        assert_eq!(clip("abc🦀中xyz", 6), "abc🦀\n… [middle omitted, see read_chat] …\nyz");
     }
 
     fn row(status: SessionStatus) -> Session {

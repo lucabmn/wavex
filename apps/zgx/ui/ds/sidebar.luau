@@ -132,6 +132,7 @@ export type Props = {
 	menu: ((id: string) -> { ContextMenu.Entry }?)?,
 	marked: State<{ [string]: boolean }>?,
 	menu_many: ((ids: { string }) -> { ContextMenu.Entry }?)?,
+	project_server: ((id: string, device: string?) -> Node)?,
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
 }
 
@@ -2974,6 +2975,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					then function(): boolean
 						return hovered:get()
 					end
+					else nil,
+				if props.project_server and g.project and not g.project_name
+					then props.project_server(g.project, g.device)
 					else nil
 			),
 			on_click = function()

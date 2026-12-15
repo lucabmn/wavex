@@ -15,11 +15,11 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
         CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR,
-        SetWindowRgn,
+        MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, SetWindowRgn,
     },
     System::Threading::GetCurrentThreadId,
     UI::{
-        HiDpi::GetDpiForWindow,
+        HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::{GetActiveWindow, SetActiveWindow, SetFocus},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
@@ -27,6 +27,7 @@ use windows_sys::Win32::{
             HCBT_ACTIVATE, HHOOK, MA_NOACTIVATE, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
             SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_STYLECHANGING, WS_EX_APPWINDOW,
             GetForegroundWindow, IsWindowVisible, SetForegroundWindow, WM_ACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
         },
     },
 };
@@ -82,6 +83,13 @@ unsafe extern "system" fn held(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                 }
             });
         }
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+            DISPLAY.with_borrow(|callback| {
+                if let Some(tell) = callback {
+                    tell();
+                }
+            });
+        }
         WM_NCDESTROY => {
             unsafe { RemoveWindowSubclass(hwnd, Some(held), id) };
             unwatch(hwnd);
@@ -97,6 +105,7 @@ thread_local! {
     static TYPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PREVIOUS: std::cell::Cell<HWND> = const { std::cell::Cell::new(std::ptr::null_mut()) };
     static ACTIVE: std::cell::RefCell<Option<Box<dyn Fn(bool)>>> = const { std::cell::RefCell::new(None) };
+    static DISPLAY: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
 }
 
 fn remember_foreground(window: HWND) {
@@ -133,6 +142,7 @@ fn unwatch(window: HWND) {
     let (watched, hook) = WATCHED.with(std::cell::Cell::get);
     if watched == window {
         ACTIVE.take();
+        DISPLAY.take();
         if !hook.is_null() {
             unsafe { UnhookWindowsHookEx(hook) };
         }
@@ -150,8 +160,9 @@ impl Native {
 
     /// Makes it a floating window from now on. Called while it is hidden: a
     /// window shown with a taskbar button keeps it until it is shown again.
-    pub fn float(&self, active: impl Fn(bool) + 'static) {
+    pub fn float(&self, active: impl Fn(bool) + 'static, display: impl Fn() + 'static) {
         ACTIVE.set(Some(Box::new(active)));
+        DISPLAY.set(Some(Box::new(display)));
         TYPING.set(false);
         PREVIOUS.set(std::ptr::null_mut());
         unsafe {
@@ -221,12 +232,30 @@ impl Native {
         (unsafe { GetWindowRect(self.0, &mut rect) } != 0).then_some((rect.left, rect.top, rect.right, rect.bottom))
     }
 
-    /// The part of its display that isn't the taskbar's.
-    pub fn work_area(&self) -> Option<Edges> {
+    /// The desktop origin always belongs to the primary monitor. Read both
+    /// work area and DPI there before moving a window from another display.
+    pub fn display(&self, primary: bool) -> Option<(Edges, f64)> {
+        let monitor = if primary {
+            unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }
+        } else {
+            unsafe { MonitorFromWindow(self.0, MONITOR_DEFAULTTONEAREST) }
+        };
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let found = unsafe { GetMonitorInfoW(MonitorFromWindow(self.0, MONITOR_DEFAULTTONEAREST), &mut info) } != 0;
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+            return None;
+        }
+        let (mut x, mut y) = (0, 0);
+        let scale = if primary && unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) } == 0 && x > 0 {
+            f64::from(x) / 96.
+        } else {
+            self.scale()
+        };
         let work = info.rcWork;
-        found.then_some((work.left, work.top, work.right, work.bottom))
+        Some(((work.left, work.top, work.right, work.bottom), scale))
+    }
+
+    pub fn set_frame(&self, (x, y): (i32, i32), (w, h): (i32, i32)) {
+        unsafe { SetWindowPos(self.0, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
 
     /// Moves its top left corner there, as it is: no focus, no change of order.
@@ -300,7 +329,14 @@ mod tests {
         };
         assert!(!window.is_null());
         let native = Native(window);
-        native.float(|_| {});
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let heard = changes.clone();
+        native.float(|_| {}, move || heard.set(heard.get() + 1));
+        unsafe {
+            SendMessageW(window, WM_DISPLAYCHANGE, 0, 0);
+            SendMessageW(window, WM_SETTINGCHANGE, 0, 0);
+        }
+        assert_eq!(changes.get(), 2);
         // What winit does on every show and hide: its own styles, written over ours.
         unsafe { SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_APPWINDOW as isize) };
         let held = WS_EX_APPWINDOW | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;

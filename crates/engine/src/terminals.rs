@@ -16,6 +16,7 @@ use wavex_doc::TERMINAL_OUTPUT_BATCH_MS;
 use wavex_proto::{TerminalActivity, TerminalEvent, TerminalSession, TerminalStatus};
 
 pub mod link;
+mod dev_server;
 mod program_status;
 mod replies;
 use program_status::{ProgramTracker, SUPPORT_REPLY};
@@ -101,6 +102,7 @@ impl LiveTerminal {
 
 struct TerminalsInner {
     sessions: Mutex<HashMap<String, Arc<Mutex<LiveTerminal>>>>,
+    servers_tx: watch::Sender<Vec<(String, bool, u16)>>,
     activity_tx: watch::Sender<Vec<(String, TerminalActivity)>>,
     opened_tx: watch::Sender<u64>,
     chats: Mutex<VecDeque<(String, String)>>,
@@ -111,11 +113,17 @@ const REMEMBERED_TERMINAL_CHATS: usize = 4096;
 impl TerminalsInner {
     fn publish_activity(&self) {
         let mut chats = std::collections::BTreeMap::<String, TerminalActivity>::new();
-        for (id, session) in lock(&self.sessions).iter() {
+        let mut servers = Vec::new();
+        // Keep publication ordered with concurrent close/exit and output updates.
+        let sessions = lock(&self.sessions);
+        for (id, session) in sessions.iter() {
             let session = lock(session);
             let Some(chat) = &session.chat_id else {
                 continue;
             };
+            if let Some((https, port)) = session.programs.server.endpoint.filter(|_| !session.exited) {
+                servers.push((chat.clone(), https, port));
+            }
             let Some((report, updated_at)) = session.programs.summary(session.seen_at) else {
                 continue;
             };
@@ -134,6 +142,14 @@ impl TerminalsInner {
                 chats.insert(chat.clone(), activity);
             }
         }
+        servers.sort_unstable();
+        self.servers_tx.send_if_modified(|current| {
+            if *current == servers {
+                return false;
+            }
+            *current = servers;
+            true
+        });
         let snapshot: Vec<_> = chats.into_iter().collect();
         self.activity_tx.send_if_modified(|current| {
             if *current == snapshot {
@@ -237,6 +253,7 @@ impl Terminals {
         let terminals = Self {
             inner: Arc::new(TerminalsInner {
                 sessions: Mutex::new(HashMap::new()),
+                servers_tx: watch::Sender::new(Vec::new()),
                 activity_tx,
                 opened_tx: watch::Sender::new(0),
                 chats: Mutex::new(VecDeque::new()),
@@ -248,6 +265,10 @@ impl Terminals {
 
     pub(crate) fn watch_activity(&self) -> watch::Receiver<Vec<(String, TerminalActivity)>> {
         self.inner.activity_tx.subscribe()
+    }
+
+    pub(crate) fn watch_servers(&self) -> watch::Receiver<Vec<(String, bool, u16)>> {
+        self.inner.servers_tx.subscribe()
     }
 
     pub(crate) fn watch_opened(&self) -> watch::Receiver<u64> {
@@ -585,7 +606,12 @@ impl Terminals {
         writer
             .write_all(&bytes)
             .and_then(|_| writer.flush())
-            .map_err(|e| EngineError::Other(format!("Terminal write failed: {e}")))
+            .map_err(|e| EngineError::Other(format!("Terminal write failed: {e}")))?;
+        if bytes.contains(&3) && session.programs.server.reset() {
+            drop(session);
+            self.inner.publish_activity();
+        }
+        Ok(())
     }
 
     pub fn write_sequenced(
@@ -993,16 +1019,26 @@ mod windows_tests {
             wait_for_shell_prompt(&terminals, &terminal.id).await;
             let mut rx = terminals.subscribe(&terminal.id, None).unwrap();
             let mut events = Vec::new();
-            write_line(&terminals, &terminal.id, "ping -t localhost");
+            write_line(&terminals, &terminal.id, "ping -4 -t 127.0.0.1");
             collect_until(&mut rx, &mut events, |events| {
-                decoded(events).contains("Reply from")
+                // Wait for an actual reply, regardless of the Windows UI language.
+                decoded(events).contains("127.0.0.1:")
             })
             .await;
             terminals
                 .write(&terminal.id, &BASE64.encode("\u{3}"))
                 .unwrap();
+            // Wait for the next prompt. ConPTY discards input typed while
+            // the interrupted foreground process is still shutting down.
             collect_until(&mut rx, &mut events, |events| {
-                decoded(events).contains("Ping statistics")
+                decoded(events).split_once("127.0.0.1:").is_some_and(|(_, tail)| tail.contains("PS "))
+            })
+            .await;
+            // Verify that the shell actually regained control. Printing two
+            // joined fragments prevents a command echo satisfying the check.
+            write_line(&terminals, &terminal.id, "Write-Output ('ping-' + 'interrupted')");
+            collect_until(&mut rx, &mut events, |events| {
+                decoded(events).contains("ping-interrupted")
             })
             .await;
             terminals.close(&terminal.id).unwrap();
@@ -1062,7 +1098,9 @@ mod windows_tests {
         let mut events = Vec::new();
         collect_until(&mut rx, &mut events, |events| {
             let output = decoded(events);
-            output.contains("PS ") && output.contains("> ")
+            // Recent ConPTY builds encode PowerShell's trailing space
+            // as a one-column cursor advance, even with no profile.
+            output.contains("PS ") && (output.contains("> ") || output.contains(">\x1b[1C"))
         })
         .await;
     }

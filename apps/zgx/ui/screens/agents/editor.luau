@@ -14,6 +14,7 @@ local team = require("@account/team")
 local store = require("@app/screens/chat/store")
 local model = require("@app/screens/agents/model")
 local parts = require("@app/screens/agents/parts")
+local tools = require("@app/screens/agents/tools")
 
 local M = {}
 
@@ -1305,7 +1306,20 @@ local function app_row(_a: integrations.App, _i: number, now: State<integrations
 				-- For a team's agent it is each member's own account that counts, not the one here.
 				local c = now:get().connection
 				return not for_team:get() and not (c and c.state == "connected")
-			end, ds.Text { ui.t("agents.edit.integration_unconnected"), style = "caption", tone = "tertiary", wrap = true }),
+			end, ds.Text {
+				function(): string
+					-- A sign-in left unfinished or a connection that broke says so; one never made says where to make it.
+					local c = now:get().connection
+					local state = if c then c.state else "none"
+					if state == "pending" or state == "broken" then
+						return ui.t(`settings.integrations.state.{state}`):get()
+					end
+					return ui.t("agents.edit.integration_unconnected"):get()
+				end,
+				style = "caption",
+				tone = "tertiary",
+				wrap = true,
+			}),
 		},
 		ds.Switch {
 			value = on,
@@ -1351,6 +1365,20 @@ local function apps(): Node
 	}
 end
 
+-- What keeps a server from being called, whether or not it is picked here (tools.luau says it for the agent as saved); nothing while it works.
+local function server_words(s: mcp.Server): string
+	local said = tools.server(s, true)
+	if said.key == "servers.blocked_off" then
+		return ui.t("agents.edit.server_off"):get()
+	elseif said.key == "servers.blocked_auth" then
+		return ui.t("agents.tools.servers.needs_sign_in"):get()
+	elseif said.key == "servers.blocked_error" then
+		local failing = ui.t("agents.tools.servers.failing"):get()
+		return if said.why and said.why ~= "" then `{failing} {said.why}` else failing
+	end
+	return ""
+end
+
 -- One MCP server the agent may call, when it isn't every one.
 local function server_row(_s: mcp.Server, _i: number, now: State<mcp.Server>): Node
 	local id = now:peek().id
@@ -1378,8 +1406,15 @@ local function server_row(_s: mcp.Server, _i: number, now: State<mcp.Server>): N
 				truncate = true,
 			},
 			ui.show(function(): boolean
-				return not now:get().enabled
-			end, ds.Text { ui.t("agents.edit.server_off"), style = "caption", tone = "tertiary", wrap = true }),
+				return server_words(now:get()) ~= ""
+			end, ds.Text {
+				function(): string
+					return server_words(now:get())
+				end,
+				style = "caption",
+				tone = "tertiary",
+				wrap = true,
+			}),
 		},
 		ds.Switch {
 			value = on,

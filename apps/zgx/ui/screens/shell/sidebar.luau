@@ -22,6 +22,7 @@ local activity = require("@app/screens/shell/activity")
 local agents = require("@app/screens/agents/model")
 local agent_parts = require("@app/screens/agents/parts")
 local agent_head = require("@app/screens/agents/head")
+local shortcuts = require("@app/screens/agents/shortcuts")
 local roster = require("@account/roster")
 local team = require("@account/team")
 local team_pages = require("@app/screens/agents/team")
@@ -35,6 +36,7 @@ local OWN_PAGES = {
 	{ id = "office", key = "agents.work.overview", icon = "widget" },
 	{ id = "tasks", key = "agents.nav.tasks", icon = "checklist" },
 	{ id = "devices", key = "agents.tabs.devices", icon = "laptop" },
+	{ id = "agent_apps", key = "agents.runs.tools", icon = "plug-circle" },
 }
 -- Route changes and the switch establish the same view.
 local function side(): string
@@ -73,6 +75,8 @@ local function open_page(page: any)
 		route.plugin_page(page.plugin, page.id)
 	elseif page.id == "tasks" then
 		route.tasks()
+	elseif page.id == "agent_apps" then
+		route.agent_apps()
 	elseif page.id == "devices" then
 		route.devices()
 	else
@@ -252,6 +256,7 @@ local function agent_menu(id: string): { any }?
 	end
 	return {
 		{ label = ui.t("agents.nav.tab.chat"):get(), icon = "chat-round-line", on_select = to(nil) },
+		{ label = shortcuts.pin_label(id), icon = "pin", on_select = function() shortcuts.toggle(id) end },
 		{ label = ui.t("agents.detail.new_task"):get(), icon = "plus", on_select = function()
 			agent_head.hand_over(id)
 		end },
@@ -946,6 +951,10 @@ local groups = ui.computed(function(): Groups
 	end
 	table.insert(out.list, { id = NO_PROJECT, name = locale.s("shell.sidebar.chats"), icon = "side-chat", sessions = {} })
 	return out
+end)
+
+local servers = require("@app/screens/shell/project_servers").for_groups(function()
+	return groups:get().of
 end)
 
 local shelf = ui.computed(function(): { any }
@@ -1799,7 +1808,7 @@ local function project_menu(id: string): { any }?
 	if not p then
 		return nil
 	end
-	return {
+	local entries: { any } = {
 		{
 			label = locale.s("shell.sidebar.menu.edit_project"),
 			icon = "pen",
@@ -1825,6 +1834,8 @@ local function project_menu(id: string): { any }?
 			end,
 		},
 	}
+	servers.add_entries(id, entries)
+	return entries
 end
 local function project_dialogs(): Node
 	local function acting_checkouts(): { any }
@@ -2118,6 +2129,8 @@ M.Sidebar = ui.component(function(props: Props): Node
 		pages = pages,
 		on_page = open_page,
 		page_open = page_open,
+		lead = shortcuts.Lead,
+		lead_height = shortcuts.height,
 		switch = side_switch,
 		alt = agents_view,
 		alt_shown = on_agents,
@@ -2136,6 +2149,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		marked = if props.island then nil else shared.marked,
 		menu_many = menu_of,
 		project_menu = project_menu,
+		project_server = servers.badge,
 		narrowed = function(): boolean
 			return narrow:get() ~= nil
 		end,

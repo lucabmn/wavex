@@ -23,6 +23,45 @@ M.fetched = ui.state("usage_fetched", nil :: number?)
 -- The time, as the page reads it for "2 min ago" and "resets in 3 h": moved on every half minute while the page is open.
 M.clock = ui.state("usage_clock", os.time())
 
+-- A refresh timestamp is not a content key. Keep the chart trees and the
+-- user's selected square alive across quiet refreshes with identical data.
+M.figures = ui.state("usage_figures_revision", 0)
+M.grid = ui.state("usage_grid_revision", 0)
+M.rhythm = ui.state("usage_rhythm_revision", 0)
+M.map_now = ui.state("usage_grid_now", nil :: number?)
+
+local function equal(a: any, b: any, skip: { [string]: boolean }?): boolean
+	if a == b then return true end
+	if type(a) ~= "table" or type(b) ~= "table" then return false end
+	for k, value in a do
+		if not (skip and skip[k]) and not equal(value, b[k], nil) then return false end
+	end
+	for k in b do
+		if not (skip and skip[k]) and a[k] == nil then return false end
+	end
+	return true
+end
+
+local function half(map: any): number?
+	return if map and map.now then math.floor((map.now - (map.start or 0)) / 1800) else nil
+end
+
+local function publish(next_report: any)
+	local old = M.report:peek()
+	if not old or not equal(old, next_report, { generated = true, to = true, map = true, rhythm = true }) then
+		M.figures:set(M.figures:peek() + 1)
+	end
+	local map = next_report.map
+	if not old or half(old.map) ~= half(map) or not equal(old.map, map, { now = true }) then
+		M.grid:set(M.grid:peek() + 1)
+	end
+	if not old or not equal(old.rhythm, next_report.rhythm, nil) then
+		M.rhythm:set(M.rhythm:peek() + 1)
+	end
+	M.map_now:set(if map then map.now else nil)
+	M.report:set(next_report)
+end
+
 local asked = 0
 
 local function range(): usage.Range
@@ -54,7 +93,7 @@ function M.load(quiet: boolean?)
 			return
 		end
 		ui.batch(function()
-			M.report:set(if type(v) == "table" then v else { available = false, reason = "unsupported" })
+			publish(if type(v) == "table" then v else { available = false, reason = "unsupported" })
 			M.failure:set(nil)
 			M.fetched:set(os.time())
 			M.status:set("ready")

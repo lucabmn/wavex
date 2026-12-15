@@ -4436,6 +4436,48 @@ impl RpcService for EngineRpc {
                     .boxed(),
                 ))
             }
+            methods::WATCH_PROJECT_SERVERS => {
+                let previews = self.previews.as_ref()
+                    .ok_or_else(|| RpcError::Failed("Preview discovery unavailable".into()))?;
+                let catalog = previews.catalog();
+                let device = catalog.device_id().to_owned();
+                let changes = catalog.subscribe();
+                let terminals = self.terminals.watch_servers();
+                // One snapshot for the whole sidebar, independent of the visible panel.
+                let stream = futures::stream::unfold(
+                    (changes, terminals, device, true),
+                    |(mut changes, mut terminals, device, first)| async move {
+                        if !first {
+                            tokio::select! {
+                                result = changes.changed() => result.ok()?,
+                                result = terminals.changed() => result.ok()?,
+                            }
+                        }
+                        let mut rows = Vec::new();
+                        {
+                            let snapshot = changes.borrow_and_update();
+                            if snapshot.error.is_none() && snapshot.proxy_port > 0 {
+                                for s in &snapshot.services {
+                                    let Some(chat) = &s.chat_id else { continue };
+                                    if s.wavex_owned && wavex_preview::catalog::valid_hostname(&s.hostname) {
+                                        rows.push(serde_json::json!({
+                                            "chat": chat, "device": s.device_id, "port": s.port,
+                                            "hostname": s.hostname, "proxy": snapshot.proxy_port,
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                        for (chat, https, port) in terminals.borrow_and_update().iter() {
+                            rows.push(serde_json::json!({
+                                "chat": chat, "device": device, "port": port, "https": https,
+                            }));
+                        }
+                        Some((serde_json::Value::Array(rows), (changes, terminals, device, false)))
+                    },
+                );
+                Ok(RpcReply::Stream(stream.boxed()))
+            }
             methods::WATCH_PREVIEWS => {
                 let p: wavex_proto::WatchPreviewsParams = parse_params(params)?;
                 if self

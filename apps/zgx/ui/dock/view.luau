@@ -209,6 +209,26 @@ local function head(): Node
 			ds.Text { ui.t("dock.title"), style = "body", weight = "$font.weight.semibold", truncate = true },
 			ui.show(needs, ds.Count { n = dock.needing, tone = "warning", solid = true }),
 		},
+		ui.show(function()
+			return dock.window:get().primary == true
+		end, head_button {
+			id = "dock-unpin-primary",
+			icon = "pin",
+			label = ui.t("dock.unpin_primary"),
+			tooltip_side = "bottom",
+			lit = true,
+			on_click = function()
+				tell("dock.primary", false)
+			end,
+		}, head_button {
+			id = "dock-pin-primary",
+			icon = "pin",
+			label = ui.t("dock.pin_primary"),
+			tooltip_side = "bottom",
+			on_click = function()
+				tell("dock.primary", true)
+			end,
+		}),
 		head_button {
 			id = "dock-open-main",
 			icon = "arrow-up-right",

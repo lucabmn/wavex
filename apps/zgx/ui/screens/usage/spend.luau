@@ -178,7 +178,7 @@ function M.Chart(): Node
 		line = ui.t("usage.tokens.line"),
 		ui.presence(function(): string
 			local r = model.report:get()
-			return `{tostring(model.fetched:get())}:{if r then "r" else ""}`
+			return `{tostring(model.figures:get())}:{if r then "r" else ""}`
 		end, function(): Node
 			local r = model.report:peek()
 			if not r then
@@ -400,7 +400,7 @@ function M.Breakdown(): Node
 		},
 		ui.presence(function(): string
 			local r = model.report:get()
-			return `{tostring(model.fetched:get())}:{M.by:get()}:{parts.wide()}:{if r then "r" else ""}`
+			return `{tostring(model.figures:get())}:{M.by:get()}:{parts.wide()}:{if r then "r" else ""}`
 		end, function(): Node
 			local r = model.report:peek()
 			if not r then
@@ -512,7 +512,7 @@ function M.Chats(): Node
 			title = ui.t("usage.chats.title"),
 			line = ui.t("usage.chats.line"),
 			ui.presence(function(): string
-				return `{tostring(model.fetched:get())}:{parts.wide()}`
+				return `{tostring(model.figures:get())}:{parts.wide()}`
 			end, function(): Node
 				local r = model.report:peek()
 				local wide = parts.wide()

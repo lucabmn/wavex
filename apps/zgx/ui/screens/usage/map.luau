@@ -44,7 +44,7 @@ local function fit(width: number): (number, number, number)
 	return 0, math.clamp(math.floor(room / CELLS), 4, 18), 0
 end
 
-local function square(level: number, size: number, extra: { [any]: any }?, fill: number?): Node
+local function square(level: number, size: number, extra: { [any]: any }?, elapsed: (() -> number)?, active_ms: number?): Node
 	local p: { [any]: any } = {
 		w = size,
 		h = size,
@@ -59,10 +59,14 @@ local function square(level: number, size: number, extra: { [any]: any }?, fill:
 			left = 0,
 			top = 0,
 			bottom = 0,
-			w = if fill then `{math.clamp(math.floor(fill * 100 + 0.5), 8, 100)}%` else "100%",
+			w = if elapsed then function()
+				return `{math.clamp(math.floor(elapsed() / HALF * 100 + 0.5), 8, 100)}%`
+			end else "100%",
 			rounded = "$radius.sm",
 			bg = "$accent",
-			opacity = SHADES[level],
+			opacity = if elapsed and active_ms then function()
+				return SHADES[shade(active_ms / math.max(1, elapsed()) / 1000)] or 0
+			end else SHADES[level],
 		})
 	end
 	for k, v in extra or {} do
@@ -231,7 +235,7 @@ local function the_map(map: any, side: number, label_w: number, right_w: number)
 			local at = start + (ci - 1) * HALF
 			local later = current ~= nil and ci > current
 			local level = shade(ms / HALF / 1000)
-			local fill: number? = nil
+			local elapsed: (() -> number)? = nil
 			local tip = if later
 				then ui.t("usage.map.tip_later", { span = model.half_hour(at) }):get()
 				else ui.t("usage.map.tip", { span = model.half_hour(at), active = model.duration(ms) }):get()
@@ -247,16 +251,14 @@ local function the_map(map: any, side: number, label_w: number, right_w: number)
 			}
 			if ci == current then
 				-- The half hour now: its shade as far as it has gone, by what it held so far, under an edge.
-				local gone = ((now_at :: number) - at) / HALF
-				fill = gone
-				level = if ms > 0 then shade(ms / math.max(1, (now_at :: number) - at) / 1000) else 0
+				elapsed = function() return (model.map_now:get() or now_at or at) - at end
 				extra.border = 1
 				extra.border_color = "$text.tertiary"
 			end
 			table.insert(cells, ui.div {
 				relative = true,
 				shrink = 0,
-				square(level, size(), extra, fill),
+				square(level, size(), extra, elapsed, ms),
 				-- Built only where it shows: hundreds of squares otherwise each pay for an edge that one of them wears.
 				ui.show(function(): boolean
 					return chosen:get() == ci
@@ -483,7 +485,7 @@ function M.Section(): Node
 			end
 			-- The squares' side follows the room: the map is built again as it changes.
 			local label, side, right = fit(parts.width:get())
-			return `map:{tostring(model.fetched:get())}:{label}:{right}:{side}`
+			return `map:{tostring(model.grid:get())}:{label}:{right}:{side}`
 		end, function(key: string): Node
 			if key == "loading" then
 				local rows: { [any]: any } = { w_full = true, gap = "$space.2", p = "$space.4", label = ui.t("common.loading"), live = "polite" }
@@ -594,7 +596,7 @@ function M.Rhythm(): Node
 			title = ui.t("usage.rhythm.title"),
 			line = ui.t("usage.rhythm.line"),
 			ui.presence(function(): string
-				return tostring(model.fetched:get())
+				return tostring(model.rhythm:get())
 			end, function(): Node
 				local r = model.report:peek()
 				return parts.frame { w_full = true, p = "$space.4", the_rhythm((if r then r.rhythm else nil) or {}) }

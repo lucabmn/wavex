@@ -107,22 +107,22 @@ function M.unable(agent: string): boolean
 end
 
 -- Opens on `routine`, or on a new one for `agent`.
-function M.open(agent: string, routine: roster.Routine?)
+function M.open(agent: string, routine: roster.Routine?, draft: string?, draft_title: string?)
 	local s: roster.Schedule? = if routine then routine.schedule else nil
 	local minutes = if s and s.kind == "every" then s.minutes or 60 else 60
 	local per = if minutes % UNITS.days == 0 then "days" elseif minutes % UNITS.hours == 0 then "hours" else "minutes"
 	ui.batch(function()
 		editing:set(if routine then routine.id else nil)
 		for_agent:set(agent)
-		title:set(if routine then routine.title else "")
-		prompt:set(if routine then routine.prompt else "")
+		title:set(if routine then routine.title else draft_title or "")
+		prompt:set(if routine then routine.prompt else draft or "")
 		kind:set(if s then s.kind else "daily")
 		amount:set(minutes // UNITS[per])
 		unit:set(per)
 		time:set(if s and s.kind == "daily" then clock(s.hour or 9, s.minute or 0) else "09:00")
 		days:set(if s and s.kind == "daily" and s.weekdays then table.clone(s.weekdays) else {})
 		moment:set(if s and s.kind == "at" then s.at else nil)
-		target:set(if routine then routine.target else "main")
+		target:set(if routine then routine.target elseif draft then "task" else "main")
 		was_on:set(routine == nil or routine.enabled)
 		busy:set(false)
 		tried:set(false)

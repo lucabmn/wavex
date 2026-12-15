@@ -17,6 +17,10 @@
       "custom_domain": true
     },
     {
+      "pattern": "wavex.codes/pair.ps1",
+      "zone_name": "wavex.codes"
+    },
+    {
       "pattern": "wavex.codes/install.sh",
       "zone_name": "wavex.codes"
     },
@@ -41,7 +45,8 @@
     {
       "type": "Text",
       "globs": [
-        "**/*.sh"
+        "**/*.sh",
+        "**/*.ps1"
       ],
       "fallthrough": true
     }

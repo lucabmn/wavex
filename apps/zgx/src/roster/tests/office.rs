@@ -262,6 +262,127 @@ fn overview(asked: Rc<RefCell<Vec<(String, Json)>>>) -> TestApp {
 }
 
 #[test]
+fn shortcuts_keep_the_chats_in_reach_and_can_be_changed_or_hidden() {
+    let mut app = overview(Default::default());
+    app.click("#sidebar-switch-chats");
+    app.frames(36);
+    assert!(app.find("#agents-above-chats").is_some());
+    assert!(app.find("#agent-shortcut-question").is_some());
+    assert!(app.find("role:button \"Fix the build\"").is_some());
+    app.click("#agent-pins");
+    app.frames(16);
+    app.click("#pin-agent-felix");
+    app.frames(16);
+    assert!(app.find("#agent-shortcut-3").is_none());
+    if app.find("#pin-agent-iris").is_none() {
+        app.click("#agent-pins");
+        app.frames(16);
+    }
+    app.click("#pin-agent-iris");
+    app.frames(16);
+    assert!(app.find("#agent-shortcut-3 >> \"Iris\"").is_some());
+    if app.find("#hide-agent-pins").is_none() {
+        app.click("#agent-pins");
+        app.frames(16);
+    }
+    app.click("#hide-agent-pins");
+    app.frames(24);
+    assert!(app.find("#agents-above-chats").is_none());
+    app.click("#sidebar-switch-agents");
+    app.frames(36);
+    app.click("#office-more");
+    app.frames(16);
+    app.click("#toggle-agent-pins");
+    app.frames(16);
+    app.click("#sidebar-switch-chats");
+    app.frames(36);
+    app.click("#agent-shortcut-3");
+    app.frames(36);
+    assert_eq!(super::sidebar_switch::state_of(&app, "shell_route_path"), json!("/session/iris-main"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn parallel_agents_receive_distinct_scopes_and_only_failed_creations_retry() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = pages_at("ui/agents_page_fixture.luau", asked.clone(), json!({ "available": false, "apps": [] }), false, |host, asked| {
+        let created = asked.clone();
+        let dispatched = asked.clone();
+        host.async_action("roster.create_task", move |args| {
+            let input = value_json(&args);
+            let id = input["agent"].as_str().unwrap().to_owned();
+            created.borrow_mut().push(("roster.create_task".to_owned(), input));
+            let fail = id == "theo" && all(&created, "roster.create_task").iter().filter(|v| v["agent"] == "theo").count() == 1;
+            async move {
+                if fail {
+                    Err("Computer unavailable".to_owned())
+                } else {
+                    Ok(json_value(&json!(format!("run-{id}"))))
+                }
+            }
+        });
+        host.async_action("chat.send", move |args| {
+            dispatched.borrow_mut().push(("chat.send".to_owned(), value_json(&args)));
+            async move { Ok(Value::Nil) }
+        });
+    });
+    app.host.run_command("agents_page.studio");
+    app.host.run_command("agents_page.open");
+    app.frames(36);
+    resize(&mut app, 1240., 970.);
+    app.fill("#agents-overview >> role:textbox \"What should the team do?\"", "Inspect the UI");
+    app.frames(8);
+    app.click("#toggle-parallel");
+    app.frames(16);
+    assert_eq!(app.error(), None);
+    assert!(app.find("#parallel-agent-theo").is_some(), "{:?}", app.texts());
+    app.click("#parallel-agent-theo");
+    app.frames(18);
+    app.click("#scope-plan-maya");
+    app.frames(8);
+    app.click("#scope-test-theo");
+    app.frames(12);
+    assert!(all(&asked, "roster.create_task").is_empty());
+    app.click("#start-parallel");
+    app.frames(38);
+    assert_eq!(app.error(), None);
+    assert_eq!(all(&asked, "roster.create_task").len(), 2);
+    assert_eq!(all(&asked, "chat.send").len(), 1);
+    app.click("#parallel-result-theo");
+    app.frames(36);
+    let tasks = all(&asked, "roster.create_task");
+    assert_eq!(tasks.len(), 3);
+    assert_eq!(tasks[2]["agent"], "theo");
+    let sent = all(&asked, "chat.send");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["session"], "run-maya");
+    assert_eq!(sent[1]["session"], "run-theo");
+    assert_eq!(super::sidebar_switch::state_of(&app, "parallel_focus_maya"), json!(""));
+    assert_eq!(super::sidebar_switch::state_of(&app, "parallel_focus_theo"), json!(""));
+    let plan = sent[0]["text"].as_str().unwrap();
+    let check = sent[1]["text"].as_str().unwrap();
+    assert!(plan.starts_with("Inspect the UI") && plan.contains("dependencies") && !plan.contains("commands"));
+    assert!(check.starts_with("Inspect the UI") && check.contains("commands") && !check.contains("dependencies"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_goal_opens_an_editable_routine_without_sending_or_saving_it() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = overview(asked.clone());
+    app.fill("#agents-overview >> role:textbox \"What should the team do?\"", "Review pending requests");
+    app.frames(8);
+    app.click("#schedule-goal");
+    app.frames(24);
+    assert_eq!(super::sidebar_switch::state_of(&app, "agent_routine_open"), json!(true));
+    assert_eq!(super::sidebar_switch::state_of(&app, "agent_routine_prompt"), json!("Review pending requests"));
+    assert_eq!(super::sidebar_switch::state_of(&app, "agent_routine_target"), json!("task"));
+    assert!(all(&asked, "roster.save_routine").is_empty());
+    assert!(all(&asked, "chat.send").is_empty());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn the_first_task_is_an_editable_draft_until_sent() {
     let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
     let mut app = overview(asked.clone());

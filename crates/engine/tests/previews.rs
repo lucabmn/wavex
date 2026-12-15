@@ -57,6 +57,29 @@ async fn preview_watch_follows_the_session_checkout_and_owning_device() {
         .set_remote("other", vec![service("other", &a, "other")])
         .unwrap();
     let rpc = core.rpc_service();
+    let RpcReply::Stream(mut servers) = rpc
+        .handle(methods::WATCH_PROJECT_SERVERS, serde_json::json!({}))
+        .await
+        .unwrap()
+    else {
+        panic!("expected project server watch")
+    };
+    assert_eq!(servers.next().await.unwrap(), serde_json::json!([]));
+    let mut web = service("peer", &a, "a");
+    web.chat_id = Some("chat".into());
+    let mut unrelated = service("peer", &b, "b");
+    unrelated.wavex_owned = false;
+    unrelated.chat_id = Some("chat".into());
+    catalog.set_remote("peer", vec![web, unrelated]).unwrap();
+    let rows = servers.next().await.unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["hostname"], "peer.a.localhost");
+    assert_eq!(rows[0]["chat"], "chat");
+    assert_eq!(rows[0]["device"], "peer");
+    assert_eq!(rows[0]["port"], 5173);
+    catalog.set_remote("peer", vec![service("peer", &a, "a"), service("peer", &b, "b")]).unwrap();
+    assert_eq!(servers.next().await.unwrap(), serde_json::json!([]));
+    drop(servers);
     let RpcReply::Stream(mut stream) = rpc
         .handle(
             methods::WATCH_PREVIEWS,

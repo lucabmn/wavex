@@ -23,6 +23,7 @@ local ROUTES = {
 	needs = "/office/needs",
 	tasks = "/tasks",
 	devices = "/devices",
+	agent_apps = "/agent_apps",
 	agent = "/agent/:id",
 	agent_tab = "/agent/:id/:tab",
 	team_agent = "/team-agent/:id",
@@ -50,7 +51,7 @@ local function parse(path: string): Route
 	if path == "/agents" or path == "/office" then
 		return { name = "office", params = {}, path = "/office" }
 	end
-	if path == "/office/needs" or path == "/tasks" or path == "/devices" or path == "/usage" then
+	if path == "/office/needs" or path == "/tasks" or path == "/devices" or path == "/agent_apps" or path == "/usage" then
 		local name = if path == "/office/needs" then "needs" else string.sub(path, 2)
 		return { name = name, params = {}, path = path }
 	end
@@ -249,7 +250,7 @@ local where = steady(function(): Current
 		return { name = "plugin", plugin = r.params.plugin, page = r.params.page }
 	elseif r.name == "agents" or r.name == "office" then
 		return { name = "office" }
-	elseif r.name == "needs" or r.name == "tasks" or r.name == "devices" or r.name == "usage" then
+	elseif r.name == "needs" or r.name == "tasks" or r.name == "devices" or r.name == "agent_apps" or r.name == "usage" then
 		return { name = r.name }
 	elseif r.name == "agent_tab" then
 		return { name = "agent", agent = r.params.id, page = if M.AGENT_TABS[r.params.tab] then r.params.tab else "profile" }
@@ -265,7 +266,7 @@ end)
 M.current = where
 
 -- The agents' pages: the office, what needs the person, the tasks, the devices, and an agent's own.
-local AGENT_PAGES = { agents = true, office = true, needs = true, tasks = true, devices = true, agent = true, team_agent = true }
+local AGENT_PAGES = { agents = true, office = true, needs = true, tasks = true, devices = true, agent_apps = true, agent = true, team_agent = true }
 function M.is_agents_page(name: string): boolean
 	return AGENT_PAGES[name] == true
 end
@@ -666,6 +667,9 @@ end
 function M.tasks()
 	page("tasks")
 end
+function M.agent_apps()
+	page("agent_apps")
+end
 -- The devices the agents run on.
 function M.devices()
 	page("devices")
@@ -890,7 +894,7 @@ function M.switch_view(which: string)
 			M.agent(target.agent, target.page)
 		elseif target and target.name == "team_agent" and target.agent and team.agent(target.agent) then
 			M.team_agent(target.agent)
-		elseif target and (target.name == "tasks" or target.name == "devices" or target.name == "needs") then
+		elseif target and (target.name == "tasks" or target.name == "devices" or target.name == "agent_apps" or target.name == "needs") then
 			page(target.name)
 		else
 			M.office()

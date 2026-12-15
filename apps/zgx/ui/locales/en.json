@@ -471,6 +471,7 @@
       "delete": "Delete",
       "section_name": "Section name",
       "project_actions": "Project actions",
+      "open_dev_server": "Open dev server on {device} at port {port}",
       "show_more": "Show {n} more",
       "new_section": "New section",
       "settings": "Settings",
@@ -897,7 +898,9 @@
       "show_finished": "Show {n} finished",
       "hide_finished": "Hide {n} finished",
       "queued_messages": "Queued messages",
-      "queued": "Queued"
+      "queued": "Queued",
+      "show_details": "Show details of {name}",
+      "hide_details": "Hide details of {name}"
     },
     "composer_mentions": {
       "files": "Files",
@@ -1178,6 +1181,16 @@
     }
   },
   "settings": {
+    "agents": {
+      "title": "Agent access",
+      "description": "What each of your agents can use: apps, MCP servers, skills and plugin tools. Set them up on their own pages; say here who may use them.",
+      "terms": "agents access tools permissions apps integrations mcp servers skills plugins allow",
+      "list": "Your agents",
+      "list_hint": "Pick one to see what it can use and change what it may.",
+      "go_office": "Go to the agents",
+      "setup": "Set up",
+      "setup_hint": "Where apps, servers and plugins are connected and turned on."
+    },
     "general": {
       "language": {
         "label": "Language",
@@ -1265,6 +1278,9 @@
       },
       "dock": {
         "label": "Show the agent dock",
+        "primary": "Pin the dock to the primary display",
+        "primary_description": "Keep the dock on your system’s primary display, even when you use Wavex on another screen.",
+        "primary_terms": "agents sidebar monitor screen main pin display",
         "on": "Resize the sidebar or collapse it to icons. Wavex keeps running when you close the main window.",
         "off": "Show progress and questions in a floating sidebar beside your other apps.",
         "terms": "dock agents floating sidebar resize collapse bar tray edge screen always on top window background needs you"
@@ -1751,6 +1767,8 @@
       "pair_terms": "pair connect server linux install code",
       "pair_trust": "Enter this one-time code only on a computer you trust. It gets access to your workspace and you can run commands on it.",
       "pair_linux": "New Linux server? Run this command and enter the code at the prompt.",
+      "pair_windows": "New Windows x64 server? Run in PowerShell, enter the code and keep the window open.",
+      "copy_windows": "Copy Windows installer",
       "pair_existing": "Already installed? Stop the engine, run this command, then restart the engine.",
       "copy_install": "Copy Linux installer",
       "manage_providers": "Manage providers on {name}",
@@ -3676,6 +3694,27 @@
       "failed": "Couldn't answer that subagent",
       "stop_failed": "Couldn't stop that subagent"
     },
+    "subagents": {
+      "details": "Details of {name}",
+      "gone": "This subagent isn't listed any more.",
+      "result": "Result",
+      "latest": "Latest",
+      "stopped": "Where it stopped",
+      "nested": "{n, plural, one {# subagent of its own} other {# subagents of its own}}",
+      "nested_running": "{n, plural, one {# subagent of its own} other {# subagents of its own}} · {running} running",
+      "message_named": "Follow up with {name}",
+      "send_named": "Send to {name}",
+      "send_failed": "Couldn't send that to the subagent",
+      "open": "Open",
+      "open_named": "Open {name}'s chat",
+      "retry": "Try again",
+      "retry_named": "Try {name} again",
+      "retry_prompt": "Your last run stopped with an error. Pick up where you left off and finish the task.",
+      "retry_failed": "Couldn't start that subagent again",
+      "copy": "Copy",
+      "copy_named": "Copy what {name} said",
+      "copied": "Copied"
+    },
     "export": {
       "copied": "Conversation copied as Markdown",
       "empty": "Nothing in this conversation to copy yet"
@@ -4516,6 +4555,91 @@
     }
   },
   "agents": {
+    "tools": {
+      "title": "Tools and access",
+      "line": "What it can use in its chats, what it may use once something is set up, and what it may not. Nothing is allowed until you allow it here or in its editor.",
+      "manage": "Manage",
+      "dialog_title": "What {name} can use",
+      "save_failed": "Couldn't change what it may use",
+      "elsewhere": "{name} works on {device}. What is listed here is this computer's; {device} may have servers and plugins of its own.",
+      "fixed": {
+        "archived": "It's put away: bring it back to change what it may use.",
+        "cloud": "Its machine in Wavex Cloud can't be reached right now, so what it may use can't change."
+      },
+      "state": {
+        "ready": "Can use",
+        "blocked": "Needs setup",
+        "off": "Not allowed"
+      },
+      "summary": {
+        "none": "Apps, tools and skills",
+        "ready": "{n, plural, one {# thing it can use} other {# things it can use}}",
+        "blocked": "{n, plural, one {# needs setup} other {# need setup}}",
+        "both": "{ready} · {blocked}"
+      },
+      "apps": {
+        "title": "Apps",
+        "hint": "Your connected accounts. It reads there on its own; anything that changes something asks you first.",
+        "ready": "Connected. It can work here.",
+        "off": "Not connected, and not allowed.",
+        "off_connected": "Connected, but it isn't allowed to work here.",
+        "blocked_none": "Allowed, but not connected: it can't work here until you connect it.",
+        "blocked_pending": "Allowed, but signing in isn't finished.",
+        "blocked_broken": "Allowed, but the connection stopped working: connect it again.",
+        "blocked_sandbox": "Allowed, but connected accounts don't reach a sandbox yet.",
+        "blocked_cloud": "Allowed, but connected accounts don't reach Wavex Cloud yet.",
+        "sandbox": "It runs in a sandbox, which connected accounts don't reach yet. What you allow here applies once they do.",
+        "cloud": "It runs in Wavex Cloud, which connected accounts don't reach yet.",
+        "none": "No apps to connect here yet",
+        "open": "Open Integrations"
+      },
+      "servers": {
+        "title": "MCP servers",
+        "hint": "The servers its chats may call. Add and sign in to servers in Settings, under MCP.",
+        "every": "Every server",
+        "every_hint": "Servers you add later are included too.",
+        "every_on": "On",
+        "every_off": "Only those allowed below",
+        "ready": "Connected. Its chats can call it.",
+        "off": "Its chats can't call it.",
+        "missing": "Allowed, but there's no such server on this computer.",
+        "blocked_off": "Allowed, but turned off in Settings.",
+        "blocked_auth": "Allowed, but it needs you to sign in.",
+        "blocked_authorizing": "Allowed. Signing in…",
+        "blocked_error": "Allowed, but it isn't working:",
+        "needs_sign_in": "Needs you to sign in: in Settings, under MCP.",
+        "failing": "Isn't working:",
+        "scopes": "Scopes: {list}",
+        "open": "Open MCP settings",
+        "sign_in": "Sign in",
+        "none_title": "No MCP servers yet",
+        "none_body": "Add one in Settings, then allow it here.",
+        "add": "Add a server"
+      },
+      "skills": {
+        "title": "Skills",
+        "hint": "What its harness offers where it works. Every chat of it can use these: they are added and removed in the harness's own skills folders, not here.",
+        "no_chat": "Its skills show here once it has a chat to work in.",
+        "none": "Its harness offers no skills where it works.",
+        "failed": "Couldn't list its skills"
+      },
+      "plugins": {
+        "title": "Plugin tools",
+        "hint": "Wavex plugins on this computer that give agents tools. Once a plugin is on and its tools are allowed, every agent working here can use them.",
+        "ready": "On. Its tools are ready.",
+        "review": "Waiting for you to review it.",
+        "not_allowed": "On, but its tools weren't allowed.",
+        "off": "Turned off.",
+        "broken": "Doesn't load:",
+        "unknown": "Isn't running.",
+        "tools": "Tools: {list}",
+        "review_action": "Review",
+        "open": "Open Plugins",
+        "none": "No plugin here gives agents tools.",
+        "browse": "Browse plugins",
+        "settings": "Plugins"
+      }
+    },
     "nav": {
       "tasks": "Tasks",
       "tasks_line": "Every task handed to an agent, by where it stands.",
@@ -4547,6 +4671,76 @@
     "chief": "Chief",
     "offline_title": "Agents aren't available right now",
     "archive_failed": "Couldn't archive the agent",
+    "shortcuts": {
+      "together": "Show agents above chats",
+      "hide": "Hide agents in Chats",
+      "pin": "Pin to Chats",
+      "unpin": "Unpin from Chats",
+      "manage": "Choose pinned agents",
+      "limit": "Pin up to three agents. Unpin one first.",
+      "show": "Open {name}",
+      "more": "Show all agents"
+    },
+    "runs": {
+      "parallel": "Run in parallel",
+      "one": "Switch to one agent",
+      "hint": "Give two or more agents the same goal. Each gets a separate task and only their own instructions.",
+      "focus": "Focus for {name} (optional)",
+      "assign": "Choose agents",
+      "selected": "{n} selected",
+      "start": "Start {n} tasks",
+      "need": "Choose at least two agents",
+      "schedule": "Schedule this goal",
+      "last": "Latest parallel run",
+      "starting": "Starting…",
+      "sent": "Sent",
+      "review": "Review",
+      "plan": "Plan",
+      "test": "Verify",
+      "reviewHint": "Review the changes for regressions. Report file locations, evidence and fixes. Do not edit.",
+      "planHint": "Identify dependencies and risks, then propose a short implementation plan. Do not edit.",
+      "testHint": "Run the relevant checks. Report exact commands, failures and missing coverage. Do not edit.",
+      "failed": "Could not create task",
+      "unsent": "Draft saved • Open to retry",
+      "retry": "Retry creation",
+      "remove": "Dismiss run summary",
+      "missing": "Agent unavailable",
+      "errors": "Check tasks that didn’t start",
+      "save": "Reuse team",
+      "collapse": "Show or hide results",
+      "new_task": "New task",
+      "taskHint": "Start a separate task for {name}",
+      "results": "{n} tasks",
+      "preview": "View result",
+      "tools": "Apps & plugins",
+      "apps": "Connected apps",
+      "mcp": "MCP servers",
+      "plugins": "Plugin library"
+    },
+    "library": {
+      "workflows": "Workflows",
+      "apps": "Apps",
+      "plugins": "Plugins",
+      "desk": "Start a workflow",
+      "choose": "Choose agent",
+      "hint": "Review the instructions before starting a task or setting a schedule. Each agent uses its own folder and permissions.",
+      "run": "New task",
+      "repeatable": "Schedule",
+      "release": "Release check",
+      "release_body": "Review the latest changes in this project. Build a short release checklist and run the relevant checks. Report blockers with file paths, exact commands and observed results. Do not edit, publish or deploy.",
+      "review": "Review open changes",
+      "review_body": "Review the working tree for regressions and missing tests. Prioritize findings by impact, cite file and line numbers and explain how to reproduce. Do not edit files.",
+      "inbox": "Triage my inbox",
+      "inbox_body": "Use only connected mail or messaging tools you have permission to read. List the decisions I owe, deadlines and links to the original conversations. Draft short replies for review. Do not send or modify anything.",
+      "issues": "Triage open issues",
+      "issues_body": "Read recent open issues in the connected issue tracker. Group duplicates, flag blockers and propose owners. Include links and one suggested next step per group. Do not post or change tickets.",
+      "deploy": "Check deployment health",
+      "deploy_body": "Use the connected deployment and error tracking tools to check the latest release. Compare failures with the previous release, cite evidence and list next steps. Do not deploy, change settings or include secrets.",
+      "source": "Uses the agent’s project",
+      "messages": "Requires a connected email or messaging app",
+      "tracker": "Requires an issue tracker such as Linear or Jira",
+      "monitor": "Requires deployment or monitoring tools"
+    },
     "work": {
       "overview": "Overview",
       "title": "Team overview",
@@ -5177,6 +5371,8 @@
   "dock": {
     "label": "Agent dock",
     "move": "Move the dock",
+    "pin_primary": "Pin to primary display",
+    "unpin_primary": "Unpin from primary display",
     "doing": "{state}: {task}",
     "title": "Agents",
     "back": "Back to your agents",

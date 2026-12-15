@@ -242,6 +242,15 @@ fn the_activity_map_reads_a_square_by_keys() {
     let readout = deep_tree(&app);
     let line = readout.lines().find(|l| l.contains("usage-map-readout")).unwrap_or_default().to_owned();
     assert!(line.contains("Ada"), "the readout doesn't name the square's row: {line}");
+    let revision = |app: &TestApp| ["usage_grid_revision", "usage_rhythm_revision", "usage_figures_revision"]
+        .map(|name| format!("{:?}", state(app, name)));
+    let before = revision(&app);
+    let now = format!("{:?}", state(&app, "usage_grid_now"));
+    assert!(app.host.run_command("usage.tick"));
+    app.frames(20);
+    assert_ne!(now, format!("{:?}", state(&app, "usage_grid_now")));
+    assert_eq!(before, revision(&app));
+    assert!(deep_tree(&app).lines().any(|l| l.contains("usage-map-readout") && l.contains("Ada")));
     app.keys("Escape");
     app.frames(5);
     let line = deep_tree(&app).lines().find(|l| l.contains("usage-map-readout")).unwrap_or_default().to_owned();

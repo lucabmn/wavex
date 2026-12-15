@@ -12,10 +12,12 @@ local M = {}
 export type Window = {
 	on: boolean,
 	available: boolean,
+	primary: boolean?,
 	edge: string,
 	shaped: boolean,
 	resizable: boolean?,
 	room: number,
+	across: number?,
 	top: number?,
 	collapsed: boolean?,
 	width: number?,
@@ -276,7 +278,9 @@ function M.size(win: Window, live: { w: number, h: number }?): (number, number)
 	local w = if live then live.w elseif type(win.width) == "number" and win.width > 0 then win.width else M.W
 	local h = if live then live.h elseif type(win.height) == "number" and win.height > 0 then win.height else M.H
 	local tallest = math.max(M.H_MIN, (win.room or M.H) - 2 * M.HALO)
-	return math.floor(math.clamp(w, M.W_MIN, M.W_MAX)), math.floor(math.clamp(h, M.H_MIN, tallest))
+	local across = win.across or 0
+	local widest = if across > 0 then math.clamp(across - 2 * M.HALO, M.W_MIN, M.W_MAX) else M.W_MAX
+	return math.floor(math.clamp(w, M.W_MIN, widest)), math.floor(math.clamp(h, M.H_MIN, tallest))
 end
 
 -- The size a resize grip asks for: `start` changed by how far the pointer went, towards the middle of the screen growing it.

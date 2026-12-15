@@ -12,7 +12,7 @@ use wavex_proto::{
 };
 
 use crate::relay::VoiceLine;
-use crate::transcript::{RenderOptions, RenderedMessage, render_entries};
+use crate::transcript::{RenderOptions, RenderedMessage, render_context, render_entries};
 use crate::wavex::{Delegation, HarnessInfo, TranscriptFollow, TurnOutcome, Wavex, session_for, short};
 
 mod agents;
@@ -221,12 +221,12 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "read_chat",
-            description: "Read a chat's transcript as plain messages (newest window by default). Tool calls are summarized one per line.",
+            description: "Read a chat's transcript (newest window first). By default successful tool summaries are condensed.",
             input_schema: chat_key_schema(json!({
                 "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 40, "description": "How many messages, counted from the newest." },
                 "offset": { "type": "integer", "minimum": 0, "default": 0, "description": "Skip this many newest messages (paging backwards)." },
                 "include_reasoning": { "type": "boolean", "default": false },
-                "include_tools": { "type": "boolean", "default": true }
+                "include_tools": { "type": "boolean", "description": "True for every tool summary, false to omit tools." }
             })),
         },
         ToolDef {
@@ -1734,7 +1734,7 @@ impl Tools {
             .await
         {
             Ok(view) => {
-                let rendered = render_entries(&view.entries, RenderOptions::default());
+                let rendered = render_context(&view.entries, RenderOptions::default());
                 summary["messageCount"] = json!(view.info.total);
                 summary["pendingInput"] = if summary["statusStale"] == true {
                     Value::Null
@@ -2104,13 +2104,15 @@ impl Tools {
                 },
             )
             .await?;
-        let rendered = render_entries(
-            &view.entries,
-            RenderOptions {
-                include_reasoning: args.include_reasoning,
-                include_tools: args.include_tools.unwrap_or(true),
-            },
-        );
+        let options = RenderOptions {
+            include_reasoning: args.include_reasoning,
+            include_tools: args.include_tools.unwrap_or(true),
+        };
+        let rendered = if args.include_tools.is_none() {
+            render_context(&view.entries, options)
+        } else {
+            render_entries(&view.entries, options)
+        };
         let total = view.info.total;
         let start = view.info.start;
         Ok(json!({
@@ -2614,7 +2616,7 @@ impl Tools {
                 continue;
             };
             pending_input = view.info.pending_input.map(|p| json!(p));
-            replies = render_entries(&view.entries, RenderOptions::default())
+            replies = render_context(&view.entries, RenderOptions::default())
                 .into_iter()
                 .filter(|m| m.role == wavex_doc::MessageRole::Assistant)
                 .collect();

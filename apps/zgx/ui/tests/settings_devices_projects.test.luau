@@ -44,7 +44,7 @@ local function menu(app: any, name: string)
 	app:wait('"nothing"', { timeout_ms = 400 })
 end
 
-test("personal pairing shows a prompt and a Linux installer without a code argument", function()
+test("personal pairing keeps the code out of the Linux and Windows installer commands", function()
 	local app = open("Devices")
 	app:command("settings_stub.pairing")
 	expect(asked(app, "roster.add_server")).to_be(false)
@@ -57,6 +57,9 @@ test("personal pairing shows a prompt and a Linux installer without a code argum
 	expect(shows(app, "#server-install", "ABCD-EFGH")).to_be(false)
 	app:click('role:dialog >> role:button "Copy Linux installer"')
 	expect(app:clipboard()).to_be("curl -fsS https://wavex.codes/install.sh | sh -s -- --pair")
+	app:click('role:dialog >> role:button "Copy Windows installer"')
+	expect(app:clipboard()).to_be("& ([scriptblock]::Create((Invoke-RestMethod https://wavex.codes/pair.ps1)))")
+	expect(shows(app, "#server-windows", "ABCD-EFGH")).to_be(false)
 	app:click('role:dialog >> role:button "Copy the command"')
 	expect(app:clipboard()).to_be("wavex pair")
 	app:click('role:dialog >> role:button "Done"')

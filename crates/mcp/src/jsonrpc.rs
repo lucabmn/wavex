@@ -52,27 +52,18 @@ pub fn cli_instructions(
     allow_external_pool_calls: bool,
 ) -> String {
     let mut out = if sandboxed_bridge {
-        if allow_external_pool_calls {
-            String::from(
-                "You are running in a Wavex chat (your sandboxed shell cannot reach Wavex's loopback endpoint directly). \
-                 Use the two Wavex MCP tools `wavex_discover` and `wavex_call` for Wavex tools (chats, devices, projects, remote commands, visuals, images, themes, plugins) and connected external MCP servers:\n\
-                 - `wavex_discover` with `{ \"kind\": \"wavex\", \"search\"?, \"tool\"? }` — list Wavex tools or fetch one tool's full schema (fetch `show_visual` before using it)\n\
-                 - `wavex_call` with `{ \"kind\": \"wavex\", \"tool\": \"<name>\", \"arguments\": {...} }` — run a Wavex tool as this chat (e.g. `{\"tool\":\"whoami\"}`)\n\
-                 - `wavex_discover` / `wavex_call` with `{ \"kind\": \"mcp\", \"server\"?, \"tool\"?, \"arguments\"? }` — discover and call external MCP server tools\n\
-                 Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
-                 Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply.",
-            )
+        let external = if allow_external_pool_calls {
+            "For external MCP tools set `kind: mcp` and `server`."
         } else {
-            String::from(
-                "You are running in a Wavex chat (your sandboxed shell cannot reach Wavex's loopback endpoint directly). \
-                 Use the two Wavex MCP tools `wavex_discover` and `wavex_call` for Wavex's own tools (chats, devices, projects, remote commands, visuals, images, themes, plugins):\n\
-                 - `wavex_discover` with `{ \"kind\": \"wavex\", \"search\"?, \"tool\"? }` — list Wavex tools or fetch one tool's full schema (fetch `show_visual` before using it)\n\
-                 - `wavex_call` with `{ \"kind\": \"wavex\", \"tool\": \"<name>\", \"arguments\": {...} }` — run a Wavex tool as this chat (e.g. `{\"tool\":\"whoami\"}`)\n\
-                 Connected external MCP servers are attached directly as approval-gated MCP tools — call those tools directly rather than through `wavex_call`.\n\
-                 Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
-                 Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply.",
-            )
-        }
+            "Call approval-gated external MCP tools directly, never via `wavex_call`."
+        };
+        format!(
+            "Wavex chat. Shell cannot reach Wavex. Use `wavex_discover` (search or tool for schema) \
+             and `wavex_call` (tool, arguments) for chats, devices, projects, remote commands, visuals, themes and plugins. \
+             {external} Chats accept id, unique prefix or exact title. `whoami` gives yours. \
+             Before your final reply use `show_visual` (inspect schema first) for charts, tables, diagrams, \
+             dashboards or 3D views and `show_image` for image files."
+        )
     } else {
         String::from(
             "You are running in a Wavex chat. Use the `wavex` CLI in your shell for Wavex tools (chats, devices, projects, remote commands, visuals, images, themes, plugins) and connected external MCP servers — fast and stateless, automatically authenticated as this chat:\n\
@@ -84,7 +75,13 @@ pub fn cli_instructions(
              Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply.",
         )
     };
-    if !external_servers.is_empty() {
+    if allow_external_pool_calls && external_servers.iter().map(|name| name.len() + 2).sum::<usize>() > 512 {
+        out.push_str(if sandboxed_bridge {
+            "\n\nList external servers with `wavex_discover` (kind mcp)."
+        } else {
+            "\n\nList external servers with `wavex mcp servers`."
+        });
+    } else if !external_servers.is_empty() {
         out.push_str("\n\nConnected external MCP servers: ");
         out.push_str(&external_servers.join(", "));
         out.push('.');
@@ -115,7 +112,7 @@ pub fn cli_instructions(
     out
 }
 
-/// [`instructions_for_mode`], with what is different in a member's chat
+/// MCP handshake instructions, with what is different in a member's chat
 /// with a team's agent said after it (see `crate::tools::member`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn instructions_for_chat(
@@ -127,33 +124,15 @@ pub(crate) fn instructions_for_chat(
     allow_external_pool_calls: bool,
     member_thread: bool,
 ) -> std::borrow::Cow<'static, str> {
-    let said = instructions_for_mode(waits, side_chats_only, delegation, external_servers, compact_bridge, allow_external_pool_calls);
-    if member_thread { format!("{said}{}", crate::tools::member::NOTE).into() } else { said }
-}
-
-pub(crate) fn instructions_for_mode(
-    waits: bool,
-    side_chats_only: bool,
-    delegation: crate::Delegation,
-    external_servers: &[String],
-    compact_bridge: bool,
-    allow_external_pool_calls: bool,
-) -> std::borrow::Cow<'static, str> {
+    // Compact grants already carry cli_instructions and the member note in
+    // Codex developerInstructions. Both initialize and server/discover would
+    // otherwise inject the same policy and catalog again.
     if compact_bridge {
-        cli_instructions(
-            waits,
-            side_chats_only,
-            delegation,
-            external_servers,
-            true,
-            allow_external_pool_calls,
-        )
-        .into()
-    } else if allow_external_pool_calls {
-        instructions(waits, side_chats_only, delegation, external_servers)
-    } else {
-        instructions(waits, side_chats_only, delegation, &[])
+        return "Use the Wavex tools as directed in your chat instructions.".into();
     }
+    let servers = if allow_external_pool_calls { external_servers } else { &[] };
+    let said = instructions(waits, side_chats_only, delegation, servers);
+    if member_thread { format!("{said}{}", crate::tools::member::NOTE).into() } else { said }
 }
 
 pub(crate) fn instructions(
@@ -437,14 +416,10 @@ pub(crate) async fn handle_request_with_context(
                 .call_mcp_with_source(name, arguments, full_tool_list, peer_pid)
                 .await
             {
-                Ok(crate::tools::ToolOutcome::Value(value)) => ok_response(
-                    id,
-                    json!({
-                        "content": [{ "type": "text", "text": pretty(&value) }],
-                        "structuredContent": wrap_structured(value),
-                        "isError": false,
-                    }),
-                ),
+                Ok(crate::tools::ToolOutcome::Value(value)) => {
+                    let compact_call = tools.is_compact_bridge() && name == crate::tools::WAVEX_CALL;
+                    ok_response(id, value_result(value, compact_call))
+                }
                 Ok(crate::tools::ToolOutcome::Raw(raw)) => {
                     let mut result = serde_json::Map::new();
                     result.insert("content".into(), Value::Array(raw.content));
@@ -598,11 +573,23 @@ fn wrap_structured(value: Value) -> Value {
     }
 }
 
-fn pretty(value: &Value) -> String {
-    match value {
+fn value_result(value: Value, compact_call: bool) -> Value {
+    let text = match &value {
         Value::String(text) => text.clone(),
-        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+        other => other.to_string(),
+    };
+    // The compact call wrapper declares no outputSchema. Send one complete
+    // representation for large built-in results. Discovery, native MCP tools
+    // and external raw content retain their structured contract.
+    let structured = !compact_call || text.len() <= 2048;
+    let mut result = json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": false,
+    });
+    if structured {
+        result["structuredContent"] = wrap_structured(value);
     }
+    result
 }
 
 fn ok_response(id: Value, result: Value) -> Value {
@@ -697,6 +684,41 @@ mod tests {
         for tool in listed["result"]["tools"].as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
         }
+    }
+
+    #[test]
+    fn compact_policy_is_sent_once_and_server_catalog_is_discoverable() {
+        let servers = vec!["server-name".to_owned(); 200];
+        let parent = crate::Delegation::Parent;
+        let developer = cli_instructions(true, true, parent, &servers, true, true);
+        let handshake = instructions_for_chat(true, true, parent, &servers, true, true, false);
+        let before = 2 * developer.len(); // Previously both channels sent the whole policy.
+        let after = developer.len() + handshake.len();
+        assert!(after * 10 < before * 6, "{before} -> {after} bytes");
+        assert!(developer.contains("List external servers") && !developer.contains("server-name"));
+        assert!(developer.contains(DELEGATES) && developer.contains("wait_on_background"));
+        assert!(developer.contains(SIDE_CHATS_ONLY) && !handshake.contains(DELEGATES));
+        let restricted = cli_instructions(false, false, parent, &[], true, false);
+        assert!(restricted.contains("approval-gated"));
+        let legacy = instructions_for_chat(true, true, parent, &[], false, false, true);
+        assert!(legacy.contains(DELEGATES) && legacy.ends_with(crate::tools::member::NOTE));
+    }
+
+    #[test]
+    fn compact_call_returns_large_json_once_without_losing_fields() {
+        let value = json!({"messages": (0..40).map(|i| json!({
+            "id": i, "role": "user", "text": "same text", "status": "complete", "errors": ["check"]
+        })).collect::<Vec<_>>()});
+        let original = json!({
+            "content": [{"type":"text", "text": serde_json::to_string_pretty(&value).unwrap()}],
+            "structuredContent": value, "isError": false,
+        });
+        let result = value_result(value.clone(), true);
+        let before = original.to_string().len();
+        let after = result.to_string().len();
+        assert!(after * 2 < before, "{before} -> {after} bytes");
+        assert_eq!(serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(), value);
+        assert_eq!(value_result(value.clone(), false)["structuredContent"], value);
     }
 
     #[test]

@@ -83,6 +83,8 @@ export type Props = {
 	on_stop_all: (() -> ())?,
 	on_open_task: ((id: string) -> ())?,
 	on_answer_task: ((task: string, answer: string) -> ())?,
+	-- What an agent row shows unfolded under it (its result, a follow-up, what can be done with it): given, each agent row gets a toggle for it.
+	task_detail: ((id: string, row: State<Task>) -> Node)?,
 	open: State<Tray?>?,
 	narrow: (() -> boolean)?,
 	alerts: State<{ Alert }>?,
@@ -1110,7 +1112,7 @@ local function ask_card(t: Task, asked: () -> Ask?, props: Props): Node
 	}
 end
 
-local function task_row(t: Task, row: State<Task>, now: State<number>, props: Props, height: number): Node
+local function task_row(t: Task, row: State<Task>, now: State<number>, props: Props, height: number, unfolded: State<{ [string]: boolean }>?): Node
 	local function ended(): boolean
 		return row:get().ended ~= nil
 	end
@@ -1192,6 +1194,32 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 			color = "$text.tertiary",
 		},
 	}
+	local detail = if agent then props.task_detail else nil
+	local function is_unfolded(): boolean
+		return unfolded ~= nil and unfolded:get()[t.id] == true
+	end
+	if detail and unfolded then
+		table.insert(
+			parts,
+			IconButton {
+				icon = function(): Icon.Name
+					return if is_unfolded() then "alt-arrow-up" else "alt-arrow-down"
+				end,
+				label = function(): string
+					return locale.s(if is_unfolded() then "ds.composer_dock.hide_details" else "ds.composer_dock.show_details", { name = t.name })
+				end,
+				tooltip = false,
+				lit = is_unfolded,
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					local now_open = table.clone(unfolded:peek())
+					now_open[t.id] = if now_open[t.id] then nil else true
+					unfolded:set(now_open)
+				end,
+			}
+		)
+	end
 	if not agent or t.stops then
 		table.insert(
 			parts,
@@ -1243,6 +1271,16 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 			w_full = true,
 			enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
 		}),
+		if detail and unfolded
+			then ui.presence(function(): string?
+				return if is_unfolded() then t.id else nil
+			end, function(): Node
+				return detail(t.id, row)
+			end, {
+				w_full = true,
+				enter = motion.transition { opacity = { 0, 1 }, y = { -4, 0 }, duration = 200, ease = "outCubic" },
+			})
+			else nil,
 	}
 end
 
@@ -1774,6 +1812,7 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 				return out
 			end
 			local show_finished = ui.use_state(false)
+			local unfolded = if agents and props.task_detail then ui.use_state({} :: { [string]: boolean }) else nil
 			local function finished_count(): number
 				if not agents then
 					return 0
@@ -1871,7 +1910,7 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 						end
 						return t
 					end)
-					return task_row(t, row, now, props, geometry.row)
+					return task_row(t, row, now, props, geometry.row, unfolded)
 				end, {
 					key = function(item: Listed): string
 						return if item.kind == "finished" then "\0finished" else item.task.id

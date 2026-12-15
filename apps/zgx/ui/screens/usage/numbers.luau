@@ -126,7 +126,7 @@ end
 function M.Numbers(): Node
 	return ui.presence(function(): string
 		local r = model.report:get()
-		return `{if parts.wide() then "wide" else "narrow"}:{tostring(model.fetched:get())}:{model.range:get()}:{if r then "r" else ""}`
+		return `{if parts.wide() then "wide" else "narrow"}:{tostring(model.figures:get())}:{model.range:get()}:{if r then "r" else ""}`
 	end, function(key: string): Node
 		local r = model.report:peek()
 		if not r then

@@ -16,6 +16,7 @@ enum Scan {
     Ground,
     Escape,
     EscapeIntermediate,
+    Csi,
     Osc,
     OscEscape,
     String,
@@ -31,6 +32,7 @@ struct Record {
 #[derive(Default)]
 pub(super) struct ProgramTracker {
     scan: Scan,
+    pub server: super::dev_server::ReadyLine,
     osc: Vec<u8>,
     oversized: bool,
     records: BTreeMap<String, Record>,
@@ -51,12 +53,19 @@ impl ProgramTracker {
                 Scan::Ground => {
                     if byte == 0x1b {
                         self.scan = Scan::Escape;
+                    } else if cfg!(windows) {
+                        update.changed |= self.server.feed(byte);
                     }
                 }
                 Scan::Escape => self.escape(byte, &mut update),
                 Scan::EscapeIntermediate => match byte {
                     0x1b => self.scan = Scan::Escape,
                     0x20..=0x2f => {}
+                    _ => self.scan = Scan::Ground,
+                },
+                Scan::Csi => match byte {
+                    0x1b => self.scan = Scan::Escape,
+                    0x20..=0x3f => {}
                     _ => self.scan = Scan::Ground,
                 },
                 Scan::Osc => match byte {
@@ -94,6 +103,7 @@ impl ProgramTracker {
 
     fn escape(&mut self, byte: u8, update: &mut Update) {
         self.scan = match byte {
+            b'[' => Scan::Csi,
             b']' => {
                 self.osc.clear();
                 self.oversized = false;
@@ -103,6 +113,7 @@ impl ProgramTracker {
             b'c' => {
                 update.changed |= !self.records.is_empty();
                 self.records.clear();
+                update.changed |= self.server.reset();
                 Scan::Ground
             }
             0x1b => Scan::Escape,
@@ -176,7 +187,7 @@ impl ProgramTracker {
                 ProgramState::Done | ProgramState::Error
             )
         });
-        self.records.len() != before
+        self.server.reset() || self.records.len() != before
     }
 
     pub fn summary(
@@ -359,6 +370,20 @@ mod tests {
 
     fn report(body: &str) -> Vec<u8> {
         format!("\x1b]7501;{body}\x1b\\").into_bytes()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fragmented_colored_ready_line_and_shell_return() {
+        let bytes = "  ➜  \x1b[32mLocal:\x1b[0m http://localhost:\x1b[1m5173\x1b[0m/\r\n".as_bytes();
+        for split in 0..=bytes.len() {
+            let mut tracker = ProgramTracker::default();
+            tracker.feed(&bytes[..split]);
+            tracker.feed(&bytes[split..]);
+            assert_eq!(tracker.server.endpoint, Some((false, 5173)));
+            assert!(tracker.feed(b"\x1b]133;A\x07").changed);
+            assert_eq!(tracker.server.endpoint, None);
+        }
     }
 
     #[test]

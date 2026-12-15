@@ -128,6 +128,58 @@ pub fn default_presets() -> Vec<McpPreset> {
             client_required: false,
         },
         McpPreset {
+            id: "neon".into(),
+            name: "Neon".into(),
+            description: "Inspect Postgres projects, branches and schemas on Neon.".into(),
+            category: "Database".into(),
+            url: "https://mcp.neon.tech/mcp".into(),
+            transport: McpTransport::Http,
+            auth_kind: McpAuthKind::OAuth,
+            docs_url: "https://neon.com/docs/ai/neon-mcp-server".into(),
+            icon: "neon".into(),
+            header_name: None,
+            client_required: false,
+        },
+        McpPreset {
+            id: "prisma".into(),
+            name: "Prisma".into(),
+            description: "Work with Prisma Postgres databases and deployment projects.".into(),
+            category: "Database".into(),
+            url: "https://mcp.prisma.io/mcp".into(),
+            transport: McpTransport::Http,
+            auth_kind: McpAuthKind::OAuth,
+            docs_url: "https://www.prisma.io/docs/ai/tools/mcp-server".into(),
+            icon: "prisma".into(),
+            header_name: None,
+            client_required: false,
+        },
+        McpPreset {
+            id: "netlify".into(),
+            name: "Netlify".into(),
+            description: "Inspect Netlify sites, deployments and build failures.".into(),
+            category: "Deployment".into(),
+            url: "https://mcp.netlify.com/mcp".into(),
+            transport: McpTransport::Http,
+            auth_kind: McpAuthKind::OAuth,
+            docs_url: "https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/".into(),
+            icon: "netlify".into(),
+            header_name: None,
+            client_required: false,
+        },
+        McpPreset {
+            id: "render".into(),
+            name: "Render".into(),
+            description: "Check services, deploys and logs with a Render API key.".into(),
+            category: "Deployment".into(),
+            url: "https://mcp.render.com/mcp".into(),
+            transport: McpTransport::Http,
+            auth_kind: McpAuthKind::Bearer,
+            docs_url: "https://render.com/docs/mcp-server".into(),
+            icon: "render".into(),
+            header_name: None,
+            client_required: false,
+        },
+        McpPreset {
             id: "context7".into(),
             name: "Context7".into(),
             description: "Fetch up-to-date library documentation and version-specific code examples."
@@ -152,7 +204,12 @@ mod tests {
     #[test]
     fn default_presets_have_unique_ids_and_valid_urls() {
         let presets = default_presets();
-        assert_eq!(presets.len(), 10);
+        assert_eq!(presets.len(), 14);
+        for id in ["neon", "prisma", "netlify", "render"] {
+            let item = presets.iter().find(|p| p.id == id).unwrap();
+            assert_eq!(item.auth_kind, if id == "render" { McpAuthKind::Bearer } else { McpAuthKind::OAuth });
+            assert!(item.url.ends_with("/mcp"));
+        }
         let mut ids = HashSet::new();
         for p in &presets {
             assert!(ids.insert(p.id.clone()), "duplicate preset id: {}", p.id);

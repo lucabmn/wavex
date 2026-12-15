@@ -42,6 +42,7 @@ import { handleUserDirectoryRoute, UserDirectory } from "./user-directory";
 import { handleAdminDashboard, isAdminHost } from "./admin-ui";
 import { captureWorkerError, handleErrorIngest, runErrorRetentionCron } from "./errors";
 import installSh from "./install.sh";
+import pairWindows from "./pair.ps1";
 
 export { SessionRoom, DeviceRoom, RegistryRoom, ChatRoom, PreviewRoom, CloudAccount, CloudIndex, UserDirectory };
 export { ProvisionWorkflow, WakeWorkflow, SleepWorkflow, DeleteWorkflow };
@@ -75,10 +76,11 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
       return json({ ok: true, auth: env.AUTH_MODE === "dev" ? "dev" : "workos" });
     }
 
-    if (url.pathname === "/install.sh" && (request.method === "GET" || request.method === "HEAD")) {
-      return new Response(request.method === "HEAD" ? null : installSh, {
+    if ((url.pathname === "/install.sh" || url.pathname === "/pair.ps1") && (request.method === "GET" || request.method === "HEAD")) {
+      const windows = url.pathname === "/pair.ps1";
+      return new Response(request.method === "HEAD" ? null : windows ? pairWindows : installSh, {
         headers: {
-          "content-type": "application/x-sh",
+          "content-type": windows ? "text/plain; charset=utf-8" : "application/x-sh",
           "cache-control": "public, max-age=0, must-revalidate"
         }
       });

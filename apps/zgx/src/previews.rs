@@ -11,6 +11,9 @@ use crate::engine::{
 #[derive(Default)]
 struct Previews {
     shared: RefCell<Vec<Shared>>,
+    servers: RefCell<Vec<Shared>>,
+    server_watch: RefCell<Option<Watch>>,
+    last_servers: RefCell<Option<Value>>,
     chat: RefCell<Option<String>>,
     watch: RefCell<Option<Watch>>,
     listening: std::cell::Cell<bool>,
@@ -23,10 +26,32 @@ thread_local! {
 pub fn install(host: &ScriptHost) {
     let p = PREVIEWS.with(Rc::clone);
     p.shared.borrow_mut().push(host.shared("previews", Value::Nil));
+    let servers = host.shared("project_servers", Value::Nil);
+    if let Some(value) = p.last_servers.borrow().as_ref() {
+        servers.set(value.clone());
+    }
+    p.servers.borrow_mut().push(servers);
     if !p.listening.replace(true) {
         let weak = Rc::downgrade(&p);
         engine::get().on_connect(move |rpc| {
             let Some(p) = weak.upgrade() else { return };
+            p.publish_servers(Value::Nil);
+            let next = Rc::downgrade(&p);
+            let end = next.clone();
+            *p.server_watch.borrow_mut() = Some(rpc.watch_ending(
+                "WatchProjectServers",
+                json!({}),
+                move |rows| {
+                    if let Some(p) = next.upgrade() {
+                        p.publish_servers(Value::from_json(&rows.to_string()).unwrap_or(Value::Nil));
+                    }
+                },
+                move |_| {
+                    if let Some(p) = end.upgrade() {
+                        p.publish_servers(Value::Nil);
+                    }
+                },
+            ));
             let chat = p.chat.borrow().clone();
             if let Some(chat) = chat {
                 p.start(rpc, chat);
@@ -69,6 +94,13 @@ impl Previews {
             }
         });
         *self.watch.borrow_mut() = Some(watch);
+    }
+
+    fn publish_servers(&self, value: Value) {
+        *self.last_servers.borrow_mut() = Some(value.clone());
+        for shared in self.servers.borrow().iter() {
+            shared.set(value.clone());
+        }
     }
 
     fn publish(&self, value: Value) {

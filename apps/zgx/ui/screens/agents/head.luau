@@ -57,14 +57,14 @@ function M.new_agent(template: string?)
 end
 
 -- Asks for a new task for the agent `agent`.
-function M.hand_over(agent: string)
+function M.hand_over(agent: string, title: string?, brief: string?)
 	if private.pending(roster.agent(agent)) then
 		return
 	end
 	ui.batch(function()
 		task_agent:set(agent)
-		task_title:set("")
-		task_brief:set("")
+		task_title:set(title or "")
+		task_brief:set(brief or "")
 		task_busy:set(false)
 		task_open:set(true)
 	end)
@@ -232,7 +232,11 @@ local function dialogs(): Node
 					return ui.t("agents.task.placeholder"):get()
 				end,
 				autofocus = true,
-				on_commit = create_task,
+				on_key = function(e)
+					if e.key ~= "Enter" then return false end
+					create_task()
+					return true
+				end,
 				w_full = true,
 			},
 			ds.TextArea {

@@ -47,6 +47,8 @@ function M.Dialog(open: State<boolean>, code: () -> string, words: () -> string)
 		confirm = { label = ui.t("agents.devices.servers.done") },
 		ds.Text { ui.t("settings.devices.pair_linux"), style = "caption", wrap = true },
 		command_line("server-install", "curl -fsS https://wavex.codes/install.sh | sh -s -- --pair", "settings.devices.copy_install"),
+		ds.Text { ui.t("settings.devices.pair_windows"), style = "caption", wrap = true },
+		command_line("server-windows", "& ([scriptblock]::Create((Invoke-RestMethod https://wavex.codes/pair.ps1)))", "settings.devices.copy_windows"),
 		ds.Text { ui.t("settings.devices.pair_existing"), style = "caption", wrap = true },
 		command_line("server-command", "wavex pair", "agents.devices.servers.copy"),
 		ui.row {

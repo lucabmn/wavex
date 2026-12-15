@@ -16,7 +16,7 @@ M.ID = "general"
 M.TITLE = "General"
 
 -- The agent dock (src/dock.rs): whether it is on, and whether this system has one at all.
-local dock = ui.shared("dock", { on = false, available = false } :: { on: boolean, available: boolean })
+local dock = ui.shared("dock", { on = false, available = false } :: { on: boolean, available: boolean, primary: boolean? })
 local HAS_DOCK = dock:peek().available
 
 local indexed: { any } = {
@@ -39,6 +39,7 @@ if autostart.AVAILABLE then
 end
 if HAS_DOCK then
 	table.insert(indexed, { key = "dock", title = ui.t("settings.general.dock.label"), terms = ui.t("settings.general.dock.terms") })
+	table.insert(indexed, { key = "dock_primary", title = ui.t("settings.general.dock.primary"), terms = ui.t("settings.general.dock.primary_terms") })
 end
 search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), indexed)
 
@@ -258,6 +259,15 @@ function M.view(): Node
 				return dock:get().on
 			end, function(on: boolean)
 				host.invoke("dock.set", on)
+			end),
+		}))
+		table.insert(own, row("dock_primary", {
+			label = ui.t("settings.general.dock.primary"),
+			description = ui.t("settings.general.dock.primary_description"),
+			control = engine_switch(ui.t("settings.general.dock.primary"), function(): boolean?
+				return dock:get().primary == true
+			end, function(on: boolean)
+				host.invoke("dock.primary", on)
 			end),
 		}))
 	end
