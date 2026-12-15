@@ -31,7 +31,26 @@ local function trim(value: string): string
 end
 
 local function available(id: string): boolean
-	return route.main_chat_of(id) ~= nil
+	local a = roster.agent(id)
+	return a ~= nil and not a.archived and route.main_chat_of(id) ~= nil
+end
+
+-- An archived agent can leave a perfectly valid chat behind. Never dispatch
+-- to an invisible recipient or silently shrink the set the user chose.
+local function has_missing(): boolean
+	for _, id in selected:get() do
+		if not available(id) then return true end
+	end
+	return false
+end
+
+local function remove_missing()
+	if M.busy() then return end
+	local keep = {} :: { string }
+	for _, id in selected:peek() do
+		if available(id) then table.insert(keep, id) else scope(id):set("") end
+	end
+	selected:set(keep)
 end
 
 function M.active(): boolean return enabled:get() end
@@ -190,6 +209,12 @@ function M.Choices(goal: State<string>): Node
 		return ui.column {
 			w_full = true, gap = "$space.2", px = "$space.1",
 			ds.Text { ui.t("agents.runs.hint"), tone = "secondary", wrap = true, w_full = true },
+			ui.show(has_missing, function()
+				return ds.Button {
+					id = "remove-unavailable", tone = "secondary", size = "sm", on_click = remove_missing,
+					ui.t("agents.runs.removeMissing") :: any,
+				}
+			end),
 			ui.each(model.live :: any, member, { w_full = true, key = function(a: roster.Agent) return a.id end }),
 			ui.row {
 				w_full = true, items = "center", gap = "$space.2",

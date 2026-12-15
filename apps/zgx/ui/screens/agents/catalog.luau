@@ -17,7 +17,8 @@ local function entry(key: string, icon: any, source: string): Node
 	local title = ui.t(`agents.library.{key}`)
 	local prompt = ui.t(`agents.library.{key}_body`)
 	local function ready(): boolean
-		return route.main_chat_of(chosen:get()) ~= nil
+		local agent = roster.agent(chosen:get())
+		return agent ~= nil and not agent.archived and route.main_chat_of(agent.id) ~= nil
 	end
 	return ui.column {
 		id = "workflow-" .. key, w_full = true, gap = "$space.2", py = "$space.2",

@@ -4684,6 +4684,7 @@
     "runs": {
       "parallel": "Run in parallel",
       "one": "Switch to one agent",
+      "removeMissing": "Remove unavailable agents",
       "hint": "Give two or more agents the same goal. Each gets a separate task and only their own instructions.",
       "focus": "Focus for {name} (optional)",
       "assign": "Choose agents",

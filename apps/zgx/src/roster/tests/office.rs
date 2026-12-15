@@ -303,6 +303,33 @@ fn shortcuts_keep_the_chats_in_reach_and_can_be_changed_or_hidden() {
 }
 
 #[test]
+fn an_agent_removed_while_planning_can_be_deselected_without_losing_the_goal() {
+    let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
+    let mut app = overview(asked.clone());
+    resize(&mut app, 1240., 970.);
+    app.fill("#agents-overview >> role:textbox \"What should the team do?\"", "Inspect the UI");
+    app.frames(8);
+    app.click("#toggle-parallel");
+    app.frames(12);
+    app.click("#parallel-agent-theo");
+    app.frames(16);
+    app.click("#scope-test-theo");
+    app.frames(8);
+    app.host.run_command("agents_page.studio_solo");
+    app.frames(24);
+    assert!(app.find("#parallel-agent-theo").is_none());
+    app.click("#remove-unavailable");
+    app.frames(12);
+    assert!(app.find("#remove-unavailable").is_none());
+    assert_eq!(super::sidebar_switch::state_of(&app, "parallel_members"), json!(["maya"]));
+    assert_eq!(super::sidebar_switch::state_of(&app, "parallel_focus_theo"), json!(""));
+    assert_eq!(super::sidebar_switch::state_of(&app, "team_goal"), json!("Inspect the UI"));
+    assert!(all(&asked, "roster.create_task").is_empty());
+    assert!(all(&asked, "chat.send").is_empty());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn parallel_agents_receive_distinct_scopes_and_only_failed_creations_retry() {
     let asked: Rc<RefCell<Vec<(String, Json)>>> = Default::default();
     let mut app = pages_at("ui/agents_page_fixture.luau", asked.clone(), json!({ "available": false, "apps": [] }), false, |host, asked| {
