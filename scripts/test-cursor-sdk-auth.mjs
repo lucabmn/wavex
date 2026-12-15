@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
-import {createRequire} from 'node:module';
 const root = path.resolve(process.argv[2]);
 const entry = path.join(root, 'dist/esm/index.js');
 let source = fs.readFileSync(entry, 'utf8');
@@ -13,12 +12,19 @@ assert(start >= 0 && end > start, 'SDK layout changed: review the auth contract 
 const original = source.slice(start, end);
 const factory = original.match(/KU:\(\)=>(\w+)/)?.[1];
 assert(factory, 'SDK auth factory export changed');
-const loader = source.match(/var \w+=(\w+)\("\.\/src\/agent\/executor-common\.ts"\)/)?.[1];
+// The top-level bootstrap loads executor-common last, now in a multi-variable declaration.
+const loader = Array.from(source.matchAll(/(?:var |,)\w+=(\w+)\("\.\/src\/agent\/executor-common\.ts"\)/g)).at(-1)?.[1];
 assert(loader, 'SDK loader changed');
 const patched = original.replace(/\(0,\w+\.cf\)/g, '(0,globalThis.__cursorTestTransport)');
 assert.notEqual(patched, original, 'SDK transport constructor changed');
 source = source.slice(0,start) + patched + source.slice(end);
 source += `\nexport const __testAuthFactory=${loader}("./src/agent/executor-common.ts").KU;\n`;
+// SDK 1.6 bundles Connect. Exercise the interceptor with the exact error
+// class it imports, including the SDK's own patches.
+const connect = source.match(/"([^"\s]+\/@connectrpc\/connect\/dist\/esm\/)connect-error\.js"\([^)]*\)\{/);
+assert(connect, 'SDK bundled Connect module changed');
+source += `\nexport const ConnectError=${loader}("${connect[1]}connect-error.js").T;
+export const Code=${loader}("${connect[1]}code.js").C;\n`;
 const copy = path.join(root, 'dist/esm', `.wavex-auth-contract-${process.pid}.mjs`);
 fs.writeFileSync(copy, source);
 let captured;
@@ -51,8 +57,9 @@ try {
   assert.equal(exchanges,2,'must coalesce proactive refresh before token expiry');
   assert.notEqual(seen[0],seen[1],'must replace near-expiry token');
   assert.equal(new Set(seen.slice(1)).size,1);
-  const require=createRequire(path.join(root,'package.json'));
-  const {ConnectError,Code}=require('@connectrpc/connect');
+  const {ConnectError,Code}=sdk;
+  assert.equal(typeof ConnectError, "function");
+  assert.equal(Code.Unauthenticated, 16);
   let streams=0;
   const response=await auth(async()=>({stream:true,message:(async function*(){streams++;throw new ConnectError('expired',Code.Unauthenticated);})()}))(request(true));
   await assert.rejects(async()=>{for await(const _ of response.message){};});
