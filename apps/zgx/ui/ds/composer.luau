@@ -405,7 +405,8 @@ local function submenu(
 		search = search or false,
 		width = 260,
 		submenu = true,
-		placement = { side = "right", align = "start", offset = 3 },
+		-- The menu item ends five points inside the panel. Keep two points between panels.
+		placement = { side = "right", align = "start", offset = 7 },
 		trigger = function(menu: Dropdown.Menu): Node
 			return ui.menu_item(Menu.look {
 				label = label,

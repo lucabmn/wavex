@@ -89,7 +89,7 @@ fn last(heard: &Heard, op: &str) -> Json {
 }
 fn flag(app: &TestApp, key: &str) -> Option<bool> {
     app.host.states().into_iter().find_map(|(k, v)| match v {
-        Value::Bool(b) if k == key => Some(b),
+        Value::Bool(b) if k.replace('\\', "/") == key => Some(b),
         _ => None,
     })
 }

@@ -260,7 +260,8 @@ fn probe_name(name: &str) -> bool {
 }
 
 fn rel(path: &Path) -> String {
-    path.strip_prefix(root()).unwrap_or(path).display().to_string()
+    // The allowlists use repository paths on every platform.
+    path.strip_prefix(root()).unwrap_or(path).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 fn ui_findings() -> Vec<String> {
