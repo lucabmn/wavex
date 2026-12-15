@@ -67,16 +67,13 @@ local function even(app: any, case: string)
 	end
 end
 
-test("the @ launcher's list: as much room over the first line as under the last, one row, three, a full list, none", function()
+test("the @ launcher's list: as much room over the first line as under the last, one row, a full list, none", function()
 	local app = chat()
 	app:command("drop_pictures")
 	settle(app)
 	app:type(BOX, "@")
 	settle(app)
 	even(app, "all")
-	app:key("Shift+Tab")
-	settle(app)
-	even(app, "three rows")
 	app:type(BOX, "zgx")
 	settle(app)
 	even(app, "one row")
@@ -85,8 +82,6 @@ test("the @ launcher's list: as much room over the first line as under the last,
 	expect(app:has("#mention-empty")).to_be(true)
 	even(app, "empty")
 	app:fill(BOX, "@chat.rs")
-	settle(app)
-	app:key("Tab")
 	settle(app)
 	even(app, "a few files")
 end)
@@ -107,10 +102,6 @@ test("the / and $ lists: the same, their heading first", function()
 	even(app, "$")
 end)
 
-local function key_label(tree: string, mac: string, other: string): string
-	return if tree:find(`img "{mac}"`, 1, true) then mac else other
-end
-
 local function edges(tree: string, needle: string): (number?, number?)
 	for line in tree:gmatch("[^\n]+") do
 		if line:find(needle, 1, true) then
@@ -121,32 +112,25 @@ local function edges(tree: string, needle: string): (number?, number?)
 	return nil, nil
 end
 
-test("the launcher's bands line up: the trigger, the tabs, the headings, the tiles and the keys start on one edge; the count and the ↵ end on one", function()
+test("the launcher's rows and keyboard hints share the list's edges", function()
 	local app = chat()
 	app:command("drop_pictures")
 	settle(app)
 	app:type(BOX, "@")
 	settle(app)
 	local tree = app:tree("#mention-launcher")
-	local panel = edges(tree, "#mention-launcher") :: number
-	local tab = edges(tree, 'tab "All"') :: number
+	local panel, right = edges(tree, "#mention-list")
+	local footer, finish = edges(tree, "#mention-keys")
+	expect(footer).to_be(panel)
+	expect(finish).to_be(right)
 	local heading = edges(tree, 'text "Files"') :: number
-	local up = edges(tree, `img "{key_label(tree, "Up Arrow", "Up")}"`) :: number
 	local option = edges(tree, 'option "chat.rs"') :: number
-	expect(`tab pill {tab - panel}`).to_be(`tab pill {option - panel}`)
-	expect(`heading {heading - panel}`).to_be(`heading {up - panel}`)
-	local at, at_end = edges(tree, 'text "@"')
-	local enter = `img "{key_label(tree, "↵", "Enter")}"`
-	local tile = (edges(tree, enter))
-	expect(tile).never.to_be_nil()
-	expect(math.abs(((at :: number) + (at_end :: number)) / 2 - (up + 9)) <= 1).to_be(true)
-	local _, count_end = edges(tree, " results")
-	local _, key_end = edges(tree, enter)
-	expect(`count ends {count_end}`).to_be(`count ends {key_end}`)
-	expect(tree).to_contain('text "Search files, chats, attachments"')
-	local hint = edges(tree, "Search files") :: number
-	local name = edges(tree, 'text "chat"') :: number
-	expect(`hint at {hint}`).to_be(`hint at {name}`)
+	expect(option - (panel :: number)).to_be(4)
+	expect(heading - option).to_be(8)
+	for _, label in { "Insert", "Navigate", "Close" } do
+		local x, last = edges(tree, `text "{label}"`)
+		expect((x :: number) > (footer :: number) and (last :: number) < (finish :: number)).to_be(true)
+	end
 end)
 
 test("a long file name is cut before its extension, never clipped; a narrow window narrows the panel to its least", function()
@@ -184,36 +168,14 @@ local function centred(what: string, y: number, h: number, mid: number)
 	expect(`{what} centre {c} on {mid}: {math.abs(c - mid) <= 0.5}`).to_be(`{what} centre {c} on {mid}: true`)
 end
 
-test("the launcher's top, its tabs and its keys are each centred on their band's middle", function()
+test("the launcher's keyboard hints sit on the middle of the footer", function()
 	local app = chat()
 	app:type(BOX, "@")
 	settle(app)
 	local tree = app:tree("#mention-launcher")
-	local _, top = find(tree, "#mention-launcher")
-	local inset = 4
-	local row = 28
-	local mid = top + inset + row / 2
-	local _, ay, _, ah = find(tree, 'text "@"')
-	local _, hy, _, hh = find(tree, 'text "Search files, chats, attachments"')
-	local _, cy, _, ch = find(tree, " results")
-	centred("@", ay, ah, mid)
-	centred("hint", hy, hh, mid)
-	centred("count", cy, ch, mid)
-	local over, under = hy - (top + inset), (top + inset + row) - (hy + hh)
-	expect(`hint over {over}, under {under}`).to_be(`hint over {over}, under {over}`)
-	local _, ty, _, th = find(tree, 'tab "Files"')
-	local _, ny, _, nh = find(tree, 'text "4"')
-	centred("tab count", ny, nh, ty + th / 2)
-	local _, ky, _, kh = find(tree, 'img "Tab"')
-	local _, wy, _, wh = find(tree, 'text "Switch tab"')
-	centred("Switch tab", wy, wh, ky + kh / 2)
-	local ey, eh = 0, 0
-	for line in tree:gmatch("[^\n]+") do
-		if line:find(`img "{key_label(tree, "↵", "Enter")}"`, 1, true) then
-			local _, y, _, h = box(line)
-			ey, eh = y, h
-		end
+	local _, top, _, h = find(tree, "#mention-keys")
+	for _, label in { "Insert", "Navigate", "Close" } do
+		local _, y, _, hh = find(tree, `text "{label}"`)
+		centred(label, y, hh, top + h / 2)
 	end
-	local _, iy, _, ih = find(tree, 'text "Insert"')
-	centred("Insert", iy, ih, ey + eh / 2)
 end)

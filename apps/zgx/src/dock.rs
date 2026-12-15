@@ -181,6 +181,17 @@ fn visible_frame(origin: (i32, i32), scale: f64) -> Option<Edges> {
     None
 }
 
+/// Only deltas are used. AppKit's global y axis points up, our y axis down.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+fn appkit_pointer() -> (i32, i32) {
+    use core_graphics::geometry::CGPoint;
+    use objc::{class, msg_send, sel, sel_impl};
+    // Dock actions run on the AppKit thread.
+    let p: CGPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+    (p.x.round() as i32, (-p.y).round() as i32)
+}
+
 /// Where a window of `size` stands in `work`: against its edge, `at` of the
 /// way down the room that is left.
 fn placed(work: Edges, size: (i32, i32), edge: Edge, at: f64) -> (i32, i32) {
@@ -277,6 +288,17 @@ impl Geometry {
     fn place(&self, work: Edges, edge: Edge, at: f64) -> (i32, i32) {
         let (l, t, r, b) = self.anchor;
         self.corner(work, placed(work, (r - l, b - t), edge, at))
+    }
+
+    fn resize_at(&self, work: Edges, edge: Edge, top: i32) -> (i32, i32) {
+        let (x, _) = self.place(work, edge, 0.);
+        kept_inside(work, (x, top, x + self.size.0, top + self.size.1))
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn dragged_by(&self, work: Edges, start: (i32, i32), delta: (f64, f64)) -> (i32, i32) {
+        let (x, y) = start;
+        self.corner(work, (x + (delta.0 * self.scale).round() as i32, y + (delta.1 * self.scale).round() as i32))
     }
 
     fn metrics(&self, work: Edges, corner: (i32, i32)) -> (f64, f64) {
@@ -447,6 +469,7 @@ impl Dock {
             ("available", Value::from(AVAILABLE)),
             ("edge", Value::from(settings.edge.name())),
             ("shaped", Value::from(SHAPED)),
+            ("resizable", Value::from(AVAILABLE)),
             ("room", Value::from(room)),
             ("top", Value::from(top)),
             ("collapsed", Value::from(settings.collapsed)),
@@ -765,8 +788,7 @@ impl Dock {
                     (frame.0, frame.1)
                 } else if open.stretch_from.get().is_some() {
                     // While it is resized it stays against its edge with its top where it was: the foot is what moves.
-                    let (x, _) = geometry.place(work, settings.edge, settings.at);
-                    kept_inside(work, (x, frame.1, x + geometry.size.0, frame.1 + geometry.size.1))
+                    geometry.resize_at(work, settings.edge, frame.1)
                 } else {
                     geometry.place(work, settings.edge, settings.at)
                 };
@@ -780,22 +802,32 @@ impl Dock {
         self.place_by_zgx(open);
     }
 
-    /// Place through zgx on the display the window is on.
-    fn place_by_zgx(&self, open: &Open) {
+    fn display_geometry(open: &Open) -> Option<(Geometry, Edges)> {
         let info = &open.info;
         let displays = info.displays.with_untracked(Clone::clone);
         let on = info.current_display.with_untracked(|on| *on);
-        let Some(display) = on.and_then(|on| displays.get(on)).or_else(|| displays.iter().find(|display| display.primary)) else {
-            return;
-        };
+        let display = on.and_then(|on| displays.get(on)).or_else(|| displays.iter().find(|display| display.primary))?;
         let geometry = open.layout.borrow().pixels(display.scale_factor);
-        let size = (geometry.size.0 as u32, geometry.size.1 as u32);
         let (left, top) = display.position;
         let work = (left, top, left + display.size.0 as i32, top + display.size.1 as i32);
         #[cfg(target_os = "macos")]
         let work = visible_frame(display.position, display.scale_factor).unwrap_or(work);
+        Some((geometry, work))
+    }
+
+    fn place_by_zgx(&self, open: &Open) {
+        let Some((geometry, work)) = Self::display_geometry(open) else { return };
         let settings = self.settings.get();
-        let wanted = geometry.place(work, settings.edge, settings.at);
+        let wanted = match open.asked.get() {
+            Some((corner, _)) if open.grab.get().is_some() => corner,
+            Some(((_, top), _)) if open.stretch_from.get().is_some() => geometry.resize_at(work, settings.edge, top),
+            _ => geometry.place(work, settings.edge, settings.at),
+        };
+        self.set_corner(open, &geometry, work, wanted);
+    }
+
+    fn set_corner(&self, open: &Open, geometry: &Geometry, work: Edges, wanted: (i32, i32)) {
+        let size = (geometry.size.0 as u32, geometry.size.1 as u32);
         // Asked once for each place: a system that stands the window elsewhere isn't argued with.
         if open.asked.replace(Some((wanted, size))) != Some((wanted, size)) {
             open.window.set_bounds(WindowBounds { position: Some(wanted), size });
@@ -835,7 +867,43 @@ impl Dock {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    fn dragged(&self, open: &Open, phase: &str) {
+        if phase != "start" && phase != "move" {
+            if open.grab.take().is_some() {
+                self.finish_gesture(open, true);
+            }
+            return;
+        }
+        let Some((geometry, work)) = Self::display_geometry(open) else { return };
+        let pointer = appkit_pointer();
+        if phase == "start" {
+            let Some((corner, _)) = open.asked.get() else { return };
+            let strip = geometry.strip(corner);
+            open.grab.set(Some((pointer, (strip.0, strip.1))));
+        } else if let Some((from, start)) = open.grab.get() {
+            let wanted = geometry.dragged_by(work, start, pulled(from, pointer, 1.));
+            self.set_corner(open, &geometry, work, wanted);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn finish_gesture(&self, open: &Open, choose_edge: bool) {
+        let Some((geometry, work)) = Self::display_geometry(open) else { return };
+        let Some((corner, _)) = open.asked.get() else { return };
+        let (edge, at) = dropped(work, geometry.strip(corner));
+        let mut settings = self.settings.get();
+        if choose_edge {
+            settings.edge = edge;
+        }
+        settings.at = at;
+        self.settings.set(settings);
+        save(&settings);
+        self.publish();
+        self.place(open);
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn dragged(&self, open: &Open, phase: &str) {
         let _ = (open, phase, dropped as fn(Edges, Edges) -> (Edge, f64));
     }
@@ -872,9 +940,28 @@ impl Dock {
         }
     }
 
-    /// Without the desktop's pointer the window can't be resized by its content: the sidebar keeps its size, and
-    /// folds and unfolds as anywhere.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    fn stretched(&self, open: &Open, phase: &str) {
+        match phase {
+            "start" => {
+                open.stretch_from.set(Some(appkit_pointer()));
+                open.stretch.set(stretch_value(0., 0., true));
+            }
+            "move" => {
+                let Some(from) = open.stretch_from.get() else { return };
+                let (dx, dy) = pulled(from, appkit_pointer(), 1.);
+                open.stretch.set(stretch_value(dx, dy, true));
+            }
+            _ => {
+                if open.stretch_from.take().is_some() {
+                    open.stretch.set(stretch_value(0., 0., false));
+                    self.finish_gesture(open, false);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn stretched(&self, open: &Open, phase: &str) {
         let _ = (open, phase, pulled as fn((i32, i32), (i32, i32), f64) -> (f64, f64));
     }
@@ -1601,6 +1688,30 @@ pub(crate) mod tests {
         // Turned off, it is off at the next start too; the size and fold stay for when it is turned on again.
         dock.set(false);
         assert!(!dock.settings.get().on && dock.settings.get().collapsed && dock.settings.get().width == 300.);
+    }
+
+    #[test]
+    fn resize_and_drag_respect_retina_scaling_and_the_menu_bar() {
+        let work = (-2400, 60, 0, 1800);
+        let geometry = Geometry { size: (680, 1160), anchor: (0, 0, 680, 1160), scale: 2. };
+        assert_eq!(geometry.resize_at(work, Edge::Right, 120), (-680, 120));
+        assert_eq!(geometry.resize_at(work, Edge::Left, 900), (-2400, 640));
+        assert_eq!(geometry.dragged_by(work, (-680, 120), (-100., 40.)), (-880, 200));
+        assert_eq!(geometry.dragged_by(work, (-680, 120), (-1200., -200.)), (-2400, 60));
+    }
+
+    #[test]
+    fn unshaped_desktop_can_resize_the_panel() {
+        let told = Told::default();
+        let mut app = dock_made(&told, false);
+        app.host.run_command("dock_fixture.mac");
+        app.frames(10);
+        let stretch = app.host.shared("dock.stretch", Value::Nil);
+        stretch.set(stretch_value(-54., -60., true));
+        app.drag("#dock-resize-xy", "#dock-resize-xy");
+        app.frames(10);
+        let size = last(&told, "dock.size");
+        assert_eq!((size["w"].as_f64(), size["h"].as_f64()), (Some(374.), Some(500.)), "{size}");
     }
 
     #[test]

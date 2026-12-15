@@ -189,7 +189,7 @@ function M.Panel(props: Props): Node
 			return props.active:get() == i
 		end
 		local words: { [any]: any } = { grow = 1, min_w = 0, gap = "$space.2", items = "baseline" }
-		table.insert(words, ui.row { shrink = 1, min_w = 0, name(item.label, query(), item.file == true or item.dir == true) })
+		table.insert(words, ui.row { shrink = 1, min_w = 0, name(item.label, query(), item.file == true or item.dir == true or item.file_icon ~= nil) })
 		if item.detail and item.detail ~= "" then
 			table.insert(words, ui.text {
 				tokens.middle(item.detail, DETAIL),

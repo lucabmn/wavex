@@ -75,7 +75,7 @@ test("the / list scrolls with its lit row, down past what shows and round its en
 	shows(app, 1, "/ typed at")
 end)
 
-test("the @ launcher scrolls with its lit row through its sections; a scope switched to starts at its top", function()
+test("the @ launcher scrolls with its lit row through its sections and pages before Tab inserts the choice", function()
 	local app = chat()
 	app:command("drop_pictures")
 	settle(app)
@@ -86,6 +86,10 @@ test("the @ launcher scrolls with its lit row through its sections; a scope swit
 		key(app, "ArrowDown")
 	end
 	shows(app, n, "@ at its end")
+	key(app, "PageUp")
+	shows(app, math.max(1, n - 8), "@ page up")
+	key(app, "PageDown")
+	shows(app, n, "@ page down")
 	key(app, "Tab")
-	shows(app, 1, "@ a scope")
+	expect(app:tree("#mention-popover"):match("^[^\n]+")).to_contain(" hidden")
 end)

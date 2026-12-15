@@ -150,7 +150,8 @@ end
 local function drag_handlers(): { [string]: any }
 	return {
 		on_press = function()
-			if dock.window:peek().shaped then
+			local win = dock.window:peek()
+			if win.resizable or win.shaped then
 				dragging:set(true)
 				tell("dock.drag", "start")
 			end
@@ -750,7 +751,8 @@ local function grip(axes: string): Node
 	end
 	-- Folded, or where the window can't be resized by its content, there is nothing to hold.
 	return ui.show(function(): boolean
-		return not M.collapsed() and dock.window:get().shaped
+		local win = dock.window:get()
+		return not M.collapsed() and (win.resizable == true or win.shaped)
 	end, function(): Node
 		return ui.div(props)
 	end)

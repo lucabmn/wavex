@@ -305,7 +305,7 @@ fn in_session() -> TestApp {
 
 // M1, M2
 #[test]
-fn the_mention_menu_stays_at_its_at_sign_and_keeps_its_height_as_one_types() {
+fn the_mention_menu_shrinks_towards_its_at_sign_as_results_narrow() {
     let mut app = in_session();
     type_in(&mut app, "Look at @");
     let at = menu(&mut app).expect("@ opens the menu");
@@ -313,8 +313,9 @@ fn the_mention_menu_stays_at_its_at_sign_and_keeps_its_height_as_one_types() {
         type_in(&mut app, typed);
         let now = menu(&mut app).unwrap_or_else(|| panic!("still open after {typed}: {}", draft(&mut app)));
         assert!((now.x - at.x).abs() < 0.5, "the menu walked with the caret: {at:?} -> {now:?}");
-        assert!((now.y - at.y).abs() < 0.5 && (now.height - at.height).abs() < 0.5, "the menu changed its height or place: {at:?} -> {now:?}");
+        assert!(((now.y + now.height) - (at.y + at.height)).abs() < 0.5, "the lower edge moved: {at:?} -> {now:?}");
     }
+    assert!(menu(&mut app).unwrap().height < at.height, "one hit should take less space");
 }
 
 // M3

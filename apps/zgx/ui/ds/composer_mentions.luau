@@ -345,19 +345,10 @@ function M.use(opts: Use)
 		active:set(1)
 		offset:set(0)
 	end)
-	-- Its height: the tallest it was since the mention began, so that typing never makes it jump.
-	local tallest, tallest_for = 0, ""
+	-- Size the list to its results. Its lower edge stays anchored to the trigger.
 	local height = ui.computed(function(): number
-		local t = token:get()
-		local key = if t then `{t.trigger}{t.from}` else ""
-		if key ~= tallest_for then
-			tallest_for = key
-			tallest = 0
-		end
 		local list = entries:get()
-		local h = if #list > 0 then Menu.list_height(shape(list), Launcher.ROWS, Launcher.ROW) else Launcher.ROW
-		tallest = math.max(tallest, h)
-		return tallest
+		return if #list > 0 then Menu.list_height(shape(list), Launcher.ROWS, Launcher.ROW) else Launcher.ROW
 	end)
 	local was_key = key_now()
 	ui.effect(function()

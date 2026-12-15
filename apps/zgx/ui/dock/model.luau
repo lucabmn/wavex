@@ -14,6 +14,7 @@ export type Window = {
 	available: boolean,
 	edge: string,
 	shaped: boolean,
+	resizable: boolean?,
 	room: number,
 	top: number?,
 	collapsed: boolean?,

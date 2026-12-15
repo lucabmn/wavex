@@ -664,8 +664,6 @@ mod tests {
         assert_eq!((made.role.as_deref(), made.home_device_id.as_str(), made.group_id.as_deref()), (Some("Bookkeeping"), "dev-mac", None));
         let main = made.main_chat_id.clone().expect("its main chat");
         assert_eq!(ws.session(&main).map(|row| row.title.as_str()), Some("Ledger"));
-        client.message_agent(&made.id, SendRequest::text("Start with March")).unwrap();
-        assert!(client.session(&main).is_some());
         assert!(matches!(
             run(Box::pin(client.answer_agent_request("dev-mac", "req-ledger", false))),
             Err(ClientError::HostError(_))
@@ -685,6 +683,11 @@ mod tests {
         assert_eq!(no.status, RequestStatus::Declined);
         crate::runtime::shared().block_on(client.refresh_requests()).unwrap();
         assert_eq!(needs(&client), [listed[3], listed[4], listed[5]]);
+
+        // A demo reply can finish immediately and add its own Done item.
+        // Check the request-only inbox before starting that conversation.
+        client.message_agent(&made.id, SendRequest::text("Start with March")).unwrap();
+        assert!(client.session(&main).is_some());
 
         // The other way round, on a demo of its own.
         let (client, _dir) = demo();
