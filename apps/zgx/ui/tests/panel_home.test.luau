@@ -362,7 +362,7 @@ test("hundreds of lanes: the first five and those needing you, then Show N more;
 	for i = 2, 202 do
 		seen[`chat-1--sub--{i}`] = os.time()
 	end
-	app:set_state("screens/panel/lanes_seen.luau::panel_lanes_seen", seen)
+	app:set_state("panel_lanes_seen", seen)
 	app:frames(30)
 	expect(subagents_shown()).to_be(5)
 	expect(app:has('#panel-home-subagent-list-pager >> "Show 197 more"')).to_be(true)
@@ -417,7 +417,7 @@ test("Show N more and Show less ease the list, what's under it going with it, ov
 	for i = 2, 202 do
 		seen[`chat-1--sub--{i}`] = os.time()
 	end
-	app:set_state("screens/panel/lanes_seen.luau::panel_lanes_seen", seen)
+	app:set_state("panel_lanes_seen", seen)
 	app:frames(30)
 	local function y_of(target: string): number
 		return tonumber(app:tree(target):match(",([%-%d.]+) [%d.]+x")) :: number
@@ -581,7 +581,7 @@ test("a finished lane shows its check until its tab is opened, then its time; fi
 	app:command("side_done")
 	app:frames(10)
 	expect(lane_row(app, "Open side chat Draft the release notes")).to_contain("Completed")
-	local kept = (app:state("screens/panel/lanes_seen.luau::panel_lanes_seen") :: any) or {}
+	local kept = (app:state("panel_lanes_seen") :: any) or {}
 	expect(kept["chat-1--sub--2"] ~= nil).to_be(true)
 end)
 
@@ -656,7 +656,7 @@ test("a lane's tab in front from anywhere (a spawn chip, the lanes card) counts 
 		["chat:chat-1"] = { tabs = { { id = "chip-tab", kind = "subagent", chat = "chat-1--sub--2", title = "read the docs" } }, active = "chip-tab", visited = { "chip-tab" } },
 	})
 	app:frames(10)
-	local kept = (app:state("screens/panel/lanes_seen.luau::panel_lanes_seen") :: any) or {}
+	local kept = (app:state("panel_lanes_seen") :: any) or {}
 	expect(kept["chat-1--sub--2"] ~= nil).to_be(true)
 end)
 
@@ -980,7 +980,7 @@ test("a lanes part's menu: Working first puts lanes at work above the rest, kept
 	app:frames(30)
 	expect(item_shows(app, "Working first")).to_be(true)
 	expect(item_line(app, "Working first")).to_contain(" checked")
-	expect(app:state("screens/panel/home.luau::panel_home_working_first")).to_be(true)
+	expect(app:state("panel_home_working_first")).to_be(true)
 	close_menu(app)
 	expect((top_of(app, SIDE_WORKING) :: number) < (top_of(app, SIDE_IDLE) :: number)).to_be(true)
 	expect((top_of(app, "Open side chat Why does the sync test flake?") :: number) < (top_of(app, SIDE_WORKING) :: number)).to_be(true)
@@ -991,7 +991,7 @@ test("a lanes part's menu: Working first puts lanes at work above the rest, kept
 	app:click('role:menuitem "Working first"')
 	app:frames(30)
 	close_menu(app)
-	expect(app:state("screens/panel/home.luau::panel_home_working_first")).to_be(false)
+	expect(app:state("panel_home_working_first")).to_be(false)
 	expect((top_of(app, SIDE_IDLE) :: number) < (top_of(app, SIDE_WORKING) :: number)).to_be(true)
 	expect((top_of(app, SUB_DONE) :: number) < (top_of(app, SUB_RUNNING) :: number)).to_be(true)
 end)
@@ -1009,7 +1009,7 @@ test("a lanes part's menu: Mark all done as read clears every finished lane's ch
 	app:frames(30)
 	expect(lane_row(app, "Open subagent read the docs")).never.to_contain("Completed")
 	expect(lane_row(app, "Open side chat Draft the release notes")).never.to_contain("Completed")
-	local kept = (app:state("screens/panel/lanes_seen.luau::panel_lanes_seen") :: any) or {}
+	local kept = (app:state("panel_lanes_seen") :: any) or {}
 	expect(kept["chat-1--sub--2"] ~= nil).to_be(true)
 	expect(kept["side-b"] ~= nil).to_be(true)
 	expect(kept["side-a"]).to_be_nil()

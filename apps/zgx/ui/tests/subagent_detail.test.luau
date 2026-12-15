@@ -33,6 +33,13 @@ test("unfolded subagent: a running child chat unfolds into its latest words and 
 	-- Nothing failed, so nothing to try again; the row keeps its own Stop.
 	expect(app:has('role:button "Try scan repo again"')).to_be(false)
 	app:type('role:textbox "Follow up with scan repo"', "also check the tests")
+	-- Keep the expanded row and the focused draft when only the preview changes.
+	app:set_state("test_subagent_children", {
+		{ id = "k1", title = "scan repo", status = "working", preview = "Checking Cargo.toml", child_kind = "subagent" },
+	})
+	app:frames(10)
+	expect(app:has('~"Reading src/main.rs"')).to_be(false)
+	expect(app:has('~"Checking Cargo.toml"')).to_be(true)
 	app:key("Enter")
 	app:frames(10)
 	expect(app:state("calls")).to_contain("send:k1:also check the tests")
@@ -45,7 +52,7 @@ test("unfolded subagent: a running child chat unfolds into its latest words and 
 	expect(app:state("calls")).to_contain("stop:chat:k1")
 	app:click('role:button "Hide details of scan repo"')
 	app:frames(30)
-	expect(app:has('~"Reading src/main.rs"')).to_be(false)
+	expect(app:has('~"Checking Cargo.toml"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 

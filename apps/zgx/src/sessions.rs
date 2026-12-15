@@ -2232,6 +2232,28 @@ mod tests {
     }
 
     #[test]
+    fn running_child_previews_follow_both_snapshot_and_delta_updates_without_a_status_change() {
+        use crate::engine::lists::{Changes, Frame};
+        let s = with_children("2099-01-01T00:00:00Z");
+        let check = |expected: &str| {
+            let view = s.value();
+            let children = view.field("children").unwrap().field("p").unwrap().list();
+            let row = children.iter().find(|c| c.field("id").map(crate::auth::text).as_deref() == Some("a")).unwrap();
+            assert_eq!(row.field("status").map(crate::auth::text).as_deref(), Some("working"));
+            assert_eq!(row.field("preview").map(crate::auth::text).as_deref(), Some(expected));
+        };
+        check("Looking at the tests");
+        let mut chats = s.chats.borrow().clone();
+        chats[1]["lastMessagePreview"] = json!("Checking uploads");
+        s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
+        check("Checking uploads");
+        chats[1]["lastMessagePreview"] = json!("Retrying upload");
+        let changes = Changes { changed: vec![chats[1].clone()], removed: Vec::new(), reordered: false };
+        s.heard_list(Slot::Chats, &Frame::for_tests(&chats, Some(&changes), "id"));
+        check("Retrying upload");
+    }
+
+    #[test]
     fn side_chats_are_their_parent_s_and_counted_on_its_row() {
         let v = with_children("2099-01-01T00:00:00Z").value();
         let ids: Vec<String> = v.field("chats").unwrap().list().iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect();

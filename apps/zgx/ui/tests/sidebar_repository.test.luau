@@ -1,6 +1,6 @@
 local SIDE = "#shell-sidebar"
-local ORGANIZE = "screens/shell/sidebar.luau::shell_sidebar_organize"
-local CHOSEN = "screens/shell/sidebar.luau::shell_project_remove_chosen"
+local ORGANIZE = "shell_sidebar_organize"
+local CHOSEN = "shell_project_remove_chosen"
 
 local function open(): any
 	local app = mount("shell_fixture.luau")
