@@ -1,6 +1,5 @@
 local SIDE = "#shell-sidebar"
 local PANEL = "#panel-home-side-list"
-local KEY = "screens/shell/sidebar.luau::"
 
 local function open(): any
 	local app = mount("shell_fixture.luau")
@@ -53,10 +52,10 @@ end
 local OPTIONS = { "harness", "project_icon", "location", "branch" }
 
 local function set(app: any, compact: boolean, organize: any, off: string?)
-	app:set_state(`{KEY}shell_sidebar_compact`, compact)
-	app:set_state(`{KEY}shell_sidebar_organize`, organize)
+	app:set_state("shell_sidebar_compact", compact)
+	app:set_state("shell_sidebar_organize", organize)
 	for _, o in OPTIONS do
-		app:set_state(`{KEY}shell_sidebar_show_{o}`, o ~= off)
+		app:set_state(`shell_sidebar_show_{o}`, o ~= off)
 	end
 	app:frames(40)
 end
@@ -104,10 +103,10 @@ test("side chats follow the sidebar's sort: last updated, or created", function(
 		local _ = a and b
 		return if tonumber(ay) < tonumber(by) then "flake" else "changelog"
 	end
-	app:set_state(`{KEY}shell_sidebar_sort`, "updated")
+	app:set_state("shell_sidebar_sort", "updated")
 	app:frames(30)
 	expect(first()).to_be("flake")
-	app:set_state(`{KEY}shell_sidebar_sort`, "created")
+	app:set_state("shell_sidebar_sort", "created")
 	app:frames(30)
 	expect(first()).to_be("changelog")
 end)

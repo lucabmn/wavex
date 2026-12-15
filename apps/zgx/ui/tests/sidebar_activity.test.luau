@@ -1,6 +1,6 @@
 local SIDE = "#shell-sidebar"
-local ON = "screens/shell/activity.luau::shell_sidebar_activity"
-local FOLDED = "screens/shell/sidebar.luau::shell_sidebar_folded"
+local ON = "shell_sidebar_activity"
+local FOLDED = "shell_sidebar_folded"
 
 local function open(): any
 	local app = mount("shell_fixture.luau")

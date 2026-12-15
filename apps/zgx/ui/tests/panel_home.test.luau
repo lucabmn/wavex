@@ -674,7 +674,7 @@ test("side chats follow the sidebar's density: compact rows as the sidebar's, re
 	shell:resize(1200, 800)
 	shell:frames(30)
 	local sidebar_compact = row_h(shell, "#shell-sidebar", "Fix the build") :: number
-	shell:set_state("screens/shell/sidebar.luau::shell_sidebar_compact", false)
+	shell:set_state("shell_sidebar_compact", false)
 	shell:frames(40)
 	local sidebar_regular = row_h(shell, "#shell-sidebar", "Fix the build") :: number
 	expect(sidebar_regular > sidebar_compact).to_be(true)
