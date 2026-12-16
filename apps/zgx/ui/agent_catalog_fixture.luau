@@ -7,6 +7,9 @@ local route = require("@app/screens/shell/route")
 local function resolved(): any
 	return { after = function(_self: any, ok: (any) -> ()) ok({}) end }
 end
+local stub_roster = require("@account/roster") :: any
+stub_roster.device_stats = resolved
+stub_roster.servers = resolved
 local stub_mcp = mcp :: any
 local stub_plugins = plugins :: any
 local stub_integrations = integrations :: any

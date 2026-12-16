@@ -352,6 +352,21 @@ local function card(cloud: boolean, on_open: (agent: string) -> ())
 							truncate = true,
 							literal = true,
 						},
+						if not cloud then ds.Text {
+							id = `microvm-status-{id}`,
+							function(): string
+								local d = now:get()
+								if d.here then
+									local local_vm = roster.sandboxes:get()
+									if local_vm.known then
+										return ui.t(if local_vm.unavailable then "agents.devices.vm_off" else "agents.devices.vm_ready"):get()
+									end
+								end
+								if d.online == false or d.sandboxes == nil then return ui.t("agents.devices.vm_unknown"):get() end
+								return ui.t(if d.sandboxes then "agents.devices.vm_ready" else "agents.devices.vm_remote"):get()
+							end,
+							style = "caption", tone = "secondary", wrap = true, w_full = true,
+						} else nil,
 						ui.show(function(): boolean
 							return load() ~= ""
 						end, ds.Text { load, style = "caption", tone = "tertiary", wrap = true, literal = true }),

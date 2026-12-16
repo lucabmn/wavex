@@ -6,15 +6,16 @@ local host = require("@app/screens/settings/host")
 
 local M = {}
 local opened = ui.state("project_git_open", false)
+local sidebar_open = ui.state("project_share_open", false)
 local source = ui.state("project_git_source", nil :: sessions.Project?)
 
 local function word(key: string, args: { [string]: any }?): string
 	return locale.s(`settings.projects.git.{key}`, args)
 end
 
-function M.open(p: sessions.Project)
+function M.open(p: sessions.Project, sidebar: boolean?)
 	source:set(p)
-	opened:set(true)
+	if sidebar then sidebar_open:set(true) else opened:set(true) end
 end
 
 local function caption(label: () -> string): Node
@@ -23,15 +24,36 @@ end
 
 local function contents(): Node
 	local project = source:peek() :: sessions.Project
+	local visible = if sidebar_open:peek() then sidebar_open else opened
+	local compact = sidebar_open:peek()
+	local advanced = ui.use_state(not compact)
 	local original = ui.use_state(nil :: any)
 	local devices = ui.computed(function(): { sessions.Device }
-		return sessions.computers(sessions.devices:get(), true)
+		local list = sessions.computers(sessions.devices:get(), true)
+		-- Always show the source first, even when it lives on another computer.
+		for i, item in list do
+			if item.id == project.device then
+				table.remove(list, i)
+				table.insert(list, 1, item)
+				break
+			end
+		end
+		return list
 	end)
 
 	local function card(d: sessions.Device, _i: number, device: State<sessions.Device>): Node
 		local is_source = d.id == project.device
 		local status = ui.use_state(nil :: any)
 		local path = ui.use_state("")
+		local folder = ui.use_state("")
+		local function directory(): string
+			return string.match(path:get(), "^%s*(.-)%s*$") or ""
+		end
+		local function target_name(): string
+			local typed = string.match(folder:get(), "^%s*(.-)%s*$") or ""
+			local src = original:get()
+			return if typed ~= "" then typed else (src and src.folder) or project.name
+		end
 		local busy = ui.use_state(false)
 		local notice = ui.use_state("")
 		local problem = ui.use_state("")
@@ -42,7 +64,7 @@ local function contents(): Node
 		local polling = false
 		local function check_login()
 			local active = login:peek()
-			if not active or not opened:peek() or polling then return end
+			if not active or not visible:peek() or polling then return end
 			polling = true
 			projects.git(d.id, "loginStatus", { flow = active.flow }):after(function(result: any)
 				polling = false
@@ -60,7 +82,7 @@ local function contents(): Node
 		end
 		ui.every(3000, function()
 			local active = login:peek()
-			if active and (not opened:peek() or os.time() >= active.until_time) then
+			if active and (not visible:peek() or os.time() >= active.until_time) then
 				login:set(nil)
 				problem:set(word("expired"))
 			else
@@ -104,6 +126,7 @@ local function contents(): Node
 						problem:set(word("expired"))
 					end
 				elseif action == "auth" then
+					https_ready = result.signedIn == true
 					notice:set(word(if result.signedIn then "signed" else "unsigned"))
 				else
 					status:set(result)
@@ -111,7 +134,7 @@ local function contents(): Node
 						original:set(result)
 					end
 					if action ~= "status" then
-						notice:set(word("updated"))
+						notice:set(if action == "copy" or action == "attach" or action == "clone" then word("copied", { device = device:peek().name, path = result.path }) else word("updated"))
 					end
 				end
 			end, function(err: any)
@@ -127,14 +150,28 @@ local function contents(): Node
 			end)
 		end
 
+		local function needs_update(): boolean
+			for _, item in devices:get() do
+				if (item.id == d.id or item.id == project.device) and not item.here then
+					local major, minor, patch = string.match(item.version or "", "^(%d+)%.(%d+)%.(%d+)")
+					if major and (tonumber(major) :: number) < 4 then return true end
+					if major == "4" and minor == "0" and patch == "0" then return true end
+				end
+			end
+			return false
+		end
 		local function disabled(action: string): boolean
 			if busy:get() or offline() or review:get() then
 				return true
 			end
 			if login:get() then return action ~= "auth" end
-			if action == "clone" or action == "attach" then
-				return not original:get() or (action == "clone" and not original:get().origin)
-					or not string.find(path:get(), "%S") or (action == "attach" and path:get() == "~")
+			if action == "copy" or action == "clone" or action == "attach" then
+				local src = original:get()
+				if not src then return true end
+				if action == "copy" then
+					return needs_update() or src.branch == "(detached)" or src.head == "(initial)" or target_name() == ""
+				end
+				return if action == "clone" then not src.origin else directory() == "" or directory() == "~"
 			elseif action == "fetch" or action == "pull" or action == "push" then
 				local s = status:get()
 				if not s or not s.tracking then
@@ -153,7 +190,7 @@ local function contents(): Node
 			return ds.Button {
 				word(action),
 				size = "sm",
-				tone = if action == "auth" or action == "login" then "ghost" else "secondary",
+				tone = if action == "copy" then "primary" elseif action == "auth" or action == "login" then "ghost" else "secondary",
 				disabled = function(): boolean
 					return disabled(action)
 				end,
@@ -165,9 +202,12 @@ local function contents(): Node
 						check_login()
 						return
 					end
-					local link = action == "clone" or action == "attach"
+					local link = action == "copy" or action == "clone" or action == "attach"
 					local s = if link then original:peek() else checkout()
-					local args = if link then { space = project.id, repository = s.repository, origin = s.origin, path = path:peek() } else s or {}
+					local args = if link then { space = project.id, repository = s.repository, origin = s.origin, path = if directory() == "" then "~" else directory() } else s or {}
+					if action == "copy" then
+						args.source, args.name, args.branch, args.head = project.device, target_name(), s.branch, s.head
+					end
 					if action == "clone" and https_ready then
 						-- Only a newly confirmed GitHub clone uses the HTTPS helper.
 						-- Existing checkouts keep their own remote configuration.
@@ -179,7 +219,7 @@ local function contents(): Node
 					else
 						review:set({ action = action, args = args, text = word(action .. "_review", {
 							device = device:peek().name, path = args.path, origin = args.origin,
-							branch = args.branch, head = string.sub(args.head or "", 1, 8),
+							branch = args.branch, head = string.sub(args.head or "", 1, 8), name = args.name,
 						}) })
 					end
 				end,
@@ -207,7 +247,7 @@ local function contents(): Node
 					w_full = true, gap = "$space.2", items = "center",
 					ds.Text { function(): string return device:get().name end, style = "label", grow = 1, min_w = 0, literal = true },
 					caption(function(): string
-						return if offline() then word("offline") elseif checkout() then word("linked") else word("unlinked")
+						return if offline() then word("offline") elseif is_source then word("source") elseif checkout() then word("linked") else word("unlinked")
 					end),
 				},
 				ui.show(function(): boolean return checkout() ~= nil end, function(): Node
@@ -238,21 +278,54 @@ local function contents(): Node
 								end),
 							}
 						end),
-						ui.row { gap = "$space.2", button("status"), button("fetch"), button("pull"), button("push") },
+						ui.show(function(): boolean return advanced:get() or problem:get() ~= "" end, function(): Node
+							return ui.row { gap = "$space.2", wrap = true, button("status"), button("fetch"), button("pull"), button("push") }
+						end),
 					}
 				end),
 				ui.show(function(): boolean return checkout() == nil and not offline() end, function(): Node
 					return ui.column {
 						w_full = true, gap = "$space.2",
-						caption(function(): string return word(if original:get() then "folder" else "wait") end),
-						ds.TextField {
-							value = path, name = word("destination"), placeholder = word("destination"),
-							size = "sm", w_full = true, disabled = function(): boolean return busy:get() or review:get() ~= nil end,
+						caption(function(): string
+							local src = original:get()
+							if not src then return word("wait") end
+							if needs_update() then return word("update") end
+							if src.branch == "(detached)" or src.head == "(initial)" then return word("need_branch") end
+							return word(if src.dirty then "dirty_copy" else "copy_hint", { branch = src.branch, head = string.sub(src.head, 1, 8) })
+						end),
+						ui.row {
+							w_full = true, gap = "$space.2", items = "center",
+							ui.column {
+								grow = 1, min_w = 0, gap = "$space.1",
+								ds.Text { word("destination"), style = "caption", tone = "secondary" },
+								ds.TextField {
+									value = path, name = word("destination"), placeholder = word("home"),
+									size = "sm", w_full = true, disabled = function(): boolean return busy:get() or review:get() ~= nil end,
+								},
+							},
+							ui.column {
+								grow = 1, min_w = 0, gap = "$space.1",
+								ds.Text { word("copy_name"), style = "caption", tone = "secondary" },
+								ds.TextField {
+									value = folder, name = word("copy_name"), placeholder = target_name,
+									size = "sm", w_full = true, disabled = function(): boolean return busy:get() or review:get() ~= nil end,
+								},
+							},
 						},
-						ui.row { gap = "$space.2", button("clone"), button("attach") },
+						ui.show(function(): boolean return review:get() == nil end, function(): Node
+							return ui.row {
+								gap = "$space.2", wrap = true, button("copy"),
+								ui.show(function(): boolean return advanced:get() end, function(): Node
+									return ui.row { gap = "$space.2", button("clone"), button("attach") }
+								end),
+							}
+						end),
+						ui.show(function(): boolean return advanced:get() end, function(): Node
+							return caption(function(): string return word("alternatives") end)
+						end),
 					}
 				end),
-				ui.show(function(): boolean return not offline() end, function(): Node
+				ui.show(function(): boolean return advanced:get() and not offline() end, function(): Node
 					return ui.row { gap = "$space.1", button("auth"), button("login") }
 				end),
 				ui.show(function(): boolean return login:get() ~= nil end, function(): Node
@@ -292,18 +365,28 @@ local function contents(): Node
 			},
 		}
 	end
-	return ui.each(devices, card, { key = function(d: sessions.Device): string return d.id end, w_full = true, gap = "$space.3" })
+	return ui.column {
+		w_full = true, gap = "$space.3",
+		ui.each(devices, card, { key = function(d: sessions.Device): string return d.id end, w_full = true, gap = "$space.3" }),
+		ui.show(function(): boolean return #devices:get() < 2 end, function(): Node
+			return caption(function(): string return word("pair_first") end)
+		end),
+		if compact then ds.Button {
+			function(): string return word(if advanced:get() then "hide_options" else "more_options") end,
+			size = "sm", tone = "ghost", on_click = function() advanced:set(not advanced:peek()) end,
+		} else nil,
+	}
 end
 
-function M.dialog(): Node
+function M.dialog(sidebar: boolean?): Node
 	return ds.Dialog {
-		open = opened,
+		open = if sidebar then sidebar_open else opened,
 		size = "lg",
 		title = function(): string
 			local p = source:get()
 			return word("title") .. (if p then " · " .. p.name else "")
 		end,
-		body = ui.t("settings.projects.git.intro"),
+		body = ui.t(if sidebar then "settings.projects.git.share_intro" else "settings.projects.git.intro"),
 		cancel = ui.t("settings.projects.git.done"),
 		build = contents,
 	}

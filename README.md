@@ -63,7 +63,11 @@ Once the server is online, choose **Providers** next to it in **Settings → Dev
 
 ## Use one project on several computers
 
-Open **Settings → Projects → Git & devices** on a project with an origin. From there you can manage each of your online computers.
+With Wavex 4.0.1 or later and Git on both computers, right-click a project in the sidebar and choose **Share with another device…**. Select **Copy & link** on an online destination. Review the branch, commit and new folder before confirming. The default destination is a new folder under the destination user's home directory.
+
+Copy sends the current local branch and its committed history through Wavex, including commits you have not pushed. Check the history for sensitive data before sharing. The Git bundle must fit within 512 MiB. Local edits, submodule contents and Git LFS objects stay behind. This works without a Git host or GitHub login. The result is a separate checkout, with no automatic file mirroring.
+
+For an existing checkout or a hosted repository, choose **More Git options** or open **Settings → Projects → Git & devices**.
 
 1. Make sure Git is installed on the destination. For a private GitHub repository, install GitHub CLI (`gh`) there, choose **Sign in with GitHub** and authorize the displayed code from the desktop. This configures HTTPS access for the destination user. SSH and other hosts use credentials configured on that computer.
 2. Enter an existing parent directory on the destination (or `~` for the home directory) and choose **Clone & link**. This checks out the default branch. For an existing copy, enter its repository root and choose **Attach existing**. Wavex checks the repository identity before linking it. Repeat for each device.

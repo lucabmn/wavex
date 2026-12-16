@@ -654,6 +654,7 @@ projects_stub.icon_file = function(url: string): any
 end
 projects_stub.git = function(device: string, action: string, args: any): any
 	note(`project_git:{device}:{action}:{args.space or ""}:{args.path or ""}`)
+	if action == "copy" then note(`direct_copy:{args.source}:{args.name}:{args.branch}:{args.head}`) end
 	if action == "login" then return answer({ code = "TEST-1234", flow = "fixture" }) end
 	if action == "loginStatus" then return answer({ signedIn = args.flow == "fixture" }) end
 	if action == "auth" then return answer({ signedIn = true }) end
@@ -1499,6 +1500,11 @@ local function editor(): any
 end
 ui.command { id = "fixture.edit_project", title = "Fixture: edit project", menu = "Fixture", run = function()
 	editor().open("borealis")
+end }
+ui.command { id = "fixture.share_atlas", title = "Fixture: share Atlas", menu = "Fixture", run = function()
+	for _, p in model.projects do
+		if p.id == "atlas" then require("@app/screens/settings/project_git").open(p, true) end
+	end
 end }
 ui.command { id = "fixture.edit_project_atlas", title = "Fixture: edit Atlas", menu = "Fixture", run = function()
 	editor().open("atlas")

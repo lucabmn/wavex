@@ -1841,7 +1841,7 @@
       "git": {
         "title": "Git 与设备",
         "terms": "关联 电脑 传输 克隆 仓库 登录 同步 状态 GitHub 拉取 推送",
-        "intro": "每台电脑各自保留工作副本。克隆会从 origin 获取默认分支。推送已提交的更改后，在其他电脑上获取并快进。",
+        "intro": "选择目标设备。直接复制会传输已提交的分支，克隆则从 Git 远程仓库下载默认分支。",
         "done": "完成",
         "offline": "离线",
         "linked": "已关联",
@@ -1862,7 +1862,7 @@
         "dirty": "有本地更改",
         "counts": "领先 {ahead} · 落后 {behind}",
         "upstream": "同步需要 origin 上的同名分支，且获取和推送地址必须一致。",
-        "noorigin": "没有可共享的 origin。请使用不含凭据的 HTTPS 或 Git SSH 地址。",
+        "noorigin": "没有可共享的远程地址。仍可直接复制已提交的分支。",
         "wait": "刷新源工作副本以启用关联。",
         "destination": "目标文件夹",
         "folder": "此电脑上的绝对路径。克隆时输入父目录或用 ~ 表示主目录。关联时输入工作副本根目录。",
@@ -1877,7 +1877,23 @@
         "clone_review": "在 {device} 上将 {origin} 克隆到 {path} 下并关联？",
         "attach_review": "关联 {device} 上 {path} 的现有工作副本？",
         "updated": "已完成。状态已刷新。",
-        "diverged": "分支已分叉，请在此电脑上解决。"
+        "diverged": "分支已分叉，请在此电脑上解决。",
+        "share": "共享到其他设备…",
+        "source": "来源",
+        "copy": "复制并关联",
+        "copy_name": "复制到新文件夹",
+        "home": "主目录 (~)",
+        "copy_hint": "将 {branch} 的 {head} 复制到此设备，无需登录 GitHub。",
+        "dirty_copy": "仅复制 {branch} 的 {head}。未提交的文件保留在来源设备上。",
+        "copy_review": "通过 Wavex 发送 {branch} 的 {head} 和完整提交历史到 {device} 的 {path} 下新文件夹 {name}？不包含本地编辑、子模块内容和 Git LFS 对象。",
+        "copied": "已在 {device} 关联 · {path}",
+        "alternatives": "如已有仓库，请在上方输入完整路径并选择关联已有仓库。",
+        "need_branch": "提交更改并切换到命名分支后再复制。",
+        "update": "直接复制要求两台电脑均使用 Wavex 4.0.1 或更新版本。仍可克隆或关联。",
+        "share_intro": "选择接收此分支的电脑。将文件夹字段留空以使用建议的位置。",
+        "more_options": "更多 Git 选项",
+        "hide_options": "隐藏 Git 选项",
+        "pair_first": "在设置 → 设备中连接第二台电脑，以共享此项目。"
       },
       "description": "你的会话所在的文件夹，按设备列出。",
       "terms": "项目 文件夹 仓库 重命名 移除 删除 访达 文件管理器 资源管理器 projects folders repositories repos rename remove delete forget finder file manager explorer 图标 表情 颜色 icon emoji color picture",
@@ -4878,7 +4894,7 @@
       },
       "place_why": {
         "signed_out": "Sign in to Wavex to give an agent a sandbox.",
-        "no_sandboxes": "{device} can't run sandboxes yet.",
+        "no_sandboxes": "{device} 没有可用的本地微虚拟机提供程序。",
         "no_cloud": "Wavex can't run agents in the cloud yet."
       },
       "here": "this computer",
@@ -5119,7 +5135,11 @@
         "remove_body_agents": "It is signed out and can't reach your account any more. {n, plural, one {{names} lives on it and needs another computer before it can work again} other {{names} live on it and need another computer before they can work again}}. Its chats stay, so you can still read them, and nothing on the server itself is deleted.",
         "remove_confirm": "Remove server",
         "remove_failed": "Couldn't remove the server"
-      }
+      },
+      "vm_off": "本地微虚拟机不可用 · 此版本未包含虚拟机提供程序。",
+      "vm_ready": "本地微虚拟机可用 · 在智能体编辑器中选择沙箱。",
+      "vm_unknown": "本地微虚拟机 · 等待设备状态",
+      "vm_remote": "此设备不支持本地微虚拟机"
     },
     "call": {
       "label": "Call",

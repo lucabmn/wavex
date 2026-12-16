@@ -1810,6 +1810,13 @@ local function project_menu(id: string): { any }?
 	end
 	local entries: { any } = {
 		{
+			label = locale.s("settings.projects.git.share"),
+			icon = "laptop",
+			on_select = function()
+				require("@app/screens/settings/project_git").open(p, true)
+			end,
+		},
+		{
 			label = locale.s("shell.sidebar.menu.edit_project"),
 			icon = "pen",
 			on_select = function()
@@ -1883,6 +1890,7 @@ local function project_dialogs(): Node
 		end, function(): Node
 			return project_editor().Dialog()
 		end),
+		require("@app/screens/settings/project_git").dialog(true),
 		ds.Dialog {
 			open = project_remove_open,
 			title = ui.t("shell.sidebar.project.remove_title") :: any,

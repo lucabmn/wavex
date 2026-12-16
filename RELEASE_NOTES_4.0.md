@@ -1,5 +1,11 @@
 # Wavex 4.0
 
+## 4.0.1
+
+Right-click a project in Chats and choose **Share with another device…**. **Copy & link** transfers the current Git branch and its history, including unpushed commits. Both computers need 4.0.1 or later and Git. Review the destination and commit before sending. The copy excludes local edits, submodule contents and Git LFS objects. The Git bundle limit is 512 MiB.
+
+**Agents → Devices** shows local MicroVM availability. This build has no local MicroVM provider. You can run agents on a connected computer.
+
 ## Agents v2
 
 Open **Agents → Overview** to send a goal to the team lead. Follow work by status, open a delegated conversation and handle requests in **Needs you**. A new task can include instructions so work starts immediately. The office remains available in the overview menu.

@@ -2808,7 +2808,7 @@ pub(crate) mod tests {
         choose(&mut app, "Runs on", 2);
         app.click("#agent-edit >> role:button \"Where it works\"");
         app.frames(20);
-        assert!(has(&mut app, "devbox can't run sandboxes yet."), "{:?}", app.texts());
+        assert!(has(&mut app, "devbox has no available local MicroVM provider."), "{:?}", app.texts());
         app.click("#select-option-1");
         app.frames(20);
         app.click("role:button \"Create agent\"");
@@ -3367,7 +3367,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.plain_box");
         app.frames(20);
         assert_eq!(app.error(), None);
-        for words in ["It has no sandbox yet", "devbox can't run sandboxes yet."] {
+        for words in ["It has no sandbox yet", "devbox has no available local MicroVM provider."] {
             assert!(has(&mut app, words), "missing {words}: {:?}", app.texts());
         }
         assert!(app.find("#agent-machine >> role:button").is_none(), "{}", app.tree());

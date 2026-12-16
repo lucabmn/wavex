@@ -1841,7 +1841,7 @@
       "git": {
         "title": "Git & devices",
         "terms": "link attach computer transfer clone repository GitHub sign in sync status fetch pull push",
-        "intro": "Each computer keeps its own checkout. Clone gets the default branch from origin. Push committed work, then fetch and fast-forward on the other computers.",
+        "intro": "Choose a computer below. Copy sends your committed branch directly. Clone downloads the default branch from the Git remote.",
         "done": "Done",
         "offline": "Offline",
         "linked": "Linked",
@@ -1862,7 +1862,7 @@
         "dirty": "Local changes",
         "counts": "{ahead} ahead · {behind} behind",
         "upstream": "Sync needs a same-name branch on origin with matching fetch and push addresses.",
-        "noorigin": "No shareable origin. Use a credential-free HTTPS or Git SSH address.",
+        "noorigin": "No shareable origin. Direct copy is still available for committed branches.",
         "wait": "Refresh the source checkout to enable linking.",
         "destination": "Target folder",
         "folder": "Absolute path on this computer. For cloning, enter the parent folder or ~ for home. For attaching, enter the checkout root.",
@@ -1877,7 +1877,23 @@
         "clone_review": "Clone {origin} under {path} on {device} and link it?",
         "attach_review": "Link the existing checkout at {path} on {device}?",
         "updated": "Completed. Status refreshed.",
-        "diverged": "Branches have diverged. Resolve on this computer."
+        "diverged": "Branches have diverged. Resolve on this computer.",
+        "share": "Share with another device…",
+        "source": "Source",
+        "copy": "Copy & link",
+        "copy_name": "New folder for copy",
+        "home": "Home folder (~)",
+        "copy_hint": "Copy {branch} at {head} without signing into GitHub on this computer.",
+        "dirty_copy": "Only {branch} at {head} will be copied. Uncommitted files stay on the source.",
+        "copy_review": "Send {branch} at {head} and its entire committed history through Wavex to {device}, in the new folder {name} under {path}? Local edits, submodule contents and Git LFS objects are excluded.",
+        "copied": "Linked on {device} · {path}",
+        "alternatives": "For an existing checkout, enter its full path above and choose Attach existing.",
+        "need_branch": "Commit a change and check out a named branch to copy this project.",
+        "update": "Direct copy needs Wavex 4.0.1 or later on both computers. You can still clone or attach.",
+        "share_intro": "Choose a computer to receive this branch. Leave the folder fields blank to use the suggested location.",
+        "more_options": "More Git options",
+        "hide_options": "Hide Git options",
+        "pair_first": "Connect a second computer in Settings → Devices to share this project."
       },
       "description": "The folders your sessions work in, on each of your devices.",
       "terms": "projects folders repositories repos rename remove delete forget finder file manager explorer icon emoji color picture",
@@ -4878,7 +4894,7 @@
       },
       "place_why": {
         "signed_out": "Sign in to Wavex to give an agent a sandbox.",
-        "no_sandboxes": "{device} can't run sandboxes yet.",
+        "no_sandboxes": "{device} has no available local MicroVM provider.",
         "no_cloud": "Wavex can't run agents in the cloud yet."
       },
       "here": "this computer",
@@ -5119,7 +5135,11 @@
         "remove_body_agents": "It is signed out and can't reach your account any more. {n, plural, one {{names} lives on it and needs another computer before it can work again} other {{names} live on it and need another computer before they can work again}}. Its chats stay, so you can still read them, and nothing on the server itself is deleted.",
         "remove_confirm": "Remove server",
         "remove_failed": "Couldn't remove the server"
-      }
+      },
+      "vm_off": "Local MicroVMs unavailable · This build has no VM provider.",
+      "vm_ready": "Local MicroVMs available · Choose Sandbox in the agent editor.",
+      "vm_unknown": "Local MicroVMs · Waiting for device status",
+      "vm_remote": "Local MicroVMs unavailable on this device"
     },
     "call": {
       "label": "Call",

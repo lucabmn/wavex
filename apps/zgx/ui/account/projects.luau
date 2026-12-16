@@ -31,7 +31,7 @@ function M.clone(device: string, url: string, parent: string): any
 end
 function M.git(device: string, action: string, params: { [string]: any }): any
 	return ui.call("projects.git", with(device, { action = action, space = params.space, repository = params.repository,
-		path = params.path, origin = params.origin, head = params.head, branch = params.branch, flow = params.flow }))
+		path = params.path, origin = params.origin, head = params.head, branch = params.branch, flow = params.flow, name = params.name, source = params.source }))
 end
 function M.create(device: string, path: string, git: boolean, repo: string?): any
 	return ui.call("projects.create", { device = device, path = path, git = git, repo = repo })

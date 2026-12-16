@@ -1,7 +1,8 @@
-//! Project operations run on the checkout owner. Only a public clone address,
-//! status and a requested device code cross the device link. Never relay Git diagnostics, which
-//! may contain credentials, or ask the account vault for a token.
+//! Project operations run on the checkout owner. A reviewed copy sends one branch
+//! with its history via the device link. Never relay Git diagnostics,
+//! which may contain credentials, or ask the account vault for a token.
 mod github;
+mod transfer;
 use super::{EngineRpc, RpcError, RpcReply, session_home_dir};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,6 +19,12 @@ enum Action {
     Pull,
     Push,
     Clone,
+    Export,
+    Receive,
+    ReadBlock,
+    WriteBlock,
+    CancelCopy,
+    Import,
     Attach,
     Login,
     LoginStatus,
@@ -36,6 +43,10 @@ pub(super) struct Request {
     branch: Option<String>,
     head: Option<String>,
     flow: Option<String>,
+    name: Option<String>,
+    size: Option<u64>,
+    offset: Option<u64>,
+    data: Option<String>,
 }
 
 fn fail(message: &str) -> RpcError {
@@ -89,6 +100,9 @@ fn quiet(program: &str) -> Command {
 
 async fn git(path: &Path, args: &[&str]) -> Result<String, RpcError> {
     let mut cmd = quiet("git");
+    if args.first() == Some(&"reset") {
+        cmd.env("GIT_LFS_SKIP_SMUDGE", "1");
+    }
     cmd.current_dir(path)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
@@ -301,6 +315,9 @@ async fn destination(req: &Request) -> Result<PathBuf, RpcError> {
             "Choose an existing absolute folder on the destination computer.",
         ));
     }
+    if req.action == Action::Import {
+        return transfer::import(&path, req).await;
+    }
     if req.action == Action::Clone {
         let origin = req.origin.as_deref().unwrap_or("");
         let name = clone_name(origin)
@@ -339,13 +356,16 @@ impl EngineRpc {
 
     async fn project_git_inner(&self, req: Request) -> Result<Value, RpcError> {
         match req.action {
+            Action::Receive | Action::ReadBlock | Action::WriteBlock | Action::CancelCopy => {
+                return transfer::block(&req);
+            }
             Action::Login => return github::start().await,
             Action::LoginStatus => return github::poll(req.flow.as_deref()).await,
             Action::Auth => return github::check().await,
             _ => {}
         }
         let here = self.workspace.device_id();
-        let link = matches!(req.action, Action::Attach | Action::Clone);
+        let link = matches!(req.action, Action::Attach | Action::Clone | Action::Import);
         let source = self
             .workspace
             .space(req.space.as_deref().unwrap_or(""))
@@ -355,7 +375,7 @@ impl EngineRpc {
         let path = if link {
             if source.device_id == here
                 || req.repository.is_none()
-                || req.repository != source.repository_id
+                || (req.action != Action::Import && req.repository != source.repository_id)
             {
                 return Err(fail(
                     "Check the source project and wait for its Git identity to sync.",
@@ -396,6 +416,9 @@ impl EngineRpc {
             ));
         }
         let mut status = Status::read(&path).await?;
+        if req.action == Action::Export {
+            return transfer::export(&path, &req, &status).await;
+        }
         let id = if link {
             let spaces = self
                 .workspace
@@ -451,6 +474,7 @@ impl EngineRpc {
             }
         }
         Ok(json!({
+            "folder":path.file_name().and_then(|f| f.to_str()).filter(|s| transfer::valid_name(s)),
             "space":id, "path":path, "repository":repository, "origin":status.origin,
             "branch":status.branch, "head":status.head, "dirty":status.dirty,
             "tracking":status.tracking, "ahead":status.ahead, "behind":status.behind,
@@ -462,6 +486,151 @@ impl EngineRpc {
 mod tests {
     use super::*;
     use wavex_rpc::{RpcService, methods};
+
+    #[tokio::test]
+    async fn two_devices_copy_the_reviewed_branch_without_an_origin_or_private_drafts() {
+        use crate::EngineCore;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let engine = |dir: &str| {
+            EngineCore::assemble_with_profile(
+                crate::EngineProfile::local(&root.join(dir)).unwrap(),
+                std::sync::Arc::new(crate::registry::HarnessRegistry::new()),
+                wavex_proto::HarnessId::Codex,
+                None,
+            )
+            .unwrap()
+        };
+        let a = engine("a");
+        let b = engine("b");
+        let source = root.join("source");
+        std::fs::create_dir(&source).unwrap();
+        git(&source, &["init", "--initial-branch=feature/example"])
+            .await
+            .unwrap();
+        std::fs::write(source.join("note"), "committed").unwrap();
+        // An incompressible file exercises multiple blocks and a short tail.
+        let mut seed = 43_u32;
+        let payload: Vec<u8> = (0..1_200_000)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
+        std::fs::write(source.join("sample.bin"), &payload).unwrap();
+        git(&source, &["add", "note", "sample.bin"]).await.unwrap();
+        git(
+            &source,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "example",
+            ],
+        )
+        .await
+        .unwrap();
+        std::fs::write(source.join("note"), "draft").unwrap();
+        std::fs::write(source.join(".env"), "private").unwrap();
+        a.workspace
+            .create_space(
+                "sample",
+                &a.device_id,
+                source.to_str().unwrap(),
+                Some("Sample".into()),
+                true,
+            )
+            .unwrap();
+        async fn run(core: &EngineCore, action: &str, mut req: Value) -> Result<Value, RpcError> {
+            req["action"] = json!(action);
+            req["targetDeviceId"] = json!(core.device_id);
+            let RpcReply::Value(result) =
+                core.rpc_service().handle(methods::PROJECT_GIT, req).await?
+            else {
+                panic!()
+            };
+            Ok(result)
+        }
+        let status = run(&a, "status", json!({"space":"sample"})).await.unwrap();
+        assert_eq!(status["dirty"], true);
+        b.workspace
+            .import_space_row(&a.workspace.space("sample").unwrap().unwrap())
+            .unwrap();
+        let mut req = json!({"space":"sample","path":root,"name":"Target directory","head":status["head"],"branch":status["branch"],"repository":status["repository"]});
+        let ready = run(&a, "export", req.clone()).await.unwrap();
+        let receiver = run(&b, "receive", json!({"size":ready["size"]}))
+            .await
+            .unwrap();
+        let mut offset = 0;
+        assert!(ready["size"].as_u64().unwrap() > 1024 * 1024);
+        let read = json!({"offset":0,"flow":ready["flow"]});
+        assert!(
+            wavex_rpc::with_caller(
+                wavex_rpc::Caller::peer(Some("someone-else".into())),
+                run(&a, "readBlock", read),
+            )
+            .await
+            .is_err()
+        );
+        while offset < ready["size"].as_u64().unwrap() {
+            let chunk = run(
+                &a,
+                "readBlock",
+                json!({"offset":offset,"flow":ready["flow"]}),
+            )
+            .await
+            .unwrap();
+            let reply = run(
+                &b,
+                "writeBlock",
+                json!({"offset":offset,"flow":receiver["flow"],"data":chunk["data"]}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(reply["offset"], chunk["offset"]);
+            offset = reply["offset"].as_u64().unwrap();
+        }
+        req["flow"] = receiver["flow"].clone();
+        let copied = run(&b, "import", req.clone()).await.unwrap();
+        assert_eq!(copied["repository"], status["repository"]);
+        assert_eq!(copied["branch"], "feature/example");
+        assert!(copied["origin"].is_null());
+        let target = root.join("Target directory");
+        assert_eq!(
+            std::fs::read_to_string(target.join("note")).unwrap(),
+            "committed"
+        );
+        assert!(std::fs::read(target.join("sample.bin")).unwrap() == payload);
+        assert!(!target.join(".env").exists());
+        let again = run(&b, "receive", json!({"size":3})).await.unwrap();
+        run(
+            &b,
+            "writeBlock",
+            json!({"flow":again["flow"], "offset":0,"data":"YWJj"}),
+        )
+        .await
+        .unwrap();
+        let mut duplicate = req.clone();
+        duplicate["flow"] = again["flow"].clone();
+        assert!(
+            format!("{:?}", run(&b, "import", duplicate).await.unwrap_err())
+                .contains("already exists")
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.join("note")).unwrap(),
+            "committed"
+        );
+        assert!(run(&b, "import", req).await.is_err());
+        a.sessions.shutdown().await;
+        b.sessions.shutdown().await;
+    }
 
     #[test]
     fn project_actions_route_between_personal_apps_only() {

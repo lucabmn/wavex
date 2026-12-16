@@ -9,7 +9,11 @@ pub fn install(host: &ScriptHost) {
         async move {
             allowed?;
             let params = git_params(&arg)?;
-            let result = engine::get().call("ProjectGit", params).await?;
+            let result = if params["action"] == "copy" {
+                copy_branch(params).await?
+            } else {
+                engine::get().call("ProjectGit", params).await?
+            };
             Ok(value(&result))
         }
     });
@@ -88,11 +92,98 @@ pub fn install(host: &ScriptHost) {
 
 // Always name the owner, even for this computer. An unavailable device
 // must never turn a remote operation into one on the main desktop.
+// Transfer data stays in native code. Each engine independently verifies
+// the authenticated caller, pinned commit, and local checkout location.
+async fn copy_branch(mut params: Json) -> Result<Json, String> {
+    let source = params["source"]
+        .as_str()
+        .ok_or("Choose a source computer")?
+        .to_owned();
+    let target = params["targetDeviceId"]
+        .as_str()
+        .ok_or("Choose a destination computer")?
+        .to_owned();
+    if source == target {
+        return Err("Choose another computer.".into());
+    }
+    let engine = engine::get();
+    let call = |value| engine.call("ProjectGit", value);
+    let mut export = params.clone();
+    export["targetDeviceId"] = json!(source);
+    export["action"] = json!("export");
+    let ready = call(export).await.map_err(copy_error)?;
+    let len = ready["size"]
+        .as_u64()
+        .filter(|n| *n > 0 && *n <= 512 << 20)
+        .ok_or("Invalid project size")?;
+    let read = ready["flow"].as_str().ok_or("No transfer session")?;
+    let mut incoming = Json::Null;
+    let result = async {
+        incoming = call(json!({"targetDeviceId":target,"action":"receive","size":len})).await?;
+        let write = incoming["flow"].as_str().ok_or("No destination session")?;
+        let mut offset = 0u64;
+        while offset < len {
+            let mut chunk = call(json!({"targetDeviceId":source,"action":"readBlock","flow":read,"offset":offset})).await?;
+            let next = chunk["offset"].as_u64().filter(|n| *n > offset && *n <= len).ok_or("Invalid transfer offset")?;
+            let reply = call(json!({"targetDeviceId":target,"action":"writeBlock","flow":write,"offset":offset,"data":chunk["data"].take()})).await?;
+            if reply["offset"].as_u64() != Some(next) {
+                return Err("Transfer interrupted. Please retry.".to_owned());
+            }
+            offset = next;
+        }
+        params["flow"] = json!(write);
+        params["action"] = json!("import");
+        call(params).await
+    }.await;
+    if result.is_err() {
+        for (device, flow) in [(&source, Some(read)), (&target, incoming["flow"].as_str())] {
+            if let Some(id) = flow {
+                let _ =
+                    call(json!({"targetDeviceId":device,"action":"cancelCopy","flow":id})).await;
+            }
+        }
+    }
+    result.map_err(copy_error)
+}
+
+fn copy_error(message: String) -> String {
+    if message.contains("unknown variant") || message.contains("unknown method") {
+        return "Update Wavex on both computers to 4.0.1 or later, or use Clone & link.".into();
+    }
+    message
+}
+
 fn git_params(arg: &Value) -> Result<Json, String> {
     let device = field(arg, "device").ok_or("Choose a computer")?;
     let action = field(arg, "action").ok_or("Choose a Git action")?;
+    // Block IDs and transport operations belong to the desktop relay only.
+    if !matches!(
+        action.as_str(),
+        "copy"
+            | "attach"
+            | "clone"
+            | "status"
+            | "push"
+            | "pull"
+            | "fetch"
+            | "auth"
+            | "login"
+            | "loginStatus"
+    ) {
+        return Err("Unknown project action".into());
+    }
     let mut params = json!({ "targetDeviceId": device, "action": action });
-    for key in ["space", "path", "repository", "origin", "head", "branch", "flow"] {
+    for key in [
+        "space",
+        "path",
+        "repository",
+        "origin",
+        "head",
+        "branch",
+        "flow",
+        "name",
+        "source",
+    ] {
         if let Some(value) = field(arg, key) {
             params[key] = Json::from(value);
         }
@@ -124,6 +215,10 @@ mod tests {
         let arg = zgx_script::Value::from_json(r#"{"device":"box","action":"login","token":"ignored","remote":false}"#).unwrap();
         assert_eq!(super::git_params(&arg).unwrap(), serde_json::json!({"targetDeviceId":"box","action":"login"}));
         assert!(super::git_params(&zgx_script::Value::Nil).is_err());
+        let internal = zgx_script::Value::from_json(r#"{"device":"box","action":"export","space":"sample"}"#).unwrap();
+        assert!(super::git_params(&internal).is_err());
+        let copy = zgx_script::Value::from_json(r#"{"device":"box","action":"copy","source":"mac","name":"Sample","path":"~","branch":"feature/example","head":"abc123","token":"ignored"}"#).unwrap();
+        assert_eq!(super::git_params(&copy).unwrap(), serde_json::json!({"targetDeviceId":"box","action":"copy","source":"mac","name":"Sample","path":"~","branch":"feature/example","head":"abc123"}));
     }
 
     #[test]
