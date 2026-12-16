@@ -21,16 +21,21 @@ if [[ "${WAVEX_SKIP_CORE:-}" == "1" && -f "$OUT/libwavex_mobile.a" ]]; then
   exit 0
 fi
 
-CARGO_DIRS="$HOME/.cargo/bin"
+CARGO_DIRS="${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.cargo/bin"
 if FOUND="$(command -v cargo)"; then CARGO_DIRS="$(dirname "$FOUND"):$CARGO_DIRS"; fi
+CARGO_PATH="$CARGO_DIRS:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+if ! PATH="$CARGO_PATH" command -v cargo >/dev/null 2>&1; then
+  echo "error: Cargo missing for $TARGET. Check the Xcode Cloud ci_post_clone.sh log or install Rust and run rustup target add $TARGET." >&2
+  exit 127
+fi
 KEEP=()
-for name in CARGO_HOME RUSTUP_HOME; do
+for name in CARGO_HOME RUSTUP_HOME DEVELOPER_DIR; do
   if [[ -n "${!name:-}" ]]; then KEEP+=("$name=${!name}"); fi
 done
 run_cargo() {
   env -i HOME="$HOME" USER="${USER:-}" TERM="${TERM:-dumb}" \
     ${KEEP[@]+"${KEEP[@]}"} \
-    PATH="$CARGO_DIRS:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    PATH="$CARGO_PATH" \
     IPHONEOS_DEPLOYMENT_TARGET=26.0 \
     CARGO_TARGET_DIR="$ROOT/target" \
     ${CORE_ENV:-} \

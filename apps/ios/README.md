@@ -26,6 +26,14 @@ which builds `crates/mobile` for the active platform (always optimized — the
 `Wavex/Core/Generated/`. `WAVEX_SKIP_CORE=1` reuses the last built library
 when iterating on Swift only.
 
+### Xcode Cloud
+
+Commit `ci_scripts/ci_post_clone.sh` as an executable next to `Wavex.xcodeproj`.
+It installs Rust and both ARM64 iOS targets before Xcode runs the **Rust core**
+phase. The phase runs in a separate shell and looks for Cargo in
+`$CARGO_HOME/bin` or `$HOME/.cargo/bin`. If Cargo is missing, check the
+post-clone log for the Cargo version and the two installed iOS targets.
+
 ## Layout
 
 ```

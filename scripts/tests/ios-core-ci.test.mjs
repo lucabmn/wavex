@@ -1,4 +1,4 @@
-// Only the simulator preparation and a copy of the Rust core phase run, with local doubles.
+// The Xcode Cloud hook, simulator preparation and Rust core phase run with local doubles.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -39,6 +39,7 @@ function fixture(t, stale) {
     }
     write('tools/cargo', `#!/bin/bash
 set -eu
+if [[ "$1" == "--version" ]]; then exit 0; fi
 [[ "$*" == "build --locked -p wavex-mobile "* ]]
 case " $* " in
     *" --lib "*)
@@ -154,4 +155,39 @@ test('both simulator paths refresh the core and only the test path runs the two 
     assert.match(build, /if: inputs.build-only\n/);
     assert.match(build, /\bbuild\s*$/);
     assert.doesNotMatch(build, /-only-testing|\btest\b/);
+});
+
+const postClone = 'apps/ios/ci_scripts/ci_post_clone.sh';
+
+test('Xcode Cloud prepares both targets and the next shell finds Cargo without a login profile', t => {
+    const { run, write, read, check } = fixture(t, false);
+    write(postClone, source(postClone));
+    write('tools/curl', `#!/bin/sh
+set -eu
+while [ "$1" != "--output" ]; do shift; done
+cp "$HOME/tools/installer" "$2"
+`);
+    write('tools/installer', `#!/bin/sh
+set -eu
+mkdir -p "$HOME/.cargo/bin"
+cp "$HOME/tools/fake-rustup" "$HOME/.cargo/bin/rustup"
+cp "$HOME/tools/cargo" "$HOME/.cargo/bin/cargo"
+`);
+    write('tools/fake-rustup', `#!/bin/sh
+echo "$*" >> "$HOME/commands"
+`);
+    const hook = run('cd apps/ios/ci_scripts && ./ci_post_clone.sh', 'prepare');
+    assert.equal(hook.status, 0, hook.stderr);
+    assert.match(read('commands'), /toolchain install stable .*--target aarch64-apple-ios,aarch64-apple-ios-sim/);
+    const build = run('export PATH=/usr/bin:/bin\n' + phase, 'cloud');
+    assert.equal(build.status, 0, build.stderr);
+    check('cloud');
+});
+
+test('Xcode Cloud stops when the Rust installer cannot be downloaded', t => {
+    const { run, write } = fixture(t, false);
+    write(postClone, source(postClone));
+    write('tools/curl', '#!/bin/sh\nexit 22\n');
+    const result = run('cd apps/ios/ci_scripts && ./ci_post_clone.sh', 'offline');
+    assert.equal(result.status, 22, result.stderr);
 });
