@@ -40,6 +40,7 @@ function fixture(t, stale) {
     write('tools/cargo', `#!/bin/bash
 set -eu
 if [[ "$1" == "--version" ]]; then exit 0; fi
+if [[ "$1" == "metadata" ]]; then echo "$0" > cargo-for-bindgen; exit 0; fi
 [[ "$*" == "build --locked -p wavex-mobile "* ]]
 case " $* " in
     *" --lib "*)
@@ -59,6 +60,7 @@ esac
 `);
     write('tools/generate', `#!/bin/bash
 set -eu
+cargo metadata
 [[ "$1 $2" == "generate --library" && "$4 $5 $6" == "--language swift --out-dir" ]]
 [[ "$3" == "$PWD/target/aarch64-apple-ios-sim/mobile/libwavex_mobile.a" ]]
 printf '%s' "\${8-}" > generator-option
@@ -182,6 +184,7 @@ echo "$*" >> "$HOME/commands"
     const build = run('export PATH=/usr/bin:/bin\n' + phase, 'cloud');
     assert.equal(build.status, 0, build.stderr);
     check('cloud');
+    assert.match(read('cargo-for-bindgen').trim(), /\/\.cargo\/bin\/cargo$/);
 });
 
 test('Xcode Cloud stops when the Rust installer cannot be downloaded', t => {

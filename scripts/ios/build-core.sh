@@ -32,19 +32,20 @@ KEEP=()
 for name in CARGO_HOME RUSTUP_HOME DEVELOPER_DIR; do
   if [[ -n "${!name:-}" ]]; then KEEP+=("$name=${!name}"); fi
 done
-run_cargo() {
+# UniFFI also launches cargo metadata. Both tools need the same clean PATH.
+run_rust() {
   env -i HOME="$HOME" USER="${USER:-}" TERM="${TERM:-dumb}" \
     ${KEEP[@]+"${KEEP[@]}"} \
     PATH="$CARGO_PATH" \
     IPHONEOS_DEPLOYMENT_TARGET=26.0 \
     CARGO_TARGET_DIR="$ROOT/target" \
     ${CORE_ENV:-} \
-    cargo "$@"
+    "$@"
 }
 
 cd "$ROOT"
-CORE_ENV="$LUAU_ENV" run_cargo build --locked -p wavex-mobile --lib --profile "$PROFILE" --target "$TARGET"
-run_cargo build --locked -p wavex-mobile --bin uniffi-bindgen --features bindgen --profile mobile
+CORE_ENV="$LUAU_ENV" run_rust cargo build --locked -p wavex-mobile --lib --profile "$PROFILE" --target "$TARGET"
+run_rust cargo build --locked -p wavex-mobile --bin uniffi-bindgen --features bindgen --profile mobile
 
 LIB="$ROOT/target/$TARGET/$PROFILE/libwavex_mobile.a"
 if [[ "$PROFILE" == "mobile-dist" ]] && LC_ALL=C grep -aqE 'VM[\\/]src[\\/]l[a-z]+\.cpp' "$LIB"; then
@@ -55,7 +56,7 @@ fi
 # A partial generation must never pick up a file from a previous build.
 GEN="$(mktemp -d "$OUT/gen.XXXXXX")"
 trap 'rm -rf "$GEN"' EXIT
-"$ROOT/target/mobile/uniffi-bindgen" generate --library "$LIB" --language swift --out-dir "$GEN" --no-format >/dev/null
+run_rust "$ROOT/target/mobile/uniffi-bindgen" generate --library "$LIB" --language swift --out-dir "$GEN" --no-format >/dev/null
 for file in wavex_core.swift wavex_coreFFI.h wavex_coreFFI.modulemap; do
   if [[ ! -s "$GEN/$file" ]]; then
     echo "error: UniFFI did not generate a non-empty $file" >&2
