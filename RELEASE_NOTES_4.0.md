@@ -1,5 +1,13 @@
 # Wavex 4.0
 
+## 4.0.2
+
+Your personal agent skills now stay the same on all your own devices. Skills from your home folders, such as `~/.claude/skills`, `~/.agents/skills` and `~/.codex/skills`, sync automatically once every device runs 4.0.2 or later and is signed in to the same account. Wavex stores them in your account on its server.
+
+Changes and deletions reach every device, and the newest change wins. Replaced and deleted versions can be restored for 30 days. Open **Settings → Devices → Skills** to see each skill, keep one on this device only, restore a version or turn syncing off for this computer.
+
+Skills that come with plugins or live in a project are not synced, nor are `.env` files and skills over 16 MB or 2,000 files. Team devices, Cloud machines and sandboxes take no part.
+
 ## 4.0.1
 
 Right-click a project in Chats and choose **Share with another device…**. **Copy & link** transfers the current Git branch and its history, including unpushed commits. Both computers need 4.0.1 or later and Git. Review the destination and commit before sending. The copy excludes local edits, submodule contents and Git LFS objects. The Git bundle limit is 512 MiB.

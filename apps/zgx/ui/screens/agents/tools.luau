@@ -805,6 +805,22 @@ local function skills_section(id: string): Node
 					end,
 				})
 			end, { w_full = true }),
+			-- The person's own skills are the same on all their devices: where that is set.
+			ui.row {
+				id = "agent-tools-skill-sync",
+				w_full = true,
+				gap = "$space.2",
+				items = "center",
+				ds.Text { ui.t("agents.tools.skills.synced_hint"), style = "caption", tone = "tertiary", grow = 1, min_w = 0, wrap = true },
+				ds.Button {
+					ui.t("agents.tools.skills.synced_link"),
+					size = "sm",
+					tone = "ghost",
+					on_click = function()
+						to_settings("skills")
+					end,
+				},
+			},
 		},
 	}
 end

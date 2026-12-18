@@ -19,6 +19,7 @@ pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
 mod agents;
+mod skills;
 pub use agents::{KIND_AGENT_GROUPS, KIND_AGENTS, SaveAgentError};
 mod agent_grants;
 pub use agent_grants::KIND_AGENT_GRANTS;
@@ -987,7 +988,7 @@ impl RegistryDoc {
         // replaced by the room, including when access has been withdrawn.
         if acked.over_https && self.guest.is_none() && seq > self.server_seq {
             acked.ops.retain(|op| {
-                matches!(op.kind.as_str(), KIND_CHATS | KIND_AGENTS | KIND_AGENT_GROUPS) && accepted(op)
+                matches!(op.kind.as_str(), KIND_CHATS | KIND_AGENTS | KIND_AGENT_GROUPS | "skills") && accepted(op)
             });
             if !acked.ops.is_empty() {
                 self.awaiting_rows.push(AwaitingRows { seq, ops: acked.ops });

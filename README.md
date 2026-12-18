@@ -87,6 +87,12 @@ wavex daemon start
 
 Devices signed in to the same account can read and write each other's workspace files, so only sign in devices you trust. Existing local sessions are never uploaded.
 
+### Personal skills
+
+From Wavex 4.0.2, skills in your home folders (`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills` and those of other supported agents) sync between your own signed-in devices. Syncing is on by default and stores the skills in your account on the Wavex server. Wavex leaves out `.env` files, but not other secrets, so keep keys out of skill folders.
+
+Open **Settings → Devices → Skills** to turn syncing off for a computer, keep a skill on one device, or restore a replaced or deleted version within 30 days. Skills from plugins and projects are not synced. Team devices, Cloud machines and sandboxes take no part.
+
 ---
 
 Developing or curious how it works? [Ask DeepWiki](https://deepwiki.com/lucabmn/wavex), read [ARCHITECTURE.md](ARCHITECTURE.md), or see [CONTRIBUTORS.md](CONTRIBUTORS.md) and [apps/zgx/README.md](apps/zgx/README.md).

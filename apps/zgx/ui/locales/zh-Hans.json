@@ -2812,6 +2812,106 @@
       "unavailable_body": "Sign in to Wavex to connect your accounts. A workspace that stays on this computer has none.",
       "disconnect_title": "Disconnect {name}?",
       "disconnect_body": "Your agents can no longer work there, and Wavex gives up its access. You can connect it again at any time."
+    },
+    "skills": {
+      "title": "技能",
+      "description": "你的个人技能，在你所有的设备上保持一致。",
+      "terms": "技能 同步 智能体 主目录 设备 恢复 版本 skills skill sync agent claude codex cursor home folder devices restore versions",
+      "sync": {
+        "label": "在此电脑上同步技能",
+        "description": "主目录中的技能会在你所有的个人设备上保持一致。",
+        "terms": "同步 开启 关闭 此电脑 设备 sync on off this computer devices"
+      },
+      "sync_now": "立即同步",
+      "syncing": "正在同步…",
+      "status": {
+        "checking": "正在检查…",
+        "synced": "已是最新",
+        "pending": "{n, plural, other {# 项更改等待中}}",
+        "errors": "{n, plural, other {# 个技能无法同步}}",
+        "syncing": "正在同步…",
+        "off": "此电脑上已关闭",
+        "off_hint": "这里的更改只留在这里，其他设备上的更改也不会同步过来。",
+        "last": "上次同步：{ago}",
+        "never": "尚未同步",
+        "unreachable": "无法检查技能同步"
+      },
+      "unavailable": {
+        "title": "此处无法使用技能同步",
+        "signedOut": "登录后即可在你的设备之间同步技能。",
+        "team": "这是一台团队设备。技能只在你的个人设备之间同步。",
+        "cloud": "Cloud 机器不参与同步。技能只在你的个人设备之间同步。",
+        "local": "此处的 Wavex 未使用账户运行，因此技能只保留在这台电脑上。",
+        "other": "技能只在你的个人设备之间同步。"
+      },
+      "list": {
+        "title": "你的技能",
+        "hint": "来自你主目录的技能。插件技能和项目中的技能不会同步：它们随插件或仓库一起提供。",
+        "terms": "列表 文件夹 仅此设备 本地 插件 项目 list folders only this device local plugin project"
+      },
+      "empty": {
+        "title": "还没有个人技能",
+        "body": "将技能添加到 ~/.claude/skills 等文件夹中，它就会出现在这里和你的其他设备上。"
+      },
+      "state": {
+        "synced": "已同步",
+        "uploading": "正在上传",
+        "downloading": "正在下载",
+        "waiting": "等待中",
+        "localOnly": "仅此设备",
+        "skipped": "未同步",
+        "error": "无法同步"
+      },
+      "detail": {
+        "tooLarge": "大于 16 MB",
+        "tooManyFiles": "超过 2,000 个文件",
+        "link": "链接到技能文件夹之外",
+        "linkWaiting": "等待所链接的技能",
+        "unreadable": "无法读取",
+        "toolMissing": "等待此处安装 {tool}",
+        "offline": "等待网络连接",
+        "quota": "技能存储空间已满",
+        "failed": "出现问题。Wavex 会再次尝试。"
+      },
+      "changed": {
+        "on": "在 {device} 上更改，{ago}",
+        "here": "在此电脑上更改，{ago}",
+        "plain": "更改于 {ago}"
+      },
+      "menu": {
+        "more_for": "{name} 的更多操作",
+        "local_only": "仅此设备",
+        "local_only_hint": "保留在这里，不同步",
+        "versions": "早期版本…"
+      },
+      "versions": {
+        "title": "{name} 的早期版本",
+        "body": "恢复某个版本后，它会成为你所有设备上的当前版本。版本保留 30 天。",
+        "current": "当前",
+        "restore": "恢复",
+        "on": "来自 {device}",
+        "here": "来自此电脑",
+        "files": "{n, plural, other {# 个文件}}",
+        "unknown": "时间未知",
+        "none": "还没有早期版本。",
+        "failed": "无法列出版本",
+        "done": "完成"
+      },
+      "removed": {
+        "title": "最近删除",
+        "hint": "删除的技能可在 30 天内恢复。",
+        "terms": "删除 移除 回收站 恢复 撤销 deleted removed trash restore undo",
+        "on": "在 {device} 上删除，{ago}",
+        "here": "在此电脑上删除，{ago}",
+        "plain": "删除于 {ago}",
+        "restore": "恢复",
+        "restore_for": "恢复 {name}",
+        "gone": "它已没有保存的版本。"
+      },
+      "restored": "已恢复 {name}",
+      "couldnt": "无法更改技能同步",
+      "failed": "Wavex 无法连接技能同步。请稍后再试。",
+      "failed_title": "无法检查技能同步"
     }
   },
   "common": {
@@ -4637,7 +4737,9 @@
         "hint": "它的工具框架在其工作位置提供的内容。它的每个对话都可以使用这些技能：技能在框架自己的技能文件夹中添加和移除，而不是在这里。",
         "no_chat": "它有了可以工作的对话后，技能会显示在这里。",
         "none": "它的工具框架在其工作位置没有提供技能。",
-        "failed": "无法列出它的技能"
+        "failed": "无法列出它的技能",
+        "synced_hint": "你的个人技能会在你的设备之间同步。",
+        "synced_link": "技能同步"
       },
       "plugins": {
         "title": "插件工具",

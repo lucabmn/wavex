@@ -1,3 +1,5 @@
+import { forward } from "./forward";
+import { collectSkills, mergeSkill, references, skillBlob } from "./skill-blobs";
 import { applyOp, encodeHlc, maxClock, validateKindFields, validateShape, type Op, type Row } from "./registry-core";
 import {
   NO_SCOPE,
@@ -326,8 +328,8 @@ export class RegistryRoom implements DurableObject {
 
   private visible(rows: Row[], runner: string | undefined, view = runner === undefined ? undefined : this.runnerView(runner)): Row[] {
     if (runner === undefined || view === undefined) return rows;
-    // A person's server reads their registry as their computers do.
-    if (isServerDevice(runner)) return rows;
+    // Enrolled servers share the registry except for personal skills.
+    if (isServerDevice(runner)) return rows.filter(row => row.kind !== "skills");
     const { reach, scope } = view;
     return rows.filter((row) => {
       if (!runnerCanSee(runner, row, reach, scope)) return false;
@@ -1004,6 +1006,28 @@ export class RegistryRoom implements DurableObject {
     if (runner !== undefined && isEnrolledDevice(runner) && this.teamDevices.enrolled(runner) === undefined) {
       return json({ error: "revoked", message: `This ${isTeamDevice(runner) ? "team device" : "server"} is not enrolled.` }, 403);
     }
+    if (url.pathname.startsWith("/skill-put/") && request.method === "PUT") {
+      const orgId = url.searchParams.get("org");
+      if (isTeamOwner(userId) || runner || member || !orgId) return json({ error: "forbidden" }, 403);
+      const path = "/skill-blob/" + url.pathname.slice("/skill-put/".length);
+      return this.skillWrite(() => forward(this.env.REGISTRY_ROOMS, `reg1/${orgId}/${userId}`, request,
+        { kind: "user", userId, orgId }, path, ""));
+    }
+    if (url.pathname.startsWith("/skill-blob/")) {
+      if (isTeamOwner(userId) || runner || member) return json({ error: "forbidden" }, 403);
+      const hash = url.pathname.slice("/skill-blob/".length);
+      const transfer = () => skillBlob(request, this.env.BLOBS, userId, this.ctx.id.toString(), hash);
+      if (request.method !== "PUT") return transfer();
+      return this.skillWrite(async () => {
+        const response = await transfer();
+        if (response.ok && !this.getMeta("skillsDue")) {
+          this.setMeta("skillsOwner", userId);
+          this.setMeta("skillsDue", String(Date.now() + DAY_MS));
+          await this.scheduleAlarm();
+        }
+        return response;
+      });
+    }
     const sandboxCall = await this.sandboxes.handle(request, url, userId);
     if (sandboxCall) return sandboxCall;
     const teamDeviceCall = await this.teamDevices.handle(request, url, userId);
@@ -1454,6 +1478,10 @@ export class RegistryRoom implements DurableObject {
     // The member each chat this batch makes a member's is (`member_chats`).
     const firstMembers = new Map<string, string>();
     for (const sent of ops) {
+      if (sent.kind === "skills" && (team || runner || pushing)) {
+        rejected.push({ kind: sent.kind, id: sent.id, error: "personal devices only" });
+        continue;
+      }
       const key = `${sent.kind} ${sent.id}`;
       const before = touched.get(key) ?? this.loadRow(sent.kind, sent.id);
       // A batch sent again, after a dropped connection, finds what it wrote
@@ -1501,7 +1529,9 @@ export class RegistryRoom implements DurableObject {
       }
       if (op.kind === "sessions" && !sessionsBefore.has(op.id)) sessionsBefore.set(op.id, before);
       if (op.kind === "requests" && !requestsBefore.has(op.id)) requestsBefore.set(op.id, before);
-      const { row, changed } = applyOp(before, op);
+      const { row, changed } = op.kind === "skills"
+        ? { row: mergeSkill(before, op), changed: true }
+        : applyOp(before, op);
       if (!changed || row === undefined) continue;
       applied += 1;
       row.seq = nextSeq;
@@ -1783,10 +1813,36 @@ export class RegistryRoom implements DurableObject {
     if (this.getMeta("backupDue") === undefined) this.setMeta("backupDue", String(Date.now() + DAY_MS));
   }
 
+  // Serialize quota checks, uploads and sweeps without blocking registry sockets.
+  private skillQueue = Promise.resolve();
+  private skillWrite<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.skillQueue.then(run);
+    this.skillQueue = result.then(() => {}, () => {});
+    return result;
+  }
+
+  private async sweepSkills(): Promise<void> {
+    const user = this.getMeta("skillsOwner");
+    if (!user || Number(this.getMeta("skillsDue") ?? Infinity) > Date.now()) return;
+    const now = Date.now();
+    const prefix = `skills/${user}/${this.ctx.id}/`;
+    const sql = this.sql;
+    function* entries() {
+      for (const row of sql.exec("SELECT fields FROM rows WHERE kind = 'skills' AND deleted = 0")) {
+        yield JSON.parse(row.fields as string).entry;
+      }
+    }
+    const live = () => references(entries(), now);
+    const result = await collectSkills(this.env.BLOBS, prefix, JSON.parse(this.getMeta("skillsOrphans") ?? "{}"), live, now);
+    this.setMeta("skillsOrphans", JSON.stringify(result.marks));
+    if (result.remaining) this.setMeta("skillsDue", String(now + DAY_MS));
+    else this.sql.exec("DELETE FROM meta WHERE key = 'skillsDue'");
+  }
+
   private async scheduleAlarm(): Promise<void> {
     const backup =
       this.getMeta("backupDirty") === "1" ? Number(this.getMeta("backupDue") ?? Date.now() + DAY_MS) : Infinity;
-    const next = Math.min(backup, this.flushAt ?? Infinity, this.nextMemberAsk());
+    const next = Math.min(Number(this.getMeta("skillsDue") ?? Infinity), backup, this.flushAt ?? Infinity, this.nextMemberAsk());
     if (!Number.isFinite(next)) return;
     const existing = await this.ctx.storage.getAlarm();
     if (existing !== null && existing <= next) return;
@@ -1797,6 +1853,14 @@ export class RegistryRoom implements DurableObject {
   async alarm(): Promise<void> {
     this.flushBookkeeping();
     this.askMembersAgain();
+    if (Number(this.getMeta("skillsDue") ?? Infinity) <= Date.now()) {
+      try {
+        await this.skillWrite(() => this.sweepSkills());
+      } catch (error) {
+        console.error("skill collection failed", error);
+        this.setMeta("skillsDue", String(Date.now() + 3600_000));
+      }
+    }
     const due = Number(this.getMeta("backupDue") ?? "0");
     if (this.getMeta("backupDirty") === "1" && due <= Date.now()) await this.backup();
     await this.scheduleAlarm();

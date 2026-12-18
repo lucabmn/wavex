@@ -863,6 +863,7 @@ pub struct EngineRpc {
     credentials: Option<crate::credentials::CredentialBroker>,
     viewport_focus: crate::desktop_notify::ViewportFocus,
     plugins: Option<crate::plugins::Plugins>,
+    skill_sync: Option<std::sync::Arc<crate::skill_sync::Skills>>,
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
     routines: Option<crate::routines::Routines>,
     agent_requests: Option<crate::agent_requests::AgentRequests>,
@@ -935,6 +936,7 @@ impl EngineRpc {
             credentials: None,
             viewport_focus: Default::default(),
             plugins: None,
+            skill_sync: None,
             mcp_servers: None,
             routines: None,
             agent_requests: None,
@@ -973,6 +975,11 @@ impl EngineRpc {
 
     pub fn with_agent_requests(mut self, requests: crate::agent_requests::AgentRequests) -> Self {
         self.agent_requests = Some(requests);
+        self
+    }
+
+    pub(crate) fn with_skill_sync(mut self, skills: std::sync::Arc<crate::skill_sync::Skills>) -> Self {
+        self.skill_sync = Some(skills);
         self
     }
 
@@ -2542,7 +2549,7 @@ fn forward_deadline(method: &str) -> std::time::Duration {
     }
     use std::time::Duration;
     match method {
-        methods::CLONE_REPO | methods::PROJECT_GIT | methods::FETCH_ALL | methods::APPLY_UPDATE => {
+        methods::CLONE_REPO | methods::PROJECT_GIT | methods::SKILL_SYNC | methods::FETCH_ALL | methods::APPLY_UPDATE => {
             Duration::from_secs(15 * 60)
         }
         methods::INSTALL_HARNESS | methods::ADD_ACP_AGENT => Duration::from_secs(15 * 60),
@@ -2652,6 +2659,7 @@ fn forwardable(method: &str) -> bool {
             | methods::ADD_REPO
             | methods::CLONE_REPO
             | methods::PROJECT_GIT
+            | methods::SKILL_SYNC
             | methods::LIST_GITHUB_REPOS
             | methods::CREATE_REPO
             | methods::LIST_BRANCHES
@@ -3405,6 +3413,10 @@ impl RpcService for EngineRpc {
         }
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
+        }
+        if method == methods::SKILL_SYNC {
+            let skills = self.skill_sync.as_ref().ok_or_else(|| RpcError::Failed("Skill sync is unavailable.".into()))?;
+            skills.authorize(&params)?;
         }
         if forwardable(method)
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
@@ -5320,6 +5332,10 @@ impl RpcService for EngineRpc {
                         .map_err(|e| RpcError::Failed(e.to_string()))?,
                 };
                 RpcReply::value(&serde_json::json!({ "repos": repos }))
+            }
+            methods::SKILL_SYNC => {
+                let skills = self.skill_sync.as_ref().ok_or_else(|| RpcError::Failed("Skill sync is unavailable.".into()))?;
+                Box::pin(skills.call(params)).await.map(RpcReply::Value)
             }
             methods::PROJECT_GIT => Box::pin(self.project_git(parse_params(params)?)).await,
             methods::CLONE_REPO => {

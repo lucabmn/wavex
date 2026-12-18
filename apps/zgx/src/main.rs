@@ -48,6 +48,7 @@ mod integrations;
 mod session_home;
 mod sessions;
 mod settings;
+mod skill_sync;
 #[cfg(target_os = "macos")]
 mod system_sound;
 mod terminal;
@@ -653,6 +654,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     sessions::install(cx, &host);
     updates::install(&host);
     projects::install(&host);
+    skill_sync::install(&host);
     files::install(cx, &host);
     completion::install(&host);
     tool_details::install(&host);

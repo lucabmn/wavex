@@ -2812,6 +2812,106 @@
       "unavailable_body": "Sign in to Wavex to connect your accounts. A workspace that stays on this computer has none.",
       "disconnect_title": "Disconnect {name}?",
       "disconnect_body": "Your agents can no longer work there, and Wavex gives up its access. You can connect it again at any time."
+    },
+    "skills": {
+      "title": "Skills",
+      "description": "Your personal skills, the same on all your devices.",
+      "terms": "skills skill sync agent claude codex cursor home folder devices restore versions",
+      "sync": {
+        "label": "Sync skills on this computer",
+        "description": "Skills in your home folders stay the same on all your personal devices.",
+        "terms": "sync on off this computer devices"
+      },
+      "sync_now": "Sync now",
+      "syncing": "Syncing…",
+      "status": {
+        "checking": "Checking…",
+        "synced": "Up to date",
+        "pending": "{n, plural, one {# change waiting} other {# changes waiting}}",
+        "errors": "{n, plural, one {# skill couldn't sync} other {# skills couldn't sync}}",
+        "syncing": "Syncing…",
+        "off": "Off on this computer",
+        "off_hint": "Changes here stay here, and changes from your other devices don't arrive.",
+        "last": "Last synced {ago}",
+        "never": "Not synced yet",
+        "unreachable": "Couldn't check skill sync"
+      },
+      "unavailable": {
+        "title": "Skill sync isn't available here",
+        "signedOut": "Sign in to sync your skills across your devices.",
+        "team": "This is a team device. Skills sync only between your personal devices.",
+        "cloud": "Cloud machines don't take part. Skills sync only between your personal devices.",
+        "local": "Wavex runs without an account here, so skills stay on this computer.",
+        "other": "Skills sync only between your personal devices."
+      },
+      "list": {
+        "title": "Your skills",
+        "hint": "Skills from your home folders. Plugin skills and skills inside projects aren't synced: they come with the plugin or the repository.",
+        "terms": "list folders only this device local plugin project"
+      },
+      "empty": {
+        "title": "No personal skills yet",
+        "body": "Add a skill to a folder like ~/.claude/skills and it shows up here and on your other devices."
+      },
+      "state": {
+        "synced": "Synced",
+        "uploading": "Uploading",
+        "downloading": "Downloading",
+        "waiting": "Waiting",
+        "localOnly": "This device only",
+        "skipped": "Not synced",
+        "error": "Couldn't sync"
+      },
+      "detail": {
+        "tooLarge": "Larger than 16 MB",
+        "tooManyFiles": "More than 2,000 files",
+        "link": "Links to a folder outside your skills",
+        "linkWaiting": "Waiting for the skill it links to",
+        "unreadable": "Can't be read",
+        "toolMissing": "Waiting until {tool} is installed here",
+        "offline": "Waiting for a connection",
+        "quota": "Skill storage is full",
+        "failed": "Something went wrong. Wavex tries again."
+      },
+      "changed": {
+        "on": "Changed on {device}, {ago}",
+        "here": "Changed on this computer, {ago}",
+        "plain": "Changed {ago}"
+      },
+      "menu": {
+        "more_for": "More for {name}",
+        "local_only": "Only this device",
+        "local_only_hint": "Keep it here, don't sync it",
+        "versions": "Earlier versions…"
+      },
+      "versions": {
+        "title": "Earlier versions of {name}",
+        "body": "Restoring a version makes it the current one on all your devices. Versions are kept for 30 days.",
+        "current": "Current",
+        "restore": "Restore",
+        "on": "From {device}",
+        "here": "From this computer",
+        "files": "{n, plural, one {# file} other {# files}}",
+        "unknown": "Unknown time",
+        "none": "No earlier versions yet.",
+        "failed": "Couldn't list the versions",
+        "done": "Done"
+      },
+      "removed": {
+        "title": "Recently deleted",
+        "hint": "Deleted skills can be restored for 30 days.",
+        "terms": "deleted removed trash restore undo",
+        "on": "Deleted on {device}, {ago}",
+        "here": "Deleted on this computer, {ago}",
+        "plain": "Deleted {ago}",
+        "restore": "Restore",
+        "restore_for": "Restore {name}",
+        "gone": "No saved version of it is left."
+      },
+      "restored": "Restored {name}",
+      "couldnt": "Couldn't change skill sync",
+      "failed": "Wavex couldn't reach skill sync. Try again in a moment.",
+      "failed_title": "Couldn't check skill sync"
     }
   },
   "common": {
@@ -4637,7 +4737,9 @@
         "hint": "What its harness offers where it works. Every chat of it can use these: they are added and removed in the harness's own skills folders, not here.",
         "no_chat": "Its skills show here once it has a chat to work in.",
         "none": "Its harness offers no skills where it works.",
-        "failed": "Couldn't list its skills"
+        "failed": "Couldn't list its skills",
+        "synced_hint": "Your personal skills sync across your devices.",
+        "synced_link": "Skill sync"
       },
       "plugins": {
         "title": "Plugin tools",

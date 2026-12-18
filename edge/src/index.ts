@@ -26,6 +26,7 @@ import {
 import { handleAdminRoute, runCloudCron } from "./cloud/billing";
 import { sandboxProvider } from "./cloud/providers";
 import { FakeProvider } from "./cloud/providers/fake";
+import { skillRoute } from "./skill-blobs";
 import { handleAttachmentBlob, handleToolSidecarBlob } from "./attachment-blobs";
 import { runnerEnrollmentGate, runnerChatGate, runnerDeviceGate } from "./runner-access";
 import type { RunnerDrop } from "./runner-revocation";
@@ -120,6 +121,10 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
     if (url.pathname === "/dev/cloud/fake-sandboxes" && request.method === "GET") {
       const fake = env.AUTH_MODE === "dev" ? sandboxProvider(env, "fake") : undefined;
       return fake instanceof FakeProvider ? json({ sandboxes: fake.snapshot() }) : json({ error: "not_found" }, 404);
+    }
+
+    if (parts[0] === "skills" && parts[1] === "blobs" && parts.length === 3) {
+      return skillRoute(request, env, auth, parts[2]);
     }
 
     const teamRouted = await handleTeamRoute(request, env, auth, url);

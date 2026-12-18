@@ -117,11 +117,31 @@ fn project_dirs(harness: HarnessId) -> &'static [&'static str] {
     }
 }
 
+/// Home roots only. Plugin installations and checkout discovery stay separate.
+pub fn personal_skill_roots(home: &Path) -> [(&'static str, PathBuf); 10] {
+    let config = |var: &str, default: &str| {
+        std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| home.join(default))
+    };
+    [
+        ("agents", home.join(".agents/skills")),
+        ("claude", config("CLAUDE_CONFIG_DIR", ".claude").join("skills")),
+        ("codex", home.join(".codex/skills")),
+        ("cursor", home.join(".cursor/skills")),
+        ("gemini", config("GEMINI_HOME", ".gemini").join("skills")),
+        ("opencode", config("XDG_CONFIG_HOME", ".config").join("opencode/skills")),
+        ("grok", home.join(".grok/skills")),
+        ("pi", config("PI_CODING_AGENT_DIR", ".pi/agent").join("skills")),
+        ("hermes", config("HERMES_HOME", ".hermes").join("skills")),
+        ("fx", home.join(".fx/skills")),
+    ]
+}
+
 fn discover_at(harness: HarnessId, cwd: &Path, home: &Path) -> Result<Vec<Skill>, HarnessError> {
     let mut roots: Vec<(PathBuf, String)> = project_dirs(harness)
         .iter()
         .map(|dir| (home.join(dir), String::new()))
         .collect();
+    let personal = |id| personal_skill_roots(home).into_iter().find(|(k, _)| *k == id).unwrap().1;
     match harness {
         HarnessId::Antigravity => {
             roots.extend(
@@ -130,20 +150,8 @@ fn discover_at(harness: HarnessId, cwd: &Path, home: &Path) -> Result<Vec<Skill>
                     .map(|path| (path, String::new())),
             );
         }
-        HarnessId::Pi => roots.push((
-            std::env::var_os("PI_CODING_AGENT_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".pi/agent"))
-                .join("skills"),
-            String::new(),
-        )),
-        HarnessId::Hermes => roots.push((
-            std::env::var_os("HERMES_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".hermes"))
-                .join("skills"),
-            String::new(),
-        )),
+        HarnessId::Pi => roots.push((personal("pi"), String::new())),
+        HarnessId::Hermes => roots.push((personal("hermes"), String::new())),
         HarnessId::Muse => roots.push((
             std::env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
@@ -151,13 +159,7 @@ fn discover_at(harness: HarnessId, cwd: &Path, home: &Path) -> Result<Vec<Skill>
                 .join("muse/skills"),
             String::new(),
         )),
-        HarnessId::Opencode => roots.push((
-            std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".config"))
-                .join("opencode/skills"),
-            String::new(),
-        )),
+        HarnessId::Opencode => roots.push((personal("opencode"), String::new())),
         HarnessId::ClaudeCode => {
             let config = std::env::var_os("CLAUDE_CONFIG_DIR")
                 .map(PathBuf::from)

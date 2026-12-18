@@ -62,6 +62,7 @@ mod model_catalogs;
 pub mod model_publish;
 mod plugin_agents;
 pub mod plugins;
+mod skill_sync;
 pub mod profile;
 pub mod project_actions;
 pub mod registry;
@@ -192,6 +193,7 @@ pub struct EngineCore {
     pub viewport_focus: desktop_notify::ViewportFocus,
     pub local_import: Option<local_import::LocalImporter>,
     pub plugins: plugins::Plugins,
+    skill_sync: Arc<skill_sync::Skills>,
     pub mcp_servers: Arc<mcp_servers::McpServers>,
     pub routines: routines::Routines,
     pub agent_requests: agent_requests::AgentRequests,
@@ -529,6 +531,7 @@ impl EngineCore {
         }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
         plugins.start();
+        let skill_sync = skill_sync::Skills::start(&profile, workspace.clone());
         Ok(Self {
             sessions,
             doc_host,
@@ -550,6 +553,7 @@ impl EngineCore {
             device_id,
             local_import,
             plugins,
+            skill_sync,
             mcp_servers,
             routines,
             agent_requests,
@@ -713,6 +717,7 @@ impl EngineCore {
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
+        .with_skill_sync(self.skill_sync.clone())
         .with_mcp_servers(self.mcp_servers.clone())
         .with_routines(self.routines.clone())
         .with_agent_requests(self.agent_requests.clone())
@@ -776,6 +781,7 @@ impl EngineCore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
+        self.skill_sync.stop.cancel();
         self.plugins.shutdown();
         self.mcp_servers.shutdown();
         self.previews.shutdown().await;

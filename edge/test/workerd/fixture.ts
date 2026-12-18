@@ -1,3 +1,4 @@
+import { skillRoute } from "../../src/skill-blobs";
 import { handleAttachmentBlob, handleToolSidecarBlob } from "../../src/attachment-blobs";
 import { chatRoute } from "../../src/chat-route";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
@@ -271,6 +272,9 @@ export default {
       }
       if (parts[2] === "status") return forward(env.DEVICE_ROOMS, room, request, auth, "/status", "", undefined, undefined, runnerEpoch);
       if (parts[2] === "sidecar" && parts[3]) return forward(env.DEVICE_ROOMS, room, request, auth, `/sidecar/${parts[3]}`, "");
+    }
+    if (parts[0] === "skills" && parts[1] === "blobs" && parts.length === 3) {
+      return skillRoute(request, env, auth, parts[2]);
     }
     if (parts[0] === "registry" && parts[1] === auth.orgId) {
       const room = `reg1/${parts[1]}/${auth.userId}`;

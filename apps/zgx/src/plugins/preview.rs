@@ -58,6 +58,7 @@ pub const BLOCKED: &[&str] = &[
     "projects.clone",
     "projects.git",
     "projects.delete",
+    "skills.sync",
     "github.disconnect",
     "github.forget",
     "engine.restart",

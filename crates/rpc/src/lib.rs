@@ -232,6 +232,7 @@ pub mod methods {
     pub const LIST_REPOS: &str = "ListRepos";
     pub const ADD_REPO: &str = "AddRepo";
     pub const CLONE_REPO: &str = "CloneRepo";
+    pub const SKILL_SYNC: &str = "SkillSync";
     pub const PROJECT_GIT: &str = "ProjectGit";
     pub const CREATE_REPO: &str = "CreateRepo";
     pub const LIST_BRANCHES: &str = "ListBranches";

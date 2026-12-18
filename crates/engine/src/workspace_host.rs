@@ -143,6 +143,7 @@ struct WorkspaceHostInner {
     room: Mutex<Option<Arc<RegistryClient>>>,
     registry_synced_tx: watch::Sender<bool>,
     team_cleanup_tx: watch::Sender<()>,
+    skills_tx: watch::Sender<()>,
     changed_tx: watch::Sender<u64>,
     presence_seen: Mutex<std::collections::HashMap<String, i64>>,
     claimed: Mutex<std::collections::HashSet<String>>,
@@ -179,6 +180,7 @@ struct PublishedVersions {
     devices: u64,
     spaces: u64,
     agents: u64,
+    skills: u64,
 }
 
 pub(crate) fn load_registry(store: &DocsStore, device_id: &str) -> Result<Option<RegistryDoc>, EngineError> {
@@ -331,6 +333,7 @@ impl WorkspaceHost {
                 room: Mutex::new(None),
                 registry_synced_tx: watch::Sender::new(edge_less),
                 team_cleanup_tx: watch::Sender::new(()),
+                skills_tx: watch::Sender::new(()),
                 changed_tx,
                 presence_seen: Mutex::new(std::collections::HashMap::new()),
                 claimed: Mutex::default(),
@@ -560,6 +563,10 @@ impl WorkspaceHost {
     /// lists and the first-sync flag stayed the same.
     pub(crate) fn watch_team_cleanup(&self) -> watch::Receiver<()> {
         self.inner.team_cleanup_tx.subscribe()
+    }
+
+    pub(crate) fn watch_skills(&self) -> watch::Receiver<()> {
+        self.inner.skills_tx.subscribe()
     }
 
     pub fn registry_synced(&self) -> bool {
@@ -1358,6 +1365,7 @@ impl WorkspaceHostInner {
         use tokio::sync::broadcast::error::RecvError;
         match event {
             Ok(wavex_sync::RegistryEvent::Connected) => {
+                self.skills_tx.send_replace(());
                 self.room_joined_at
                     .store(now_ms(), std::sync::atomic::Ordering::Relaxed);
                 self.bump_changed();
@@ -1397,6 +1405,7 @@ impl WorkspaceHostInner {
         let mut published = lock(&self.published);
         let mut doc = lock(&self.reg);
         let now = PublishedVersions {
+            skills: doc.kind_version("skills"),
             chats: doc.kind_version(wavex_doc::KIND_CHATS),
             sessions: doc.kind_version(wavex_doc::KIND_SESSIONS),
             devices: doc.kind_version(wavex_doc::KIND_DEVICES),
@@ -1446,6 +1455,9 @@ impl WorkspaceHostInner {
         }
         self.publish_sidebar_preferences(&doc, registry_synced);
         drop(doc);
+        if first_sync || changed(|v| v.skills) {
+            self.skills_tx.send_replace(());
+        }
         if self.team_cleanup_tx.receiver_count() > 0
             && (first_sync || chats.is_some() || agents.is_some() || changed(|v| v.devices))
         {
