@@ -25,6 +25,9 @@ fn archived() -> TestApp {
     assert!(app.host.run_command("archive_thousands"));
     assert!(app.host.run_command("shell.settings"));
     app.frames(10);
+    // The last pages sit below the list's fold at this height.
+    app.scroll("#settings-nav", 1000.);
+    app.frames(10);
     app.click("#settings-nav >> \"Archived\"");
     app.frames(30);
     app.host
