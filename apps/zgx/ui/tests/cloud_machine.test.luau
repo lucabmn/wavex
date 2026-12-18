@@ -1372,6 +1372,9 @@ local function settings(old_edge: boolean?): any
 	end
 	app:command("shell.settings")
 	app:frames(20)
+	-- The last pages sit below the list's fold at this height.
+	app:scroll(NAV, 1000)
+	app:frames(10)
 	app:click(`{NAV} >> role:tab "Cloud"`)
 	app:frames(30)
 	return app

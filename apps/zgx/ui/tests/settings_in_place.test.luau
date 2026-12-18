@@ -35,6 +35,11 @@ local function open(page: string?): any
 	app:command("shell.settings")
 	app:frames(20)
 	if page then
+		if page == "About & updates" then
+			-- The last pages sit below the list's fold at this height.
+			app:scroll(NAV, 1000)
+			app:frames(10)
+		end
 		app:click(`{NAV} >> role:tab "{page}"`)
 		app:frames(30)
 	end
