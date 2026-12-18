@@ -10,6 +10,7 @@ ui.command {
 local integrations = require("@account/integrations")
 local mcp = require("@account/mcp")
 local roster = require("@account/roster")
+local boxes = require("@account/boxes")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local shell = require("@app/shell_fixture")
@@ -237,7 +238,16 @@ ui.command {
 		show(AGENTS, GROUPS, chats)
 	end,
 }
--- An agent that runs in a sandbox on this computer, whose machine failed, then runs, then can't be made at all.
+-- Whether this computer can make Boxes, as its engine says (account/boxes); `why` when it can't.
+local function boxes_here(why: string?, said: any?)
+	local now = table.clone(boxes.now:peek())
+	now.known = true
+	now["local"] = said or { available = why == nil, reason = why, prepared = why == nil }
+	boxes.now:set(now)
+end
+local NO_BOXES = "Turn on virtualization in this computer's firmware to use Boxes."
+
+-- An agent that runs in a Box on this computer, which failed, then runs, then can't be made at all.
 local function boxed(sandboxes: any)
 	local agents = table.clone(AGENTS)
 	table.insert(agents, { id = "boxed", name = "Boxed", role = "Runs apart", place = "sandbox", homeDeviceId = "mac", createdAt = "2026-01-05T00:00:00Z" })
@@ -262,7 +272,8 @@ ui.command {
 	id = "agents_page.boxed_unavailable",
 	title = "agents_page.boxed_unavailable",
 	run = function()
-		boxed({ unavailable = "This version of Wavex can't run sandboxes on this computer yet", sandboxes = {} })
+		boxes_here(NO_BOXES)
+		boxed({ known = true, sandboxes = {} })
 	end,
 }
 -- Two agents whose sandboxes other computers keep: one on the other computer, one on a server that doesn't answer.
@@ -619,19 +630,35 @@ ui.command {
 		able({ mac = { agents = true }, box = {} })
 	end,
 }
--- This computer can run sandboxes, and the person is signed in, which a sandbox needs to join the workspace.
+-- This computer can run Boxes, and the person is signed in, which a Box needs to join the workspace.
 ui.command {
 	id = "agents_page.sandboxes_here",
 	title = "agents_page.sandboxes_here",
 	run = function()
+		boxes_here(nil)
 		roster.sandboxes:set({ known = true, sandboxes = {} })
+	end,
+}
+ui.command {
+	id = "agents_page.first_box_here",
+	title = "agents_page.first_box_here",
+	run = function()
+		boxes_here(nil, { available = true, prepared = false })
+	end,
+}
+ui.command {
+	id = "agents_page.preparing_boxes_here",
+	title = "agents_page.preparing_boxes_here",
+	run = function()
+		boxes_here(nil, { available = true, prepared = false, preparing = { step = "template" } })
 	end,
 }
 ui.command {
 	id = "agents_page.no_sandboxes_here",
 	title = "agents_page.no_sandboxes_here",
 	run = function()
-		roster.sandboxes:set({ known = true, unavailable = "This version of Wavex can't run sandboxes on this computer yet", sandboxes = {} })
+		boxes_here(NO_BOXES)
+		roster.sandboxes:set({ known = true, sandboxes = {} })
 	end,
 }
 ui.command {

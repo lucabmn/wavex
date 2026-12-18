@@ -1909,7 +1909,7 @@ local GROUPS: { Group } = {
 							ui.column {
 								gap = "$space.1",
 								card("Ada", "MacBook Pro · This computer", { on_click = function() end }),
-								card("Scout", "MacBook Pro · Sandbox", { on_click = function() end, status = status("working") }),
+								card("Scout", "MacBook Pro · Box", { on_click = function() end, status = status("working") }),
 								card("Otto", "devbox · This computer", { on_click = function() end, status = status("offline") }),
 								card("Bartholomew Featherstonehaugh", "A line that is far too long to fit beside the picture", { on_click = function() end }),
 							}

@@ -69,3 +69,26 @@ impl Default for PreviewSnapshot {
 pub struct WatchPreviewsParams {
     pub chat_id: String,
 }
+
+/// A port of another of the person's devices, open at `localhost` on this one
+/// while the watch lasts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchDevicePortParams {
+    pub device_id: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum DevicePortState {
+    /// Answers at this port here: the same number, unless it was taken.
+    Open { port: u16 },
+    /// The device answered, and nothing listens on the port there.
+    Closed,
+    Unreachable,
+    /// The device's Wavex is older than this and opens no ports.
+    Outdated,
+    /// This computer had no port to give.
+    Failed { why: String },
+}

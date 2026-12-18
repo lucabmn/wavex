@@ -1112,7 +1112,7 @@ fn an_admin_adds_and_removes_the_teams_devices_in_settings() {
     assert!(page.contains("Team devices") && page.contains("Team box") && page.contains("Build server"), "{page}");
     assert!(page.contains("Waiting for it to sign in"), "{page}");
     assert!(page.contains("3 agents"), "who lives on it is counted: {page}");
-    let warning = "Team members must trust each other. Without a sandbox, agents can read other members' files and local access keys.";
+    let warning = "Team members must trust each other. Agents on a team device can read other members' files and local access keys.";
     assert!(page.contains(warning), "{page}");
 
     app.click("role:button \"Add team device\"");

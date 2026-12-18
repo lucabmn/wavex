@@ -15,7 +15,10 @@ function M.target_of(project: unknown, session: unknown): Target?
 	if type(p) == "string" then
 		p = { id = p }
 	end
-	if type(s) == "table" and s.id then
+	if type(s) == "table" and s.id and s.box and not s.device then
+		-- Its Box is being made: the project's own computer and folder aren't where this chat works.
+		return { chat = s.id, box = s.box }
+	elseif type(s) == "table" and s.id then
 		return {
 			chat = s.id,
 			device = s.device or (if type(p) == "table" then p.device else nil),

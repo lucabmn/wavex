@@ -15,6 +15,7 @@ enum Step {
     Wait(u64),
     Command(String),
     Click(String),
+    Menu(String),
     Key(String),
     Hover(String),
     State(String, serde_json::Value),
@@ -51,6 +52,8 @@ fn parse(spec: &str, dark: bool) -> Shot {
             crop = Some(format!("#{target}"));
         } else if let Some(target) = part.strip_prefix('^') {
             steps.push(Step::Click(target.to_string()));
+        } else if let Some(target) = part.strip_prefix('&') {
+            steps.push(Step::Menu(target.to_string()));
         } else if let Some(key) = part.strip_prefix('>') {
             steps.push(Step::Key(key.to_string()));
         } else if let Some(target) = part.strip_prefix('*') {
@@ -140,6 +143,11 @@ fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, Stri
             Step::Click(target) => {
                 app.target(target).map_err(|e| format!("{}: click {target}: {e}", shot.name))?;
                 app.click(target);
+            }
+            Step::Menu(target) => {
+                let node = app.target(target).map_err(|e| format!("{}: right-click {target}: {e}", shot.name))?;
+                let b = app.ui.scene.borrow().bounds(node);
+                zgx_script::driver::right_click_at(&mut app.ui, (b.x + b.width / 2., b.y + b.height / 2.));
             }
             Step::Key(key) => {
                 app.keys(key);

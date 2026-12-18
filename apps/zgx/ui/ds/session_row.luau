@@ -11,6 +11,7 @@ local tree_line = require("@self/tree_line")
 local icon_button = require("@self/icon_button")
 local motion = require("@self/motion")
 local ContextMenu = require("@self/context_menu")
+local Tooltip = require("@self/tooltip")
 local locale = require("@self/locale")
 
 local M = {}
@@ -239,6 +240,26 @@ function M.pr_badge(pr: { number: number, state: string?, title: string? }): Nod
 		},
 		ui.text { tostring(pr.number), text_size = "$font.size.xs", weight = "$font.weight.medium", color = hue, tabular = true, opacity = 0.85 },
 	}
+end
+
+-- The chat runs in a Box: its icon, named on hover.
+function M.box_mark(name: () -> string?): Node
+	return ui.show(function(): boolean
+		return name() ~= nil
+	end, function(): Node
+		local function named(): string
+			return name() or ""
+		end
+		return ui.div {
+			class = "session-box",
+			role = "img",
+			label = named,
+			tooltip = Tooltip { named },
+			shrink = 0,
+			color = "$text.tertiary",
+			Icon { name = "box", size = 12 },
+		}
+	end)
 end
 
 function M.subagents(n: () -> number): Node

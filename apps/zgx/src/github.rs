@@ -82,6 +82,10 @@ thread_local! {
 }
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+    register(host);
+}
+
+pub fn register(host: &ScriptHost) {
     let github = GITHUB.with(Rc::clone);
     github.shared.borrow_mut().push(host.shared("github", github.value()));
 

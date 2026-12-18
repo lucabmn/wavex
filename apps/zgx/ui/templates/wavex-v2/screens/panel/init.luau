@@ -8,6 +8,7 @@ local FadeText = require("@ds/fade_text")
 local ContextMenu = require("@ds/context_menu")
 local IconButton = require("@ds/icon_button").IconButton
 local state = require("@app/screens/panel/state")
+local ActionRuns = require("@app/screens/panel/action_runs")
 require("@app/screens/panel/lanes_seen")
 local Files = require("@app/screens/files")
 local FilePaths = require("@app/screens/files/paths")
@@ -993,7 +994,7 @@ M.Panel = ui.component(function(props: Props): Node
 				M.open_plugin_tab(session_id, tab)
 			end,
 			open_action = function(title: string, run: { [string]: any })
-				state.open(k, "terminal", { title = title, run = run })
+				ActionRuns.open(k, title, run :: any)
 			end,
 			new_side_chat = if lanes_card then lanes_card.new_side_chat else nil,
 			fork = if lanes_card then lanes_card.fork else nil,

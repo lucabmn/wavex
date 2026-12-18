@@ -10,6 +10,7 @@ pub fn install(host: &ScriptHost) {
         let previewing = crate::plugins::preview::current().is_some();
         async move {
         let url = arg.field("url").map(crate::auth::text).unwrap_or_default();
+        let of_box = arg.field("box").map(crate::auth::text).filter(|device| !device.is_empty());
         if previewing {
             return Ok(Value::Nil);
         }
@@ -19,6 +20,11 @@ pub fn install(host: &ScriptHost) {
         let Some(dir) = crate::engine::data_dir().map(|d| d.join("favicons")) else {
             return Ok(Value::Nil);
         };
+        let dir = match of_box {
+            Some(device) => crate::box_web::icons(&dir, &device),
+            None => Some(dir),
+        };
+        let Some(dir) = dir else { return Ok(Value::Nil) };
         let path = file_for(&dir, &url);
         if path.is_file() {
             return Ok(Value::from(path.to_string_lossy().as_ref()));

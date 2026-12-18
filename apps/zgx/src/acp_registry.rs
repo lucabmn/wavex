@@ -40,6 +40,10 @@ thread_local! {
 }
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+    register(host);
+}
+
+pub fn register(host: &ScriptHost) {
     let registry = REGISTRY.with(Rc::clone);
     registry.shared.borrow_mut().push(host.shared("acp_registry", registry.value()));
 

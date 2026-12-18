@@ -634,7 +634,8 @@
       "device": {
         "label": "Device",
         "search": "Search devices…",
-        "you": "You"
+        "you": "You",
+        "set_up": "Set up"
       },
       "context_used": "Context used",
       "dismiss": "Dismiss",
@@ -676,6 +677,10 @@
         "capacity": "{n} token capacity",
         "waiting": "Waiting for context usage",
         "unreported": "Context usage not reported by this agent yet"
+      },
+      "carry": {
+        "label": "Bring uncommitted changes",
+        "hint": "Changed and new files go along into the Box."
       }
     },
     "markdown": {
@@ -1833,7 +1838,7 @@
         "remove_failed": "Couldn't remove the device",
         "unreached": "Not reachable right now",
         "trust_title": "Only use a team device with people you trust",
-        "trust_body": "Team members must trust each other. Without a sandbox, agents can read other members' files and local access keys."
+        "trust_body": "Team members must trust each other. Agents on a team device can read other members' files and local access keys."
       }
     },
     "projects": {
@@ -2912,6 +2917,95 @@
       "couldnt": "Couldn't change skill sync",
       "failed": "Wavex couldn't reach skill sync. Try again in a moment.",
       "failed_title": "Couldn't check skill sync"
+    },
+    "boxes": {
+      "title": "Boxes",
+      "description": "A chat in a Box has its own machine, with your project in it and the rest of your files out of reach.",
+      "terms": "box isolated machine cubicle vcpu memory idle env",
+      "loading": "Loading Boxes",
+      "save_failed": "Couldn't save the setting",
+      "here": {
+        "title": "This computer",
+        "terms": "prepare vcpu memory idle stop env files",
+        "ready": "New Boxes start in seconds.",
+        "unprepared": "The first Box takes about five minutes. Prepare now and it starts in seconds.",
+        "preparing": "Preparing. You can keep working.",
+        "preparing_percent": "Preparing, {n}% done. You can keep working.",
+        "prepare": "Prepare",
+        "prepare_failed": "Couldn't prepare Boxes",
+        "state_ready": "Ready",
+        "state_no": "Not available"
+      },
+      "cpus": {
+        "label": "vCPU",
+        "description": "For each new Box.",
+        "value": "{n} vCPU"
+      },
+      "memoryMb": {
+        "label": "Memory",
+        "description": "For each new Box.",
+        "value": "{n} GB"
+      },
+      "idleMinutes": {
+        "label": "Stop when idle",
+        "description": "A stopped Box keeps its files and starts when you write.",
+        "minutes": "{n} minutes",
+        "hours": "{n, plural, one {1 hour} other {# hours}}"
+      },
+      "env": {
+        "label": "Bring local env files",
+        "description": ".env, .env.* and .dev.vars, which Git ignores. To Cubicle only with the switch below."
+      },
+      "cubicle": {
+        "description": "Boxes at cubicle.sh instead of on this computer. Cubicle bills you for them.",
+        "terms": "token connect login env files git sign-in remove",
+        "connected": "Connected",
+        "token": {
+          "label": "Token",
+          "description": "Create one with write access at Cubicle. It stays on this computer.",
+          "connect": "Connect",
+          "remove": "Remove",
+          "remove_title": "Remove the Cubicle token?",
+          "remove_body": "Chats in Cubicle Boxes can't go on until you add one again. The Boxes themselves stay at Cubicle.",
+          "remove_failed": "Couldn't remove the token"
+        }
+      },
+      "logins": {
+        "label": "Bring logins and env files to Cubicle",
+        "description": "Agent logins, your Git sign-in and env files are then on a machine at Cubicle, where everyone in your organization with write access can read them."
+      },
+      "list": {
+        "title": "Your Boxes",
+        "terms": "list start stop delete",
+        "none": "No Boxes yet",
+        "none_description": "Choose a Box under Work in when you start a chat.",
+        "no_owner": "Chat no longer here",
+        "open": "Open {name}",
+        "start": "Start the Box of {name}",
+        "stop": "Stop the Box of {name}",
+        "delete": "Delete the Box of {name}",
+        "delete_chat": "Delete {name} and its Box"
+      },
+      "state": {
+        "creating": "Being made",
+        "running": "Running",
+        "stopped": "Stopped",
+        "failed": "Didn't start",
+        "start": "Starting…",
+        "stop": "Stopping…",
+        "retry": "Trying again…",
+        "delete": "Deleting…"
+      },
+      "delete": {
+        "title": "Delete this Box?",
+        "body": "The Box of “{name}” is deleted. Work in it that was neither pushed nor copied to this computer is lost.",
+        "body_empty": "The Box of “{name}” is deleted.",
+        "failed": "Couldn't delete the Box",
+        "chat_body": "“{name}” and its Box are deleted. Work in the Box that was neither pushed nor copied to this computer is lost.",
+        "chat_body_empty": "“{name}” and its Box are deleted.",
+        "chat_failed": "Couldn't delete the chat",
+        "body_unowned": "Its chat is already gone. Work in the Box that was neither pushed nor copied to this computer is lost."
+      }
     }
   },
   "common": {
@@ -3661,7 +3755,18 @@
       },
       "blocked": {
         "project_gone": "That project is no longer there. Pick another, or none.",
-        "cloud_needs_project": "Cloud chats work in a project. Pick one Cloud can open."
+        "cloud_needs_project": "Cloud chats work in a project. Pick one Cloud can open.",
+        "box_needs_project": "A Box works in a project. Pick one to use it.",
+        "box_needs_git": "A Box needs a project with Git. Pick another, or this computer."
+      },
+      "box": {
+        "local": "Box on this computer",
+        "cubicle": "Cubicle Box",
+        "local_hint": "Keeps the agent apart from your files.",
+        "cubicle_hint": "Runs at Cubicle, on your account.",
+        "first_hint": "The first one takes about five minutes.",
+        "open_settings": "Open Settings",
+        "no_logins": "Your logins don't go to Cubicle. The agent can't answer until you sign in inside the Box."
       }
     },
     "composer": {
@@ -3834,6 +3939,30 @@
     "export": {
       "copied": "Conversation copied as Markdown",
       "empty": "Nothing in this conversation to copy yet"
+    },
+    "box": {
+      "step": {
+        "starting": "Making a Box…",
+        "runtime": "Downloading what a Box needs…",
+        "template": "Preparing the first Box…",
+        "machine": "Starting the Box…",
+        "project": "Copying your project into the Box…",
+        "engine": "Getting the agent ready…"
+      },
+      "first": "{step} This takes about five minutes, only the first time.",
+      "starting": "Starting the Box…",
+      "stopping": "Stopping the Box…",
+      "stopped": "The Box is stopped. It starts when you send.",
+      "stopped_short": "The Box is stopped",
+      "start": "Start",
+      "failed": "The Box didn't start",
+      "failed_unknown": "Something went wrong while the Box was being made.",
+      "action_failed": "That didn't work",
+      "retry": "Try again",
+      "interrupted_stopped": "Interrupted. The Box stopped.",
+      "interrupted_failed": "Interrupted. The Box failed.",
+      "resuming": "Getting the Box ready again…",
+      "waits": "Waiting for the Box"
     }
   },
   "panel": {
@@ -3893,10 +4022,40 @@
       "no_session": "This tab has no session to run in.",
       "offline": "Wavex can't reach this session's device right now.",
       "update": "Update Wavex to use terminals here.",
+      "action_starting": "Starting {name}…",
+      "action_then": "{name} runs once it's ready.",
+      "action_failed": "{name} didn't run",
       "failed": "The terminal didn't open",
       "label": "Terminal"
     },
     "browser": {
+      "device": {
+        "label": "Computer that localhost is on",
+        "heading": "Open localhost on",
+        "here": "This computer",
+        "on": "localhost on {device}",
+        "opening": "Connecting to {device}…",
+        "closed_title": "Nothing is running on port {port}",
+        "closed_body": "{device} is connected, but no server answers at localhost:{port} there.",
+        "unreachable_title": "{device} can't be reached",
+        "unreachable_body": "Check that it's on and Wavex is open there, then try again.",
+        "outdated_title": "Update Wavex on {device}",
+        "outdated_body": "The version there can't open its ports on this computer yet.",
+        "failed_title": "The port couldn't be opened here",
+        "use_here": "Use this computer"
+      },
+      "box": {
+        "on": "{device}",
+        "apart": "This tab is {device}'s: its sign-ins and history are kept apart from yours",
+        "heading": "Open this page on",
+        "taken_title": "Port {port} is in use by a page from {device}",
+        "taken_body": "Close that tab and try again, or open this address on {device}.",
+        "open_on": "Open on {device}",
+        "gone_title": "This Box was deleted",
+        "gone_body": "Its pages and sign-ins went with it.",
+        "kept_out": "A page from a Box was kept out of this tab.",
+        "open_apart": "Open in its own tab"
+      },
       "command": {
         "annotate": "Annotate Element",
         "new_tab": "New Browser Tab",
@@ -3999,6 +4158,8 @@
       "no_project": "No project",
       "actions": "Actions",
       "actions_loading": "Loading actions…",
+      "actions_box_making": "The Box is still being made. Actions can run once it's ready.",
+      "actions_box_failed": "The Box didn't start, so actions can't run.",
       "retry": "Retry",
       "add_action": "Add action",
       "setup_suffix": "{name} (setup)",
@@ -4702,9 +4863,9 @@
         "blocked_none": "Allowed, but not connected: it can't work here until you connect it.",
         "blocked_pending": "Allowed, but signing in isn't finished.",
         "blocked_broken": "Allowed, but the connection stopped working: connect it again.",
-        "blocked_sandbox": "Allowed, but connected accounts don't reach a sandbox yet.",
+        "blocked_sandbox": "Allowed, but connected accounts don't reach a Box yet.",
         "blocked_cloud": "Allowed, but connected accounts don't reach Wavex Cloud yet.",
-        "sandbox": "It runs in a sandbox, which connected accounts don't reach yet. What you allow here applies once they do.",
+        "sandbox": "It runs in a Box, which connected accounts don't reach yet. What you allow here applies once they do.",
         "cloud": "It runs in Wavex Cloud, which connected accounts don't reach yet.",
         "none": "No apps to connect here yet",
         "open": "Open Integrations"
@@ -4902,7 +5063,7 @@
     },
     "place": {
       "host": "On the computer",
-      "sandbox": "In its own sandbox",
+      "sandbox": "In its own Box",
       "cloud": "In the cloud"
     },
     "board": {
@@ -4959,7 +5120,7 @@
       "body": "Its chats stay as ordinary chats, and its folder stays on its computer.",
       "confirm": "Delete agent",
       "failed": "Couldn't delete the agent",
-      "body_sandbox": "{device} deletes its sandbox and the sandbox's disk. Its chats stay as ordinary chats, and its folder stays on {device}.",
+      "body_sandbox": "{device} deletes its Box and everything in it. Its chats stay as ordinary chats, and its folder stays on {device}.",
       "its_computer": "its computer"
     },
     "edit": {
@@ -4992,11 +5153,11 @@
       "place": "Where it works",
       "place_what": {
         "host": "In its folder on {device}, with what that computer has.",
-        "sandbox": "In a machine of its own on {device}, with its folder shared in."
+        "sandbox": "In a Box of its own on {device}, with its folder shared in."
       },
       "place_why": {
-        "signed_out": "Sign in to Wavex to give an agent a sandbox.",
-        "no_sandboxes": "{device} has no available local MicroVM provider.",
+        "signed_out": "Sign in to Wavex to give an agent a Box.",
+        "no_sandboxes": "{device} can't run Boxes.",
         "no_cloud": "Wavex can't run agents in the cloud yet."
       },
       "here": "this computer",
@@ -5013,7 +5174,7 @@
       "voice_hint": "The voice it speaks with on a call. Default is the one from Settings.",
       "more": "More options",
       "less": "Fewer options",
-      "integrations_sandbox": "Connected accounts don't work in a sandbox yet: an agent running there can't reach them. What you allow here applies once they do."
+      "integrations_sandbox": "Connected accounts don't work in a Box yet: an agent running there can't reach them. What you allow here applies once they do."
     },
     "routines": {
       "hint": "A routine sends this agent a prompt on a schedule, with nobody asking.",
@@ -5119,7 +5280,7 @@
       "failed": "Couldn't make the change",
       "answer_failed": "Couldn't answer the request",
       "unknown_note": "Update Wavex to see what it would change. Until then you can only decline it.",
-      "delete_note": "This can't be undone: its name, instructions and settings are gone for good, and so is a sandbox it has. Its chats stay as ordinary chats, and its folder stays on its computer.",
+      "delete_note": "This can't be undone: its name, instructions and settings are gone for good, and so is a Box it has. Its chats stay as ordinary chats, and its folder stays on its computer.",
       "review": {
         "approve": "Confirm approval",
         "decline": "Confirm decline",
@@ -5171,18 +5332,18 @@
       "no_model_body": "This computer doesn't offer it. Pick one here."
     },
     "machine": {
-      "waiting": "Its sandbox is being set up",
-      "creating": "Making its sandbox…",
-      "running": "Its sandbox is running",
-      "stopped": "Its sandbox is stopped",
-      "failed": "Its sandbox couldn't be started",
-      "unavailable": "It has no sandbox yet",
-      "elsewhere": "Its sandbox runs on {device}",
+      "waiting": "Its Box is being set up",
+      "creating": "Making its Box…",
+      "running": "Its Box is running",
+      "stopped": "Its Box is stopped",
+      "failed": "Its Box couldn't be started",
+      "unavailable": "It has no Box yet",
+      "elsewhere": "Its Box runs on {device}",
       "start": "Start",
       "stop": "Stop",
       "retry": "Try again",
       "action_failed": "That didn't work",
-      "unreachable": "{device} can't be reached right now, so how its sandbox stands isn't known."
+      "unreachable": "{device} can't be reached right now, so how its Box stands isn't known."
     },
     "writes": {
       "title": "{who} wants to run {what} in {app}",
@@ -5238,10 +5399,11 @@
         "remove_confirm": "Remove server",
         "remove_failed": "Couldn't remove the server"
       },
-      "vm_off": "Local MicroVMs unavailable · This build has no VM provider.",
-      "vm_ready": "Local MicroVMs available · Choose Sandbox in the agent editor.",
-      "vm_unknown": "Local MicroVMs · Waiting for device status",
-      "vm_remote": "Local MicroVMs unavailable on this device"
+      "box_ready": "Can run agents in a Box",
+      "box_first": "Can run agents in a Box. The first one takes about five minutes.",
+      "box_preparing": "Getting ready for Boxes…",
+      "box_off": "No Boxes here. {reason}",
+      "box_none": "Can't run Boxes"
     },
     "call": {
       "label": "Call",
@@ -5249,7 +5411,7 @@
     },
     "archive": {
       "title": "Archive {name}?",
-      "body_sandbox": "{device} stops its sandbox and keeps the sandbox's disk. After you bring the agent back, start the sandbox again from its page."
+      "body_sandbox": "{device} stops its Box and keeps everything in it. After you bring the agent back, start the Box again from its page."
     },
     "groups": {
       "manage": "Manage groups",
@@ -5393,7 +5555,7 @@
         "not_listed": "Not listed by {device}. Kept as it is.",
         "offer_hint": "As {device} lists them. Left at Device default, the device decides.",
         "rehome_note": "Chats it already has stay on the device it ran on, and there they no longer read members' connected accounts. New chats run on the device picked here.",
-        "restricted": "Only Codex and Muse can run on a team device without a sandbox.",
+        "restricted": "Only Codex and Muse can run on a team device: they keep to the agent's own folder.",
         "legacy": "This saved configuration cannot run. Choose Codex or Muse to replace it.",
         "choose_harness": "Choose a harness"
       },
@@ -5707,6 +5869,43 @@
       "body_day": "No agent or chat worked today. Turns, time and tokens show here as soon as one does.",
       "body_week": "No agent or chat worked in the last 7 days. Turns, time and tokens show here as soon as one does.",
       "body_month": "No agent or chat worked in the last 30 days. Turns, time and tokens show here as soon as one does."
+    }
+  },
+  "boxes": {
+    "name": {
+      "box": "Box",
+      "cubicle": "Cubicle Box"
+    },
+    "reason": {
+      "unknown": "Still checking whether a Box can start here.",
+      "local": "Boxes can't run on this computer.",
+      "cubicle": "Needs your Cubicle token."
+    },
+    "failure": {
+      "outdated": "This version of Wavex can't do that yet. Update it in About.",
+      "offline": "Wavex isn't running in the background. Try again in a moment.",
+      "signed_out": "You're signed out. Sign in and try again.",
+      "failed": "Something went wrong. Try again in a moment."
+    },
+    "menu": {
+      "stop": "Stop {name}",
+      "start": "Start {name}",
+      "copy": "Copy to this computer",
+      "busy": "One moment",
+      "delete": "Delete chat and Box…"
+    },
+    "toast": {
+      "start_failed": "Couldn't start the {name}",
+      "stop_failed": "Couldn't stop the {name}",
+      "copying": "Copying to this computer…",
+      "copied": "Copied to this computer",
+      "copied_body": "{n, plural, =0 {No new commits on {branch}.} one {1 commit on {branch}.} other {# commits on {branch}.}} Your open files stay as they are.",
+      "copy_failed": "Couldn't copy to this computer"
+    },
+    "delete": {
+      "with_chat": "{n, plural, one {Its Box is deleted too.} other {Their # Boxes are deleted too.}}",
+      "with_chat_lost": "{n, plural, one {Its Box is deleted too. Work in it that was neither pushed nor copied to this computer is lost.} other {Their # Boxes are deleted too. Work in them that was neither pushed nor copied to this computer is lost.}}",
+      "title": "Delete chat and Box?"
     }
   }
 }

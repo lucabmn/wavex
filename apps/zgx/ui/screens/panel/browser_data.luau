@@ -28,6 +28,19 @@ function M.profile(): string?
 	return "wavex-local"
 end
 
+-- A Box's pages have a profile of their own, named for it, or one that is gone with the tab where none can be kept (screens/panel/ports).
+local BOX = "wavex-box-"
+M.EPHEMERAL = "ephemeral:"
+
+function M.box_of(profile: string?): string?
+	for _, prefix in { BOX, M.EPHEMERAL } do
+		if profile and string.sub(profile, 1, #prefix) == prefix then
+			return string.sub(profile, #prefix + 1)
+		end
+	end
+	return nil
+end
+
 export type Visit = { url: string, title: string?, at: number, count: number?, icon: string? }
 
 M.ENGINES = {
@@ -157,7 +170,7 @@ local function keepable(url: string?): boolean
 end
 
 function M.visit(profile: string, url: string, title: string?)
-	if not M.keep_history:peek() or not keepable(url) then
+	if not M.keep_history:peek() or not keepable(url) or string.sub(profile, 1, #M.EPHEMERAL) == M.EPHEMERAL then
 		return
 	end
 	local now = os.time()
@@ -289,6 +302,22 @@ function M.clear_history(profile: string, since: number?)
 		end
 	end
 	keep(profile, next)
+end
+
+-- The Boxes whose tabs' history is kept.
+function M.boxes_visited(): { string }
+	local out = {}
+	for profile in visits:peek() do
+		local box = M.box_of(profile)
+		if box then
+			table.insert(out, box)
+		end
+	end
+	return out
+end
+
+function M.clear_box_history(box: string, since: number?)
+	M.clear_history(BOX .. box, since)
 end
 
 function M.short(url: string): string

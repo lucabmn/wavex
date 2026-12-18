@@ -1,4 +1,6 @@
 mod antigravity_proxy;
+#[cfg(test)]
+mod box_link_tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -74,7 +76,7 @@ pub fn git_credentials_path(data_dir: &Path) -> PathBuf {
     data_dir.join("cloud").join("git-credentials")
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
     #[serde(default)]
@@ -305,6 +307,7 @@ fn antigravity_slot_is_current(
 }
 
 struct Inner {
+    parent: Option<crate::box_link::Parent>,
     config: BrokerConfig,
     identity: Arc<RunnerIdentity>,
     tokens: Arc<dyn wavex_rpc::TokenSource>,
@@ -357,6 +360,8 @@ impl CredentialBroker {
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
+                parent: (std::env::var_os("WAVEX_BOX_LINK_PORT").is_some()
+                    && std::env::var_os("WAVEX_BOX_LINK_SECRET_FILE").is_some()).then(crate::box_link::Parent::new),
                 config,
                 identity,
                 tokens,
@@ -372,6 +377,10 @@ impl CredentialBroker {
                 antigravity_proxy_init: tokio::sync::Mutex::new(()),
             }),
         }
+    }
+
+    pub(crate) fn parent(&self) -> Option<crate::box_link::Parent> {
+        self.inner.parent.clone()
     }
 
     pub fn config(&self) -> &BrokerConfig {
@@ -401,6 +410,7 @@ impl CredentialBroker {
     }
 
     async fn prime_for_first_run(&self) {
+        if self.inner.parent.is_some() { return; }
         if let Some(grant) = self.github_grant().await {
             let _ = self.git_identity(&grant).await;
         }
@@ -513,7 +523,7 @@ impl CredentialBroker {
         force_refresh: bool,
         expected_slot: Option<&str>,
     ) -> GrantOutcome {
-        if !force_refresh {
+        if !force_refresh || self.inner.parent.is_some() {
             return self
                 .grant_within(VaultProvider::Antigravity, GRANT_SLACK, Some(RUN_REVALIDATE))
                 .await;
@@ -557,6 +567,9 @@ impl CredentialBroker {
         min_validity: Duration,
         max_age: Option<Duration>,
     ) -> GrantOutcome {
+        if let Some(parent) = &self.inner.parent {
+            return self.record(provider, parent.grant(provider).await);
+        }
         if let Some(hit) = self.cached(provider, min_validity, max_age) {
             return hit;
         }
@@ -573,6 +586,14 @@ impl CredentialBroker {
         providers: &[VaultProvider],
     ) -> HashMap<VaultProvider, GrantOutcome> {
         let mut out = HashMap::new();
+        if self.inner.parent.is_some() {
+            for &provider in providers {
+                if provider != VaultProvider::Claude {
+                    out.insert(provider, self.grant_for_run(provider).await);
+                }
+            }
+            return out;
+        }
         let mut wanted: Vec<VaultProvider> = Vec::new();
         let hit = |p| self.cached(p, run_min_validity(p), Some(RUN_REVALIDATE));
         for &provider in providers {
@@ -849,6 +870,9 @@ impl CredentialBroker {
         harness: HarnessId,
         request: &mut RunRequest,
     ) -> Result<(), String> {
+        if self.in_box() {
+            self.ensure_installed(harness).await?;
+        }
         match self.grant_for_run(VaultProvider::Github).await {
             GrantOutcome::Granted(grant) => {
                 self.sync_github_files(&grant).await;
@@ -877,6 +901,7 @@ impl CredentialBroker {
                         .insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
                 }
                 None if self.codex_native_login() => {}
+                None if self.in_box() => return Err(box_login_missing(harness)),
                 None => return Err(CODEX_NOT_SIGNED_IN.into()),
             },
             HarnessId::ClaudeCode => match self.prepare_claude_grant().await {
@@ -887,10 +912,11 @@ impl CredentialBroker {
                     request.env.insert("ANTHROPIC_API_KEY".into(), grant.access_token);
                 }
                 None if self.claude_has_login() => {}
+                None if self.in_box() => return Err(box_login_missing(harness)),
                 None => return Err(CLAUDE_NOT_SIGNED_IN.into()),
             },
             other if !cloud_credentials(other).is_empty() => {
-                self.ensure_installed(other).await?;
+                if !self.in_box() { self.ensure_installed(other).await?; }
                 self.prepare_agent(other, request).await?;
             }
             _ => {}
@@ -1028,7 +1054,8 @@ impl CredentialBroker {
                     .await;
                 }
                 CloudDelivery::Api => {
-                    if let Some(value) = opencode_value(credential.vault, grant) {
+                    if let Some(mut value) = opencode_value(credential.vault, grant) {
+                        if self.inner.parent.is_some() { value["refresh"] = json!(""); }
                         handoffs.push(json!({
                             "integrationID": credential.group,
                             "value": value,
@@ -1067,7 +1094,7 @@ impl CredentialBroker {
             self.clear_agent_file(harness, *vault).await;
         }
         if plan.use_grants.is_empty() && !plan.unavailable && !self.agent_native_login(harness) {
-            return Err(not_signed_in(harness));
+            return Err(if self.in_box() { box_login_missing(harness) } else { not_signed_in(harness) });
         }
         Ok(())
     }
@@ -1079,6 +1106,7 @@ impl CredentialBroker {
         let mut plan = AgentPlan::default();
         let mut filled: HashSet<&str> = HashSet::new();
         for credential in credentials {
+            if self.inner.parent.is_some() && credential.vault == VaultProvider::Claude { continue; }
             match outcomes.get(&credential.vault) {
                 Some(GrantOutcome::Granted(grant)) => {
                     if credential.vault == VaultProvider::AnthropicKey && grant.settings.contains_key("baseUrl") {
@@ -1474,6 +1502,7 @@ impl CredentialBroker {
     }
 
     async fn clear_github_files(&self) {
+        if self.inner.parent.is_some() { return; }
         let _files = self.inner.files.lock().await;
         let store = git_credentials_path(&self.inner.config.data_dir);
         if store.exists() {
@@ -1519,7 +1548,7 @@ impl CredentialBroker {
             {
                 GrantOutcome::Granted(grant) => {
                     self.write_claude_credentials(&grant).await;
-                    if pi_entry_managed(&self.inner.config.agents.pi_agent_dir, PI_CLAUDE_ENTRY) {
+                    if self.inner.parent.is_none() && pi_entry_managed(&self.inner.config.agents.pi_agent_dir, PI_CLAUDE_ENTRY) {
                         self.write_agent_file(HarnessId::Pi, VaultProvider::Claude, &grant)
                             .await;
                     }
@@ -1648,14 +1677,34 @@ struct AgentPlan {
     unavailable: bool,
 }
 
+fn check_cli(in_box: bool, harness: HarnessId) -> bool {
+    match harness {
+        HarnessId::Mock => false,
+        HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Cursor => in_box,
+        _ => true,
+    }
+}
+
+fn box_login_missing(harness: HarnessId) -> String {
+    format!("Sign in to {} on the computer running this Box and send again.", wavex_proto::providers::provider_name(harness))
+}
+
+fn install_failure(in_box: bool, name: &str, error: &str) -> String {
+    if in_box {
+        format!("Wavex couldn't install {name} in this Box, so try sending again in a moment.")
+    } else {
+        format!("Couldn't install {name} on this Cloud machine: {error}")
+    }
+}
+
 impl CredentialBroker {
+    fn in_box(&self) -> bool {
+        wavex_proto::is_sandbox_device(self.inner.identity.device_id())
+    }
+
     async fn ensure_installed(&self, harness: HarnessId) -> Result<(), String> {
-        if !self.inner.config.install_missing
-            || matches!(
-                harness,
-                HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Cursor | HarnessId::Mock
-            )
-        {
+        let in_box = self.in_box();
+        if !self.inner.config.install_missing || !check_cli(in_box, harness) {
             return Ok(());
         }
         let slot = lock(&self.inner.installs)
@@ -1664,8 +1713,8 @@ impl CredentialBroker {
             .clone();
         let mut check = slot.lock().await;
         match &*check {
-            InstallCheck::Passed => return Ok(()),
-            InstallCheck::FailedAt(at, why) if at.elapsed() < INSTALL_RETRY => {
+            InstallCheck::Passed if !in_box => return Ok(()),
+            InstallCheck::FailedAt(at, why) if !in_box && at.elapsed() < INSTALL_RETRY => {
                 return Err(why.clone());
             }
             _ => {}
@@ -1676,9 +1725,11 @@ impl CredentialBroker {
             return Ok(());
         }
         if !wavex_harness::install::can_install(harness) {
-            let why = format!(
-                "{name} isn't installed on this Cloud machine, and it has no installer here."
-            );
+            let why = if in_box {
+                format!("{name} has no supported installer for this Box.")
+            } else {
+                format!("{name} isn't installed on this Cloud machine, and it has no installer here.")
+            };
             *check = InstallCheck::FailedAt(Instant::now(), why.clone());
             return Err(why);
         }
@@ -1703,8 +1754,12 @@ impl CredentialBroker {
                 Ok(())
             }
             Err(error) => {
-                tracing::warn!(harness = harness.as_str(), %error, "credentials: installing the agent CLI failed");
-                let why = format!("Couldn't install {name} on this Cloud machine: {error}");
+                if in_box {
+                    tracing::warn!(harness = harness.as_str(), "Box agent installation failed");
+                } else {
+                    tracing::warn!(harness = harness.as_str(), %error, "credentials: installing the agent CLI failed");
+                }
+                let why = install_failure(in_box, name, &error.to_string());
                 *check = InstallCheck::FailedAt(Instant::now(), why.clone());
                 Err(why)
             }
@@ -2204,6 +2259,10 @@ fn clear_pi_entry(pi_dir: &Path, name: &str) {
 
 fn hermes_auth_file(home: &Path) -> PathBuf {
     home.join("auth.json")
+}
+
+pub(crate) fn lock_hermes(home: &Path) -> Result<impl Drop + Send + use<>, String> {
+    flock(&hermes_lock(home))
 }
 
 fn hermes_lock(home: &Path) -> PathBuf {
@@ -2786,9 +2845,15 @@ impl crate::registry::RunEnvironment for CredentialBroker {
     async fn prepare(
         &self,
         harness: HarnessId,
-        _chat_id: Option<&str>,
+        chat_id: Option<&str>,
         request: &mut RunRequest,
     ) -> Result<(), String> {
+        // Model discovery probes Cursor even on machines without its CLI.
+        if self.in_box() && chat_id.is_none() && request.prompt.is_empty()
+            && harness == HarnessId::Cursor && !wavex_harness::install::installed(harness)
+        {
+            return Err("Cursor hasn't been installed in this Box yet.".into());
+        }
         CredentialBroker::prepare(self, harness, request).await
     }
 
@@ -2919,7 +2984,7 @@ fn synthesize_id_token(access_claims: &Value, account_id: Option<&str>, grant: &
     )
 }
 
-fn jwt_payload(token: &str) -> Option<Value> {
+pub(crate) fn jwt_payload(token: &str) -> Option<Value> {
     let payload = token.split('.').nth(1)?;
     let bytes = B64URL.decode(payload.trim_end_matches('=')).ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -4104,5 +4169,29 @@ mod tests {
 
         broker.shutdown();
         upstream_task.abort();
+    }
+}
+
+#[cfg(test)]
+mod boxes_install_tests {
+    use super::*;
+
+    #[test]
+    fn boxes_check_every_builtin_before_use_without_changing_cloud_images() {
+        for harness in HarnessId::ALL {
+            assert_eq!(check_cli(true, harness), harness != HarnessId::Mock);
+        }
+        for harness in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Cursor, HarnessId::Mock] {
+            assert!(!check_cli(false, harness));
+        }
+        assert!(check_cli(false, HarnessId::Pi));
+    }
+
+    #[test]
+    fn boxes_install_failures_do_not_forward_installer_output() {
+        let message = install_failure(true, "Codex", "untrusted diagnostic");
+        assert!(message.contains("Codex") && message.contains("Box"));
+        assert!(!message.contains("diagnostic") && !message.contains("Cloud"));
+        assert_eq!(install_failure(false, "Codex", "detail"), "Couldn't install Codex on this Cloud machine: detail");
     }
 }

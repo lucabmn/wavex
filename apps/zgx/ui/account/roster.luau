@@ -1,5 +1,7 @@
 -- The person's persistent agents and their groups (src/roster.rs), and the changes the agents pages make to them. (`account/agents` is the harnesses.)
 
+local boxes = require("@account/boxes")
+
 local M = {}
 
 export type Place = "host" | "sandbox" | "cloud"
@@ -123,6 +125,15 @@ export type Sandboxes = { known: boolean?, none: boolean?, unavailable: string?,
 export type SandboxAction = "start" | "stop" | "retry"
 
 M.sandboxes = ui.shared("roster.sandboxes", { sandboxes = {} } :: Sandboxes)
+
+-- The same for the pages: whether an agent can have a Box here is what account/boxes says, for agents and chats get the same one. An engine from before Boxes says only yes or no, in words of its own that the pages don't use.
+function M.boxes_here(): Sandboxes
+	local kept, now = M.sandboxes:get(), boxes.now:get()
+	if now.known then
+		return { known = true, unavailable = boxes.reason("local"), sandboxes = kept.sandboxes }
+	end
+	return { known = kept.known, none = kept.unavailable ~= nil, sandboxes = kept.sandboxes }
+end
 
 export type CloudMachine = {
 	agentId: string,

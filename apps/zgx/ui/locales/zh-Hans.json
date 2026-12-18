@@ -634,7 +634,8 @@
       "device": {
         "label": "设备",
         "search": "搜索设备…",
-        "you": "你"
+        "you": "你",
+        "set_up": "去设置"
       },
       "context_used": "已用上下文",
       "dismiss": "关闭",
@@ -676,6 +677,10 @@
         "capacity": "容量 {n} tokens",
         "waiting": "正在等待上下文用量",
         "unreported": "此智能体尚未报告上下文用量"
+      },
+      "carry": {
+        "label": "带上未提交的更改",
+        "hint": "已修改和新增的文件会一并带入 Box。"
       }
     },
     "markdown": {
@@ -1833,7 +1838,7 @@
         "remove_failed": "Couldn't remove the device",
         "unreached": "Not reachable right now",
         "trust_title": "Only use a team device with people you trust",
-        "trust_body": "Team members must trust each other. Without a sandbox, agents can read other members' files and local access keys."
+        "trust_body": "团队成员必须互相信任。团队设备上的智能体可以读取其他成员的文件和本地访问密钥。"
       }
     },
     "projects": {
@@ -2912,6 +2917,95 @@
       "couldnt": "无法更改技能同步",
       "failed": "Wavex 无法连接技能同步。请稍后再试。",
       "failed_title": "无法检查技能同步"
+    },
+    "boxes": {
+      "title": "Box",
+      "description": "Box 中的对话拥有自己的机器，其中只有你的项目，无法访问你的其他文件。",
+      "terms": "box 隔离 机器 cubicle vcpu 内存 空闲 环境变量",
+      "loading": "正在加载 Box",
+      "save_failed": "无法保存设置",
+      "here": {
+        "title": "此电脑",
+        "terms": "准备 vcpu 内存 空闲 停止 环境变量 文件",
+        "ready": "新的 Box 几秒内即可启动。",
+        "unprepared": "首个 Box 约需五分钟。现在准备，之后几秒内即可启动。",
+        "preparing": "正在准备。你可以继续工作。",
+        "preparing_percent": "正在准备，已完成 {n}%。你可以继续工作。",
+        "prepare": "准备",
+        "prepare_failed": "无法准备 Box",
+        "state_ready": "就绪",
+        "state_no": "不可用"
+      },
+      "cpus": {
+        "label": "vCPU",
+        "description": "适用于每个新的 Box。",
+        "value": "{n} vCPU"
+      },
+      "memoryMb": {
+        "label": "内存",
+        "description": "适用于每个新的 Box。",
+        "value": "{n} GB"
+      },
+      "idleMinutes": {
+        "label": "空闲时停止",
+        "description": "已停止的 Box 会保留文件，并在你发送消息时启动。",
+        "minutes": "{n} 分钟",
+        "hours": "{n} 小时"
+      },
+      "env": {
+        "label": "带上本地环境变量文件",
+        "description": ".env、.env.* 和 .dev.vars，即 Git 忽略的文件。只有打开下方的开关，才会带到 Cubicle。"
+      },
+      "cubicle": {
+        "description": "在 cubicle.sh 而非此电脑上运行的 Box。费用由 Cubicle 向你收取。",
+        "terms": "令牌 连接 登录 环境变量 移除",
+        "connected": "已连接",
+        "token": {
+          "label": "令牌",
+          "description": "在 Cubicle 创建一个具有写入权限的令牌。它只保存在此电脑上。",
+          "connect": "连接",
+          "remove": "移除",
+          "remove_title": "移除 Cubicle 令牌？",
+          "remove_body": "在你重新添加令牌之前，Cubicle Box 中的对话无法继续。Box 本身仍保留在 Cubicle。",
+          "remove_failed": "无法移除令牌"
+        }
+      },
+      "logins": {
+        "label": "将登录信息和环境变量文件带到 Cubicle",
+        "description": "智能体登录信息、你的 Git 登录信息和环境变量文件随后会存放在 Cubicle 的机器上，你组织中所有拥有写入权限的人都能读取。"
+      },
+      "list": {
+        "title": "你的 Box",
+        "terms": "列表 启动 停止 删除",
+        "none": "还没有 Box",
+        "none_description": "开始对话时，在“工作位置”中选择 Box。",
+        "no_owner": "对话已不存在",
+        "open": "打开 {name}",
+        "start": "启动 {name} 的 Box",
+        "stop": "停止 {name} 的 Box",
+        "delete": "删除 {name} 的 Box",
+        "delete_chat": "删除 {name} 及其 Box"
+      },
+      "state": {
+        "creating": "正在创建",
+        "running": "运行中",
+        "stopped": "已停止",
+        "failed": "未能启动",
+        "start": "正在启动…",
+        "stop": "正在停止…",
+        "retry": "正在重试…",
+        "delete": "正在删除…"
+      },
+      "delete": {
+        "title": "删除此 Box？",
+        "body": "“{name}”的 Box 将被删除。其中既未推送也未复制到此电脑的工作将会丢失。",
+        "body_empty": "“{name}”的 Box 将被删除。",
+        "failed": "无法删除 Box",
+        "chat_body": "“{name}”及其 Box 将被删除。Box 中既未推送也未复制到此电脑的工作将会丢失。",
+        "chat_body_empty": "“{name}”及其 Box 将被删除。",
+        "chat_failed": "无法删除对话",
+        "body_unowned": "它的对话已不存在。Box 中既未推送也未复制到此电脑的工作将会丢失。"
+      }
     }
   },
   "common": {
@@ -3661,7 +3755,18 @@
       },
       "blocked": {
         "project_gone": "该项目已不存在。请选择其他项目或不选择项目。",
-        "cloud_needs_project": "Cloud 对话需要在项目中运行。请选择 Cloud 可以打开的项目。"
+        "cloud_needs_project": "Cloud 对话需要在项目中运行。请选择 Cloud 可以打开的项目。",
+        "box_needs_project": "Box 需要在项目中运行。请选择一个项目。",
+        "box_needs_git": "Box 需要使用 Git 的项目。请选择其他项目或此电脑。"
+      },
+      "box": {
+        "local": "此电脑上的 Box",
+        "cubicle": "Cubicle Box",
+        "local_hint": "让智能体与你的文件隔离。",
+        "cubicle_hint": "在 Cubicle 运行，使用你的账户。",
+        "first_hint": "首次创建约需五分钟。",
+        "open_settings": "打开设置",
+        "no_logins": "你的登录信息不会带到 Cubicle。在 Box 内登录之前，智能体无法回复。"
       }
     },
     "composer": {
@@ -3834,6 +3939,30 @@
     "export": {
       "copied": "已将对话拷贝为 Markdown",
       "empty": "此对话中尚无可拷贝的内容"
+    },
+    "box": {
+      "step": {
+        "starting": "正在创建 Box…",
+        "runtime": "正在下载 Box 所需的内容…",
+        "template": "正在准备第一个 Box…",
+        "machine": "正在启动 Box…",
+        "project": "正在将项目复制到 Box…",
+        "engine": "正在准备智能体…"
+      },
+      "first": "{step}约需五分钟，仅首次需要。",
+      "starting": "正在启动 Box…",
+      "stopping": "正在停止 Box…",
+      "stopped": "Box 已停止。发送消息时会启动。",
+      "stopped_short": "Box 已停止",
+      "start": "启动",
+      "failed": "Box 未能启动",
+      "failed_unknown": "创建 Box 时出了点问题。",
+      "action_failed": "操作未成功",
+      "retry": "重试",
+      "interrupted_stopped": "已中断。Box 已停止。",
+      "interrupted_failed": "已中断。Box 出现故障。",
+      "resuming": "正在重新准备 Box…",
+      "waits": "正在等待 Box"
     }
   },
   "panel": {
@@ -3893,10 +4022,40 @@
       "no_session": "此标签页没有可供运行的会话。",
       "offline": "Wavex 暂时无法连接到此会话的设备。",
       "update": "更新 Wavex 以在此使用终端。",
+      "action_starting": "正在启动 {name}…",
+      "action_then": "准备好后将运行 {name}。",
+      "action_failed": "{name} 未能运行",
       "failed": "终端未能打开",
       "label": "终端"
     },
     "browser": {
+      "device": {
+        "label": "localhost 所在的电脑",
+        "heading": "在以下电脑打开 localhost",
+        "here": "这台电脑",
+        "on": "{device} 上的 localhost",
+        "opening": "正在连接 {device}…",
+        "closed_title": "端口 {port} 上没有运行任何服务",
+        "closed_body": "已连接 {device}，但那里的 localhost:{port} 没有服务器响应。",
+        "unreachable_title": "无法连接 {device}",
+        "unreachable_body": "请确认它已开机且 Wavex 已打开，然后重试。",
+        "outdated_title": "请更新 {device} 上的 Wavex",
+        "outdated_body": "那里的版本还不能在这台电脑上打开它的端口。",
+        "failed_title": "无法在这台电脑上打开该端口",
+        "use_here": "使用这台电脑"
+      },
+      "box": {
+        "on": "{device}",
+        "apart": "此标签页属于 {device}：其登录信息和历史记录与你的分开保存",
+        "heading": "在以下位置打开此页面",
+        "taken_title": "端口 {port} 正被 {device} 的页面使用",
+        "taken_body": "请关闭该标签页后重试，或在 {device} 上打开此地址。",
+        "open_on": "在 {device} 上打开",
+        "gone_title": "此 Box 已删除",
+        "gone_body": "它的页面和登录信息已一并删除。",
+        "kept_out": "已阻止一个来自 Box 的页面在此标签页中打开。",
+        "open_apart": "在独立标签页中打开"
+      },
       "command": {
         "annotate": "标注元素",
         "new_tab": "新建浏览器标签页",
@@ -3999,6 +4158,8 @@
       "no_project": "无项目",
       "actions": "操作",
       "actions_loading": "正在载入操作…",
+      "actions_box_making": "Box 仍在创建中。准备好后即可运行操作。",
+      "actions_box_failed": "Box 未能启动，因此无法运行操作。",
       "retry": "重试",
       "add_action": "添加操作",
       "setup_suffix": "{name}（初始化）",
@@ -4702,9 +4863,9 @@
         "blocked_none": "已允许，但尚未连接：连接之后它才能在这里工作。",
         "blocked_pending": "已允许，但登录尚未完成。",
         "blocked_broken": "已允许，但连接已失效：请重新连接。",
-        "blocked_sandbox": "已允许，但已连接的账户暂时无法进入沙盒。",
+        "blocked_sandbox": "已允许，但已连接的账户暂时无法在 Box 中使用。",
         "blocked_cloud": "已允许，但已连接的账户暂时无法进入 Wavex Cloud。",
-        "sandbox": "它在沙盒中运行，已连接的账户暂时无法进入沙盒。你在这里允许的内容将在可用后生效。",
+        "sandbox": "它在 Box 中运行，已连接的账户暂时无法在其中使用。你在这里允许的内容将在可用后生效。",
         "cloud": "它在 Wavex Cloud 中运行，已连接的账户暂时无法进入。",
         "none": "这里暂时没有可连接的应用",
         "open": "打开集成"
@@ -4902,7 +5063,7 @@
     },
     "place": {
       "host": "On the computer",
-      "sandbox": "In its own sandbox",
+      "sandbox": "在自己的 Box 中",
       "cloud": "In the cloud"
     },
     "board": {
@@ -4959,7 +5120,7 @@
       "body": "Its chats stay as ordinary chats, and its folder stays on its computer.",
       "confirm": "Delete agent",
       "failed": "Couldn't delete the agent",
-      "body_sandbox": "{device} deletes its sandbox and the sandbox's disk. Its chats stay as ordinary chats, and its folder stays on {device}.",
+      "body_sandbox": "{device} 会删除它的 Box 及其中的所有内容。它的对话会保留为普通对话，它的文件夹会保留在 {device} 上。",
       "its_computer": "its computer"
     },
     "edit": {
@@ -4992,11 +5153,11 @@
       "place": "Where it works",
       "place_what": {
         "host": "In its folder on {device}, with what that computer has.",
-        "sandbox": "In a machine of its own on {device}, with its folder shared in."
+        "sandbox": "在 {device} 上自己的 Box 中，并共享它的文件夹。"
       },
       "place_why": {
-        "signed_out": "Sign in to Wavex to give an agent a sandbox.",
-        "no_sandboxes": "{device} 没有可用的本地微虚拟机提供程序。",
+        "signed_out": "登录 Wavex 后才能为智能体提供 Box。",
+        "no_sandboxes": "{device} 无法运行 Box。",
         "no_cloud": "Wavex can't run agents in the cloud yet."
       },
       "here": "this computer",
@@ -5013,7 +5174,7 @@
       "voice_hint": "The voice it speaks with on a call. Default is the one from Settings.",
       "more": "More options",
       "less": "Fewer options",
-      "integrations_sandbox": "Connected accounts don't work in a sandbox yet: an agent running there can't reach them. What you allow here applies once they do."
+      "integrations_sandbox": "已连接的账户暂时无法在 Box 中使用：在其中运行的智能体无法访问它们。你在这里允许的内容将在可用后生效。"
     },
     "routines": {
       "hint": "A routine sends this agent a prompt on a schedule, with nobody asking.",
@@ -5119,7 +5280,7 @@
       "failed": "Couldn't make the change",
       "answer_failed": "Couldn't answer the request",
       "unknown_note": "Update Wavex to see what it would change. Until then you can only decline it.",
-      "delete_note": "This can't be undone: its name, instructions and settings are gone for good, and so is a sandbox it has. Its chats stay as ordinary chats, and its folder stays on its computer.",
+      "delete_note": "此操作无法撤销：它的名称、指令和设置将永久删除，它的 Box 也会一并删除。它的对话会保留为普通对话，它的文件夹会保留在其电脑上。",
       "review": {
         "approve": "Confirm approval",
         "decline": "Confirm decline",
@@ -5171,18 +5332,18 @@
       "no_model_body": "This computer doesn't offer it. Pick one here."
     },
     "machine": {
-      "waiting": "Its sandbox is being set up",
-      "creating": "Making its sandbox…",
-      "running": "Its sandbox is running",
-      "stopped": "Its sandbox is stopped",
-      "failed": "Its sandbox couldn't be started",
-      "unavailable": "It has no sandbox yet",
-      "elsewhere": "Its sandbox runs on {device}",
+      "waiting": "正在设置它的 Box",
+      "creating": "正在创建它的 Box…",
+      "running": "它的 Box 正在运行",
+      "stopped": "它的 Box 已停止",
+      "failed": "它的 Box 无法启动",
+      "unavailable": "它还没有 Box",
+      "elsewhere": "它的 Box 在 {device} 上运行",
       "start": "Start",
       "stop": "Stop",
       "retry": "Try again",
       "action_failed": "That didn't work",
-      "unreachable": "{device} can't be reached right now, so how its sandbox stands isn't known."
+      "unreachable": "目前无法连接 {device}，因此不知道它的 Box 的状态。"
     },
     "writes": {
       "title": "{who} wants to run {what} in {app}",
@@ -5238,10 +5399,11 @@
         "remove_confirm": "Remove server",
         "remove_failed": "Couldn't remove the server"
       },
-      "vm_off": "本地微虚拟机不可用 · 此版本未包含虚拟机提供程序。",
-      "vm_ready": "本地微虚拟机可用 · 在智能体编辑器中选择沙箱。",
-      "vm_unknown": "本地微虚拟机 · 等待设备状态",
-      "vm_remote": "此设备不支持本地微虚拟机"
+      "box_ready": "可以在 Box 中运行智能体",
+      "box_first": "可以在 Box 中运行智能体。第一个大约需要五分钟。",
+      "box_preparing": "正在为 Box 做准备…",
+      "box_off": "此处无法使用 Box。{reason}",
+      "box_none": "无法运行 Box"
     },
     "call": {
       "label": "Call",
@@ -5249,7 +5411,7 @@
     },
     "archive": {
       "title": "Archive {name}?",
-      "body_sandbox": "{device} stops its sandbox and keeps the sandbox's disk. After you bring the agent back, start the sandbox again from its page."
+      "body_sandbox": "{device} 会停止它的 Box 并保留其中的所有内容。恢复智能体后，请从它的页面再次启动 Box。"
     },
     "groups": {
       "manage": "Manage groups",
@@ -5393,7 +5555,7 @@
         "not_listed": "Not listed by {device}. Kept as it is.",
         "offer_hint": "As {device} lists them. Left at Device default, the device decides.",
         "rehome_note": "Chats it already has stay on the device it ran on, and there they no longer read members' connected accounts. New chats run on the device picked here.",
-        "restricted": "Only Codex and Muse can run on a team device without a sandbox.",
+        "restricted": "只有 Codex 和 Muse 可以在团队设备上运行：它们只会使用智能体自己的文件夹。",
         "legacy": "This saved configuration cannot run. Choose Codex or Muse to replace it.",
         "choose_harness": "Choose a harness"
       },
@@ -5707,6 +5869,43 @@
       "body_day": "今天还没有智能体或对话工作。一旦开始，轮次、时长和 Token 会显示在这里。",
       "body_week": "过去 7 天没有智能体或对话工作。一旦开始，轮次、时长和 Token 会显示在这里。",
       "body_month": "过去 30 天没有智能体或对话工作。一旦开始，轮次、时长和 Token 会显示在这里。"
+    }
+  },
+  "boxes": {
+    "name": {
+      "box": "Box",
+      "cubicle": "Cubicle Box"
+    },
+    "reason": {
+      "unknown": "正在检查能否在此启动 Box。",
+      "local": "此电脑无法运行 Box。",
+      "cubicle": "需要你的 Cubicle 令牌。"
+    },
+    "failure": {
+      "outdated": "此版本的 Wavex 还不支持此操作。请在“关于”中更新。",
+      "offline": "Wavex 后台未运行。请稍后重试。",
+      "signed_out": "你已退出登录。请登录后重试。",
+      "failed": "出了点问题。请稍后重试。"
+    },
+    "menu": {
+      "stop": "停止 {name}",
+      "start": "启动 {name}",
+      "copy": "复制到此电脑",
+      "busy": "请稍候",
+      "delete": "删除对话和 Box…"
+    },
+    "toast": {
+      "start_failed": "无法启动 {name}",
+      "stop_failed": "无法停止 {name}",
+      "copying": "正在复制到此电脑…",
+      "copied": "已复制到此电脑",
+      "copied_body": "{n, plural, =0 {{branch} 上没有新提交。} other {{branch} 上有 # 个提交。}}你打开的文件保持不变。",
+      "copy_failed": "无法复制到此电脑"
+    },
+    "delete": {
+      "with_chat": "{n, plural, one {它的 Box 也会被删除。} other {它们的 # 个 Box 也会被删除。}}",
+      "with_chat_lost": "{n, plural, one {它的 Box 也会被删除。其中既未推送也未复制到此电脑的工作将会丢失。} other {它们的 # 个 Box 也会被删除。其中既未推送也未复制到此电脑的工作将会丢失。}}",
+      "title": "删除对话和 Box？"
     }
   }
 }

@@ -3,7 +3,7 @@ mod member_gate;
 mod peer_gate;
 mod device_stats;
 mod remote_plugins;
-mod project_git;
+pub(crate) mod project_git;
 mod agent_requests;
 mod cloud_agents;
 mod sandboxes;
@@ -1134,6 +1134,9 @@ impl EngineRpc {
             }
             params
         };
+        if wavex_proto::is_sandbox_device(target) {
+            return None;
+        }
         match method {
             methods::LIST_HARNESSES => {
                 let ready = crate::cloud_accounts::ready_harnesses(&self.cloud()).await;
@@ -1320,7 +1323,7 @@ impl EngineRpc {
         config: Option<&ChatConfig>,
     ) -> Result<Option<CloudHost>, RpcError> {
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
-        let on_cloud = |device_id: &str| device_id.starts_with(wavex_proto::CLOUD_DEVICE_PREFIX);
+        let chat_machine = wavex_proto::is_chat_machine;
         let elsewhere = |parent: &str| {
             matches!(wavex_rpc::caller(), wavex_rpc::Caller::Agent { .. })
                 && device_id.is_some_and(|device| !device.is_empty() && device != parent)
@@ -1333,10 +1336,19 @@ impl EngineRpc {
         if device_id.is_some_and(wavex_proto::is_cloud_agent_device) || crate::runner::agent_session().is_some() {
             return Err(RpcError::Failed("Start a task or a side chat with this Cloud agent".into()));
         }
+        if let Some(parent) = parent_chat_id.and_then(|id| self.workspace.chat(id).ok().flatten())
+            && wavex_proto::is_sandbox_device(&parent.device_id)
+        {
+            if let wavex_rpc::Caller::Agent { chat } = wavex_rpc::caller()
+                && (self.workspace.device_id() != parent.device_id || chat.as_deref() != Some(&parent.id)) {
+                return Err(RpcError::Failed("A Box agent can only start a child of its own chat.".into()));
+            }
+            return Ok(Some(CloudHost { device_id: parent.device_id, cwd: parent.cwd, row_written: false }));
+        }
         if !cloud
             && let Some(parent) = parent_chat_id
             && let Some(parent) = self.workspace.chat(parent).map_err(failed)?
-            && on_cloud(&parent.device_id)
+            && chat_machine(&parent.device_id)
             && !elsewhere(&parent.device_id)
         {
             return Ok(Some(CloudHost {
@@ -1349,7 +1361,7 @@ impl EngineRpc {
             return Ok(None);
         }
         if let Some(existing) = self.workspace.chat(chat_id).map_err(failed)?
-            && on_cloud(&existing.device_id)
+            && chat_machine(&existing.device_id)
         {
             return Ok(Some(CloudHost {
                 device_id: existing.device_id,
@@ -1447,6 +1459,123 @@ impl EngineRpc {
         self.local_import
             .as_ref()
             .ok_or_else(|| RpcError::Failed("local import requires a synced workspace".into()))
+    }
+
+    fn box_action_chat(&self, device: &str, root: &str, chat_id: &str, space: &str) -> Result<wavex_proto::Chat, RpcError> {
+        let missing = || RpcError::Failed("This chat doesn't belong to the Box's project.".into());
+        let load = |id: &str| self.workspace.chat(id).ok().flatten().filter(|chat| {
+            chat.device_id == device && chat.space_id.as_deref().is_none_or(|s| s == space)
+        }).ok_or_else(missing);
+        let chat = load(chat_id)?;
+        let mut current = chat.clone();
+        let mut seen = HashSet::new();
+        while current.id != root {
+            if !seen.insert(current.id) { return Err(missing()); }
+            current = load(current.parent_chat_id.as_deref().ok_or_else(missing)?)?;
+        }
+        if current.archived || chat.archived {
+            return Err(RpcError::Failed("Bring the chat back before running a project action.".into()));
+        }
+        Ok(chat)
+    }
+
+    fn project_box(&self, method: &str, params: &serde_json::Value) -> Result<Option<wavex_proto::Sandbox>, RpcError> {
+        let here = self.workspace.device_id();
+        let target = params["targetDeviceId"].as_str().unwrap_or(here);
+        let chat_id = params["chatId"].as_str();
+        let is_box = wavex_proto::is_sandbox_device;
+        let explicit = params["boxDeviceId"].as_str()
+            .or_else(|| is_box(target).then_some(target))
+            .or_else(|| params["deviceId"].as_str().filter(|id| is_box(id)));
+        let host = chat_id.and_then(|id| self.workspace.chat(id).ok().flatten())
+            .map(|chat| chat.device_id).filter(|id| is_box(id));
+        if explicit.is_none() && host.is_none() { return Ok(None); }
+        if !wavex_rpc::caller().is_person() {
+            return Err(RpcError::Failed("Only you can ask the project computer to run or change a Box action.".into()));
+        }
+        if target != here && !is_box(target) { return Ok(None); }
+        let id = explicit.or(host.as_deref()).unwrap();
+        let mismatch = || RpcError::Failed("Choose an action from this Box's own project.".into());
+        if !is_box(id) || is_box(here) || (is_box(target) && target != id) {
+            return Err(mismatch());
+        }
+        let record = self.sandboxes.as_ref().and_then(|keeper| keeper.list().into_iter()
+            .find(|r| r.device_id == id && r.agent_id.is_none())).ok_or_else(mismatch)?;
+        let space = record.space_id.as_deref().ok_or_else(mismatch)?;
+        let root = record.chat_id.as_deref().ok_or_else(mismatch)?;
+        if params["spaceId"].as_str() != Some(space) { return Err(mismatch()); }
+        if method == methods::RUN_PROJECT_ACTION || chat_id.is_some() {
+            self.box_action_chat(id, root, chat_id.ok_or_else(mismatch)?, space)?;
+        }
+        Ok(Some(record))
+    }
+
+    fn resolve_box_action(&self, record: &wavex_proto::Sandbox, params: serde_json::Value) -> Result<serde_json::Value, RpcError> {
+        let p: RunProjectActionParams = parse_params(params)?;
+        let space = self.local_project_action_space(record.space_id.as_deref()
+            .ok_or_else(|| RpcError::Failed("This Box has no project.".into()))?)?;
+        let action = self.project_actions.action(&space.id, std::path::Path::new(&space.path), &p.action_id)
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .ok_or_else(|| RpcError::Failed("Project action not found".into()))?;
+        Ok(serde_json::json!({
+            "targetDeviceId":record.device_id, "chatId":p.chat_id, "spaceId":space.id, "actionId":action.id,
+            "cols":p.cols, "rows":p.rows, "resolvedBoxAction":action,
+        }))
+    }
+
+    async fn run_box_action(&self, record: wavex_proto::Sandbox, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let params = self.resolve_box_action(&record, params)?;
+        let id = &record.device_id;
+        let keeper = self.sandboxes.as_ref().ok_or_else(|| RpcError::Failed("This computer has no such Box.".into()))?;
+        let started = keeper.wake_for_action(&self.workspace, id).await.map_err(RpcError::Failed)?;
+        if let Some(previews) = &self.previews { previews.warm_peer(id); }
+        let offline = || RpcError::Failed("Wavex couldn't reach this Box to run the action.".into());
+        let links = self.links.as_ref().ok_or_else(offline)?;
+        // Presence can lag behind the Box link. Only retry connecting, never the command.
+        if started {
+            links.invalidate(id);
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while links.client(id).await.is_err() {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }).await.map_err(|_| offline())?;
+        }
+        self.forward(id, methods::RUN_PROJECT_ACTION, params).await.map_err(|error| match error {
+            RpcError::Closed | RpcError::Transport(_) => offline(),
+            other => other,
+        })
+    }
+
+    fn box_action_folders(
+        &self,
+        session: Option<&crate::runner::CloudSession>,
+        p: &RunProjectActionParams,
+    ) -> Result<(std::path::PathBuf, std::path::PathBuf), RpcError> {
+        let here = self.workspace.device_id();
+        let unavailable = || RpcError::Failed("The project folder isn't available in this Box.".into());
+        let session = session.filter(|s| s.account == here).ok_or_else(unavailable)?;
+        let chat = self.box_action_chat(here, &session.chat_id, &p.chat_id, &p.space_id)?;
+        let root = std::fs::canonicalize(session.path.as_deref().ok_or_else(unavailable)?).map_err(|_| unavailable())?;
+        let cwd = root.join(chat.cwd.as_deref().unwrap_or(".")).canonicalize().map_err(|_| unavailable())?;
+        if !cwd.starts_with(&root) || !cwd.is_dir() { return Err(unavailable()); }
+        Ok((root, cwd))
+    }
+
+    fn run_resolved_box_action(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let here = self.workspace.device_id();
+        if !wavex_proto::is_sandbox_device(here) || params["targetDeviceId"].as_str() != Some(here)
+            || !matches!(wavex_rpc::caller(), wavex_rpc::Caller::Peer { runner: false, .. })
+        {
+            return Err(RpcError::Failed("Only the destination Box can run this action.".into()));
+        }
+        let action: wavex_proto::ProjectAction = parse_params(params["resolvedBoxAction"].clone())?;
+        let p: RunProjectActionParams = parse_params(params)?;
+        if p.action_id != action.id { return Err(RpcError::BadParams("The action doesn't match.".into())); }
+        let (root, cwd) = self.box_action_folders(crate::runner::session(), &p)?;
+        let run = crate::project_actions::launch_project_action(&self.terminals, &action, &root, &cwd, p.cols, p.rows)
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        self.terminals.associate_chat(&run.terminal.id, &p.chat_id).map_err(|e| RpcError::Failed(e.to_string()))?;
+        RpcReply::value(&run)
     }
 
     fn local_project_action_space(&self, space_id: &str) -> Result<Space, RpcError> {
@@ -2557,7 +2686,7 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::GET_ACP_AGENT_SIGN_IN | methods::SIGN_OUT_ACP_AGENT => Duration::from_secs(90),
         methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
         methods::APPLY_HARNESS_UPDATE => crate::harness_updates::APPLY_REPLY_DEADLINE,
-        methods::CREATE_WORKTREE => Duration::from_secs(120),
+        methods::CREATE_WORKTREE | methods::RUN_PROJECT_ACTION => Duration::from_secs(120),
         methods::RUN_COMMAND => crate::commands::MAX_TIMEOUT + Duration::from_secs(30),
         methods::LIST_MODELS | methods::LIST_COMMANDS => Duration::from_secs(100),
         _ => Duration::from_secs(30),
@@ -2596,7 +2725,7 @@ fn warm_signed_out(
 fn forwardable(method: &str) -> bool {
     // A computer's sandboxes are looked at, started and stopped from any of
     // the person's devices.
-    if voice_remote::handles(method) || routines::handles(method) || sandboxes::handles(method) {
+    if wavex_proto::box_methods::ALL.contains(&method) || voice_remote::handles(method) || routines::handles(method) || sandboxes::handles(method) {
         return true;
     }
     // An agent's main chat is archived and started anew on its home device.
@@ -2783,6 +2912,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_MCP_SERVERS
             | methods::WATCH_ROUTINES
             | methods::WATCH_AGENT_REQUESTS
+            | wavex_proto::box_methods::WATCH_BOXES
             | methods::WATCH_SANDBOXES
             | methods::WATCH_INTEGRATION_REQUESTS
     )
@@ -2807,6 +2937,44 @@ where
 
 fn wants_changes(params: &serde_json::Value) -> bool {
     params.get("changes").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// Says how opening the port went, once, and keeps it open until dropped.
+fn device_port_stream(
+    previews: wavex_preview::PreviewService,
+    params: wavex_proto::WatchDevicePortParams,
+    opens: bool,
+    own_box: bool,
+) -> BoxStream<'static, serde_json::Value> {
+    use wavex_preview::ports::Refusal;
+    use wavex_proto::DevicePortState as State;
+    let opened = async move {
+        // A Box kept here is reached by its link or not at all.
+        let forwarded = if own_box && !previews.box_linked(&params.device_id).await {
+            Some(Err(Refusal::Unreachable(anyhow::anyhow!("The Box isn't running."))))
+        } else if opens {
+            Some(previews.forward_port(&params.device_id, params.port).await)
+        } else {
+            None
+        };
+        let (state, held) = match forwarded {
+            None => (State::Outdated, None),
+            Some(Ok(forward)) => (State::Open { port: forward.port() }, Some(forward)),
+            Some(Err(Refusal::Closed)) => (State::Closed, None),
+            Some(Err(Refusal::Unreachable(error))) => {
+                tracing::debug!(%error, "another device's port is out of reach");
+                (State::Unreachable, None)
+            }
+            Some(Err(Refusal::Local(error))) => (State::Failed { why: error.to_string() }, None),
+        };
+        let said = futures::stream::iter(serde_json::to_value(state).ok());
+        let holding = futures::stream::once(async move {
+            let _held = held?;
+            futures::future::pending::<Option<serde_json::Value>>().await
+        });
+        said.chain(holding.filter_map(|none| async move { none }))
+    };
+    futures::stream::once(opened).flatten().boxed()
 }
 
 type SentRows = (Vec<String>, std::collections::HashMap<String, serde_json::Value>);
@@ -3385,10 +3553,23 @@ impl EngineRpc {
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         // On a team's device, another device is answered a short list.
+        box_gate(&wavex_rpc::caller(),method,&params)?;
         self.peer_gate(method, &params)?;
         // Before retiring voice sessions or the plugin signing key.
         AuthRpc::check_caller(method)?;
         let params = self.agent_gate(method, params)?;
+        if method == methods::MUTATE && params["op"] == "createChat"
+            && let wavex_rpc::Caller::Agent { chat } = wavex_rpc::caller()
+        {
+            let here = self.workspace.device_id();
+            let target = params["deviceId"].as_str().unwrap_or(here);
+            if (wavex_proto::is_sandbox_device(here) || wavex_proto::is_sandbox_device(target))
+                && (!wavex_proto::is_sandbox_device(here) || target != here || params["cloud"] == true
+                    || chat.is_none() || chat.as_deref() != params["parentChatId"].as_str()
+                    || !self.workspace.is_host(chat.as_deref().unwrap_or_default())) {
+                return Err(RpcError::Failed("A Box agent can only start a child in its own Box.".into()));
+            }
+        }
         if let Some(reply) = self.member_view(method, &params) {
             return reply;
         }
@@ -3418,7 +3599,30 @@ impl RpcService for EngineRpc {
             let skills = self.skill_sync.as_ref().ok_or_else(|| RpcError::Failed("Skill sync is unavailable.".into()))?;
             skills.authorize(&params)?;
         }
-        if forwardable(method)
+        let mut params = params;
+        // A Box runs this computer's agents, and is asked about them before it is up.
+        // Answered by falling through: a second pass through `handle` overflows the stack.
+        if matches!(method, methods::LIST_MODELS | methods::LIST_HARNESSES)
+            && params["targetDeviceId"].as_str().is_some_and(wavex_proto::is_sandbox_device)
+            && let Some(fields) = params.as_object_mut()
+        {
+            fields.remove("targetDeviceId");
+            fields.remove("deviceId");
+        }
+        if matches!(method, methods::LIST_PROJECT_ACTIONS | methods::UPSERT_PROJECT_ACTION
+            | methods::DELETE_PROJECT_ACTION | methods::RUN_PROJECT_ACTION)
+        {
+            if method == methods::RUN_PROJECT_ACTION && params.get("resolvedBoxAction").is_some() {
+                return self.run_resolved_box_action(params);
+            }
+            if let Some(record) = self.project_box(method, &params)? {
+                if method == methods::RUN_PROJECT_ACTION {
+                    return Box::pin(self.run_box_action(record, params)).await;
+                }
+                if let Some(fields) = params.as_object_mut() { fields.remove("targetDeviceId"); }
+            }
+        }
+        if (forwardable(method) || (method == methods::MUTATE && !params["box"].is_null()))
             && let Some(target) = params.get("targetDeviceId").and_then(|v| v.as_str())
             && target != self.doc_host.device_id()
         {
@@ -3453,7 +3657,7 @@ impl RpcService for EngineRpc {
                 ))
                 .await;
             }
-            if (target.starts_with(wavex_proto::CLOUD_DEVICE_PREFIX)
+            if (wavex_proto::is_chat_machine(&target)
                 || crate::cloud_accounts::is_cloud_accounts_target(&target))
                 && let Some(reply) = self.answer_for_cloud(&target, method, &params).await
             {
@@ -3538,6 +3742,9 @@ impl RpcService for EngineRpc {
         }
         if agent_requests::handles(method) {
             return Box::pin(self.agent_requests(method, params)).await;
+        }
+        if wavex_proto::box_methods::ALL.contains(&method) {
+            return Box::pin(self.box_rpc(method,params)).await;
         }
         if sandboxes::handles(method) {
             return Box::pin(self.sandboxes(method, params)).await;
@@ -4553,6 +4760,29 @@ impl RpcService for EngineRpc {
                 );
                 Ok(RpcReply::Stream(Box::pin(stream)))
             }
+            methods::WATCH_DEVICE_PORT => {
+                // It listens on this computer, for the window on it.
+                if !wavex_rpc::caller().is_local() {
+                    return Err(RpcError::Failed("Only Wavex on this computer opens a port here".into()));
+                }
+                let p: wavex_proto::WatchDevicePortParams = parse_params(params)?;
+                let previews = self
+                    .previews
+                    .clone()
+                    .ok_or_else(|| RpcError::Failed("Direct connections unavailable".into()))?;
+                if p.port == 0 || p.device_id.is_empty() || p.device_id == self.workspace.device_id() {
+                    return Err(RpcError::BadParams("a port of another device".into()));
+                }
+                let opens = wavex_proto::is_sandbox_device(&p.device_id)
+                    || self.workspace.watch_devices().borrow().iter().any(|device| {
+                        device.id == p.device_id
+                            && device.supports(wavex_proto::capabilities::DEVICE_PORTS_V1)
+                    });
+                let own_box = self.sandboxes.as_ref().is_some_and(|keeper| {
+                    keeper.list().iter().any(|record| record.device_id == p.device_id)
+                });
+                Ok(RpcReply::Stream(device_port_stream(previews, p, opens, own_box)))
+            }
             methods::WATCH_CHATS if wants_changes(&params) => Ok(RpcReply::Stream(
                 keyed_changes_stream(self.workspace.watch_chats(), "id"),
             )),
@@ -4684,6 +4914,10 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&self.harness_updates()?.set_policy(p.harness, p.policy))
             }
             methods::MUTATE => {
+                if params["op"] == "createChat" && !params["box"].is_null() {
+                    let spec: wavex_proto::CreateBox = parse_params(params["box"].clone())?;
+                    return self.create_box(parse_params(params)?,spec);
+                }
                 let p: MutateParams = parse_params(params)?;
                 if let MutateParams::CreateChat {
                     chat_id,
@@ -6440,6 +6674,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn another_devices_port_opens_only_for_this_computer_and_says_what_is_in_the_way() {
+        use futures::StreamExt;
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let ask = |device: &str, port: u16| {
+            rpc.handle(methods::WATCH_DEVICE_PORT, serde_json::json!({ "deviceId": device, "port": port }))
+        };
+        for caller in [wavex_rpc::Caller::Agent { chat: None }, wavex_rpc::Caller::peer(Some("laptop".into()))] {
+            assert!(wavex_rpc::with_caller(caller, ask("old", 3101)).await.is_err());
+        }
+        assert!(ask("old", 0).await.is_err());
+        assert!(ask(&core.device_id, 3101).await.is_err(), "this computer's own");
+        for (device, state) in [("old", "outdated"), ("sbx-1", "unreachable")] {
+            let Ok(RpcReply::Stream(mut said)) = ask(device, 3101).await else { panic!("a stream") };
+            assert_eq!(said.next().await.unwrap()["state"], state);
+            assert!(said.next().await.is_none(), "nothing is held, so nothing is left to watch");
+        }
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn chats_created_by_a_voice_orchestrator_are_top_level() {
         let temp = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble_with_profile(
@@ -8027,5 +8289,378 @@ mod cold_open_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod boxes_tests {
+    use super::*;
+    use wavex_rpc::Caller;
+
+    #[tokio::test]
+    async fn boxes_survive_agent_reconcile_and_children_share_their_host() {
+        let (temp,core) = super::member_gate::tests::own_device();
+        let ws = &core.workspace;
+        ws.create_chat_hosted("root",None,None,Some("sbx-a"),None,Some("/home/wavex/project".into()),None,None).unwrap();
+        let record = serde_json::json!([{"deviceId":"sbx-a","chatId":"root","state":"stopped","createdAt":1}]);
+        std::fs::write(temp.path().join("sandboxes.json"),record.to_string()).unwrap();
+        let edge = std::sync::Arc::new(crate::sandbox::FakeEdge::default());
+        let keeper = crate::sandbox::Sandboxes::open(temp.path(),temp.path(),"parent",
+            std::sync::Arc::new(crate::sandbox::FakeProvider::default()),edge.clone());
+        keeper.reconcile(ws,&[],true).await;
+        assert_eq!(keeper.list().len(),1);
+        assert!(edge.revoked.lock().unwrap().is_empty());
+        let rpc = core.rpc_service();
+        let reply = rpc.handle(methods::MUTATE,serde_json::json!({
+            "op":"createChat","parentChatId":"root","chatId":"child","deviceId":"parent"
+        })).await.unwrap();
+        let RpcReply::Value(result) = reply else { panic!() };
+        assert_eq!(result["deviceId"],"sbx-a");
+        assert_eq!(result["cwd"],"/home/wavex/project");
+        assert!(keeper.delete_box(ws,"sbx-unowned").await.is_err());
+        assert!(edge.revoked.lock().unwrap().is_empty());
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn boxes_progress_independently_and_delete_waits_for_creation() {
+        use crate::sandbox::{FakeEdge, FakeProvider, Sandboxes, SandboxAction};
+        use std::{sync::Arc, time::Duration};
+        use tokio::time::timeout;
+        let (temp, core) = super::member_gate::tests::own_device();
+        let ws = &core.workspace;
+        for (chat, id) in [("a", "sbx-a"), ("b", "sbx-b")] {
+            ws.create_chat_hosted(chat, None, None, Some(id), None, Some("/home/wavex/project".into()), None, None).unwrap();
+        }
+        let edge = Arc::new(FakeEdge::default());
+        let provider = Arc::new(FakeProvider::default());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *provider.hold_create.lock().unwrap() = Some(release.clone());
+        provider.machines.lock().unwrap().insert("sbx-b".into(), false);
+        std::fs::write(temp.path().join("sandboxes.json"),
+            r#"[{"deviceId":"sbx-b","chatId":"b","state":"stopped","createdAt":1}]"#).unwrap();
+        let keeper = Sandboxes::open(temp.path(), temp.path(), "parent", provider.clone(), edge.clone());
+        let creating = serde_json::from_str(r#"{"deviceId":"sbx-a","chatId":"a","state":"creating","createdAt":2}"#).unwrap();
+        keeper.record_chat(ws, creating, false).unwrap();
+        timeout(Duration::from_secs(2), provider.entered.notified()).await.unwrap();
+        let deletion = {
+            let keeper = keeper.clone();
+            let ws = ws.clone();
+            tokio::spawn(async move { keeper.delete_box(&ws, "sbx-a").await })
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::join!(keeper.wake_once(ws, "sbx-b"), keeper.wake_once(ws, "sbx-b"));
+            assert_eq!(provider.starts.load(std::sync::atomic::Ordering::Relaxed), 1);
+            assert!(provider.machines.lock().unwrap()["sbx-b"]);
+            keeper.act(ws, "sbx-b", SandboxAction::Stop).await.unwrap();
+            assert!(!provider.machines.lock().unwrap()["sbx-b"]);
+            keeper.delete_box(ws, "sbx-b").await.unwrap();
+        }).await.unwrap();
+        assert!(!deletion.is_finished());
+        release.notify_one();
+        timeout(Duration::from_secs(2), deletion).await.unwrap().unwrap().unwrap();
+        assert!(provider.machines.lock().unwrap().is_empty());
+        assert!(keeper.list().is_empty());
+        assert_eq!(*edge.revoked.lock().unwrap(), ["sbx-b","sbx-a"]);
+        assert_eq!(edge.issued.lock().unwrap().len(), 1);
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn boxes_deletion_interrupts_a_seed_before_waiting_for_the_lock() {
+        use crate::sandbox::{FakeEdge, FakeProvider, Sandboxes};
+        use std::{sync::Arc, time::Duration};
+        let (temp, core) = super::member_gate::tests::own_device();
+        let ws = &core.workspace;
+        ws.create_chat_hosted("chat", None, None, Some("sbx-seed"), None, Some("/home/wavex/project".into()), None, None).unwrap();
+        let edge = Arc::new(FakeEdge::default());
+        let provider = Arc::new(FakeProvider::default());
+        *provider.hold_seed.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+        let keeper = Sandboxes::open(temp.path(), temp.path(), "parent", provider.clone(), edge.clone());
+        let creating = serde_json::from_str(r#"{"deviceId":"sbx-seed","chatId":"chat","state":"creating","createdAt":2}"#).unwrap();
+        keeper.record_chat(ws, creating, false).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            provider.seeding.notified().await;
+            assert!(provider.machines.lock().unwrap()["sbx-seed"]);
+            assert!(temp.path().join("sbx-seed").is_dir());
+            keeper.delete_box(ws, "sbx-seed").await.unwrap();
+        }).await.unwrap();
+        assert!(provider.machines.lock().unwrap().is_empty());
+        assert!(!temp.path().join("sbx-seed").exists());
+        assert!(keeper.list().is_empty());
+        assert_eq!(*edge.revoked.lock().unwrap(), ["sbx-seed"]);
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn boxes_finish_an_explicit_deletion_after_the_edge_returns_and_the_keeper_restarts() {
+        use crate::sandbox::{FakeEdge, FakeProvider, Sandboxes, SandboxAction};
+        use std::{sync::Arc, time::Duration};
+        let (temp, core) = super::member_gate::tests::own_device();
+        let ws = &core.workspace;
+        ws.create_chat_hosted("chat", None, None, Some("sbx-delete"), None, None, None, None).unwrap();
+        let edge = Arc::new(FakeEdge::default());
+        let provider = Arc::new(FakeProvider::default());
+        provider.machines.lock().unwrap().insert("sbx-delete".into(), false);
+        std::fs::write(temp.path().join("sandboxes.json"),
+            r#"[{"deviceId":"sbx-delete","chatId":"chat","state":"stopped","createdAt":1}]"#).unwrap();
+        let open = || Sandboxes::open(temp.path(), temp.path(), "parent", provider.clone(), edge.clone());
+        let keeper = open();
+        *edge.down.lock().unwrap() = Some("operation timed out".into());
+        let reason = keeper.delete_box(ws, "sbx-delete").await.unwrap_err();
+        assert!(reason.contains("workspace") && !reason.contains("timed out"));
+        assert_eq!(keeper.list()[0].error.as_ref(), Some(&reason));
+        assert!(provider.machines.lock().unwrap().is_empty());
+        drop(keeper);
+        let keeper = open();
+        assert!(keeper.act(ws, "sbx-delete", SandboxAction::Retry).await.is_err());
+        assert_eq!(provider.starts.load(std::sync::atomic::Ordering::Relaxed), 0);
+        *edge.down.lock().unwrap() = None;
+        let mut updates = keeper.watch();
+        keeper.maintain(ws).await;
+        tokio::time::timeout(Duration::from_secs(2), updates.wait_for(|s| s.sandboxes.is_empty())).await.unwrap().unwrap();
+        assert_eq!(*edge.revoked.lock().unwrap(), ["sbx-delete"]);
+        assert!(open().list().is_empty());
+        assert!(ws.chat("chat").unwrap().is_some());
+        assert!(!keeper.pending_removal("sbx-delete"));
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn boxes_list_this_computers_agents_before_they_are_up() {
+        let (_temp, core) = super::member_gate::tests::own_device();
+        let rpc = core.rpc_service();
+        let list = async |params| match rpc.handle(methods::LIST_HARNESSES, params).await.unwrap() {
+            RpcReply::Value(list) => list,
+            _ => panic!("a list"),
+        };
+        let here = list(serde_json::json!({})).await;
+        assert_eq!(list(serde_json::json!({"targetDeviceId": "sbx-a", "deviceId": "sbx-a"})).await, here);
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn boxes_project_actions_stay_on_the_parent_but_never_run_there() {
+        use crate::sandbox::{FakeEdge, FakeProvider, Sandboxes};
+        use serde_json::json;
+        use std::sync::{Arc, atomic::Ordering};
+        let (temp, core) = super::member_gate::tests::own_device();
+        let ws = &core.workspace;
+        let path = temp.path().to_string_lossy().to_string();
+        ws.create_space("project", ws.device_id(), &path, None, true).unwrap();
+        let other = temp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        ws.create_space("other", ws.device_id(), &other.to_string_lossy(), None, true).unwrap();
+        let guest = "/home/wavex/project";
+        let mut records = vec![];
+        for (chat, state) in [("one","stopped"), ("bad","failed"), ("gone","stopped"), ("unknown","running")] {
+            let device = format!("sbx-{chat}");
+            ws.create_chat_hosted(chat, Some("project"), None, Some(&device), None, Some(guest.into()), None, None).unwrap();
+            if chat != "unknown" {
+                records.push(json!({"chatId":chat,"spaceId":"project","state":state,"deviceId":device,"createdAt":1}));
+            }
+        }
+        ws.create_chat_hosted("side", None, None, Some("sbx-one"), None, Some(guest.into()), Some("one".into()), None).unwrap();
+        ws.create_chat("local", Some("project"), None, None, None).unwrap();
+        std::fs::write(temp.path().join("sandboxes.json"), serde_json::to_vec(&records).unwrap()).unwrap();
+        let machines = Arc::new(FakeProvider::default());
+        machines.machines.lock().unwrap().insert("sbx-one".into(), false);
+        let keeper = Sandboxes::open(temp.path(), temp.path(), ws.device_id(), machines.clone(), Arc::new(FakeEdge::default()));
+        let rpc = core.rpc_service().as_ref().clone().with_sandboxes(keeper);
+        let value = async |method, params| match rpc.handle(method, params).await.unwrap() {
+            RpcReply::Value(reply) => reply,
+            _ => panic!("expected a value"),
+        };
+        let mut save = json!({"targetDeviceId":"sbx-one","spaceId":"project",
+            "action":{"name":"Serve","command":"echo saved","icon":"play"}});
+        let saved = value(methods::UPSERT_PROJECT_ACTION, save.clone()).await;
+        let id = &saved["actions"][0]["id"];
+        save["actionId"] = id.clone();
+        save["action"]["command"] = json!("echo changed");
+        let edited = value(methods::UPSERT_PROJECT_ACTION, save.clone()).await;
+        assert_eq!(edited["actions"][0]["command"],"echo changed");
+        assert_eq!(value(methods::LIST_PROJECT_ACTIONS, json!({"spaceId":"project"})).await, edited);
+        assert_eq!(machines.starts.load(Ordering::Relaxed), 0);
+        let run = |chat: &str, target: &str| json!({"targetDeviceId":target,"spaceId":"project",
+            "chatId":chat,"actionId":id,"cols":80,"rows":24,"cwd":path,"command":"echo ignored"});
+        let mut request = run("one", ws.device_id());
+        request["boxDeviceId"] = json!("sbx-one");
+        let record = rpc.project_box(methods::RUN_PROJECT_ACTION, &request).unwrap().unwrap();
+        let outgoing = rpc.resolve_box_action(&record, request).unwrap();
+        assert_eq!(outgoing["targetDeviceId"], "sbx-one");
+        assert_eq!(outgoing["resolvedBoxAction"], edited["actions"][0]);
+        assert!(outgoing.get("cwd").is_none() && outgoing.get("command").is_none());
+        for (chat, target) in [("bad","sbx-bad"), ("unknown","sbx-unknown"), ("local","sbx-one"),
+            ("one","sbx-bad"), ("one","sbx-unknown")] {
+            assert!(rpc.handle(methods::RUN_PROJECT_ACTION, run(chat,target)).await.is_err());
+        }
+        let mut wrong = run("one","sbx-one");
+        wrong["spaceId"] = json!("other");
+        assert!(rpc.handle(methods::RUN_PROJECT_ACTION, wrong.clone()).await.is_err());
+        assert!(rpc.handle(methods::LIST_PROJECT_ACTIONS, wrong).await.is_err());
+        let mut forged = run("local",ws.device_id());
+        forged["resolvedBoxAction"] = edited["actions"][0].clone();
+        assert!(rpc.handle(methods::RUN_PROJECT_ACTION, forged).await.is_err());
+        for caller in [Caller::Peer { device: Some("sbx-one".into()), user: Some(ws.owner().into()), runner:true },
+            Caller::Agent { chat:Some("local".into()) }] {
+            assert!(wavex_rpc::with_caller(caller, rpc.handle(methods::RUN_PROJECT_ACTION,run("one","sbx-one"))).await.is_err());
+        }
+        assert_eq!(machines.starts.load(Ordering::Relaxed), 0);
+        let Err(error) = rpc.handle(methods::RUN_PROJECT_ACTION, run("gone","sbx-gone")).await else { panic!() };
+        assert!(error.to_string().contains("start this Box"));
+        assert_eq!(machines.starts.load(Ordering::Relaxed), 1);
+        for (chat,target) in [("side","sbx-one"), ("one",ws.device_id())] {
+            let Err(error) = rpc.handle(methods::RUN_PROJECT_ACTION, run(chat,target)).await else { panic!() };
+            assert!(error.to_string().contains("reach this Box"), "{error}");
+        }
+        assert_eq!(machines.starts.load(Ordering::Relaxed), 2);
+        assert!(machines.machines.lock().unwrap()["sbx-one"]);
+        assert!(rpc.terminals.chats().is_empty());
+        assert_eq!(value(methods::DELETE_PROJECT_ACTION, save).await["actions"],json!([]));
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn boxes_action_folders_follow_the_guest_checkout_and_its_own_side_chats() {
+        let (temp, core) = super::member_gate::tests::assemble("sbx-one", |dir| crate::EngineProfile::local(dir).unwrap());
+        let ws = &core.workspace;
+        let root = temp.path().join("checkout");
+        let nested = root.join("web");
+        std::fs::create_dir_all(&nested).unwrap();
+        let session = crate::runner::CloudSession {
+            account: "sbx-one".into(), chat_id: "root".into(), path: Some(root.to_string_lossy().into()),
+            branch: None, repo: None,
+        };
+        ws.create_chat_hosted("root", None, None, Some("sbx-one"), None, session.path.clone(), None, None).unwrap();
+        for (id, cwd, parent) in [("side","web",Some("root")), ("escape","..",Some("root")), ("stranger","web",None)] {
+            ws.create_chat_hosted(id, None, None, Some("sbx-one"), None, Some(cwd.into()), parent.map(str::to_owned), None).unwrap();
+        }
+        let rpc = core.rpc_service();
+        let folders = |chat: &str| rpc.box_action_folders(Some(&session), &RunProjectActionParams {
+            space_id:"project".into(), chat_id:chat.into(), action_id:"serve".into(), cols:80, rows:24,
+        });
+        let root = root.canonicalize().unwrap();
+        assert_eq!(folders("root").unwrap(), (root.clone(), root.clone()));
+        assert_eq!(folders("side").unwrap(), (root, nested.canonicalize().unwrap()));
+        assert!(folders("escape").is_err());
+        assert!(folders("stranger").is_err());
+        core.sessions.shutdown().await;
+    }
+
+    #[test]
+    fn only_a_person_can_ask_for_a_box_even_before_forwarding() {
+        for method in wavex_proto::box_methods::ALL.iter().copied().chain([methods::MUTATE]) {
+            let params = serde_json::json!({"op":"createChat","box":{"provider":"local","carryChanges":true}});
+            assert!(box_gate(&Caller::Local, method, &params).is_ok());
+            assert!(box_gate(&Caller::Agent { chat: Some("root".into()) }, method, &params).is_err());
+            assert!(box_gate(&Caller::Peer { device: None, user: None, runner: true }, method, &params).is_err());
+        }
+    }
+}
+
+fn box_gate(caller: &wavex_rpc::Caller, method: &str, params: &serde_json::Value) -> Result<(), RpcError> {
+    if method == wavex_proto::box_methods::SET_CUBICLE_TOKEN &&
+        params["targetDeviceId"].as_str().is_some_and(|id| wavex_proto::is_chat_machine(id) || wavex_proto::is_enrolled_computer(id)) {
+        return Err(RpcError::BadParams("Save your Cubicle token on a personal computer.".into()));
+    }
+    if !caller.is_person() && (wavex_proto::box_methods::ALL.contains(&method)
+        || (method == methods::MUTATE && params["op"] == "createChat" && !params["box"].is_null())) {
+        return Err(RpcError::Failed("Only you can manage Boxes.".into()));
+    }
+    Ok(())
+}
+
+impl EngineRpc {
+    fn keeper(&self) -> Result<&crate::sandbox::Sandboxes,RpcError> {
+        let keeper = self.sandboxes.as_ref().ok_or_else(|| RpcError::Failed("This device can't run Boxes.".into()))?;
+        keeper.runtime().map_err(RpcError::Failed)?;
+        Ok(keeper)
+    }
+
+    fn create_box(&self, params: MutateParams, spec: wavex_proto::CreateBox) -> Result<RpcReply,RpcError> {
+        use wavex_proto::{Sandbox,SandboxState,BoxStep};
+        let MutateParams::CreateChat { chat_id, space_id: Some(space_id), config, branch, cloud:false,
+            parent_chat_id:None, .. } = params else {
+            return Err(RpcError::BadParams("Start a Box in a project with a new chat.".into()));
+        };
+        let keeper = self.keeper()?;
+        let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
+        if let Some(chat) = self.workspace.chat(&chat_id).map_err(failed)? {
+            if keeper.list().iter().any(|r| r.chat_id.as_ref() == Some(&chat_id) && r.device_id == chat.device_id) {
+                return RpcReply::value(&serde_json::json!({"ok":true,"deviceId":chat.device_id,"cwd":chat.cwd}));
+            }
+            return Err(RpcError::BadParams("That chat already exists.".into()));
+        }
+        let space = self.workspace.space(&space_id).map_err(failed)?
+            .filter(|s| s.device_id == self.workspace.device_id())
+            .ok_or_else(|| RpcError::BadParams("Choose a project on the computer that will make the Box.".into()))?;
+        let settings = keeper.boxes().map_err(RpcError::Failed)?;
+        if spec.provider == wavex_proto::BoxProvider::Cubicle && !settings.cubicle.connected {
+            return Err(RpcError::Failed("Connect Cubicle in Settings first.".into()));
+        }
+        let name = std::path::Path::new(&space.path).file_name().and_then(|v| v.to_str())
+            .filter(|n| !n.starts_with('.') && !n.contains(['/', '\\', ':'])).unwrap_or("project");
+        let cwd = format!("/home/wavex/{name}");
+        let device = format!("sbx-{}",uuid::Uuid::new_v4());
+        self.workspace.create_chat_hosted(&chat_id,Some(&space_id),None,Some(&device),config,Some(cwd.clone()),None,None)
+            .map_err(failed)?;
+        if let Some(branch) = branch.filter(|s| !s.is_empty()) {
+            self.workspace.set_chat_branch(&chat_id,&branch).map_err(failed)?;
+        }
+        if !self.workspace.chat(&chat_id).map_err(failed)?.is_some_and(|c| c.device_id == device) {
+            return Err(RpcError::Failed("Another device already created this chat.".into()));
+        }
+        if let Err(error) = keeper.record_chat(&self.workspace,Sandbox {
+            device_id:device.clone(), chat_id:Some(chat_id.clone()), agent_id:None, space_id:Some(space_id),
+            provider:spec.provider, state:SandboxState::Creating, step:Some(BoxStep::Runtime), error:None,
+            created_at:crate::now_ms(),
+        },spec.carry_changes) {
+            if self.workspace.chat(&chat_id).ok().flatten().is_some_and(|c| c.device_id == device) {
+                let _ = self.workspace.delete_chat(&chat_id);
+            }
+            return Err(RpcError::Failed(error));
+        }
+        RpcReply::value(&serde_json::json!({"ok":true,"deviceId":device,"cwd":cwd}))
+    }
+
+    async fn box_rpc(&self, method: &str, params: serde_json::Value) -> Result<RpcReply,RpcError> {
+        use wavex_proto::box_methods::*;
+        let keeper = self.keeper()?.clone();
+        let rt = keeper.runtime().map_err(RpcError::Failed)?;
+        let string = |key: &str| params[key].as_str().ok_or_else(|| RpcError::BadParams(format!("Supply {key}.")));
+        match method {
+            LIST_BOXES => return RpcReply::value(&keeper.boxes().map_err(RpcError::Failed)?),
+            WATCH_BOXES => {
+                let updates = watch_stream(keeper.watch()).map(move |_| serde_json::json!(keeper.boxes().ok()));
+                return Ok(RpcReply::Stream(updates.boxed()));
+            }
+            PREPARE_BOXES => keeper.prepare(),
+            SET_BOX_SETTINGS => keeper.configure(parse_params(params)?).await,
+            SET_CUBICLE_TOKEN => rt.cubicle.save(string("token")?).await,
+            REMOVE_CUBICLE_TOKEN => rt.cubicle.forget(),
+            BOX_ACTION => {
+                let id = string("deviceId")?;
+                let action = string("action")?;
+                if action == "delete" || (action == "retry" && keeper.pending_removal(id)) {
+                    keeper.delete_box(&self.workspace,id).await
+                } else {
+                    let action = parse_params(params["action"].clone())?;
+                    keeper.act(&self.workspace,id,action).await.map(|_| ())
+                }
+            }
+            COPY_BOX_BRANCH => {
+                let chat = string("chatId")?;
+                let record = keeper.list().into_iter().find(|r| r.chat_id.as_deref() == Some(chat))
+                    .ok_or_else(|| RpcError::Failed("This chat has no Box on this computer.".into()))?;
+                if record.state == wavex_proto::SandboxState::Stopped {
+                    keeper.act(&self.workspace,&record.device_id,crate::sandbox::SandboxAction::Start).await
+                        .map_err(RpcError::Failed)?;
+                }
+                return self.copy_box_branch(chat).await;
+            }
+            _ => return Err(RpcError::UnknownMethod(method.into())),
+        }.map_err(RpcError::Failed)?;
+        keeper.changed();
+        RpcReply::value(&serde_json::json!({"ok":true}))
     }
 }

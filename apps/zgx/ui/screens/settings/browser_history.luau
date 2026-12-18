@@ -104,7 +104,11 @@ function M.clear(which: string)
 		return
 	end
 	local back = SPANS[which]
-	data.clear_history(profile, if back then os.time() - back else nil)
+	local since = if back then os.time() - back else nil
+	data.clear_history(profile, since)
+	for _, box in data.boxes_visited() do
+		data.clear_box_history(box, since)
+	end
 	toast.show { title = ui.t("settings.browser.cleared"):get(), tone = "success" }
 end
 

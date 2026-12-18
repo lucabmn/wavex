@@ -10,7 +10,9 @@ local Cargo = require("@ds/composer_cargo")
 local state = require("@app/screens/panel/state")
 local api = require("@app/screens/panel/browser_api")
 local Previews = require("@app/screens/panel/previews")
+local Ports = require("@app/screens/panel/ports")
 local data = require("@app/screens/panel/browser_data")
+local BoxAway = require("@app/screens/chat/box_away")
 local Suggest = require("@app/screens/panel/browser_suggest")
 local ContextMenu = require("@ds/context_menu")
 local SCRIPT = require("@app/screens/panel/annotate_script")
@@ -23,9 +25,6 @@ do
 	if ok then
 		shared = found
 	end
-end
-local function profile_name(): string?
-	return data.profile()
 end
 
 type Tab = state.Tab
@@ -44,6 +43,17 @@ local focused_once = ui.state("panel_browser_focused", {} :: { [string]: boolean
 local webs: { [string]: any } = {}
 local nonces = ui.state("panel_browser_nonces", {} :: { [string]: number })
 local last_chips = ui.state("panel_browser_last_chip", {} :: { [string]: string })
+-- What a tab is to show once the other computer's port is open here.
+-- With `why`, what keeps the address itself from this tab: it is a Box's (Ports.judge), and `at` is where it is here.
+type Waiting = { url: string, device: string, port: number, why: string?, at: string? }
+local waiting = ui.state("panel_browser_waiting", {} :: { [string]: Waiting })
+-- The ports a page itself asked `localhost` for: its API beside it, say.
+local PORTS_JS = "(() => [...new Set(performance.getEntriesByType('resource').map((e) => { try { const u = new URL(e.name); return /^(localhost|127\\.0\\.0\\.1|\\[::1\\])$/.test(u.hostname) ? Number(u.port || (u.protocol === 'https:' ? 443 : 80)) : 0; } catch { return 0; } }).filter(Boolean))])()"
+local MOST_PORTS = 8
+local LET_GO_MS = 250
+-- A Box's port let go of is another's again after this (src/device_ports.rs FADES).
+local SETTLES_MS = 1700
+local DEVICE_NAME = 120
 local FIND_FIELD, FIND_TALLY = 360, 96
 local MOST_PICKS = 24
 
@@ -191,12 +201,56 @@ function M.title(tab: Tab): string?
 	return api.host_of(tab.url)
 end
 
-function M.close(tab: Tab)
-	local web = webs[tab.id] or api.web(`panel-browser-{tab.id}`)
-	webs[tab.id] = nil
+local made_for = ui.state("panel_browser_profile", {} :: { [string]: string })
+
+local function web_name(id: string): string
+	return `panel-browser-{id}`
+end
+
+local function end_page(id: string)
+	local web = webs[id] or api.web(web_name(id))
+	webs[id] = nil
 	pcall(function()
 		web:close()
 	end)
+	Ports.closed(web_name(id))
+	made_for:set_key(id, nil)
+end
+
+-- A Box that went takes its pages with it: those on show and those in tabs behind, before what they kept is deleted.
+ui.effect(function()
+	local gone = Ports.gone:get()
+	if #gone == 0 then
+		return
+	end
+	ui.after(0, function()
+		for id, profile in table.clone(made_for:peek()) do
+			local box = data.box_of(profile)
+			if box and table.find(gone, box) then
+				end_page(id)
+				waiting:set_key(id, nil)
+				Ports.release(id)
+			end
+		end
+		for _, box in gone do
+			data.clear_box_history(box)
+		end
+	end)
+end)
+-- One that went while the app was closed left its history here.
+ui.after(0, function()
+	local kept = Ports.ask("box_web.kept")
+	if type(kept) == "table" then
+		for _, box in data.boxes_visited() do
+			if not table.find(kept, box) then
+				data.clear_box_history(box)
+			end
+		end
+	end
+end)
+
+function M.close(tab: Tab)
+	end_page(tab.id)
 	titles:set_key(tab.id, nil)
 	icons:set_key(tab.id, nil)
 	finding:set_key(tab.id, nil)
@@ -205,6 +259,8 @@ function M.close(tab: Tab)
 	last_chips:set_key(tab.id, nil)
 	session_picks:set_key(tab.id, nil)
 	marked:set_key(tab.id, nil)
+	waiting:set_key(tab.id, nil)
+	Ports.forget(tab.id)
 end
 
 local function read(v: any): any
@@ -273,22 +329,15 @@ end
 
 export type Props = { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())?, profile: string?, [any]: any }
 
-local made_for = ui.state("panel_browser_profile", {} :: { [string]: string })
-
 local function page_for(id: string, profile: string): any
 	local was = made_for:peek()[id]
-	local web = webs[id]
 	if was and was ~= profile then
-		local old = web or api.web(`panel-browser-{id}`)
-		pcall(function()
-			old:close()
-		end)
-		web = nil
-		webs[id] = nil
+		end_page(id)
 	end
+	local web = webs[id]
 	if not web then
-		web = api.web(`panel-browser-{id}`, {
-			profile = profile,
+		web = api.web(web_name(id), {
+			profile = Ports.page(web_name(id), profile),
 			messages = true,
 			new_windows = true,
 			inspectable = data.inspectable:peek(),
@@ -313,7 +362,24 @@ end
 
 local Page: (props: any) -> Node
 M.Browser = ui.component(function(props: Props): Node
-	return ui.presence(profile_name, function(profile: string): Node
+	return ui.presence(function(): string?
+		return Ports.profile(props.tab, read(props.session))
+	end, function(profile: string): Node
+		if profile == Ports.GONE then
+			return ds.EmptyState {
+				icon = "monitor",
+				size = "sm",
+				fill = true,
+				title = ui.t("panel.browser.box.gone_title") :: any,
+				body = ui.t("panel.browser.box.gone_body") :: any,
+				action = {
+					label = ui.t("panel.browser.device.use_here") :: any,
+					on_click = function()
+						Ports.pick(props.tab, nil)
+					end,
+				},
+			}
+		end
 		local with = table.clone(props) :: any
 		with.profile = profile
 		return Page(with)
@@ -329,6 +395,11 @@ Page = ui.component(function(props: Props): Node
 	end
 	local t0 = tab()
 	local web = page_for(id, profile)
+	-- The Box these pages are of, for as long as this view of the tab lasts: on another device the tab gets another page.
+	local box = data.box_of(profile)
+	local function current(): boolean
+		return webs[id] == web
+	end
 	local address = ui.use_state(if t0 and t0.url then t0.url else "")
 	local last_url: string = address:peek()
 	local problem = ui.use_state(nil :: string?)
@@ -351,10 +422,189 @@ Page = ui.component(function(props: Props): Node
 		return true
 	end
 
-	if t0 and t0.url and not has_page(web) then
+	local function shown_url(): string?
+		local u = web.url
+		return if type(u) == "string" then Ports.shown(id, u) else nil
+	end
+	local function device_now(): string?
+		return Ports.device(id, read(props.session))
+	end
+	local rechecked = false
+	local let_go = false
+	local load: (url: string, again: boolean?) -> ()
+	-- Puts the tab on another device. What it shows next loads in that one's profile: in this page where it is the same, and else in a new one, made once this view has gone.
+	local function move(device: string?, url: string)
+		rechecked = false
+		ui.batch(function()
+			waiting:set_key(id, nil)
+			if url ~= "" then
+				state.set_url(key, id, url)
+			end
+			Ports.pick(id, device)
+		end)
+		if url ~= "" and Ports.profile(id, read(props.session)) == profile then
+			load(url)
+		end
+	end
+	-- Goes to an address as it is here, if this page may; `url` is what it reads as.
+	local function go(url: string, at: string)
+		local judged = Ports.judge(web_name(id), at)
+		if judged.is == "open" then
+			web:load(at)
+			return
+		end
+		if judged.is == "box" and judged.device then
+			move(judged.device, url)
+			return
+		end
+		waiting:set_key(id, { url = url, at = at, device = judged.device or "", port = tonumber(string.match(at, "^%a+://[^/]*:(%d+)")) or 80, why = judged.is })
+		if judged.is == "settling" then
+			local w = waiting:peek()[id]
+			ui.after(SETTLES_MS, function()
+				if current() and waiting:peek()[id] == w then
+					waiting:set_key(id, nil)
+					go(url, at)
+				end
+			end)
+		end
+	end
+	-- Loads an address, its port first opened here where `localhost` is another computer.
+	load = function(url: string, again: boolean?)
+		local device = device_now()
+		local port = if device then api.local_port(url) else nil
+		if device and port then
+			-- Nothing answers in a Box that doesn't run; its port is asked for once it does.
+			if not BoxAway.said({ device = device }) then
+				Ports.hold(id, device, port, again)
+			end
+			waiting:set_key(id, { url = url, device = device, port = port })
+			return
+		end
+		if waiting:peek()[id] then
+			waiting:set_key(id, nil)
+		end
+		if let_go and api.local_port(url) then
+			let_go = false
+			ui.after(LET_GO_MS, function()
+				if current() then
+					go(url, url)
+				end
+			end)
+			return
+		end
+		go(url, url)
+	end
+	local box_was_away = false
+	ui.effect(function()
+		local w = waiting:get()[id]
+		if not w or w.why or not current() then
+			box_was_away = false
+			return
+		end
+		if BoxAway.said({ device = w.device }) then
+			box_was_away = true
+			return
+		end
+		-- Read before the Box's turn: asking again for the same address is no change, so only this is heard of.
+		local said = Ports.at(w.device, w.port)
+		if box_was_away then
+			box_was_away = false
+			ui.after(0, function()
+				if current() and waiting:peek()[id] == w then
+					load(w.url, true)
+				end
+			end)
+			return
+		end
+		if said.state == "open" and said.port then
+			ui.after(0, function()
+				if current() and waiting:peek()[id] == w then
+					waiting:set_key(id, nil)
+					go(w.url, api.with_port(w.url, said.port :: number))
+				end
+			end)
+		end
+	end)
+	-- A page that goes to a `localhost` address of its own means the computer it came from.
+	local function reroute(url: any)
+		if type(url) ~= "string" or waiting:peek()[id] or not current() then
+			return
+		end
+		local port = api.local_port(url)
+		if port and device_now() and not Ports.ours(id, port) then
+			web:stop()
+			load(url)
+		end
+	end
+
+	local beside = ui.use_state({} :: { [string]: { device: string, port: number } })
+	local function open_beside()
+		local here = api.local_port(web.url)
+		local device = device_now()
+		if not device or not here or not Ports.ours(id, here) then
+			return
+		end
+		web:eval(PORTS_JS, function(found_ports: any, err: string?)
+			if err or type(found_ports) ~= "table" then
+				return
+			end
+			local n = 0
+			for _, port in found_ports do
+				if type(port) == "number" and n < MOST_PORTS and not Ports.ours(id, port) and not beside:peek()[tostring(port)] then
+					n += 1
+					Ports.hold(id, device, port)
+					beside:set_key(tostring(port), { device = device, port = port })
+				end
+			end
+		end)
+	end
+	ui.effect(function()
+		local opened = false
+		local open_still = false
+		for _, b in beside:get() do
+			local said = Ports.at(b.device, b.port)
+			if said.state == "opening" then
+				open_still = true
+			elseif said.state == "open" and said.port == b.port then
+				opened = true
+			end
+		end
+		if open_still or next(beside:peek()) == nil then
+			return
+		end
+		ui.after(0, function()
+			beside:set({})
+			if opened and current() and not waiting:peek()[id] then
+				web:reload()
+			end
+		end)
+	end)
+
+	if t0 and t0.url and not has_page(web) and not waiting:peek()[id] then
 		local url = t0.url
 		ui.after(0, function()
-			web:load(url)
+			if current() then
+				load(url)
+			end
+		end)
+	end
+
+	-- An address the host kept from this page: it belongs to a Box's tabs. A frame in the page may have asked, so it is for the person to open, beside this.
+	local kept_out = ui.use_state(nil :: string?)
+	do
+		local last = Ports.refused:peek()
+		local seen = if last then last.n else nil
+		ui.effect(function()
+			local now = Ports.refused:get()
+			if not now or now.n == seen then
+				return
+			end
+			seen = now.n
+			if now.web == web_name(id) and current() then
+				ui.after(0, function()
+					kept_out:set(now.url)
+				end)
+			end
 		end)
 	end
 
@@ -366,10 +616,23 @@ Page = ui.component(function(props: Props): Node
 			return
 		end
 		problem:set(nil)
+		kept_out:set(nil)
 		submitted = text
 		last_url = url
+		rechecked = false
 		state.set_url(key, id, url)
-		web:load(url)
+		load(url)
+	end
+	local function wanted_url(): string
+		local w = waiting:peek()[id]
+		return if w then w.url else last_url
+	end
+	local function retry()
+		load(wanted_url(), true)
+	end
+	local function choose(device: string?)
+		let_go = device == nil
+		move(device, wanted_url())
 	end
 
 	local function site(): string?
@@ -399,14 +662,14 @@ Page = ui.component(function(props: Props): Node
 	end
 
 	local function record(url: string?)
-		if type(url) == "string" and has_page(web) and not web.error then
+		if type(url) == "string" and current() and has_page(web) and not web.error then
 			local t = web.title
 			data.visit(profile, url, if type(t) == "string" then t else nil)
 		end
 	end
 	ui.effect(function()
 		local t = web.title
-		local u = web.url
+		local u = shown_url()
 		if type(t) == "string" and t ~= "" and type(u) == "string" then
 			data.retitle(profile, u, t)
 		end
@@ -415,8 +678,8 @@ Page = ui.component(function(props: Props): Node
 	local suggestions: any = nil
 
 	ui.effect(function()
-		local u = web.url
-		if type(u) ~= "string" or u == "" or u == "about:blank" then
+		local u = shown_url()
+		if type(u) ~= "string" or u == "" or u == "about:blank" or not current() then
 			return
 		end
 		local typed = address:peek()
@@ -435,6 +698,9 @@ Page = ui.component(function(props: Props): Node
 	end)
 	ui.effect(function()
 		local t = web.title
+		if not current() then
+			return
+		end
 		local now = titles:peek()[id]
 		local next_title = if type(t) == "string" and t ~= "" then t else nil
 		if now ~= next_title then
@@ -476,7 +742,7 @@ Page = ui.component(function(props: Props): Node
 		end
 	end
 	local address_ref = ui.ref()
-	showing = {
+	local mine: Showing = {
 		id = id,
 		toggle = toggle_annotating,
 		focus_address = function()
@@ -502,11 +768,12 @@ Page = ui.component(function(props: Props): Node
 			return ok and focused == true
 		end,
 	}
+	showing = mine
 	ui.on_cleanup(function()
-		if showing and showing.id == id then
+		if showing == mine then
 			showing = nil
 		end
-		if annotating:peek()[id] then
+		if annotating:peek()[id] and current() then
 			stop_annotating()
 		end
 	end)
@@ -526,6 +793,10 @@ Page = ui.component(function(props: Props): Node
 		end
 		made += 1
 		session_picks:set_key(id, made)
+		if type(pick.url) == "string" then
+			pick = table.clone(pick)
+			pick.url = Ports.shown(id, pick.url)
+		end
 		local marker = if type(pick.marker) == "number" then pick.marker else nil
 		if marker then
 			web:run(`window.__wavexAnnotator && window.__wavexAnnotator.label({marker}, {shared.next_annotation()});`)
@@ -610,12 +881,15 @@ Page = ui.component(function(props: Props): Node
 				end
 				return
 			end
-			ui.call("favicon.fetch", { url = value }):after(function(path: any)
+			ui.call("favicon.fetch", { url = value, box = box }):after(function(path: any)
+				if not current() then
+					return
+				end
 				local now = if type(path) == "string" and path ~= "" then path else nil
 				if icons:peek()[id] ~= now then
 					icons:set_key(id, now)
 				end
-				local u = web.url
+				local u = shown_url()
 				if now and type(u) == "string" then
 					data.set_icon(profile, u, now)
 				end
@@ -636,7 +910,7 @@ Page = ui.component(function(props: Props): Node
 		local items = {}
 		for _, item in shared.cargo:peek() do
 			local a = item.annotation
-			if item.kind == "annotation" and item.tab == id and item.index and a and same_page(a.url, web.url) then
+			if item.kind == "annotation" and item.tab == id and item.index and a and same_page(a.url, shown_url()) then
 				table.insert(items, `\{n:{item.index},selector:{js_string(a.selector)},rect:[]}`)
 			end
 		end
@@ -741,6 +1015,71 @@ Page = ui.component(function(props: Props): Node
 		end,
 	}
 
+	local device_open = ui.use_state(false)
+	local function device_label(): string
+		local device = device_now()
+		return if device then Ports.name(device) else ui.t("panel.browser.device.here"):get()
+	end
+	local function on_localhost(): boolean
+		state.of(key)
+		local w = waiting:get()[id]
+		local t = state.find(key, id)
+		return api.local_port(if w then w.url elseif t then t.url else nil) ~= nil
+	end
+	-- On a Box it is there for every page: none of them has the person's sign-ins.
+	local device_menu = ui.show(function(): boolean
+		return box ~= nil or (on_localhost() and #Ports.others(device_now()) > 0)
+	end, ContextMenu {
+		open = device_open,
+		label = ui.t("panel.browser.device.label"),
+		shrink = 0,
+		items = function(): { any }
+			local current = device_now()
+			local entries: { any } = {
+				{ heading = ui.t(if on_localhost() then "panel.browser.device.heading" else "panel.browser.box.heading"):get() },
+				{ label = ui.t("panel.browser.device.here"):get(), icon = "laptop", checked = function(): boolean
+					return current == nil
+				end, on_select = function()
+					choose(nil)
+				end },
+			}
+			for _, d in Ports.others(current) do
+				table.insert(entries, { label = d.name, icon = "monitor", checked = function(): boolean
+					return current == d.id
+				end, on_select = function()
+					choose(d.id)
+				end })
+			end
+			return entries
+		end,
+		ui.button {
+			id = `panel-browser-device-{id}`,
+			label = function(): string
+				return ui.t(if on_localhost() then "panel.browser.device.on" else "panel.browser.box.on", { device = device_label() }):get()
+			end,
+			-- zgx-lint: allow(untracked-get)
+			tooltip = (if box then ui.t("panel.browser.box.apart", { device = Ports.name(box) }) else ui.t("panel.browser.device.label")):get(),
+			h = 20,
+			px = "$space.2",
+			rounded = "$radius.full",
+			bg = "$wavex.secondary.bg",
+			hover = { bg = "$wavex.secondary.hover" },
+			active = { bg = "$wavex.secondary.active" },
+			cursor = "pointer",
+			on_click = function()
+				device_open:set(not device_open:peek())
+			end,
+			FadeText {
+				device_label,
+				literal = true,
+				max_w = DEVICE_NAME,
+				text_size = "$font.size.xs",
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+			},
+		},
+	})
+
 	local field_row = ui.row {
 		ref = field_box,
 		grow = 1,
@@ -766,6 +1105,7 @@ Page = ui.component(function(props: Props): Node
 			trailing = ui.row {
 				items = "center",
 				gap = "$space.1",
+				device_menu,
 				ui.show(zoomed, ui.button {
 					id = `panel-browser-zoom-{id}`,
 					label = function(): string
@@ -939,6 +1279,41 @@ Page = ui.component(function(props: Props): Node
 			text_size = "$font.size.sm",
 			line_height = "$font.line.sm",
 			wrap = true,
+		},
+	})
+
+	local kept_out_line = ui.show(function(): boolean
+		return kept_out:get() ~= nil
+	end, ui.row {
+		id = `panel-browser-kept-out-{id}`,
+		w_full = true,
+		shrink = 0,
+		px = "$space.3",
+		pb = "$space.2",
+		gap = "$space.2",
+		items = "center",
+		live = "polite",
+		ui.text { ui.t("panel.browser.box.kept_out"), grow = 1, shrink = 1, min_w = 0, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" },
+		ds.Button {
+			tone = "ghost",
+			size = "sm",
+			on_click = function()
+				local url = kept_out:peek()
+				kept_out:set(nil)
+				if url and props.open_url and api.allowed(url) then
+					props.open_url(url)
+				end
+			end,
+			ui.text { ui.t("panel.browser.box.open_apart") },
+		},
+		IconButton {
+			icon = "close",
+			size = "sm",
+			tone = "quiet",
+			label = ui.t("common.close"),
+			on_click = function()
+				kept_out:set(nil)
+			end,
 		},
 	})
 
@@ -1305,10 +1680,112 @@ Page = ui.component(function(props: Props): Node
 	preview_list = services
 
 	local failed_url: string? = nil
+	local going: string? = nil
+
+	local function reaching(): string?
+		local w = waiting:get()[id]
+		if w and not w.why and BoxAway.said({ device = w.device }) then
+			return "box"
+		end
+		return if w then w.why or Ports.at(w.device, w.port).state else nil
+	end
+	local function away(): Node
+		return ui.column {
+			id = `panel-browser-away-{id}`,
+			w_full = true,
+			grow = 1,
+			min_h = 0,
+			live = "polite",
+			ui.presence(function(): string
+				local w = waiting:get()[id]
+				local now = reaching()
+				return `{if now == nil or now == "open" then "opening" else now} {if w then `{w.device}:{w.port}` else ""}`
+			end, function(shown: string): Node
+				local which = string.match(shown, "^%S+") or "opening"
+				local w = waiting:peek()[id]
+				local args = { device = if w then Ports.name(w.device) else "", port = if w then tostring(w.port) else "" }
+				if which == "box" then
+					return BoxAway.View {
+						icon = "global",
+						target = function(): any
+							return if w then { device = w.device } else nil
+						end,
+					}
+				end
+				if which == "taken" or which == "gone" then
+					local there = if w and which == "taken" then w.device else nil
+					return ds.EmptyState {
+						icon = "monitor",
+						size = "sm",
+						fill = true,
+						title = ui.t(`panel.browser.box.{which}_title`, args) :: any,
+						body = ui.t(`panel.browser.box.{which}_body`, args) :: any,
+						action = { label = ui.t("common.retry") :: any, on_click = retry },
+						secondary = if w and there
+							then {
+								label = ui.t("panel.browser.box.open_on", args) :: any,
+								on_click = function()
+									move(there, Ports.there(there, w.at or w.url))
+								end,
+							}
+							else nil,
+					}
+				end
+				if which == "settling" then
+					return ui.column {
+						w_full = true,
+						grow = 1,
+						items = "center",
+						justify = "center",
+						-- zgx-lint: allow(untracked-get)
+						ds.ProgressRing { size = 18, tone = "neutral", label = ui.t("common.loading"):get() },
+					}
+				end
+				if which == "opening" then
+					return ui.column {
+						w_full = true,
+						grow = 1,
+						items = "center",
+						justify = "center",
+						gap = "$space.3",
+						ds.ProgressRing {
+							size = 18,
+							tone = "neutral",
+							-- zgx-lint: allow(untracked-get)
+							label = ui.t("panel.browser.device.opening", args):get(),
+						},
+						ui.text { ui.t("panel.browser.device.opening", args), text_size = "$font.size.sm", color = "$text.secondary" },
+					}
+				end
+				local known = which == "closed" or which == "unreachable" or which == "outdated"
+				return ds.EmptyState {
+					icon = if which == "unreachable" then "wifi-off" else "monitor",
+					size = "sm",
+					fill = true,
+					title = ui.t(`panel.browser.device.{if known then which else "failed"}_title`, args) :: any,
+					body = if known
+						then ui.t(`panel.browser.device.{which}_body`, args) :: any
+						else function(): string
+							return if w then Ports.at(w.device, w.port).why or "" else ""
+						end,
+					action = { label = ui.t("common.retry") :: any, on_click = retry },
+					secondary = {
+						label = ui.t("panel.browser.device.use_here") :: any,
+						on_click = function()
+							choose(nil)
+						end,
+					},
+				}
+			end, { w_full = true, grow = 1, min_h = 0 }),
+		}
+	end
 
 	local content = ui.presence(function(): string
-		return if has_page(web) then "page" else "start"
+		return if waiting:get()[id] then "away" elseif has_page(web) then "page" else "start"
 	end, function(which: string): Node
+		if which == "away" then
+			return away()
+		end
 		if which == "start" then
 			return ui.column {
 				id = `panel-browser-start-{id}`,
@@ -1358,18 +1835,29 @@ Page = ui.component(function(props: Props): Node
 					committed:set(false)
 					crashed:set(false)
 					dismissed:set(false)
+					going = e.url
+					reroute(e.url)
 				elseif type(e) == "table" and e.kind == "committed" then
 					committed:set(true)
+					rechecked = false
 				end
 				if type(e) == "table" and e.kind == "committed" and annotating:peek()[id] then
 					on_state("cancelled")
 				end
 				if type(e) == "table" and e.kind == "failed" and type(e.url) == "string" and e.url ~= "" then
 					failed_url = e.url
+					local port = api.local_port(e.url)
+					if port and e.url == going and not rechecked and not committed:peek() and device_now() and Ports.ours(id, port) then
+						-- The port still stands open here; whether anything answers behind it is for the other computer to say.
+						rechecked = true
+						load(Ports.shown(id, e.url), true)
+					end
 				end
 				if type(e) == "table" and e.kind == "finished" then
 					restore_marks()
 					find_icon()
+					open_beside()
+					ui.after(3000, open_beside)
 				end
 			end,
 			on_download = function(d: any)
@@ -1377,7 +1865,14 @@ Page = ui.component(function(props: Props): Node
 			end,
 			on_new_window = function(url: string)
 				if props.open_url and api.allowed(url) then
-					props.open_url(url)
+					-- At once, so the new tab's page is never made before it is known whose it is.
+					ui.batch(function()
+						props.open_url(Ports.shown(id, url))
+						local opened = state.of(key).active
+						if opened and opened ~= id then
+							Ports.inherit(id, opened)
+						end
+					end)
 				end
 			end,
 		}
@@ -1393,7 +1888,9 @@ Page = ui.component(function(props: Props): Node
 			or string.find(l, "internet connection", 1, true) ~= nil
 			or string.find(l, "not connected", 1, true) ~= nil
 	end
-	local trouble = ui.show(failed, ui.column {
+	local trouble = ui.show(function(): boolean
+		return waiting:get()[id] == nil and failed()
+	end, ui.column {
 		absolute = true,
 		left = 0,
 		right = 0,
@@ -1437,7 +1934,11 @@ Page = ui.component(function(props: Props): Node
 				action = {
 					label = ui.t("common.retry") :: any,
 					on_click = function()
-						web:reload()
+						if device_now() and api.local_port(last_url) then
+							retry()
+						else
+							web:reload()
+						end
 					end,
 				},
 				secondary = {
@@ -1465,6 +1966,7 @@ Page = ui.component(function(props: Props): Node
 		end,
 		bar,
 		problem_line,
+		kept_out_line,
 		find_bar,
 		downloads_bar,
 		ui.column {

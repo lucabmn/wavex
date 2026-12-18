@@ -204,6 +204,11 @@ thread_local! {
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     engine::install(cx);
+    register(host);
+}
+
+/// What the pages ask of the account, on the engine's tasks.
+pub fn register(host: &ScriptHost) {
     let auth = AUTH.with(Rc::clone);
     auth.accounts
         .borrow_mut()
@@ -211,7 +216,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     if !auth.started.get() {
         auth.started.set(true);
         auth.clone().follow();
-        cx.tasks.spawn(auth.clone().restore_deadline());
+        engine::get().spawn(auth.clone().restore_deadline());
     }
 
     let a = auth.clone();

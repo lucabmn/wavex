@@ -2,7 +2,7 @@
 
 local M = {}
 
-export type Target = { chat: string?, space: string?, device: string?, root: string? }
+export type Target = { chat: string?, space: string?, device: string?, root: string?, box: string? }
 
 export type Entry = {
 	name: string,

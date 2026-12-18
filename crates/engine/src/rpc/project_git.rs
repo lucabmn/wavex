@@ -2,7 +2,7 @@
 //! with its history via the device link. Never relay Git diagnostics,
 //! which may contain credentials, or ask the account vault for a token.
 mod github;
-mod transfer;
+pub(crate) mod transfer;
 use super::{EngineRpc, RpcError, RpcReply, session_home_dir};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,6 +20,7 @@ enum Action {
     Push,
     Clone,
     Export,
+    BoxExport,
     Receive,
     ReadBlock,
     WriteBlock,
@@ -100,6 +101,9 @@ fn quiet(program: &str) -> Command {
 
 async fn git(path: &Path, args: &[&str]) -> Result<String, RpcError> {
     let mut cmd = quiet("git");
+    #[cfg(test)]
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", path.join(".unused"))
+        .env("HOME",path).env("XDG_CONFIG_HOME",path);
     if args.first() == Some(&"reset") {
         cmd.env("GIT_LFS_SKIP_SMUDGE", "1");
     }
@@ -358,6 +362,22 @@ impl EngineRpc {
         match req.action {
             Action::Receive | Action::ReadBlock | Action::WriteBlock | Action::CancelCopy => {
                 return transfer::block(&req);
+            }
+            Action::BoxExport => {
+                let session = crate::runner::session()
+                    .filter(|s| wavex_proto::is_sandbox_device(self.workspace.device_id())
+                        && Some(s.chat_id.as_str()) == req.space.as_deref())
+                    .ok_or_else(|| fail("This Box does not own the chat."))?;
+                let path = Path::new(session.path.as_deref().ok_or_else(|| fail("The Box has no project."))?);
+                let status = Status::read(path).await?;
+                let mut req = req;
+                req.branch = Some(status.branch.clone());
+                req.head = Some(status.head.clone());
+                req.origin = status.origin.clone();
+                let mut result = transfer::export(path, &req, &status).await?;
+                result["branch"] = json!(status.branch);
+                result["head"] = json!(status.head);
+                return Ok(result);
             }
             Action::Login => return github::start().await,
             Action::LoginStatus => return github::poll(req.flow.as_deref()).await,

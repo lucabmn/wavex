@@ -1283,7 +1283,7 @@ impl Bridge {
     }
 
     fn blame_as(&self, error: &str, loading: bool) {
-        if !loading && preview::refused(error) {
+        if !loading && (preview::refused(error) || crate::box_web::refused(error)) {
             return;
         }
         let loaded = self.loaded.borrow().clone();

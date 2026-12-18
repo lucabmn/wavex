@@ -416,6 +416,7 @@ struct DocHostInner {
     config: DocHostConfig,
     sessions: Mutex<Option<SessionsEngine>>,
     quiesced: AtomicBool,
+    boxes: std::sync::OnceLock<crate::sandbox::Sandboxes>,
     boot_recovery_finished: AtomicBool,
     quiesce_generation: AtomicU64,
     #[cfg(test)]
@@ -1330,6 +1331,7 @@ impl DocHost {
                 config,
                 sessions: Mutex::new(None),
                 quiesced: AtomicBool::new(false),
+                boxes: Default::default(),
                 boot_recovery_finished: AtomicBool::new(false),
                 quiesce_generation: AtomicU64::new(0),
                 #[cfg(test)]
@@ -1747,7 +1749,7 @@ impl DocHost {
     fn thaw_recovered_queue(&self, handle: &ChatDocHandle, sessions: &SessionsEngine) {
         // Nobody sits at a cloud machine or reaches a team's device who
         // could send on what a restart left waiting.
-        let unattended = wavex_proto::is_cloud_device(&self.inner.config.device_id, "")
+        let unattended = wavex_proto::is_chat_machine(&self.inner.config.device_id)
             || self.is_members_own_chat(&handle.chat_id);
         if !handle.queue_frozen_by_recovery.load(Ordering::Acquire)
             || !unattended
@@ -4149,7 +4151,7 @@ impl DocHost {
     }
 
     fn personal_queue(&self, chat_id: &str) -> bool {
-        !wavex_proto::is_cloud_device(&self.inner.config.device_id, "")
+        !wavex_proto::is_chat_machine(&self.inner.config.device_id)
             && self.workspace().is_none_or(|ws| ws.team_device().is_none())
             && self.is_host(chat_id)
     }
@@ -4284,6 +4286,10 @@ impl DocHost {
         Ok(id)
     }
 
+    pub(crate) fn set_boxes(&self, boxes: crate::sandbox::Sandboxes) {
+        let _ = self.inner.boxes.set(boxes);
+    }
+
     fn unarchive_on_send(&self, chat_id: &str) {
         let Some(workspace) = self.workspace() else {
             return;
@@ -4295,6 +4301,9 @@ impl DocHost {
                 }
             }
             _ => {}
+        }
+        if let Some(boxes) = self.inner.boxes.get() {
+            boxes.wake(&workspace, chat_id);
         }
     }
 

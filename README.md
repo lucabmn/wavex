@@ -75,6 +75,21 @@ For an existing checkout or a hosted repository, choose **More Git options** or 
 
 Each computer keeps its own files. Uncommitted edits, ignored files and local credentials stay on that computer.
 
+## Run a chat in a Box
+
+A Box is an isolated Linux machine for one chat. The agent gets your project there and can't reach the rest of your files.
+
+1. Pick a project with Git and start a new chat.
+2. Under **Work in**, choose **Box on this computer** and send your message. The first Box takes about five minutes; later ones start in seconds. **Settings → Boxes → Prepare** does that work ahead of time.
+3. Work as usual. Terminals, changes, Git and previews belong to the Box, and a web server you start there opens in your preview panel. In the built-in browser, `localhost:3000` beside a Box chat is the Box's port 3000. Each Box has its own browser sign-ins, which are deleted with it.
+4. Push from the Box, or choose **Copy to this computer** in the chat's menu to get its branch into your local repository. Your open files stay as they are.
+
+Your branch comes along with unpushed commits, uncommitted changes, `.env` files, your Git sign-in, agent logins and personal skills. Ignored folders such as `node_modules` and your SSH keys stay behind, so install dependencies in the Box. The agent in a Box can read what came along, and it has internet access.
+
+A Box stops when idle and starts again when you write. Deleting the chat deletes its Box, with any work you neither pushed nor copied.
+
+**Cubicle:** to run Boxes at [cubicle.sh](https://cubicle.sh) instead, add your own token in **Settings → Boxes**. Cubicle bills you for them. Logins, your Git sign-in and env files go there only after you turn that on.
+
 ## Multi-device sync (optional)
 
 Sign in to start an agent on one device and follow or drive it from another:

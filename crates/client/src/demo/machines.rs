@@ -75,7 +75,11 @@ impl DemoMachines {
                 MAC.to_owned(),
                 vec![Sandbox {
                     device_id: SANDBOX.into(),
-                    agent_id: "quill".into(),
+                    agent_id: Some("quill".into()),
+                    chat_id: None,
+                    space_id: None,
+                    provider: wavex_proto::BoxProvider::Local,
+                    step: None,
                     state: SandboxState::Running,
                     error: None,
                     created_at: now - 9 * DAY,

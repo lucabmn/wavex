@@ -1559,7 +1559,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					part(ui.div { color = "$text.tertiary", Icon { name = "git-branch", size = 11 } }, "branch", s.branch, s.device == nil)
 				end
 				if s.device then
-					part(ui.div { color = "$text.tertiary", Icon { name = if s.device == "Cloud" then "cloud" else "monitor", size = 11 } }, "device", s.device, true)
+					part(ui.div { color = "$text.tertiary", Icon { name = if s.box then "box" elseif s.device == "Cloud" then "cloud" else "monitor", size = 11 } }, "device", s.device, true)
 				end
 				table.insert(content, glyph(item))
 				local detail_row: { [any]: any } = { w_full = true, h = 16, gap = "$space.3", items = "center", overflow = "hidden" }

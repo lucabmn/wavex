@@ -1,4 +1,4 @@
--- The sandbox machine of an agent that runs in one: how it stands, and starting, stopping or trying it again. A computer's engine keeps the machines of the agents at home on it: this computer's are published to the pages, and another's are asked of it through this one's engine while a row shows one.
+-- The Box of an agent that runs in one: how it stands, and starting, stopping or trying it again. A computer's engine keeps the machines of the agents at home on it: this computer's are published to the pages, and another's are asked of it through this one's engine while a row shows one.
 
 local ds = require("@ds")
 local toast = require("@ds/toast")
@@ -33,7 +33,7 @@ end
 local function kept_for(a: roster.Agent): roster.Sandboxes?
 	local home = away(a)
 	if not home then
-		return roster.sandboxes:get()
+		return roster.boxes_here()
 	end
 	-- A computer whose Wavex runs no sandboxes says so of itself, and is asked nothing.
 	if sessions.runs_sandboxes(home) == false then

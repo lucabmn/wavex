@@ -238,6 +238,7 @@ fn only_a_cloud_chat_on_an_engine_that_knows_the_store_goes_through_it() {
     let knows = json!(["message-queue-v1", "attachment-store-v1"]);
     let older = json!(["message-queue-v1"]);
     assert!(store_takes_files(Some("cloud-machine"), &knows));
+    assert!(store_takes_files(Some("sbx-box"), &knows), "a Box may still be starting when the first message is sent");
     assert!(!store_takes_files(Some("cloud-machine"), &older));
     assert!(!store_takes_files(Some("cloud-machine"), &Json::Null));
     assert!(!store_takes_files(Some("desktop-at-home"), &knows));

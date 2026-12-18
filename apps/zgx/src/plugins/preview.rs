@@ -63,6 +63,7 @@ pub const BLOCKED: &[&str] = &[
     "github.forget",
     "engine.restart",
     "billing.checkout",
+    "boxes.",
     "cloud.wake",
     "cloud.sleep",
     "cloud.retry",

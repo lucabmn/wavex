@@ -20,12 +20,22 @@ pub(crate) fn note_issued(line: &str) {
     ISSUED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(line.to_string());
 }
 
+/// The commands given to terminals so far, for a test that runs them where there is no window to.
+#[cfg(test)]
+pub(crate) fn all_issued() -> Vec<String> {
+    ISSUED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().cloned().collect()
+}
+
 pub(crate) fn issued(line: &str) -> bool {
     ISSUED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(line)
 }
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     engine::install(cx);
+    register(host);
+}
+
+pub fn register(host: &ScriptHost) {
     host.async_action("terminal.start", |arg| { let allowed = crate::plugins::preview::refuse("terminal.start"); async move { allowed?; start(arg).await } });
     host.async_action("terminal.claimed", |arg| async move { claimed(arg).await });
     host.async_action("terminal.command", |arg| { let allowed = crate::plugins::preview::refuse("terminal.command"); async move { allowed?;

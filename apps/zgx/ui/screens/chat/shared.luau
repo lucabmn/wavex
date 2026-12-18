@@ -5,6 +5,7 @@ local Annotation = require("@ds/annotation")
 local sessions = require("@account/sessions")
 local agents = require("@account/agents")
 local cloud = require("@account/cloud")
+local boxes = require("@account/boxes")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local ChatLinks = require("@app/screens/chat/chat_links")
@@ -1075,6 +1076,7 @@ local here_device = ui.computed(function(): string?
 end)
 
 local function account_key(device: string?): string
+	device = boxes.home(device)
 	if device == nil or device == here_device:get() then
 		return ""
 	end

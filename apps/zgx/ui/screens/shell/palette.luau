@@ -5,6 +5,7 @@ local material = require("@ds/material")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
+local boxes = require("@account/boxes")
 local team = require("@account/team")
 local roster = require("@account/roster")
 local route = require("@app/screens/shell/route")
@@ -33,7 +34,7 @@ local function session_items(): { Item }
 	end
 	local devices: { [string]: string } = {}
 	for _, d in now.devices do
-		devices[d.id] = d.name
+		devices[d.id] = boxes.called(d)
 	end
 	local pinned: { [string]: boolean } = {}
 	for _, id in now.places.pinned do
@@ -57,6 +58,7 @@ local function session_items(): { Item }
 				emoji = if p then (route.look(p.id) or {}).emoji else nil,
 				branch = c.branch,
 				device = devices[c.device],
+				box = boxes.is_box(c.device),
 				archived = archived,
 			},
 			pinned = pinned[c.id],

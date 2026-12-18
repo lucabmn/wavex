@@ -883,7 +883,7 @@ pub(crate) mod tests {
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
-        for words in ["Its sandbox couldn't be started", "Couldn't reach Wavex's servers"] {
+        for words in ["Its Box couldn't be started", "Couldn't reach Wavex's servers"] {
             assert!(texts.iter().any(|t| t == words), "missing {words}: {texts:?}");
         }
         app.click("#agent-machine >> role:button \"Try again\"");
@@ -897,7 +897,7 @@ pub(crate) mod tests {
         // A running one is stopped from here; one this computer can't make says why and offers nothing.
         app.host.run_command("agents_page.boxed_running");
         app.frames(30);
-        assert!(has(&mut app, "Its sandbox is running"), "{:?}", app.texts());
+        assert!(has(&mut app, "Its Box is running"), "{:?}", app.texts());
         app.click("#agent-machine >> role:button \"Stop\"");
         app.frames(20);
         assert_eq!(
@@ -908,8 +908,8 @@ pub(crate) mod tests {
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
-        assert!(texts.iter().any(|t| t == "It has no sandbox yet"), "{texts:?}");
-        assert!(texts.iter().any(|t| t.contains("can't run sandboxes")), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "It has no Box yet"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("Turn on virtualization")), "{texts:?}");
         assert!(app.find("#agent-machine >> role:button").is_none(), "{}", app.tree());
         assert_eq!(warned(&app), Vec::<String>::new());
     }
@@ -1641,7 +1641,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.team");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        let delete_note = "This can't be undone: its name, instructions and settings are gone for good, and so is a sandbox it has. Its chats stay as ordinary chats, and its folder stays on its computer.";
+        let delete_note = "This can't be undone: its name, instructions and settings are gone for good, and so is a Box it has. Its chats stay as ordinary chats, and its folder stays on its computer.";
 
         // One more integration: which one, by the name the engine gave it.
         app.host.run_command("agents_page.ask_allow_integration");
@@ -1776,7 +1776,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_agent_in_a_sandbox_is_told_its_connected_accounts_dont_reach_it_yet() {
-        const WORDS: &str = "Connected accounts don't work in a sandbox yet: an agent running there can't reach them. What you allow here applies once they do.";
+        const WORDS: &str = "Connected accounts don't work in a Box yet: an agent running there can't reach them. What you allow here applies once they do.";
         let asked = Rc::new(RefCell::new(Vec::new()));
         let mut app = pages_with(asked.clone(), two_apps());
         for command in ["signed_in", "hosts", "boxed_running", "open"] {
@@ -2191,8 +2191,8 @@ pub(crate) mod tests {
             "Scout",
             "Otto",
             "Boxed",
-            "In its own sandbox",
-            "Its sandbox is running",
+            "In its own Box",
+            "Its Box is running",
             // What this computer said of itself; the other is off and isn't asked.
             "8.0 of 32 GB memory free · 250 GB disk free · 12 cores",
         ] {
@@ -2747,7 +2747,7 @@ pub(crate) mod tests {
         making(&mut app, "Apart");
         app.click("#agent-edit >> role:button \"Where it works\"");
         app.frames(20);
-        assert!(has(&mut app, "In a machine of its own on MacBook Pro, with its folder shared in."), "{:?}", app.texts());
+        assert!(has(&mut app, "In a Box of its own on MacBook Pro, with its folder shared in."), "{:?}", app.texts());
         app.click("#select-option-2");
         app.frames(20);
         app.click("role:button \"Create agent\"");
@@ -2776,7 +2776,7 @@ pub(crate) mod tests {
         making(&mut app, "Nova");
         app.click("#agent-edit >> role:button \"Where it works\"");
         app.frames(20);
-        for words in ["Sign in to Wavex to give an agent a sandbox.", "Sign in to Wavex to use a private Cloud machine."] {
+        for words in ["Sign in to Wavex to give an agent a Box.", "Sign in to Wavex to use a private Cloud machine."] {
             assert!(has(&mut app, words), "missing {words}: {:?}", app.texts());
         }
         // Pressing a locked one picks nothing.
@@ -2790,13 +2790,13 @@ pub(crate) mod tests {
         app.frames(20);
         assert_eq!(last_save(&asked)["agent"]["place"], json!("host"));
 
-        // Signed in on a computer that can't run sandboxes, it is the engine's own sentence.
+        // Signed in on a computer that can't run Boxes, it is the engine's own sentence.
         app.host.run_command("agents_page.signed_in");
         app.host.run_command("agents_page.no_sandboxes_here");
         making(&mut app, "Nova");
         app.click("#agent-edit >> role:button \"Where it works\"");
         app.frames(20);
-        assert!(has(&mut app, "This version of Wavex can't run sandboxes on this computer yet"), "{:?}", app.texts());
+        assert!(has(&mut app, "Turn on virtualization in this computer's firmware to use Boxes."), "{:?}", app.texts());
         app.click("#select-option-1");
         app.frames(20);
 
@@ -2808,7 +2808,7 @@ pub(crate) mod tests {
         choose(&mut app, "Runs on", 2);
         app.click("#agent-edit >> role:button \"Where it works\"");
         app.frames(20);
-        assert!(has(&mut app, "devbox has no available local MicroVM provider."), "{:?}", app.texts());
+        assert!(has(&mut app, "devbox can't run Boxes."), "{:?}", app.texts());
         app.click("#select-option-1");
         app.frames(20);
         app.click("role:button \"Create agent\"");
@@ -2836,7 +2836,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.edit_boxed");
         app.frames(30);
         assert_eq!(app.error(), None);
-        for words in ["MacBook Pro · In its own sandbox", "Where an agent runs is set when it's made."] {
+        for words in ["MacBook Pro · In its own Box", "Where an agent runs is set when it's made."] {
             assert!(has(&mut app, words), "missing {words}: {:?}", app.texts());
         }
         for picker in ["Runs on", "Where it works"] {
@@ -3300,7 +3300,7 @@ pub(crate) mod tests {
         menu_row(&mut app, "Archive");
         app.frames(30);
         assert!(
-            has(&mut app, "MacBook Pro stops its sandbox and keeps the sandbox's disk. After you bring the agent back, start the sandbox again from its page."),
+            has(&mut app, "MacBook Pro stops its Box and keeps everything in it. After you bring the agent back, start the Box again from its page."),
             "{:?}",
             app.texts()
         );
@@ -3315,7 +3315,7 @@ pub(crate) mod tests {
         menu_row(&mut app, "Delete");
         app.frames(30);
         assert!(
-            has(&mut app, "MacBook Pro deletes its sandbox and the sandbox's disk. Its chats stay as ordinary chats, and its folder stays on MacBook Pro."),
+            has(&mut app, "MacBook Pro deletes its Box and everything in it. Its chats stay as ordinary chats, and its folder stays on MacBook Pro."),
             "{:?}",
             app.texts()
         );
@@ -3354,7 +3354,7 @@ pub(crate) mod tests {
         app.hover("role:button \"2 idle: Far, Lost\"");
         app.frames(10);
         app.click("role:button \"Far, Idle\"");
-        assert!(app.wait_until(|app| has(app, "Its sandbox is stopped")), "{:?} {:?}", app.error(), app.texts());
+        assert!(app.wait_until(|app| has(app, "Its Box is stopped")), "{:?} {:?}", app.error(), app.texts());
         assert_eq!(all(&asked, "roster.sandboxes_on").first(), Some(&json!({ "device": "box" })));
         let asks = all(&asked, "roster.sandboxes_on").len();
         app.click("#agent-machine >> role:button \"Start\"");
@@ -3367,7 +3367,7 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.plain_box");
         app.frames(20);
         assert_eq!(app.error(), None);
-        for words in ["It has no sandbox yet", "devbox has no available local MicroVM provider."] {
+        for words in ["It has no Box yet", "devbox can't run Boxes."] {
             assert!(has(&mut app, words), "missing {words}: {:?}", app.texts());
         }
         assert!(app.find("#agent-machine >> role:button").is_none(), "{}", app.tree());
@@ -3380,12 +3380,12 @@ pub(crate) mod tests {
         app.frames(10);
         app.click("role:button \"Lost, Idle\"");
         assert!(
-            app.wait_until(|app| has(app, "build box can't be reached right now, so how its sandbox stands isn't known.")),
+            app.wait_until(|app| has(app, "build box can't be reached right now, so how its Box stands isn't known.")),
             "{:?} {:?}",
             app.error(),
             app.texts()
         );
-        assert!(has(&mut app, "Its sandbox runs on build box"), "{:?}", app.texts());
+        assert!(has(&mut app, "Its Box runs on build box"), "{:?}", app.texts());
         assert!(app.find("#agent-machine >> role:button").is_none(), "{}", app.tree());
         assert_eq!(app.error(), None);
         assert_eq!(warned(&app), Vec::<String>::new());

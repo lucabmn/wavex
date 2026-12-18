@@ -5,6 +5,7 @@ local settings = require("@app/screens/shell/settings")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 local sessions = require("@account/sessions")
+local boxes = require("@account/boxes")
 local auth = require("@account/auth")
 local store = require("@app/screens/settings/store")
 local PrivateText = require("@ds/private_text")
@@ -103,9 +104,10 @@ ui.effect(function()
 	local list = {}
 	local here: any = nil
 	for _, d in sessions.devices:get() or {} do
-		table.insert(list, { id = d.id, name = d.name, here = d.here })
+		local name = boxes.called(d)
+		table.insert(list, { id = d.id, name = name, here = d.here })
 		if d.id == id then
-			here = { id = d.id, name = d.name }
+			here = { id = d.id, name = name }
 		end
 	end
 	put(out.devices, list)

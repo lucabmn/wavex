@@ -18,7 +18,8 @@ impl signaling::TokenSource for Token {
 
 type Sockets = Arc<Mutex<std::collections::HashMap<String, mpsc::UnboundedSender<String>>>>;
 
-async fn coordinator() -> String {
+/// `full`: the device limit is reached, and only sign-ins get through.
+async fn coordinator(full: bool) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let sockets: Sockets = Default::default();
@@ -40,7 +41,7 @@ async fn coordinator() -> String {
                             _ => {}
                         }
                     }
-                    if !sign_in {
+                    if full && !sign_in {
                         let mut refused = ErrorResponse::new(Some("Device limit reached".into()));
                         *refused.status_mut() =
                             tokio_tungstenite::tungstenite::http::StatusCode::TOO_MANY_REQUESTS;
@@ -109,7 +110,7 @@ async fn service(dir: &std::path::Path, device: &str, edge: &str) -> PreviewServ
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_remote_sign_in_reaches_the_running_devices_callback() {
     let dir = tempfile::tempdir().unwrap();
-    let edge = coordinator().await;
+    let edge = coordinator(true).await;
     for (host_id, requester_id) in [("device-b", "device-a"), ("device-c", "device-d")] {
         let host = service(dir.path(), host_id, &edge).await;
         let requester = service(dir.path(), requester_id, &edge).await;
@@ -161,4 +162,58 @@ async fn a_remote_sign_in_reaches_the_running_devices_callback() {
         host.shutdown().await;
         requester.shutdown().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dev_server_on_another_device_opens_here() {
+    use wavex_preview::ports::Refusal;
+    let dir = tempfile::tempdir().unwrap();
+    let edge = coordinator(false).await;
+    let host = service(dir.path(), "device-b", &edge).await;
+    let viewer = service(dir.path(), "device-a", &edge).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // What Vite does on Windows: `localhost`, and that is IPv6 alone.
+    let dev = TcpListener::bind("[::1]:0").await.unwrap();
+    let port = dev.local_addr().unwrap().port();
+    let serving = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = dev.accept().await {
+            tokio::spawn(async move {
+                let mut request = vec![0u8; 256];
+                let Ok(n @ 1..) = socket.read(&mut request).await else { return };
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .await;
+                assert!(request[..n].starts_with(b"GET / "));
+            });
+        }
+    });
+
+    let forward = viewer.forward_port("device-b", port).await.expect("the port opens");
+    let again = viewer.forward_port("device-b", port).await.expect("and again");
+    assert_eq!(forward.port(), again.port(), "one listener for both");
+    let asked = (0..20).map(|_| {
+        let here = forward.port();
+        async move {
+            let mut browser = TcpStream::connect(("127.0.0.1", here)).await.unwrap();
+            let request = format!("GET / HTTP/1.1\r\nHost: localhost:{here}\r\n\r\n");
+            browser.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            tokio::time::timeout(Duration::from_secs(20), browser.read_to_string(&mut reply))
+                .await
+                .expect("a reply in time")
+                .unwrap();
+            assert!(reply.ends_with("ok"), "{reply:?}");
+        }
+    });
+    futures::future::join_all(asked).await;
+
+    serving.abort();
+    let _ = serving.await;
+    assert!(
+        matches!(viewer.forward_port("device-b", port).await, Err(Refusal::Closed)),
+        "a server that stopped is said to have"
+    );
+    host.shutdown().await;
+    viewer.shutdown().await;
 }

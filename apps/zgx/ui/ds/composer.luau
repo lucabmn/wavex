@@ -39,11 +39,16 @@ export type Usage = context_usage.Usage
 export type Device = {
 	value: string,
 	label: string,
+	-- What the chip says, where the list's label is too long for it.
+	short: string?,
 	cloud: boolean?,
+	box: boolean?,
 	you: boolean?,
 	offline: boolean?,
 	description: string?,
 	disabled: boolean?,
+	-- It can't be used as things stand: choosing it calls `on_fix_device`.
+	fix: boolean?,
 }
 export type Notice = {
 	tone: ("neutral" | "info" | "success" | "warning" | "danger")?,
@@ -54,6 +59,15 @@ export type Notice = {
 	quiet: boolean?,
 }
 export type Answer = { values: { string }, text: string }
+-- What keeps the chat's place from answering, or what it's busy with: one line over the words, always in sight, where a notice folds into the dock's pill.
+export type Banner = {
+	text: string,
+	detail: string?,
+	tone: ("neutral" | "warning" | "danger")?,
+	spinner: boolean?,
+	action: string?,
+	dismissable: boolean?,
+}
 export type Fixed = {
 	device: string?,
 	name: string?,
@@ -63,6 +77,7 @@ export type Fixed = {
 	src: string?,
 	emoji: string?,
 	cloud: boolean?,
+	box: boolean?,
 	reach: string?,
 }
 export type Sizes = { rest: number, target: number, presented: number, active: boolean, ready: boolean, settling: boolean, context: number }
@@ -97,6 +112,10 @@ export type Props = {
 	device: State<string?>?,
 	devices: ({ Device } | State<{ Device }> | () -> { Device })?,
 	checkout: State<string?>?,
+	-- Whether a new Box takes the uncommitted changes along, and whether there is anything to take.
+	carry: State<boolean>?,
+	can_carry: (() -> boolean)?,
+	on_fix_device: ((value: string) -> ())?,
 	branch: State<string?>?,
 	branches: ({ Dropdown.Item } | State<{ Dropdown.Item }> | () -> { Dropdown.Item })?,
 	branches_empty: ((query: string) -> Dropdown.Empty)?,
@@ -104,7 +123,8 @@ export type Props = {
 	on_reach: ((reach: string) -> ())?,
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
-	on_send: ((text: string, aside: boolean?) -> ())?,
+	-- Answers false when nothing was sent: the words then stay where they are.
+	on_send: ((text: string, aside: boolean?) -> ...any)?,
 	-- Whether a send can go out "aside" right now: the message leaves, the composer stays where it is for the next one (a new chat started without opening it).
 	-- While it can, ⌘↩ sends aside (⌘⇧↩ where ⌘↩ is the send key) and `on_send` is told so.
 	send_aside: (() -> boolean)?,
@@ -169,6 +189,9 @@ export type Props = {
 	notice: State<Notice?>?,
 	on_notice_action: (() -> ())?,
 	on_dismiss_notice: (() -> ())?,
+	banner: (() -> Banner?)?,
+	on_banner: (() -> ())?,
+	on_dismiss_banner: (() -> ())?,
 	dictating: State<boolean>?,
 	on_dictate: (() -> ())?,
 	on_cancel_dictation: (() -> ())?,
@@ -244,35 +267,145 @@ local function ACCESS(auto: boolean, chosen: string?): { Dropdown.Item }
 	return items
 end
 
-local function plan_row(plan: State<boolean>): Node
+-- A menu's row that is a switch, with a line under it saying what it does.
+local function switch_row(on: State<boolean>, icon: Icon.Name, title: string, hint: string): Node
 	local row: ContainerProps = {
 		on_click = function()
-			plan:toggle()
+			on:toggle()
 		end,
-		Menu.glyph("map-arrow-right"),
+		Menu.glyph(icon),
 		ui.column {
 			grow = 1,
 			min_w = 0,
 			gap = "$wavex.space.hair",
 			ui.text {
-				locale.t("ds.composer.plan.mode"),
+				locale.t(title :: any),
 				text_size = "$font.size.md",
 				line_height = "$font.line.md",
 				weight = "$font.weight.medium",
 				color = "$text.primary",
 			},
 			ui.text {
-				locale.t("ds.composer.plan.hint"),
+				locale.t(hint :: any),
 				text_size = "$font.size.sm",
 				line_height = "$font.line.sm",
 				color = "$text.tertiary",
 				wrap = true,
 			},
 		},
-		ui.div { self = "center", Switch { value = plan, label = locale.t("ds.composer.plan.mode") :: any } },
+		ui.div { self = "center", Switch { value = on, label = locale.t(title :: any) :: any } },
 	}
 	Menu.look(row, true)
 	return ui.row(row)
+end
+
+local function plan_row(plan: State<boolean>): Node
+	return switch_row(plan, "map-arrow-right", "ds.composer.plan.mode", "ds.composer.plan.hint")
+end
+
+local function banner_row(banner: () -> Banner?, on_action: (() -> ())?, on_dismiss: (() -> ())?): Node
+	local function toned(): string?
+		local b = banner()
+		return if b and (b.tone == "danger" or b.tone == "warning") then b.tone else nil
+	end
+	local function line(text: () -> string?, size: string, height: string, color: string): Node
+		return ui.show(function(): boolean
+			return text() ~= nil
+		end, ui.text {
+			function(): string
+				return text() or ""
+			end,
+			literal = true,
+			wrap = true,
+			w_full = true,
+			text_size = size,
+			line_height = height,
+			color = color,
+		})
+	end
+	return ui.show(function(): boolean
+		return banner() ~= nil
+	end, ui.row {
+		id = "composer-banner",
+		role = "status",
+		w_full = true,
+		shrink = 0,
+		min_h = 44,
+		pl = "$space.4",
+		pr = "$wavex.space.snug",
+		py = "$space.2",
+		gap = "$space.2",
+		items = "center",
+		relative = true,
+		ui.div { absolute = true, left = 0, right = 0, bottom = 0, h = 1, bg = "$border.subtle", aria_hidden = true, pointer_events = "none" },
+		ui.show(function(): boolean
+			local b = banner()
+			return b ~= nil and (b.spinner == true or toned() ~= nil)
+		end, ui.div {
+			w = 16,
+			h = 16,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			ui.show(function(): boolean
+				local b = banner()
+				return b ~= nil and b.spinner == true
+			end, status.StatusIcon { kind = "working", size = 14 }, Icon {
+				name = "danger-triangle",
+				size = 14,
+				color = function(): string
+					return `$wavex.tone.{toned() or "warning"}.ink`
+				end,
+			}),
+		}),
+		ui.column {
+			grow = 1,
+			basis = 0,
+			min_w = 0,
+			line(function(): string?
+				local b = banner()
+				return b and b.text
+			end, "$font.size.sm", "$font.line.sm", "$text.primary"),
+			line(function(): string?
+				local b = banner()
+				return b and b.detail
+			end, "$font.size.sm", "$font.line.sm", "$text.tertiary"),
+		},
+		ui.show(function(): boolean
+			local b = banner()
+			return on_action ~= nil and b ~= nil and b.action ~= nil
+		end, Button {
+			ui.text {
+				function(): string
+					local b = banner()
+					return b and b.action or ""
+				end,
+			},
+			size = "sm",
+			tone = "secondary",
+			rounded = "$radius.full",
+			on_click = function()
+				if on_action then
+					on_action()
+				end
+			end,
+		}),
+		ui.show(function(): boolean
+			local b = banner()
+			return on_dismiss ~= nil and b ~= nil and b.dismissable == true
+		end, IconButton {
+			icon = "close",
+			label = locale.t("ds.composer_dock.dismiss"),
+			tooltip = locale.s("ds.composer_dock.dismiss"),
+			size = "sm",
+			tone = "quiet",
+			on_click = function()
+				if on_dismiss then
+					on_dismiss()
+				end
+			end,
+		}),
+	})
 end
 
 type Choice = Dropdown.Item
@@ -381,7 +514,9 @@ local function submenu(
 	search: string?,
 	actions: { Dropdown.Action }?,
 	unlisted: ({ Choice } | () -> { Choice })?,
-	on_choose: ((v: string) -> ())?
+	on_choose: ((v: string) -> ())?,
+	on_fix: ((v: string) -> ())?,
+	view: number?
 ): Node
 	local function current(): Choice
 		local v = value:get()
@@ -399,12 +534,14 @@ local function submenu(
 	return Dropdown {
 		corridor = corridor,
 		on_choose = on_choose,
+		on_fix = on_fix,
 		value = value,
 		items = choices,
 		actions = actions,
 		label = label :: any,
 		search = search or false,
 		width = 260,
+		view = view,
 		submenu = true,
 		-- The menu item ends five points inside the panel. Keep two points between panels.
 		placement = { side = "right", align = "start", offset = 7 },
@@ -453,18 +590,35 @@ export type Project = {
 	plain: boolean?,
 }
 local NO_PROJECT = "none"
+-- Both Boxes stand last, each with a sentence under it: tall enough that they're in sight beside a few computers.
+local DEVICES_VIEW = 340
 
-local function on_cloud(device: State<string?>?, devices: any): boolean
+local function device_of(device: State<string?>?, devices: any): Device?
 	if not device or not devices then
-		return false
+		return nil
 	end
 	local chosen = device:get()
 	for _, d in list_of(devices) :: { Device } do
 		if d.value == chosen then
-			return d.cloud == true
+			return d
 		end
 	end
-	return false
+	return nil
+end
+
+local function on_cloud(device: State<string?>?, devices: any): boolean
+	local d = device_of(device, devices)
+	return d ~= nil and d.cloud == true
+end
+
+-- A machine of its own, Cloud's or a Box: it works in a project, and has no second checkout to choose.
+local function apart(device: State<string?>?, devices: any): boolean
+	local d = device_of(device, devices)
+	return d ~= nil and (d.cloud == true or d.box == true)
+end
+
+local function machine_icon(d: { cloud: boolean?, box: boolean? }): Icon.Name
+	return if d.cloud then "cloud" elseif d.box then "box" else "monitor"
 end
 
 local function work_in(
@@ -476,7 +630,10 @@ local function work_in(
 	device: State<string?>?,
 	devices: ({ Device } | State<{ Device }> | () -> { Device })?,
 	reach: State<string?>?,
-	reach_default: (() -> string?)?
+	reach_default: (() -> string?)?,
+	carry: State<boolean>?,
+	can_carry: (() -> boolean)?,
+	on_fix: ((value: string) -> ())?
 ): Node
 	local rows: { Node } = {
 		Menu.Heading { locale.t("ds.composer.work_in") },
@@ -485,15 +642,15 @@ local function work_in(
 		local function choices(): { Choice }
 			local out: { Choice } = {}
 			for _, d in list_of(devices) :: { Device } do
-				local icon: Icon.Name = if d.cloud then "cloud" else "monitor"
 				table.insert(out, {
 					value = d.value,
 					label = d.label,
-					icon = icon,
-					tag = if d.you then locale.s("ds.composer.device.you") else nil,
+					icon = machine_icon(d),
+					tag = if d.you then locale.s("ds.composer.device.you") elseif d.fix then locale.s("ds.composer.device.set_up") else nil,
 					warn = d.offline,
 					description = d.description,
 					disabled = d.disabled,
+					fix = d.fix,
 				})
 			end
 			return out
@@ -502,7 +659,7 @@ local function work_in(
 			rows,
 			ui.show(function(): boolean
 				return #choices() > 0
-			end, submenu(corridor, locale.t("ds.composer.device.label"), device, choices, 1, locale.s("ds.composer.device.search")))
+			end, submenu(corridor, locale.t("ds.composer.device.label"), device, choices, 1, locale.s("ds.composer.device.search"), nil, nil, nil, on_fix, DEVICES_VIEW))
 		)
 	end
 	if project and projects then
@@ -534,7 +691,7 @@ local function work_in(
 						p:set(NO_PROJECT)
 					end,
 					shown = function(): boolean
-						return not on_cloud(device, devices)
+						return not apart(device, devices)
 					end,
 				}, { label = "ds.composer.project.none_action" }),
 				worded({ icon = "plus", on_click = on_new_project }, { label = "ds.composer.project.new" }),
@@ -559,9 +716,12 @@ local function work_in(
 		table.insert(
 			rows,
 			ui.show(function(): boolean
-				return (project == nil or project:get() ~= NO_PROJECT) and not plain() and not on_cloud(device, devices)
+				return (project == nil or project:get() ~= NO_PROJECT) and not plain() and not apart(device, devices)
 			end, submenu(corridor, locale.t("ds.composer.checkout.label"), checkout, CHECKOUTS, 2))
 		)
+	end
+	if carry and can_carry then
+		table.insert(rows, ui.show(can_carry, switch_row(carry, "pen", "ds.composer.carry.label", "ds.composer.carry.hint")))
 	end
 	if reach and reach_default then
 		table.insert(
@@ -584,7 +744,7 @@ local function fixed_work_in(corridor: Menu.Corridor, fixed: () -> Fixed?, on_re
 			return f().device ~= nil
 		end, fixed_row(locale.t("ds.composer.device.label"), function(): Choice
 			local it = f()
-			return { value = it.device or "", label = it.device or "", icon = if it.cloud then "cloud" else "monitor" }
+			return { value = it.device or "", label = it.device or "", icon = machine_icon(it) }
 		end)),
 		fixed_row(locale.t("ds.composer.project.label"), function(): Choice
 			local it = f()
@@ -595,7 +755,7 @@ local function fixed_work_in(corridor: Menu.Corridor, fixed: () -> Fixed?, on_re
 		end),
 		ui.show(function(): boolean
 			local it = f()
-			return it.project ~= nil and not it.cloud
+			return it.project ~= nil and not it.cloud and not it.box
 		end, fixed_row(locale.t("ds.composer.checkout.label"), function(): Choice
 			return CHECKOUTS()[if f().worktree then 2 else 1]
 		end)),
@@ -969,8 +1129,8 @@ return ui.component(function(props: Props): Node
 		if access_blocked() then
 			return
 		end
-		if props.on_send then
-			props.on_send(text, aside)
+		if props.on_send and props.on_send(text, aside) == false then
+			return
 		end
 		value:set("")
 	end
@@ -2053,7 +2213,10 @@ return ui.component(function(props: Props): Node
 						props.device,
 						props.devices :: any,
 						props.reach,
-						props.reach_default
+						props.reach_default,
+						props.carry,
+						props.can_carry,
+						props.on_fix_device
 					)
 					else nil
 			end
@@ -2084,8 +2247,9 @@ return ui.component(function(props: Props): Node
 				return v or locale.s("ds.composer.branch.no_ref")
 			end
 			local function runs_in(): Icon.Name?
-				if on_cloud(props.device, props.devices) then
-					return "cloud"
+				local on = device_of(props.device, props.devices)
+				if on and (on.cloud or on.box) then
+					return machine_icon(on)
 				end
 				local chosen = chosen_project()
 				if chosen and chosen.plain then
@@ -2097,16 +2261,8 @@ return ui.component(function(props: Props): Node
 				return left_fold(fold:get()) >= 3
 			end
 			local function chosen_device(): string?
-				if not props.device or not props.devices then
-					return nil
-				end
-				local v = props.device:get()
-				for _, d in list_of(props.devices) :: { Device } do
-					if d.value == v then
-						return d.label
-					end
-				end
-				return nil
+				local d = device_of(props.device, props.devices)
+				return if d then d.short or d.label else nil
 			end
 			local function chip(menu: Dropdown.Menu, label: Message | () -> string, place: Place): Node
 				return ui.button {
@@ -2190,8 +2346,8 @@ return ui.component(function(props: Props): Node
 							end,
 							glyph = function(): Icon.Name?
 								local f = fixed()
-								if f and f.cloud then
-									return "cloud"
+								if f and (f.cloud or f.box) then
+									return machine_icon(f)
 								end
 								return if f and f.worktree then "worktree" else nil
 							end,
@@ -2410,7 +2566,13 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$wavex.composer.rest" else "$wavex.composer.shadow"
 				end,
 			},
-			ui.column { ref = deck_size, w_full = true, shrink = 0, trays },
+			ui.column {
+				ref = deck_size,
+				w_full = true,
+				shrink = 0,
+				trays,
+				if props.banner then banner_row(props.banner, props.on_banner, props.on_dismiss_banner) else nil,
+			},
 			surface,
 		},
 		ui.column { ref = footer_size, w_full = true, shrink = 0, footer },

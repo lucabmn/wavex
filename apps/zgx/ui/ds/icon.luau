@@ -26,6 +26,7 @@ export type Name =
 	| "waveform"
 	| "git-branch"
 	| "worktree"
+	| "box"
 	| "shield-check"
 	| "pen-new-square"
 	| "lock-keyhole-unlocked"

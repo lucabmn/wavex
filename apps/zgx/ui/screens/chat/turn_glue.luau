@@ -1,6 +1,7 @@
 -- A transcript's `turn_state` for a session (screens/chat/turn_state, the rules): what its host is (its Cloud session, the device it's on) read here, the rules ov
 
 local cloud = require("@account/cloud")
+local boxes = require("@account/boxes")
 local sessions = require("@account/sessions")
 local TurnState = require("@app/screens/chat/turn_state")
 
@@ -51,16 +52,20 @@ function M.of(session: () -> any, messages: any?): (m: any, sending: boolean) ->
 		if sending and on_cloud and not machine and messages and not answered(messages) then
 			machine = { state = "provisioning", unknown = true }
 		end
+		local box = boxes.shown(s)
 		local wake_failed = false
 		if sending and machine and machine.chat then
 			wake_failed = cloud.wake_state(machine.chat).failure ~= nil
+		elseif box and s.device then
+			local doing = boxes.doing:get()[s.device]
+			wake_failed = doing ~= nil and doing.failure ~= nil
 		end
 		local unreachable, host = false, nil
 		local here = sessions.now:get().here
-		if not machine and s.device and s.device ~= here then
+		if not machine and not (box and box.state ~= "running") and s.device and s.device ~= here then
 			for _, d in sessions.now:get().devices or {} do
 				if d.id == s.device then
-					unreachable, host = d.online == false, d.name
+					unreachable, host = d.online == false, boxes.called(d)
 				end
 			end
 		end
@@ -71,6 +76,7 @@ function M.of(session: () -> any, messages: any?): (m: any, sending: boolean) ->
 			started = started,
 			now = now,
 			cloud = machine,
+			box = box,
 			wake_failed = wake_failed,
 			held = m.held == true,
 			setup = type(m.id) == "string" and string.sub(m.id, -12) == ".cloud-setup",

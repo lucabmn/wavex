@@ -7,6 +7,8 @@ local Icon = require("@ds/icon")
 local ContextMenu = require("@ds/context_menu")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local boxes = require("@account/boxes")
+local box_menu = require("@app/screens/shell/box_menu")
 local route = require("@app/screens/shell/route")
 
 local M = {}
@@ -52,7 +54,7 @@ function M.where(c: sessions.Chat): string
 	end
 	local d = device_of(c.device)
 	if d and not M.on_cloud(c) then
-		table.insert(parts, d.name)
+		table.insert(parts, boxes.called(d))
 	end
 	return table.concat(parts, " · ")
 end
@@ -343,6 +345,11 @@ local function delete_all_button(): Node
 	)
 end
 
+-- What a deletion says, and what goes with the chats' Boxes.
+local function with_lost(said: string, ids: { string }): string
+	local lost = box_menu.lost(ids)
+	return if lost then `{said}\n\n{lost}` else said
+end
 local function body(says: () -> string): Node
 	return ui.text { says, w_full = true, wrap = true, text_size = "$font.size.md", line_height = 20, color = "$text.secondary" }
 end
@@ -427,7 +434,10 @@ function M.view(): Node
 		),
 		ds.Dialog {
 			open = delete_open,
-			title = ui.t("shell.sidebar.session.delete_title") :: any,
+			title = function(): string
+				local id = deleting:get()
+				return locale.s(if id and box_menu.lost({ id }) then "boxes.delete.title" else "shell.sidebar.session.delete_title")
+			end,
 			tone = "danger",
 			size = "sm",
 			confirm = {
@@ -444,7 +454,7 @@ function M.view(): Node
 				local id = deleting:get()
 				for _, c in all() do
 					if c.id == id then
-						return locale.s("shell.sidebar.session.will_delete", { title = title_of(c) })
+						return with_lost(locale.s("shell.sidebar.session.will_delete", { title = title_of(c) }), { c.id })
 					end
 				end
 				return ""
@@ -471,7 +481,7 @@ function M.view(): Node
 						on_cloud += 1
 					end
 				end
-				return M.delete_all_body(#ids, on_cloud)
+				return with_lost(M.delete_all_body(#ids, on_cloud), ids)
 			end),
 		},
 	}

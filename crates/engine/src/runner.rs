@@ -2166,3 +2166,19 @@ mod tests {
         assert!(RunnerIdentity::load(empty.path()).unwrap().is_none());
     }
 }
+
+pub(crate) async fn prepare_box_checkout(session: &CloudSession, terminals: &crate::Terminals) -> Result<(), EngineError> {
+    let path = Path::new(session.path.as_deref().ok_or_else(|| EngineError::Other("The Box has no project.".into()))?);
+    while !path.join(".git/wavex-box-seeded").is_file() {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let setup = Path::new("/run/wavex-box-setup");
+    let done = path.join(".git/wavex-box-setup-started");
+    if setup.is_file() && !done.exists() {
+        let action: wavex_proto::ProjectAction = serde_json::from_slice(&std::fs::read(setup)?)
+            .map_err(|_| EngineError::Other("The project setup action is invalid.".into()))?;
+        crate::project_actions::launch_project_setup_action(terminals,&action,path,path,120,32)?;
+        write_private_atomic(&done,b"1")?;
+    }
+    Ok(())
+}

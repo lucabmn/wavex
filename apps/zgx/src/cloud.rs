@@ -8,6 +8,10 @@ use crate::engine;
 const MAX_PACKS: u64 = 20;
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+    register(host);
+}
+
+pub fn register(host: &ScriptHost) {
     host.async_action("cloud.status", |_| async { status(true).await });
     host.async_action("cloud.sessions", |_| async {
         let listed = call("CloudSessions", json!({})).await?;

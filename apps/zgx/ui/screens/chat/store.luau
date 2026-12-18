@@ -51,6 +51,7 @@ export type Request = {
 	appshots: { any }?,
 	project: string?,
 	device: string?,
+	box: { provider: string, carryChanges: boolean }?,
 	checkout: string?,
 	branch: string?,
 	harness: string?,

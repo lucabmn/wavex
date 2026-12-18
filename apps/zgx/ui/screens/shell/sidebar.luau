@@ -2,6 +2,7 @@
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
+local boxes = require("@account/boxes")
 local project_calls = require("@account/projects")
 local project_editor_used = ui.state("shell_project_editor_used", false)
 local function project_editor(): any
@@ -19,6 +20,7 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+local box_menu = require("@app/screens/shell/box_menu")
 local agents = require("@app/screens/agents/model")
 local agent_parts = require("@app/screens/agents/parts")
 local agent_head = require("@app/screens/agents/head")
@@ -761,7 +763,7 @@ local function devices(): ({ [string]: string }, string?)
 	local here: string? = nil
 	local here_id = sessions.here:get()
 	for _, d in sessions.devices:get() do
-		names[d.id] = d.name
+		names[d.id] = boxes.called(d)
 		if d.here or d.id == here_id then
 			here = d.name
 		end
@@ -769,8 +771,19 @@ local function devices(): ({ [string]: string }, string?)
 	return names, here
 end
 
+local function name_of(names: { [string]: string }, device: string): string
+	-- A Box just made is on no list of devices yet.
+	return names[device] or (if boxes.is_box(device) then boxes.device_name(device) else locale.s("shell.sidebar.unknown_device"))
+end
+
 local function device_named(name: string, project: string?): string?
 	local now = sessions.now:peek()
+	for _, provider in boxes.PROVIDERS do
+		if name == boxes.name(provider) then
+			-- Beside chats that run in Boxes a new one gets a Box too, its own.
+			return boxes.place(provider)
+		end
+	end
 	local own: string? = nil
 	for _, p in now.projects do
 		if p.id == project then
@@ -970,7 +983,7 @@ local shelf = ui.computed(function(): { any }
 			agent = c.agent,
 			harness = c.harness,
 			agent_icon = c.agent_icon,
-			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
+			device = name_of(names, c.device),
 			branch = c.branch,
 			project = (c.project and of[c.project]) or NO_PROJECT,
 		})
@@ -1055,7 +1068,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			rank = rank,
 			created = c.created,
 			agent = c.agent :: any,
-			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
+			device = name_of(names, c.device),
+			box = if boxes.is_box(c.device) then boxes.device_name(c.device) else nil,
 			branch = c.branch,
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
 		}) :: any)
@@ -1749,6 +1763,19 @@ local function menu_of(wanted: { string }): { any }?
 		not side and activity.on:peek() and sleep_entry(chats),
 		stop_waiting_entry(chats),
 		stop_delegated_entry(chats),
+	}
+	local in_box = if one then box_menu.entries(one.id, one.device) else {}
+	if #in_box > 0 then
+		table.insert(all, { separator = true })
+		for _, e in in_box do
+			table.insert(all, e)
+		end
+	end
+	local with_box = false
+	for _, id in ids do
+		with_box = with_box or boxes.of_chat(id) ~= nil
+	end
+	for _, e in {
 		{ separator = true },
 		{
 			label = locale.s("common.archive"),
@@ -1764,14 +1791,16 @@ local function menu_of(wanted: { string }): { any }?
 			end,
 		},
 		{
-			label = locale.s("shell.sidebar.menu.delete"),
+			label = locale.s(if with_box then "boxes.menu.delete" else "shell.sidebar.menu.delete"),
 			icon = "trash-bin-minimalistic",
 			danger = true,
 			on_select = function()
 				ask_delete(ids)
 			end,
 		},
-	}
+	} :: { any } do
+		table.insert(all, e)
+	end
 	local entries: { any } = {}
 	for _, e in all do
 		if e then
@@ -1984,15 +2013,17 @@ local function delete_dialog(): Node
 			elseif subagents > 0 then locale.s("shell.sidebar.session.also_deletes_subagents", { of = of, n = subagents })
 			elseif sides > 0 then locale.s("shell.sidebar.session.also_deletes_side", { of = of, n = sides })
 			else nil
-		if not also then
-			return will
-		end
-		return locale.s("shell.sidebar.session.will_delete_with", { will = will, also = also })
+		local said = if also then locale.s("shell.sidebar.session.will_delete_with", { will = will, also = also }) else will
+		local lost = box_menu.lost(deleting:get())
+		return if lost then `{said}\n\n{lost}` else said
 	end
 	return ds.Dialog {
 		open = delete_open,
 		title = function(): string
 			local of = delete_of:get()
+			if of == 1 and box_menu.lost(deleting:get()) then
+				return locale.s("boxes.delete.title")
+			end
 			return if of == 1 then locale.s("shell.sidebar.session.delete_title") else locale.s("shell.sidebar.session.delete_title_some", { n = of })
 		end,
 		tone = "danger",

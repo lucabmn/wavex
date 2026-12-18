@@ -59,6 +59,10 @@ thread_local! {
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     engine::install(cx);
+    register(host);
+}
+
+pub fn register(host: &ScriptHost) {
     let files = FILES.with(Rc::clone);
     files.events.borrow_mut().push(host.shared("files.events", files.events_value()));
     files.git.borrow_mut().push(host.shared("files.git", files.git_value()));

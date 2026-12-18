@@ -114,7 +114,11 @@ impl Router {
             .headers_mut()
             .insert("x-forwarded-proto", HeaderValue::from_static("http"));
         request.headers_mut().remove(header::PROXY_AUTHORIZATION);
-        let stream = self.open(&service.device_id, &service.id, upgrade).await?;
+        let stream = if let Some(link) = self.catalog.box_link(&service.device_id) {
+            link.open(&format!("tcp:{}:{}", service.port, service.id), upgrade).await?
+        } else {
+            self.open(&service.device_id, &service.id, upgrade).await?
+        };
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         let connection = tokio::spawn(async move {

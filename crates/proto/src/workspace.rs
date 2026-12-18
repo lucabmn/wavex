@@ -54,6 +54,10 @@ pub mod capabilities {
     /// their own registry (`crate::team_state`), there and in `EngineInfo`.
     pub const TEAM_AGENTS_V1: &str = crate::team::TEAM_AGENTS_CAPABILITY;
 
+    /// Opens its loopback ports to the person's other devices
+    /// (`WatchDevicePort`).
+    pub const DEVICE_PORTS_V1: &str = "device-ports-v1";
+
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,
         MESSAGE_QUEUE_V1,
@@ -75,6 +79,7 @@ pub mod capabilities {
         AGENT_REQUESTS_V1,
         INTEGRATIONS_V1,
         VOICE_TARGET_V1,
+        DEVICE_PORTS_V1,
     ];
 
     pub fn current() -> Vec<String> {
@@ -182,7 +187,8 @@ mod tests {
                     "routines-v1",
                     "agent-requests-v1",
                     "integrations-v1",
-                    "voice-target-v1"
+                    "voice-target-v1",
+                    "device-ports-v1"
                 ],
             })
         );

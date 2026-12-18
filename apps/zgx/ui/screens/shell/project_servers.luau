@@ -1,5 +1,6 @@
 --!strict
 local sessions = require("@account/sessions")
+local boxes = require("@account/boxes")
 local browser = require("@app/screens/panel/browser_api")
 local locale = require("@ds/locale")
 local feed = ui.shared("project_servers", nil :: any)
@@ -44,7 +45,7 @@ function M.for_groups(groups: () -> { [string]: string })
 		local chats: { [string]: any } = {}
 		local names: { [string]: string } = {}
 		for _, d in now.devices do
-			names[d.id] = d.name
+			names[d.id] = boxes.called(d)
 		end
 		for _, c in now.chats do
 			chats[c.id] = c

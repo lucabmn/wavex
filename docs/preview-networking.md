@@ -77,6 +77,77 @@ X-Forwarded-Host, and rewrites absolute localhost redirects. Set-Cookie and othe
 end-to-end headers remain intact. WebSocket upgrades retain their byte stream,
 subprotocol and close handshake, allowing Vite HMR through the same URL.
 
+## Ports of another device
+
+A Browser tab also opens any port of another of the person's devices under its
+plain address. In a tab beside a chat that runs on another device, `localhost`,
+`127.0.0.1`, `0.0.0.0` and `[::1]` mean that device; the menu in the address
+field picks another one, or this computer. Nothing has to be discovered or
+advertised, so this also works for servers on Windows and ones started outside
+Wavex.
+
+The desktop holds `WatchDevicePort { deviceId, port }` for as long as a tab uses
+the port. The engine connects to the device once, to tell a port nothing listens
+on from a device out of reach, then listens on `127.0.0.1` and `[::1]` and carries
+each connection as one mux stream, `port:<port>` over P2P or `tcp:<port>` over a
+Box's link. The bytes are not interpreted: WebSockets, HMR and TLS pass as they
+are. It listens at the same port number, so the page's origin, cookies and
+absolute URLs stay what the server expects. Only where something on this computer
+has the number does it take another; the address bar still shows the original, and
+a page's absolute URLs to its own port are followed when they are navigations but
+not when they are requests.
+
+A page opened this way that navigates to another `localhost` port, or that asked
+one for something, gets that port too (a Vite front end and its API, say), after
+which the page reloads once.
+
+`WatchDevicePort` answers only the window on the same computer. The device with
+the port accepts `port:` streams from the person's own devices, never from a Box
+or a Cloud machine, and connects to its loopback only. A device says it can with
+the `device-ports-v1` capability; without it the tab asks for an update there.
+
+While a port is open, any program on this computer can reach it at `localhost`,
+as it could a server running here.
+
+### A Box's pages are kept apart
+
+Cookies know hosts and not ports, so every page at `localhost` in one browser
+profile shares them, whichever device answers. The person's own devices do share
+one. A Box doesn't: a Browser tab on a Box uses a web profile of its own,
+`wavex-box-<device id>`, for everything it shows, ordinary websites and pages
+opened from it included. Its sign-ins, storage, history and site icons are that
+Box's alone.
+
+The tab's profile is chosen before its page is made, and a tab moved to another
+device gets a new page (`screens/panel/ports.luau`, `browser.luau`). The host
+holds pages to it (`src/box_web.rs`): it knows which Box each page is of and
+refuses any navigation, redirect or frame of another page to
+
+- a port of this computer that a Box's port is open at (`device_ports.rs`
+  `claims`), or has been within the last moment;
+- a preview named `box-<id>.<project>.localhost`. The computer that shows a
+  Box's previews gives them this name, and gives it to nothing else, whatever the
+  devices call themselves.
+
+Typed in the address field, such a preview moves the tab to its Box. Refused to a
+page, it is offered in a tab of its own.
+
+Only a Box this computer keeps has a profile that outlasts its tabs, because only
+then will this computer hear that it was deleted. `box-web.json` in the data
+folder lists those profiles by workspace, and is written before one is first
+used. When the engine's list no longer has the Box, its pages close and its
+profile's folder, icons and history are deleted; what is still locked goes when
+the app next starts. The folder's name is made from a valid sandbox id only. A Box
+of another computer, and every Box on macOS, where Wavex has no way to delete a
+named profile, gets an ephemeral profile per tab instead.
+
+What a tab itself opens is judged before anything is sent. What a page of the
+shared profile does on its own is not fully held back: one that fetches from a
+`localhost` port a Box is open at reaches it, and on Windows a navigation refused
+to it never shows, but WebView2 has already sent the request. Either carries the
+shared profile's cookies for `localhost`, and can set some there. No page of a Box
+is ever in that profile to do so.
+
 ## Presence and P2P
 
 The Worker authenticates the existing access token, verifies the organization

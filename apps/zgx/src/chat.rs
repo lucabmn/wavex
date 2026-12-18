@@ -896,7 +896,11 @@ struct Open {
     builds: bool,
 }
 
-pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+    register(&cx.ui.runtime, host);
+}
+
+pub fn register(runtime: &zgx::reactive::Runtime, host: &ScriptHost) {
     let chats = CHATS.with(Rc::clone);
     chats.catalog.borrow_mut().push(host.shared("chat.catalog", chats.catalog_value()));
     chats.asks_shared.borrow_mut().push(host.shared("chat.asks", chats.asks_value()));
@@ -967,7 +971,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     };
     let compact = host.shared("chat.compact", Value::Bool(false)).signal();
     let c = chats.clone();
-    std::mem::forget(_cx.ui.runtime.effect(move || {
+    std::mem::forget(runtime.effect(move || {
         let on = compact.get().truthy();
         c.compact_shown(on);
     }));
@@ -978,7 +982,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         if id.is_empty() || message_id.is_empty() {
             return;
         }
-        let mut row = json!({ "id": id, "cloud": true });
+        // Its machine is being made: a Cloud one, or a Box and by whom.
+        let mut row = match crate::boxes::box_asked(&req) {
+            Some(wanted) => json!({ "id": id, "box": wanted["provider"] }),
+            None => json!({ "id": id, "cloud": true }),
+        };
         if let Some(project) = req.field("project").map(text).filter(|p| !p.is_empty()) {
             row["spaceId"] = Json::from(project);
         }
@@ -1626,7 +1634,8 @@ impl Chats {
 
     fn catalog_on(self: &Rc<Self>, device: &str) {
         let here = self.here.borrow().clone();
-        if device.is_empty() || here.as_deref() == Some(device) {
+        // For a Box the engine answers with this computer's own agents and models, so they are here already.
+        if device.is_empty() || here.as_deref() == Some(device) || wavex_proto::is_sandbox_device(device) {
             if self.remote.borrow_mut().take().is_some() {
                 self.publish_catalog();
             }
@@ -2599,7 +2608,7 @@ impl View {
                 let awaited = open.waiting.iter().any(|w| {
                     w["messageId"].as_str().is_some_and(|m| Some(m) == last["id"].as_str()) && w["failure"].is_null()
                 });
-                let cloud = chats.chat(&open.id).is_some_and(|c| on_cloud(&c));
+                let cloud = chats.chat(&open.id).is_some_and(|c| on_cloud(&c) || in_a_box(&c));
                 let waiting = match turn {
                     Some(turn) if running && turn + 1. >= sent => Some(("working", if cloud { sent.min(turn) } else { turn })),
                     _ if running || fresh || awaited => Some(("sending", sent)),
@@ -3543,14 +3552,14 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
 const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
 
 fn store_takes_files(target: Option<&str>, capabilities: &Json) -> bool {
-    target.is_some_and(|device| wavex_proto::is_cloud_device(device, ""))
+    target.is_some_and(|device| wavex_proto::is_chat_machine(device))
         && capabilities
             .as_array()
             .is_some_and(|list| list.iter().any(|c| c.as_str() == Some(ATTACHMENT_STORE_V1)))
 }
 
 async fn goes_through_store(target: Option<&str>) -> bool {
-    if !target.is_some_and(|device| wavex_proto::is_cloud_device(device, "")) {
+    if !target.is_some_and(|device| wavex_proto::is_chat_machine(device)) {
         return false;
     }
     match engine::get().call("EngineInfo", json!({})).await {
@@ -5974,6 +5983,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),
         ("cloud", Value::Bool(chat["cloud"].as_bool() == Some(true))),
+        ("box", s(&chat["box"])),
         ("todos", todos(open)),
         ("tasks", Value::List(tasks.into())),
     ];
@@ -6044,6 +6054,11 @@ fn todos(open: &Open) -> Value {
 }
 
 const SEND_GRACE_SECONDS: f64 = 60.;
+
+/// A chat in a Box, or whose Box is being made.
+fn in_a_box(chat: &Json) -> bool {
+    chat["box"].is_string() || chat["deviceId"].as_str().is_some_and(wavex_proto::is_sandbox_device)
+}
 
 fn on_cloud(chat: &Json) -> bool {
     chat["cloud"].as_bool() == Some(true) || chat["deviceId"].as_str().is_some_and(|d| wavex_proto::is_cloud_device(d, ""))
@@ -6874,9 +6889,16 @@ mod tests {
         assert!(matches!(harnesses[0].field("id"), Some(Value::Str(s)) if s.as_ref() == "claude-code"));
         assert_eq!(chats.label_of("codex", Some("gpt")).as_deref(), Some("GPT"));
         assert_eq!(chats.label_of("claude-code", Some("opus")).as_deref(), Some("Opus"));
+        let other = chats.remote.borrow().clone();
         chats.catalog_on("mac");
         assert!(chats.remote.borrow().is_none());
         assert!(chats.catalog_value().field("device").is_none());
+        // A Box, started or not, has this computer's agents from the first moment: nothing is asked of it.
+        *chats.remote.borrow_mut() = other;
+        chats.catalog_on("sbx-1");
+        assert!(chats.remote.borrow().is_none());
+        let Some(Value::List(harnesses)) = chats.catalog_value().field("harnesses").cloned() else { panic!("harnesses") };
+        assert!(matches!(harnesses[0].field("id"), Some(Value::Str(s)) if s.as_ref() == "codex"));
     }
 
     #[test]

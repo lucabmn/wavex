@@ -4,6 +4,8 @@ local ds = require("@ds")
 local state = require("@app/screens/panel/state")
 local api = require("@app/screens/panel/terminal_api")
 local files_paths = require("@app/screens/files/paths")
+local BoxAway = require("@app/screens/chat/box_away")
+local ActionRuns = require("@app/screens/panel/action_runs")
 
 type Tab = state.Tab
 
@@ -60,70 +62,90 @@ M.Terminal = ui.component(function(props: Props): Node
 		return state.find(key, id)
 	end
 	local failed = ui.use_state(nil :: { key: string?, text: string? }?)
-	local t0 = tab()
-	ui.after(0, function()
-	if t0 and not t0.command then
-		local target = target_of(props.project, props.session)
-		if not target and (string.sub(key, 1, 5) == "page:" or key == state.NO_PROJECT) then
-			target = { chat = key }
-		end
-		if not target then
-			failed:set({ key = "panel.terminal.no_session" })
-		else
-			local function fail(err: any)
-				local m = if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
-				if m == "offline" then
-					failed:set({ key = "panel.terminal.offline" })
-				elseif string.find(string.lower(m), "unknown method", 1, true) then
-					failed:set({ key = "panel.terminal.update" })
-				else
-					failed:set({ text = m })
-				end
+	-- The action this tab was made for, until its terminal is there.
+	local function action(): any
+		local t = tab()
+		return if t and t.run and not t.command then t.run else nil
+	end
+	-- A shell can't open in a Box that doesn't run; it opens by itself once the Box does.
+	local function box_away(): boolean
+		local t = tab()
+		return t ~= nil and not t.run and not t.command and BoxAway.said(target_of(props.project, props.session)) ~= nil
+	end
+	local function open()
+		local t0 = tab()
+		if t0 and not t0.command then
+			local target = target_of(props.project, props.session)
+			if not target and (string.sub(key, 1, 5) == "page:" or key == state.NO_PROJECT) then
+				target = { chat = key }
 			end
-			local known = t0.terminal
-			local run = t0.run
-			if not known and run then
-				local home_api = require("@app/screens/panel/home_api")
-				home_api.run_action(run.space, run.chat, run.device, run.action):after(function(terminal: string)
-					if not state.find(key, id) then
-						api.close(terminal, run.device):after(function() end, function() end)
-						return
-					end
-					state.set_terminal(key, id, terminal, run.device, nil)
-					api.command(terminal, run.device):after(function(command: string)
-						if state.find(key, id) then
-							state.set_terminal(key, id, terminal, run.device, command)
-						end
-					end, fail)
-				end, fail)
-			elseif known then
-				api.command(known, target.device):after(function(command: string)
-					state.set_terminal(key, id, known, target.device, command)
-				end, fail)
+			if not target then
+				failed:set({ key = "panel.terminal.no_session" })
 			else
-				api.start(target):after(function(r: any)
-					state.set_terminal(key, id, nil, target.device, r.command, r.claim)
-					api.claimed(r.claim):after(function(terminal: string)
-						local now = state.find(key, id)
-						if now then
-							state.set_terminal(key, id, terminal, now.device, now.command)
-							api.command(terminal, target.device):after(function(command: string)
-								local still = state.find(key, id)
-								if still then
-									state.set_terminal(key, id, terminal, still.device, command)
-								end
-							end, function() end)
-						else
-							api.close(terminal, target.device):after(function() end, function() end)
-						end
-					end, function() end)
-				end, fail)
+				local function fail(err: any)
+					local m = if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
+					if m == "offline" then
+						failed:set({ key = "panel.terminal.offline" })
+					elseif string.find(string.lower(m), "unknown method", 1, true) then
+						failed:set({ key = "panel.terminal.update" })
+					else
+						failed:set({ text = m })
+					end
+				end
+				local known = t0.terminal
+				if known then
+					api.command(known, target.device):after(function(command: string)
+						state.set_terminal(key, id, known, target.device, command)
+					end, fail)
+				else
+					api.start(target):after(function(r: any)
+						state.set_terminal(key, id, nil, target.device, r.command, r.claim)
+						api.claimed(r.claim):after(function(terminal: string)
+							local now = state.find(key, id)
+							if now then
+								state.set_terminal(key, id, terminal, now.device, now.command)
+								api.command(terminal, target.device):after(function(command: string)
+									local still = state.find(key, id)
+									if still then
+										state.set_terminal(key, id, terminal, still.device, command)
+									end
+								end, function() end)
+							else
+								api.close(terminal, target.device):after(function() end, function() end)
+							end
+						end, function() end)
+					end, fail)
+				end
 			end
 		end
 	end
+	local slow = ui.use_state(false)
+	if action() then
+		ui.after(1000, function()
+			slow:set(true)
+		end)
+	end
+	local opened = false
+	ui.effect(function()
+		if not box_away() and not opened then
+			opened = true
+			local run = action()
+			if run then
+				ui.after(0, function()
+					ActionRuns.look(key, id, run)
+				end)
+			else
+				ui.after(0, open)
+			end
+		end
 	end)
 	local function kind(): string
-		if failed:get() then
+		local run = action()
+		if run then
+			return if ActionRuns.failure(id) then "action-failed" elseif ActionRuns.starting(run) then "action-box" else "action"
+		elseif box_away() then
+			return "box"
+		elseif failed:get() then
 			return "failed"
 		end
 		local t = tab()
@@ -135,7 +157,55 @@ M.Terminal = ui.component(function(props: Props): Node
 		grow = 1,
 		min_h = 0,
 		ui.presence(kind, function(which: string): Node
-			if which == "failed" then
+			local t0 = tab()
+			local name = if t0 then t0.title or "" else ""
+			if which == "action" then
+				-- Most are there at once; only one that takes longer says what it waits for.
+				return ui.column {
+					w_full = true,
+					grow = 1,
+					min_h = 0,
+					ui.show(slow, ds.EmptyState {
+						icon = "terminal",
+						size = "sm",
+						fill = true,
+						title = ui.t("panel.terminal.action_starting", { name = name }) :: any,
+					}),
+				}
+			elseif which == "action-box" then
+				return ds.EmptyState {
+					icon = "terminal",
+					size = "sm",
+					fill = true,
+					title = ui.t("chat.box.starting") :: any,
+					body = ui.t("panel.terminal.action_then", { name = name }) :: any,
+				}
+			elseif which == "action-failed" then
+				local why = ActionRuns.failure(id)
+				return ds.EmptyState {
+					icon = "terminal",
+					size = "sm",
+					fill = true,
+					title = ui.t("panel.terminal.action_failed", { name = name }) :: any,
+					body = (if why and why ~= "" then why else nil) :: any,
+					action = {
+						label = ui.t("chat.box.retry") :: any,
+						on_click = function()
+							local run = action()
+							if run then
+								ActionRuns.again(key, id, run)
+							end
+						end,
+					},
+				}
+			elseif which == "box" then
+				return BoxAway.View {
+					icon = "terminal",
+					target = function(): any
+						return target_of(props.project, props.session)
+					end,
+				}
+			elseif which == "failed" then
 				local why = failed:peek()
 				return ds.EmptyState {
 					icon = "terminal",

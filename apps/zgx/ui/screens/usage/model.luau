@@ -149,12 +149,12 @@ function M.step_day(by: number)
 	end
 end
 
--- The devices it can show: this one, the others of the person's that are online, and the cloud when it is on.
+-- The devices it can show: this one, the others of the person's that are online, and the cloud when it is on. A Box is none of them: it lasts as long as its chat.
 export type Choice = { value: string, label: string, icon: string? }
 function M.devices(): { Choice }
 	local out: { Choice } = { { value = "", label = ui.t("usage.device.here"):get(), icon = "laptop" } }
 	for _, d in sessions.now:get().devices or {} do
-		if not d.here and not d.cloud and d.online ~= false then
+		if not d.here and not d.cloud and not d.sandbox and d.online ~= false then
 			table.insert(out, { value = d.id, label = d.name, icon = "monitor" })
 		end
 	end

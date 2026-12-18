@@ -12,6 +12,7 @@ local Invocations = require("@app/screens/chat/invocations")
 local store = require("@app/screens/chat/store")
 local WavexCommands = require("@app/screens/chat/wavex_commands")
 
+local boxes = require("@account/boxes")
 local roster = require("@account/roster")
 local AgentMentions = require("@ds/agent_mentions")
 local AgentRefs = require("@app/screens/chat/agent_refs")
@@ -132,7 +133,7 @@ function M.bind(b: Bind): { [string]: any }
 		local now = sessions.now:get()
 		local devices: { [string]: string } = {}
 		for _, d in now.devices or {} do
-			devices[d.id] = d.name
+			devices[d.id] = boxes.called(d)
 		end
 		-- The agent this chat is with: mentioned here, it is only its name.
 		local own = AgentRefs.of_chat(if b.chat then b.chat() else nil)

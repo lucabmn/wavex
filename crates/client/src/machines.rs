@@ -89,11 +89,11 @@ pub struct AddedServer {
     pub expires_at_ms: i64,
 }
 
-fn sandbox_view(keeper: &str, sandbox: wavex_proto::Sandbox) -> SandboxView {
-    SandboxView {
+fn sandbox_view(keeper: &str, sandbox: wavex_proto::Sandbox) -> Option<SandboxView> {
+    Some(SandboxView {
         device_id: sandbox.device_id,
         keeper_device_id: keeper.to_owned(),
-        agent_id: sandbox.agent_id,
+        agent_id: sandbox.agent_id?,
         state: match sandbox.state {
             SandboxState::Creating => SandboxRunState::Creating,
             SandboxState::Running => SandboxRunState::Running,
@@ -102,7 +102,7 @@ fn sandbox_view(keeper: &str, sandbox: wavex_proto::Sandbox) -> SandboxView {
         },
         error: sandbox.error,
         created_at_ms: sandbox.created_at,
-    }
+    })
 }
 
 impl Client {
@@ -126,7 +126,7 @@ impl Client {
         let state: SandboxesState = serde_json::from_value(reply).map_err(|e| AgentsError::Internal(e.to_string()))?;
         Ok(SandboxesView {
             unavailable: state.unavailable,
-            sandboxes: state.sandboxes.into_iter().map(|s| sandbox_view(computer_id, s)).collect(),
+            sandboxes: state.sandboxes.into_iter().filter_map(|s| sandbox_view(computer_id, s)).collect(),
         })
     }
 
@@ -152,7 +152,7 @@ impl Client {
             .map_err(|err| AgentsError::of_host(computer_id, methods::SANDBOX_ACTION, err))?;
         let sandbox: wavex_proto::Sandbox = serde_json::from_value(reply["sandbox"].clone())
             .map_err(|e| AgentsError::Internal(format!("{}: {e}", methods::SANDBOX_ACTION)))?;
-        Ok(sandbox_view(computer_id, sandbox))
+        sandbox_view(computer_id, sandbox).ok_or_else(|| AgentsError::Internal("This Box belongs to a chat.".into()))
     }
 
     /// The agents that live on `device_id`: at home there, or on it as

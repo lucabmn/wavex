@@ -1,5 +1,6 @@
 -- What the agents pages show, worked out from the roster and the chats: each agent's tasks and how it is doing, the board's lanes, and what needs the person.
 
+local boxes = require("@account/boxes")
 local integrations = require("@account/integrations")
 local mcp = require("@account/mcp")
 local roster = require("@account/roster")
@@ -332,7 +333,7 @@ end)
 function M.device_name(id: string?): string?
 	for _, d in sessions.devices:get() do
 		if d.id == id then
-			return d.name
+			return boxes.called(d)
 		end
 	end
 	return nil

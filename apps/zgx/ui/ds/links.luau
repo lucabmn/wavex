@@ -8,7 +8,7 @@ export type Entry = MenuAt.Entry
 M.opener = nil :: ((url: string) -> boolean)?
 M.panel = nil :: ((url: string) -> boolean)?
 M.panel_ready = nil :: (() -> boolean)?
-M.in_app = nil :: (() -> boolean)?
+M.in_app = nil :: ((url: string) -> boolean)?
 M.can_copy = true
 M.system = true
 
@@ -16,10 +16,10 @@ function M.taken(): boolean
 	return M.opener ~= nil
 end
 
-local function app_first(): boolean
+local function app_first(url: string): boolean
 	local in_app = M.in_app
 	if in_app then
-		return in_app()
+		return in_app(url)
 	end
 	return M.opener ~= nil
 end
@@ -32,7 +32,7 @@ end
 
 function M.take(url: string): boolean
 	local opener = M.opener
-	if opener and app_first() and opener(url) then
+	if opener and app_first(url) and opener(url) then
 		M.last:set(`app:{url}`)
 		return true
 	end
@@ -79,7 +79,7 @@ function M.web_items(url: string): { Entry }
 		return out
 	end
 	local panel = M.panel
-	if app_first() then
+	if app_first(url) then
 		if not M.system then
 			copy_item(out, "ds.links.copy_link", url)
 			return out

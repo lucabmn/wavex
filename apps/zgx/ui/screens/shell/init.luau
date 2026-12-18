@@ -5,10 +5,12 @@ local material = require("@ds/material")
 local auth = require("@account/auth")
 local activity = require("@app/screens/shell/activity")
 local sessions = require("@account/sessions")
+local boxes = require("@account/boxes")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 local view = require("@app/screens/shell/view")
 local Links = require("@ds/links")
+local ports = require("@app/screens/panel/ports")
 local plugin_links = require("@app/screens/shell/plugin_links")
 local MenuAt = require("@ds/menu_at")
 local prefs = require("@app/screens/settings/prefs")
@@ -152,8 +154,8 @@ return function(): Node
 		end
 		return (panel.open_url :: any)(session, url, route.project:peek(), page) == true
 	end
-	Links.in_app = function(): boolean
-		return prefs.open_links:peek() == "wavex"
+	Links.in_app = function(url: string): boolean
+		return prefs.open_links:peek() == "wavex" or ports.elsewhere(route.session:peek(), url)
 	end
 	Links.panel_ready = function(): boolean
 		return route.session:peek() ~= nil or route.page:peek() ~= nil
@@ -162,7 +164,7 @@ return function(): Node
 		if plugin_links.take(route.session:peek(), url) then
 			return true
 		end
-		if prefs.open_links:peek() ~= "wavex" then
+		if not (Links.in_app :: (string) -> boolean)(url) then
 			return false
 		end
 		return (Links.panel :: (string) -> boolean)(url)
@@ -477,8 +479,11 @@ return function(): Node
 					local c = chat()
 					for _, d in sessions.devices:get() do
 						if c and d.id == c.device then
-							return d.name, d.here or d.id == sessions.here:get()
+							return boxes.called(d), d.here or d.id == sessions.here:get()
 						end
+					end
+					if c and boxes.is_box(c.device) then
+						return boxes.device_name(c.device), false
 					end
 					return nil, false
 				end
@@ -516,6 +521,10 @@ return function(): Node
 								local _, here = device()
 								return here
 							end,
+							box = function(): boolean
+								local c = chat()
+								return c ~= nil and boxes.is_box(c.device)
+							end,
 							waiting = function(): string?
 								local c = chat()
 								if not c or c.status ~= "waiting" then
@@ -523,7 +532,7 @@ return function(): Node
 								end
 								local names: { [string]: string } = {}
 								for _, d in sessions.devices:get() do
-									names[d.id] = d.name
+									names[d.id] = boxes.called(d)
 								end
 								return activity.waiting_on(c, names)
 							end,

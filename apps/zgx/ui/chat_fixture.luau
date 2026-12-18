@@ -7,6 +7,7 @@ local chat = require("@app/screens/chat")
 local sessions = require("@account/sessions")
 local files = require("@app/screens/files/api")
 require("./cloud_stub")
+local boxes_stub = require("./boxes_stub")
 
 local EFFORT = {
 	{ value = "low", label = "Low" },
@@ -470,8 +471,9 @@ stub.send = function(req: any)
 	if req.fresh then
 		local m = META[req.session]
 		local on_cloud = m ~= nil and type(m.device) == "string" and string.sub(m.device, 1, 6) == "cloud-"
+		local on_box = m ~= nil and m.box ~= nil
 		TRANSCRIPTS[req.session] = {
-			{ id = req.message_id or `{req.session}u`, role = "user", text = req.text, waiting = if on_cloud then "sending" else nil },
+			{ id = req.message_id or `{req.session}u`, role = "user", text = req.text, waiting = if on_cloud or on_box then "sending" else nil },
 		}
 		if opened == req.session then
 			store.messages:set(TRANSCRIPTS[req.session])
@@ -1129,6 +1131,30 @@ ui.command {
 		sessions.now:set(now)
 	end,
 }
+ui.command {
+	id = "fixture.answered",
+	title = "Fixture: the agent answered, so nothing waits to be sent",
+	run = function()
+		local id = opened
+		if not id then
+			return
+		end
+		store.messages:set({
+			{ id = "ans1", role = "user", text = "Fix the flaky test" },
+			{ id = "ans2", role = "assistant", text = "Done. The test waited on a clock; now it waits on the event.", model = "Opus" },
+		})
+	end,
+}
+ui.command {
+	id = "fixture.second_project",
+	title = "Fixture: Harbor, a second project with Git on this computer",
+	run = function()
+		local now = table.clone(sessions.now:peek() :: any)
+		now.projects = table.clone(now.projects)
+		table.insert(now.projects, { id = "harbor", name = "Harbor", device = "mac", path = "/tmp/harbor", git = true })
+		sessions.now:set(now)
+	end,
+}
 for _, c in { { "connection_reconnecting", "reconnecting" }, { "connection_offline", "offline" }, { "connection_back", nil } } do
 	ui.command {
 		id = c[1],
@@ -1167,7 +1193,7 @@ ui.command { id = "cloud_create_refused", title = "Cloud refuses the new chat be
 end }
 stub.creating = function(req: any)
 	note(`creating:{req.session}`)
-	META[req.session] = { title = "New chat", project = req.project, cloud = true }
+	META[req.session] = { title = "New chat", project = req.project, cloud = if req.box then nil else true, box = req.box and req.box.provider, branch = if req.box then req.branch else nil }
 	TRANSCRIPTS[req.session] = { { id = req.message_id, role = "user", text = req.text, attachments = {}, waiting = "sending" } }
 	seed()
 end
@@ -1188,7 +1214,7 @@ ui.command { id = "create_fails", title = "The next new chat isn't made", run = 
 	CREATE_FAILS:set(true)
 end }
 sessions_stub.create = function(req: any)
-	if CREATE_FAILS:peek() and not req.cloud then
+	if CREATE_FAILS:peek() and not req.cloud and not req.box then
 		CREATE_FAILS:set(false)
 		note(`create_failed_for:{req.id or "-"}`)
 		return { after = function(_self: any, _ok: any, bad: (any) -> ())
@@ -1198,13 +1224,39 @@ sessions_stub.create = function(req: any)
 	made_chats += 1
 	local id = req.id or `new{made_chats}`
 	note(`create:{req.project or "none"}:{req.config and req.config.model or ""}`)
-	note(`made:{req.project or "-"}|{req.device or "-"}|{req.branch or "-"}|{req.cwd or "-"}{if req.cloud then "|cloud" else ""}`)
+	note(`made:{req.project or "-"}|{req.device or "-"}|{req.branch or "-"}|{req.cwd or "-"}{if req.cloud then "|cloud" elseif req.box then `|box:{req.box.provider}:{req.box.carryChanges}` else ""}`)
 	META[id] = { title = "New chat", project = req.project, model = req.config and req.config.model }
 	if req.cloud then
 		META[id].device = `cloud-{id}`
+	elseif req.box then
+		META[id].box = req.box.provider
+		META[id].branch = req.branch
+		META[id].model = "opus"
 	end
 	TRANSCRIPTS[id] = TRANSCRIPTS[id] or {}
 	seed()
+	if req.box then
+		if CREATE_FAILS:peek() then
+			CREATE_FAILS:set(false)
+			META[id] = nil
+			return { after = function(_self: any, _ok: any, bad: (any) -> ())
+				bad({ message = "Not enough memory for another Box. Stop an idle one and try again." })
+			end }
+		end
+		local value = { id = id, cwd = "/home/wavex/atlas", device = `sbx-{id}` }
+		return { after = function(_self: any, ok: (any) -> (), bad: (any) -> ())
+			local function land()
+				META[id].device = value.device
+				boxes_stub.made(id, req.box.provider)
+				ok(value)
+			end
+			if SLOW_CLOUD_CREATE:peek() then
+				held_create = { ok = land, bad = bad, value = value }
+			else
+				land()
+			end
+		end }
+	end
 	if req.cloud then
 		if CLOUD_CREATE_FAILS:peek() then
 			CLOUD_CREATE_FAILS:set(false)

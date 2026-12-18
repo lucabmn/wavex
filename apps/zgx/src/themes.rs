@@ -58,6 +58,10 @@ fn said(error: impl std::fmt::Display) -> String {
 }
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+    register(host);
+}
+
+pub fn register(host: &ScriptHost) {
     let shared = Rc::new(host.shared("themes.library", Value::record([("state", Value::from("loading"))])));
     LIBRARY.with(|l| *l.borrow_mut() = Some(shared));
     publish();

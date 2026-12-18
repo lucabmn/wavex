@@ -101,6 +101,10 @@ fn tell(judged: (bool, bool)) {
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     engine::install(cx);
+    register(host);
+}
+
+pub fn register(host: &ScriptHost) {
     let (stale, ours) = SAID.with(Cell::get);
     WINDOWS.with(|w| w.borrow_mut().push(host.shared("engine.update", record(stale, ours))));
     let supported = SUPPORTED.with(Cell::get);

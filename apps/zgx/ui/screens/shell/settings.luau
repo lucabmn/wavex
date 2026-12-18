@@ -104,6 +104,7 @@ local TITLE_KEYS: { [string]: { string } } = {
 	mcp = { "MCP", "settings.mcp.title" },
 	skills = { "Skills", "settings.skills.title" },
 	devices = { "Devices", "settings.devices.title" },
+	boxes = { "Boxes", "settings.boxes.title" },
 	projects = { "Projects", "settings.projects.title" },
 	members = { "Members", "settings.members.title" },
 	profile = { "Account", "settings.profile.title" },

@@ -76,6 +76,8 @@ pub mod runner;
 pub mod wake_trace;
 pub mod wake_update;
 pub mod sandbox;
+pub mod boxes;
+pub mod box_link;
 pub mod self_schedule;
 pub mod sign_in_catalog;
 pub mod sessions;
@@ -284,6 +286,8 @@ impl EngineCore {
                 edge: edge.clone(),
             },
         );
+        let box_project = wavex_proto::is_sandbox_device(&device_id) && runner::session().is_some();
+        if box_project { doc_host.hold_work(); }
         let holds_work = wavex_update::transaction::in_trial() || wake_update::armed();
         if holds_work {
             doc_host.hold_work();
@@ -300,6 +304,12 @@ impl EngineCore {
                 local_only: matches!(profile.scope(), WorkspaceScope::Local),
             },
         )?;
+        if wavex_proto::is_sandbox_device(&device_id)
+            && let Some(mut own) = workspace.read_devices()?.into_iter().find(|d| d.id == device_id)
+        {
+            own.capabilities.retain(|c| c != wavex_proto::CLOUD_SESSION_CAPABILITY);
+            workspace.upsert_device_row(&own);
+        }
         doc_host.set_workspace(workspace.clone());
         // A member's engine keeps its organization's team apart from the
         // person's own registry: a doc and a file of its own.
@@ -387,7 +397,7 @@ impl EngineCore {
                 Ok(recovered) => tracing::info!(recovered, "stale sessions recovered on boot"),
                 Err(err) => tracing::error!(error = %err, "stale-session recovery failed"),
             }
-            doc_host.boot_recovery_finished();
+            if !box_project { doc_host.boot_recovery_finished(); }
         }
         doc_host.spawn_transcript_salvage(profile.store_root().join("journals"));
         let repos = Repos::new(data_dir, &device_id);
@@ -414,6 +424,16 @@ impl EngineCore {
             workspace: workspace.clone(),
         }
         .spawn();
+        if box_project && !holds_work && let Some(session) = runner::session() {
+            let docs = doc_host.clone();
+            let terminals = terminals.clone();
+            doc_host.spawn_worker(async move {
+                match runner::prepare_box_checkout(session,&terminals).await {
+                    Ok(()) => docs.lift_quiesce(),
+                    Err(_) => tracing::error!("The Box project couldn't be prepared."),
+                }
+            });
+        }
         let routines = routines::Routines::open(profile.store_root());
         routines::Scheduler {
             routines: routines.clone(),
@@ -424,16 +444,6 @@ impl EngineCore {
         .spawn();
         let agent_requests = agent_requests::AgentRequests::open(profile.store_root(), &device_id);
         let auth: Arc<std::sync::Mutex<Option<Auth>>> = Arc::default();
-        // No provider is built in yet: the keeper says so, makes nothing,
-        // and still takes down what an earlier build made.
-        let sandboxes = sandbox::Sandboxes::open(
-            profile.store_root(),
-            repos::data_dir_of(&repos.scratch_root()),
-            &device_id,
-            Arc::new(sandbox::NoProvider),
-            Arc::new(sandbox::CloudEdge::new(profile.scope(), workspace.clone(), auth.clone())),
-        );
-        sandboxes.clone().spawn(workspace.clone(), &doc_host);
         cloud_agents::spawn(profile.scope(), workspace.clone(), &doc_host, auth.clone());
         let integrations = integrations::Integrations::open(
             profile.store_root(),
@@ -487,6 +497,24 @@ impl EngineCore {
         });
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
+        let runtime = edge.as_ref().filter(|_| profile.scope() != WorkspaceScope::Local
+            && workspace.team_device().is_none() && !wavex_proto::is_chat_machine(&device_id)
+            && !wavex_proto::is_enrolled_computer(&device_id)).map(|edge| {
+            Arc::new(boxes::Runtime::new(data_dir,edge.url.clone(),project_actions.clone(),
+                Arc::new(box_link::Links::new(previews.clone(),agent_accounts.clone()))))
+        });
+        let provider: Arc<dyn sandbox::SandboxProvider> = match &runtime {
+            Some(runtime) => runtime.clone(),
+            None => Arc::new(sandbox::NoProvider),
+        };
+        let sandboxes = sandbox::Sandboxes::open(
+            profile.store_root(), repos::data_dir_of(&repos.scratch_root()), &device_id, provider,
+            Arc::new(sandbox::CloudEdge::new(profile.scope(), workspace.clone(), auth.clone())),
+        );
+        if let Some(runtime) = runtime {
+            sandboxes.install(runtime,&workspace,&doc_host);
+            sandboxes.clone().spawn(workspace.clone(), &doc_host);
+        }
         match usage::Ledger::open(profile.store_root(), agent_accounts.watch_snapshots()) {
             Ok(ledger) => sessions.set_usage(ledger.with_pins(agent_accounts.pin_reader())),
             Err(error) => tracing::warn!(%error, "usage ledger unavailable"),
@@ -1025,12 +1053,16 @@ impl Engine {
         workspace_scope: WorkspaceScope,
     ) -> Result<EngineInfo, EngineError> {
         std::fs::create_dir_all(&config.data_dir)?;
+        let device_id = load_or_create_device_id(&config.data_dir)?;
+        let boxes = workspace_scope != WorkspaceScope::Local && !wavex_proto::is_chat_machine(&device_id)
+            && !wavex_proto::is_enrolled_computer(&device_id);
         Ok(EngineInfo {
-            device_id: load_or_create_device_id(&config.data_dir)?,
+            device_id,
             workspace_scope,
             cursor_sdk_version: Some(wavex_harness::CursorHarness::sdk_version().into()),
             capabilities: {
                 let mut capabilities = wavex_proto::capabilities::current();
+                if boxes { capabilities.push(wavex_proto::BOXES_CAPABILITY.into()); }
                 if desktop_notify::enabled() {
                     capabilities
                         .push(wavex_proto::capabilities::DESKTOP_NOTIFICATIONS_V1.to_string());
@@ -1132,6 +1164,8 @@ impl Engine {
                 tokens.clone(),
             );
             core.registry.set_run_environment(Arc::new(broker.clone()));
+            #[cfg(not(test))]
+            box_link::listen(core.previews.clone(), &broker);
             broker.start();
             let publisher = model_publish::ModelPublisher::new(
                 &core.registry,
@@ -1320,6 +1354,8 @@ impl Engine {
                 tracing::info!(device = %identity.device_id(), org = %team.org(), "runner: team device mode");
             } else if identity.is_server() {
                 tracing::info!(device = %identity.device_id(), org = %identity.org_id(), "runner: server mode");
+            } else if wavex_proto::is_sandbox_device(identity.device_id()) {
+                runner::set_session(runner::CloudSession::resolve(&config.data_dir));
             } else {
                 wake_trace::enable(&config.data_dir);
                 tracing::info!(device = %identity.device_id(), org = %identity.org_id(),

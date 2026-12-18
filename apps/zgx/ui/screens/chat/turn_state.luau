@@ -1,5 +1,7 @@
 -- What a turn's foot says while its reply is unfinished: the working word, or, when there's no turn to speak of, why.
 
+local BoxMachine = require("./box_machine")
+
 local M = {}
 
 local function say(key: string, english: string, args: { [string]: any }?): string
@@ -18,6 +20,7 @@ export type Turn = {
 	started: number?,
 	now: number,
 	cloud: any?,
+	box: BoxMachine.Shown?,
 	host_unreachable: boolean?,
 	host: string?,
 	sending: boolean?,
@@ -79,6 +82,7 @@ function M.keep_step(shown: State?, now: State?, t: Turn): State?
 	if now ~= nil or shown == nil or not t.sending or t.wake_failed or t.held then
 		return now
 	end
+
 	local state = t.cloud and t.cloud.state
 	if state == "ready" or state == "starting" or state == "provisioning" then
 		return shown
@@ -98,6 +102,15 @@ function M.of(t: Turn): State?
 		return nil
 	end
 	local s = t.cloud
+	if t.box then
+		if t.sending then
+			return BoxMachine.step(t.box, t.wake_failed == true)
+		end
+		local said = BoxMachine.interrupted(t.box)
+		if said then
+			return said
+		end
+	end
 	if s then
 		local state = s.state
 		local starting = state == "starting" or state == "provisioning"

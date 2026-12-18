@@ -9,6 +9,8 @@ local TabStrip = require("@ds/tab_strip")
 local look = require("@app/screens/shell/project_look")
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
+local boxes = require("@account/boxes")
+local box_menu = require("@app/screens/shell/box_menu")
 local splits = require("@app/screens/shell/split")
 
 local M = {}
@@ -257,6 +259,10 @@ local function tile(id: string): Node
 	return ui.div(shown_places)
 end
 
+local function device_of(id: string): string?
+	local c = chat_of(face(id))
+	return c and c.device
+end
 local function title(id: string): string
 	local c = chat_of(face(id))
 	return if c then c.title else ""
@@ -314,7 +320,7 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 		ring = "$radius.lg",
 		shrink = 0,
 		items = function(): { any }
-			return {
+			local entries: { any } = {
 				{ label = ui.t("panel.tab.close"):get(), icon = "close-thin", on_select = function()
 					close(id)
 				end },
@@ -328,6 +334,14 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 					close_many(others(id, "right"), id)
 				end },
 			}
+			local in_box = box_menu.entries(face(id), device_of(id))
+			if #in_box > 0 then
+				table.insert(entries, { separator = true })
+				for _, e in in_box do
+					table.insert(entries, e)
+				end
+			end
+			return entries
 		end,
 		ui.row {
 			id = `session-tab-{id}`,
@@ -437,6 +451,10 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
 			},
+			SessionRow.box_mark(function(): string?
+				local device = device_of(id)
+				return if boxes.is_box(device) then boxes.device_name(device) else nil
+			end),
 			ui.row {
 				w = SLOT,
 				h = SLOT,

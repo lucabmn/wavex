@@ -126,6 +126,13 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
             tokio::time::sleep(backoff).await;
             continue;
         };
+        // A Box kept here hears nothing until it runs, and this computer
+        // is what starts it: no need to ask the edge over and over.
+        if host.inner.boxes.get().is_some_and(|boxes| boxes.is_away(&target)) {
+            drop(host);
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            continue;
+        }
         let rows_flushed = host.inner.store.has_pending_chat_updates(chat).ok() == Some(false);
         let sent = async {
             let bearer = edge.bearer().await?;

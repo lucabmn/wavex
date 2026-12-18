@@ -159,6 +159,34 @@ function M.allowed(url: string): boolean
 	return host ~= nil and host ~= "" and string.find(auth, "@", 1, true) == nil
 end
 
+local DEFAULT_PORT = { http = 80, https = 443 }
+
+-- The port of an address that means whichever computer it is opened on; nothing for any other, a preview's `name.localhost` included.
+function M.local_port(url: string?): number?
+	local scheme, rest = string.match(url or "", "^(%a+)://(.*)$")
+	if not scheme or not rest or not DEFAULT_PORT[string.lower(scheme)] then
+		return nil
+	end
+	local _, host, port = authority(rest)
+	host = string.lower(host or "")
+	if host ~= "localhost" and host ~= "127.0.0.1" and host ~= "0.0.0.0" and host ~= "::1" then
+		return nil
+	end
+	local n = if port then tonumber(port) else DEFAULT_PORT[string.lower(scheme)]
+	return if n and n >= 1 and n <= 65535 then n else nil
+end
+
+function M.with_port(url: string, port: number): string
+	local scheme, rest = string.match(url, "^(%a+)://(.*)$")
+	if not scheme or not rest then
+		return url
+	end
+	local auth, host = authority(rest)
+	local name = if host == "0.0.0.0" then "localhost" elseif host and string.find(host, ":", 1, true) then `[{host}]` else host
+	local said = if DEFAULT_PORT[string.lower(scheme)] == port then "" else `:{port}`
+	return `{scheme}://{name}{said}{string.sub(rest, #auth + 1)}`
+end
+
 function M.host_of(url: string?): string?
 	if not url then
 		return nil

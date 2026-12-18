@@ -4,7 +4,7 @@ use crate::{
     login::{self, CallbackForwarder, CallbackRoutes, CallbackTunnels},
     mux::{self, BoxIo, Connector},
     peer::Peers,
-    proxy, signaling,
+    ports, proxy, signaling,
 };
 use futures::{StreamExt, stream};
 use std::{
@@ -145,6 +145,7 @@ struct Inner {
     signaling_wake: Arc<tokio::sync::Notify>,
     peers: std::sync::OnceLock<Peers>,
     streams: StreamServices,
+    forwards: ports::Forwards,
     scan_wake: Arc<tokio::sync::Notify>,
 }
 type StreamServices = Arc<Mutex<Vec<(String, Arc<dyn Connector>)>>>;
@@ -243,7 +244,7 @@ fn candidates(
 impl PreviewService {
     pub fn new(file: PathBuf, device_id: String, device_name: String) -> anyhow::Result<Self> {
         let signaling_wake = Arc::new(tokio::sync::Notify::new());
-        Ok(Self(Arc::new(Inner {
+        let service = Self(Arc::new(Inner {
             scan_wake: Arc::new(tokio::sync::Notify::new()),
             catalog: Catalog::open(file, device_id, device_name)?,
             stop: CancellationToken::new(),
@@ -254,7 +255,10 @@ impl PreviewService {
             signaling_wake,
             peers: std::sync::OnceLock::new(),
             streams: StreamServices::default(),
-        })))
+            forwards: ports::Forwards::default(),
+        }));
+        service.serve_streams(ports::SERVICE_PREFIX, Arc::new(ports::Host));
+        Ok(service)
     }
     pub fn serve_streams(&self, prefix: &str, handler: Arc<dyn Connector>) {
         let mut streams = self.0.streams.lock().unwrap();
@@ -297,6 +301,75 @@ impl PreviewService {
     pub fn callback_routes(&self) -> CallbackRoutes {
         self.0.callback_routes.clone()
     }
+    pub async fn box_socket(&self, target: &str) -> anyhow::Result<BoxIo> {
+        let (port, id) = target.split_once(':').ok_or_else(|| anyhow::anyhow!("Missing Box service."))?;
+        let port = port.parse::<u16>()?;
+        if let Some(callback) = id.strip_prefix(login::SERVICE_PREFIX) {
+            let (login, peer) = callback.split_once(':').ok_or_else(|| anyhow::anyhow!("Missing callback owner."))?;
+            anyhow::ensure!(self.0.callback_routes.port_for(login, peer)? == port, "The callback port changed.");
+            return CallbackRoutes::connect(port).await;
+        }
+        anyhow::ensure!(self.0.catalog.local_route(id).is_some_and(|r| r.service.port == port), "The preview stopped.");
+        LocalConnector(
+            self.0.catalog.clone(), self.0.callback_routes.clone(),
+            StreamServices::default(), self.0.scan_wake.clone(),
+        ).connect(id).await
+    }
+
+    /// Whether the Box this computer keeps is linked, or is again in a moment.
+    pub async fn box_linked(&self, device: &str) -> bool {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while self.0.catalog.box_link(device).is_none_or(|link| link.is_closed()) {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    /// Opens what listens on `port` at another device's loopback on this
+    /// computer, for as long as the answer is held. It connects there once
+    /// first, so a port nothing listens on is said rather than opened.
+    pub async fn forward_port(
+        &self,
+        device: &str,
+        port: u16,
+    ) -> Result<Arc<ports::Forward>, ports::Refusal> {
+        let open: login::Opener = if self.0.catalog.box_link(device).is_some() {
+            let (catalog, device) = (self.0.catalog.clone(), device.to_owned());
+            Arc::new(move || {
+                let link = catalog.box_link(&device);
+                Box::pin(async move {
+                    let link = link.ok_or_else(|| anyhow::anyhow!("The Box isn't running."))?;
+                    Ok(Box::new(link.open(&format!("tcp:{port}"), false).await?) as BoxIo)
+                })
+            })
+        } else {
+            let peers = self.0.peers.get().cloned().ok_or_else(|| {
+                ports::Refusal::Unreachable(anyhow::anyhow!(
+                    "Direct connections to other devices aren't available"
+                ))
+            })?;
+            peers.connect(device).await.map_err(ports::Refusal::Unreachable)?;
+            let device = device.to_owned();
+            Arc::new(move || {
+                let (peers, device) = (peers.clone(), device.clone());
+                Box::pin(async move {
+                    Ok(Box::new(peers.open(&device, &ports::service_id(port), false).await?) as BoxIo)
+                })
+            })
+        };
+        drop(open().await.map_err(|error| {
+            tracing::debug!(%error, port, "nothing answered on the device's port");
+            ports::Refusal::Closed
+        })?);
+        if let Some(held) = self.0.forwards.held(device, port) {
+            return Ok(held);
+        }
+        let made = ports::Forward::bind(port, open).await.map_err(ports::Refusal::Local)?;
+        Ok(self.0.forwards.keep(device, port, made))
+    }
+
     pub async fn open_login_tunnel(
         &self,
         login_id: &str,
@@ -314,11 +387,18 @@ impl PreviewService {
         })?;
         let device = device.to_owned();
         let service = login::service_id(login_id);
+        let catalog = self.0.catalog.clone();
         let open: login::Opener = Arc::new(move || {
             let (peers, device, service) = (peers.clone(), device.clone(), service.clone());
-            Box::pin(
-                async move { Ok(Box::new(peers.open(&device, &service, false).await?) as BoxIo) },
-            )
+            let catalog = catalog.clone();
+            Box::pin(async move {
+                let stream = if let Some(link) = catalog.box_link(&device) {
+                    link.open(&format!("tcp:{port}:{service}:{}", catalog.device_id()), false).await?
+                } else {
+                    peers.open(&device, &service, false).await?
+                };
+                Ok(Box::new(stream) as BoxIo)
+            })
         });
         let forwarder = CallbackForwarder::bind(port, lifetime, open).await?;
         self.0.callback_tunnels.insert(login_id, forwarder);

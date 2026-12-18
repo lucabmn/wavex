@@ -8,6 +8,7 @@ export type Props = {
 	time: (number | string)? | () -> (number | string)?,
 	device: string? | () -> string?,
 	here: boolean? | () -> boolean?,
+	box: boolean? | () -> boolean?,
 	project: string? | () -> string?,
 	waiting: string? | () -> string?,
 	branch: string? | () -> string?,
@@ -77,7 +78,7 @@ return function(props: Props): Node
 			ui.show(function(): boolean
 				return read(props.device) ~= nil
 			end, line(function(): Icon.Name
-				return if read(props.here) then "laptop" else "remote-server"
+				return if read(props.box) then "box" elseif read(props.here) then "laptop" else "remote-server"
 			end, function(): string
 				return read(props.device) or ""
 			end)),

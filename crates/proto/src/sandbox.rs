@@ -88,6 +88,38 @@ pub fn valid_sandbox_device_id(device_id: &str) -> bool {
     })
 }
 
+const PREVIEW_LABEL_PREFIX: &str = "box-";
+const PREVIEW_LABEL_ID: usize = 12;
+
+fn preview_label_id(device_id: &str) -> Option<String> {
+    let tail = device_id.strip_prefix(SANDBOX_DEVICE_PREFIX).filter(|_| valid_sandbox_device_id(device_id))?;
+    let id: String = tail.chars().filter(char::is_ascii_alphanumeric).take(PREVIEW_LABEL_ID).collect();
+    (!id.is_empty()).then(|| id.to_ascii_lowercase())
+}
+
+/// What a sandbox's previews are named by on the person's computers
+/// (`box-0b6d7c1e2f0a.project.localhost`). No other device is given such a
+/// name, so the address alone says that a sandbox is behind it.
+pub fn sandbox_preview_label(device_id: &str) -> Option<String> {
+    preview_label_id(device_id).map(|id| format!("{PREVIEW_LABEL_PREFIX}{id}"))
+}
+
+/// Whether a preview's device label is one only a sandbox gets.
+pub fn is_sandbox_preview_label(label: &str) -> bool {
+    label.starts_with(PREVIEW_LABEL_PREFIX)
+}
+
+/// Whether `label` is `device_id`'s. A number after it keeps two apart whose
+/// ids begin alike.
+pub fn sandbox_has_preview_label(device_id: &str, label: &str) -> bool {
+    sandbox_preview_label(device_id).is_some_and(|own| {
+        label.strip_prefix(own.as_str()).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.strip_prefix('-').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
 /// A sandbox's id made from `unique` (a UUID); `None` when that wouldn't be
 /// one. A sandbox made anew is a new device with a new id.
 pub fn sandbox_device_id(unique: &str) -> Option<String> {
@@ -115,9 +147,16 @@ pub enum SandboxState {
 #[serde(rename_all = "camelCase")]
 pub struct Sandbox {
     pub device_id: String,
-    /// The agent it was made for. A machine has one agent for its whole
-    /// life.
-    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub provider: BoxProvider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<BoxStep>,
     pub state: SandboxState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -145,7 +184,7 @@ mod tests {
     fn a_sandbox_is_kept_and_sent_in_camel_case() {
         let kept = Sandbox {
             device_id: "sbx-1".into(),
-            agent_id: "research".into(),
+            agent_id: Some("research".into()), chat_id: None, space_id: None, provider: BoxProvider::Local, step: None,
             state: SandboxState::Failed,
             error: Some("Turn on virtualization".into()),
             created_at: 5,
@@ -154,7 +193,7 @@ mod tests {
         assert_eq!(
             sent,
             serde_json::json!({ "sandboxes": [{
-                "deviceId": "sbx-1", "agentId": "research", "state": "failed",
+                "deviceId": "sbx-1", "agentId": "research", "provider":"local", "state": "failed",
                 "error": "Turn on virtualization", "createdAt": 5,
             }] })
         );
@@ -196,6 +235,21 @@ mod tests {
     }
 
     #[test]
+    fn a_sandboxs_previews_carry_a_name_no_other_device_has() {
+        let id = "sbx-0B6d7c1e-2f0a-4c55-9d1b-7a3e5f0c9d21";
+        assert_eq!(sandbox_preview_label(id).as_deref(), Some("box-0b6d7c1e2f0a"));
+        for label in ["box-0b6d7c1e2f0a", "box-0b6d7c1e2f0a-2"] {
+            assert!(is_sandbox_preview_label(label) && sandbox_has_preview_label(id, label), "{label}");
+        }
+        for label in ["box-0b6d7c1e2f0b", "box-0b6d7c1e2f0a-", "box-0b6d7c1e2f0a-x", "box-0b6d7c1e2f0a2", "box"] {
+            assert!(!sandbox_has_preview_label(id, label), "{label}");
+        }
+        for id in ["desk", "sbx-", "sbx-../x", "cloud-1"] {
+            assert_eq!(sandbox_preview_label(id), None, "{id}");
+        }
+    }
+
+    #[test]
     fn an_id_is_one_the_edge_enrolls() {
         for id in ["sbx-1", "sbx-0b6d7c1e-2f0a-4c55-9d1b-7a3e5f0c9d21", &format!("sbx-{}", "a".repeat(100))] {
             assert!(valid_sandbox_device_id(id), "{id}");
@@ -206,4 +260,97 @@ mod tests {
         assert_eq!(sandbox_device_id("abc-1").as_deref(), Some("sbx-abc-1"));
         assert_eq!(sandbox_device_id("not an id"), None);
     }
+}
+
+pub const BOXES_CAPABILITY: &str = "boxes-v1";
+
+pub fn is_chat_machine(id: &str) -> bool {
+    id.starts_with(crate::CLOUD_DEVICE_PREFIX) || is_sandbox_device(id)
+}
+
+pub mod box_methods {
+    pub const WATCH_BOXES: &str = "WatchBoxes";
+    pub const LIST_BOXES: &str = "ListBoxes";
+    pub const BOX_ACTION: &str = "BoxAction";
+    pub const COPY_BOX_BRANCH: &str = "CopyBoxBranch";
+    pub const PREPARE_BOXES: &str = "PrepareBoxes";
+    pub const SET_BOX_SETTINGS: &str = "SetBoxSettings";
+    pub const SET_CUBICLE_TOKEN: &str = "SetCubicleToken";
+    pub const REMOVE_CUBICLE_TOKEN: &str = "RemoveCubicleToken";
+    pub const ALL: &[&str] = &[WATCH_BOXES, LIST_BOXES, BOX_ACTION, COPY_BOX_BRANCH, PREPARE_BOXES,
+        SET_BOX_SETTINGS, SET_CUBICLE_TOKEN, REMOVE_CUBICLE_TOKEN];
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoxProvider {
+    #[default]
+    Local,
+    Cubicle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoxStep { Runtime, Template, Machine, Project, Engine }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateBox {
+    pub provider: BoxProvider,
+    pub carry_changes: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxSettings {
+    pub cpus: usize,
+    pub memory_mb: u64,
+    pub idle_minutes: u32,
+    pub carry_env_files: bool,
+    pub carry_logins_to_cubicle: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxesState {
+    /// Which workspace's these are, as an opaque word: a computer keeps apart
+    /// what it holds for the Boxes of each, and a list from one says nothing
+    /// of another's.
+    #[serde(default)]
+    pub scope: String,
+    pub local: LocalBoxes,
+    pub cubicle: CubicleState,
+    pub settings: BoxSettings,
+    pub boxes: Vec<Sandbox>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalBoxes {
+    pub max_cpus: usize,
+    pub max_memory_mb: u64,
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub prepared: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preparing: Option<BoxProgress>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BoxProgress {
+    pub step: BoxStep,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub done: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+}
+
+#[derive(Default, Clone, Debug, Serialize, Deserialize)]
+pub struct CubicleState {
+    pub connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }

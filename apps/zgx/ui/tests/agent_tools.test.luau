@@ -143,7 +143,7 @@ test("Agent tools: a sandboxed agent's apps say accounts don't reach it yet", fu
 	expect(app:has(`#agent-tools-apps >> ~"which connected accounts don't reach yet"`)).to_be(true)
 	app:click(`#agent-tools-apps >> role:switch "Outlook"`)
 	app:frames(10)
-	expect(app:has(row("apps", "Allowed, but connected accounts don't reach a sandbox yet."))).to_be(true)
+	expect(app:has(row("apps", "Allowed, but connected accounts don't reach a Box yet."))).to_be(true)
 end)
 
 test("Agent tools: the overview's line counts what it can use and what needs setup, and opens the rest", function()

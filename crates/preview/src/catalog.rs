@@ -24,6 +24,7 @@ struct State {
     names: Names,
     routes: HashMap<String, LocalRoute>,
     remote: HashMap<String, Vec<PreviewService>>,
+    links: HashMap<String, crate::mux::Mux>,
     proxy_port: u16,
     error: Option<String>,
 }
@@ -101,6 +102,25 @@ fn allocate(base: &str, used: &HashSet<String>) -> String {
     unreachable!()
 }
 
+/// What a device's previews are named by here. This computer decides it, not
+/// the device: one that could call its Box a laptop, or itself a Box, would
+/// have its pages shown among the wrong ones' cookies.
+fn device_label(device: &str, called: &str) -> String {
+    match wavex_proto::sandbox_preview_label(device) {
+        Some(label) => label,
+        None if wavex_proto::is_sandbox_preview_label(called) => format!("my-{called}"),
+        None => called.to_owned(),
+    }
+}
+
+fn label_fits(device: &str, label: &str) -> bool {
+    if wavex_proto::is_sandbox_device(device) {
+        wavex_proto::sandbox_has_preview_label(device, label)
+    } else {
+        !wavex_proto::is_sandbox_preview_label(label)
+    }
+}
+
 impl Catalog {
     pub fn open(
         file: impl Into<PathBuf>,
@@ -117,6 +137,9 @@ impl Catalog {
         if names.device_label.is_empty() {
             names.device_label = slug(&device_name);
         }
+        if !label_fits(&device_id, &names.device_label) {
+            names.device_label = device_label(&device_id, &slug(&device_name));
+        }
         let (changes, _) = watch::channel(PreviewSnapshot::default());
         Ok(Self(Arc::new(Inner {
             file,
@@ -126,6 +149,7 @@ impl Catalog {
                 names,
                 routes: HashMap::new(),
                 remote: HashMap::new(),
+                links: HashMap::new(),
                 proxy_port: PREVIEW_PROXY_PORT,
                 error: None,
             }),
@@ -209,8 +233,9 @@ impl Catalog {
         );
         let mut state = self.0.state.lock().unwrap();
         if let Some(first) = services.first() {
-            if !state.names.peer_labels.contains_key(device) {
-                let base = first.hostname.split('.').next().unwrap();
+            if !state.names.peer_labels.get(device).is_some_and(|label| label_fits(device, label)) {
+                let base = &device_label(device, first.hostname.split('.').next().unwrap());
+                state.names.peer_labels.remove(device);
                 let used = state
                     .names
                     .peer_labels
@@ -232,6 +257,20 @@ impl Catalog {
         self.publish(&state);
         Ok(())
     }
+    pub fn set_box_link(&self, device: &str, link: Option<crate::mux::Mux>) {
+        let mut state = self.0.state.lock().unwrap();
+        if let Some(old) = state.links.remove(device) {
+            old.close();
+        }
+        if let Some(link) = link {
+            state.links.insert(device.to_owned(), link);
+        }
+    }
+
+    pub(crate) fn box_link(&self, device: &str) -> Option<crate::mux::Mux> {
+        self.0.state.lock().unwrap().links.get(device).cloned()
+    }
+
     pub fn remove_remote(&self, device: &str) {
         let mut state = self.0.state.lock().unwrap();
         state.remote.remove(device);
@@ -585,6 +624,33 @@ mod tests {
             catalog.snapshot().services[0].hostname,
             "macbook-2.my-app.localhost"
         );
+    }
+    #[test]
+    fn a_boxs_previews_are_named_as_one_and_no_other_devices_are() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("names.json");
+        let sbx = "sbx-0b6d7c1e-2f0a-4c55-9d1b-7a3e5f0c9d21";
+        // Names given out before Boxes had one of their own.
+        std::fs::write(&file, format!(r#"{{"device_label":"macbook","projects":{{}},"peer_labels":{{"{sbx}":"box"}}}}"#)).unwrap();
+        let catalog = Catalog::open(&file, "local".into(), "MacBook".into()).unwrap();
+        catalog
+            .replace_local(vec![("/work/app".into(), server(5173, 1, "vite"))])
+            .unwrap();
+        let mut service = catalog.local_services()[0].clone();
+        for (device, said, shown) in [
+            (sbx, "macbook", "box-0b6d7c1e2f0a"),
+            ("laptop", "box-0b6d7c1e2f0a", "my-box-0b6d7c1e2f0a"),
+            ("desk", "box", "box"),
+        ] {
+            service.device_id = device.into();
+            service.hostname = format!("{said}.app.localhost");
+            catalog.set_remote(device, vec![service.clone()]).unwrap();
+            let found = catalog.by_hostname(&format!("{shown}.app.localhost")).unwrap();
+            assert_eq!(found.device_id, device);
+        }
+        let named = Catalog::open(temp.path().join("own.json"), "local".into(), "Box 1".into()).unwrap();
+        named.replace_local(vec![("/work/app".into(), server(5173, 1, "vite"))]).unwrap();
+        assert_eq!(named.local_services()[0].hostname, "my-box-1.app.localhost");
     }
     #[test]
     fn hostnames_cannot_address_arbitrary_hosts() {

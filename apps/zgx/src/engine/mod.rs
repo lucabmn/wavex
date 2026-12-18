@@ -18,6 +18,7 @@ const CONNECT_WAIT: Duration = Duration::from_secs(20);
 const PREVIOUS_PORT_PROBE: Duration = Duration::from_secs(5);
 
 type Listener = Rc<dyn Fn(&Rpc)>;
+type Work = std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>;
 
 pub async fn local_device(rpc: &Rpc) -> Option<String> {
     ask_until_answered(
@@ -63,7 +64,7 @@ pub struct Engine {
     answered: Cell<bool>,
     down_since: Cell<Instant>,
     unreachable_listeners: RefCell<Vec<Rc<dyn Fn()>>>,
-    tasks: RefCell<Option<TaskSpawner>>,
+    tasks: RefCell<Option<Rc<dyn Fn(Work)>>>,
     supervising: Cell<bool>,
     /// The window whose tasks keep the connection. Its tasks end with it, so once it has closed another window's take
     /// the keeping over.
@@ -97,7 +98,8 @@ pub fn install(cx: &mut WindowContext) {
 /// waits for them to have gone: the connection they kept is let go of here.
 pub fn keep_on(tasks: TaskSpawner, window: WindowHandle) {
     let engine = get();
-    *engine.tasks.borrow_mut() = Some(tasks.clone());
+    let on = tasks.clone();
+    *engine.tasks.borrow_mut() = Some(Rc::new(move |work| on.spawn(work)));
     let kept = engine.supervising.get();
     let orphaned = engine.supervised_on.borrow().as_ref().is_none_or(WindowHandle::is_closed);
     if !takes_over(kept, orphaned) {
@@ -111,6 +113,18 @@ pub fn keep_on(tasks: TaskSpawner, window: WindowHandle) {
     engine.supervising.set(true);
     *engine.supervised_on.borrow_mut() = Some(window);
     tasks.spawn(engine.clone().supervise(turn));
+}
+
+/// The engine's work and its connection on a test's own tasks, with no window.
+#[cfg(test)]
+pub fn keep_without_window(spawn: impl Fn(Work) + 'static) {
+    let engine = get();
+    let spawn: Rc<dyn Fn(Work)> = Rc::new(spawn);
+    *engine.tasks.borrow_mut() = Some(spawn.clone());
+    let turn = engine.supervision.get() + 1;
+    engine.supervision.set(turn);
+    engine.supervising.set(true);
+    spawn(Box::pin(engine.clone().supervise(turn)));
 }
 
 /// Whether a window starts keeping the connection: nothing keeps it, or what
@@ -216,8 +230,9 @@ impl Engine {
     }
 
     pub fn spawn(&self, work: impl std::future::Future<Output = ()> + 'static) {
-        if let Some(tasks) = &*self.tasks.borrow() {
-            tasks.spawn(work);
+        let tasks = self.tasks.borrow().clone();
+        if let Some(tasks) = tasks {
+            tasks(Box::pin(work));
         }
     }
 

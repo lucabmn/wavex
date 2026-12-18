@@ -33,6 +33,8 @@ export type Item = {
 	tag: string?,
 	warn: boolean?,
 	disabled: boolean?,
+	-- It can't be chosen as things stand, and something can be done about that: pressing it goes there (`on_fix`), and the choice stays.
+	fix: boolean?,
 }
 export type Menu = {
 	open: State<boolean>,
@@ -73,10 +75,13 @@ export type Props = {
 	on_expand: (() -> ())?,
 	keep_open: boolean?,
 	on_choose: ((value: string) -> ())?,
+	on_fix: ((value: string) -> ())?,
 	on_escape: (() -> boolean)?,
 	head: Node?,
 	extra: Node?,
 	width: number?,
+	-- How tall the list gets before it scrolls.
+	view: number?,
 	trigger: ((menu: Menu) -> Node)?,
 	submenu: boolean?,
 	corridor: Menu.Corridor?,
@@ -439,6 +444,7 @@ return ui.component(function(props: Props): Node
 		end
 		return h
 	end
+	local view = props.view or VIEW
 	local whole = ui.computed(function(): number
 		remeasured:get()
 		return extent(shown:get())
@@ -447,17 +453,17 @@ return ui.component(function(props: Props): Node
 		if #shown:get() == 0 then
 			return EMPTY_H
 		end
-		return math.min(VIEW, whole:get())
+		return math.min(view, whole:get())
 	end
 	local function reveal(i: number)
 		local list = shown:peek()
 		local top, h = row_at(list, i)
 		local o = offset:peek()
-		local most = math.max(0, extent(list) - VIEW)
+		local most = math.max(0, extent(list) - view)
 		if top - GUTTER < o then
 			offset:set(math.max(0, top - GUTTER))
-		elseif top + h + GUTTER > o + VIEW then
-			offset:set(math.min(most, top + h + GUTTER - VIEW))
+		elseif top + h + GUTTER > o + view then
+			offset:set(math.min(most, top + h + GUTTER - view))
 		end
 	end
 	local actions: { Action } = props.actions or {}
@@ -510,6 +516,12 @@ return ui.component(function(props: Props): Node
 		for _, item in shown:peek() do
 			if item.value == v and item.disabled then
 				return
+			elseif item.value == v and item.fix then
+				open:set(false)
+				if props.on_fix then
+					props.on_fix(v)
+				end
+				return
 			end
 		end
 		ui.batch(function()
@@ -544,7 +556,7 @@ return ui.component(function(props: Props): Node
 		if now and i then
 			return list_h(1)
 		end
-		return math.min(VIEW, math.max(EMPTY_H, list_h(#items())))
+		return math.min(view, math.max(EMPTY_H, list_h(#items())))
 	end
 	local was_folded: boolean? = nil
 	local back_on_chosen: () -> () = function() end

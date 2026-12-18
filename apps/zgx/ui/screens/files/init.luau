@@ -9,6 +9,7 @@ local comments = require("@app/screens/files/comments")
 local prefs = require("@app/screens/settings/prefs")
 local api = require("@app/screens/files/api")
 local paths = require("@app/screens/files/paths")
+local BoxAway = require("@app/screens/chat/box_away")
 
 type Workspace = Workspace.Workspace
 type View = Workspace.View
@@ -454,6 +455,19 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 			more_menu = more_menu :: any,
 		},
 	}
+	-- Files read before its Box stopped stay to be looked at; the rest waits for it and loads by itself.
+	local box_away = ui.computed(function(): boolean
+		return BoxAway.said(w.target) ~= nil
+	end)
+	local was_away = false
+	ui.effect(function()
+		local away = box_away:get()
+		if was_away and not away and w.status:peek() ~= "ready" then
+			w.status:set("loading")
+			Workspace.load(w, "")
+		end
+		was_away = away
+	end)
 	return ui.column {
 		w_full = true,
 		h_full = true,
@@ -461,10 +475,20 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 		notice(w),
 		ui.presence(function(): string
 			local s = w.status:get()
+			if s ~= "ready" and box_away:get() then
+				return "box"
+			end
 			return if s == "offline" or s == "failed" then s else "pane"
 		end, function(kind: string): Node
 			if kind == "pane" then
 				return pane
+			elseif kind == "box" then
+				return BoxAway.View {
+					icon = "folder",
+					target = function(): any
+						return w.target
+					end,
+				}
 			end
 			return ds.EmptyState {
 				icon = "folder",

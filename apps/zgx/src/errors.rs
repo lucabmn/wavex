@@ -212,6 +212,9 @@ pub fn attach_host(host: &ScriptHost, entry: &str) {
 
     let entry_err = entry.to_string();
     host.on_error(move |message| {
+        if crate::box_web::refused(message) {
+            return;
+        }
         if let Some(reporter) = REPORTER.get() {
             let location = extract_luau_location(message);
             reporter.capture(

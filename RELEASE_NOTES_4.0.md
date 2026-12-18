@@ -1,5 +1,17 @@
 # Wavex 4.0
 
+## 4.1.0
+
+Run a chat in a **Box**, an isolated Linux machine for that one chat. Pick a project with Git, start a new chat and choose **Box on this computer** under **Work in**. Your project, its branch with uncommitted changes, `.env` files, Git sign-in, agent logins and personal skills come along. Terminals, changes, project actions, Docker and previews work as they do on your computer. Chats without a Box work as before.
+
+The first Box takes about five minutes to prepare; later ones start in seconds. A Box stops when idle and starts again when you write. Push from it, or choose **Copy to this computer** to get its branch into your local repository. Deleting the chat deletes its Box, with any work you neither pushed nor copied.
+
+Boxes can also run at [cubicle.sh](https://cubicle.sh). Add your own token in **Settings → Boxes**. Cubicle bills you for them, and your logins go there only after you turn that on.
+
+In the built-in browser, `localhost` beside a chat now means the device the chat runs on, be it a Box or another of your own devices. Each Box has its own browser sign-ins. Your other devices need 4.1.0 or later for this.
+
+Boxes on this computer were tested on Windows. macOS, Linux and Cubicle are new in this release and less tested.
+
 ## 4.0.2
 
 Your personal agent skills now stay the same on all your own devices. Skills from your home folders, such as `~/.claude/skills`, `~/.agents/skills` and `~/.codex/skills`, sync automatically once every device runs 4.0.2 or later and is signed in to the same account. Wavex stores them in your account on its server.

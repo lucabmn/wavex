@@ -13,6 +13,7 @@ local route = require("@app/screens/shell/route")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
 local CloudTray = require("@app/screens/chat/cloud_tray")
+local boxes = require("@account/boxes")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local FileLinks = require("@app/screens/chat/file_links")
@@ -309,7 +310,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	local devices = ui.computed(function(): { any }
 		local out = {}
 		for _, d in where.devices:get() do
-			if not d.cloud then
+			-- A side chat gets no machine of its own: it runs where its chat does, in that one's Box too.
+			if not d.cloud and not boxes.provider_at(d.value) then
 				table.insert(out, d)
 			end
 		end
@@ -346,8 +348,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				on = d.name
 			end
 		end
+		if boxes.is_box(s.device) then
+			on = boxes.device_name(s.device)
+		end
 		return {
 			device = on,
+			box = boxes.is_box(s.device),
 			name = s.branch,
 			worktree = p ~= nil and s.cwd ~= nil and s.cwd ~= p.path,
 			project = if p then p.name else nil,
@@ -523,6 +529,11 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			notice:set(nil)
 		end,
 		on_notice_action = machine.wake,
+		banner = function(): any
+			return machine.banner:get()
+		end,
+		on_banner = machine.on_banner,
+		on_dismiss_banner = machine.dismiss_banner,
 		alerts = machine.alerts,
 		on_alert_action = machine.on_alert,
 		on_dismiss_alert = machine.dismiss,

@@ -81,13 +81,20 @@ test("workflow catalog switches between account connections, MCP and plugin inst
 	expect(app:has("#agent-workflows")).to_be(true)
 end)
 
-test("MicroVM availability is visible on the computer before creating an agent", function()
+test("boxes: an agent's computer says whether it can have one, before the agent is made", function()
 	local app = mount("agent_catalog_fixture.luau")
 	app:resize(1240, 900)
 	app:command("agents_page.studio")
-	app:command("agents_page.no_sandboxes_here")
 	app:command("agents_page.nav_page_devices")
-	app:frames(30)
-	expect(app:tree("#microvm-status-mac")).to_contain("This build has no VM provider")
+	for command, words in {
+		no_sandboxes_here = "No Boxes here. Turn on virtualization",
+		first_box_here = "The first one takes about five minutes.",
+		preparing_boxes_here = "Getting ready for Boxes…",
+		sandboxes_here = "Can run agents in a Box",
+	} do
+		app:command(`agents_page.{command}`)
+		app:frames(30)
+		expect(app:has(`#box-status-mac >> ~"{words}"`) or app:text("#box-status-mac"):find(words, 1, true) ~= nil).to_be(true)
+	end
 	expect(app:error()).to_be_nil()
 end)

@@ -136,7 +136,7 @@ local function computers(): { sessions.Device }
 	return homes(sessions.devices:get())
 end
 
--- Why the agent can't run in a sandbox on the computer picked; nothing when it can.
+-- Why the agent can't run in a Box on the computer picked; nothing when it can.
 local function sandbox_blocked(): string?
 	if not auth.signed_in:get() then
 		return ui.t("agents.edit.place_why.signed_out"):get()
@@ -145,8 +145,8 @@ local function sandbox_blocked(): string?
 	local none = ui.t("agents.edit.place_why.no_sandboxes", { device = model.device_name(id) or "" }):get()
 	if id == "" or id == sessions.here:get() then
 		-- This computer's engine says it of itself, in its own words when it can't.
-		local kept = roster.sandboxes:get()
-		if kept.known and kept.unavailable == nil then
+		local kept = roster.boxes_here()
+		if kept.known and kept.unavailable == nil and not kept.none then
 			return nil
 		end
 		return kept.unavailable or none

@@ -35,7 +35,7 @@ impl DocHost {
         let cloud = self
             .workspace()
             .and_then(|ws| ws.chat(chat_id).ok().flatten())
-            .is_some_and(|chat| wavex_proto::is_cloud_device(&chat.device_id, ""));
+            .is_some_and(|chat| wavex_proto::is_chat_machine(&chat.device_id));
         wavex_doc::command_ttl_ms(cloud)
     }
 
@@ -134,7 +134,7 @@ impl DocHost {
         let Some(target) = self.remote_host_for(chat_id) else {
             return AttachmentRoute::Peer;
         };
-        if !wavex_proto::is_cloud_device(&target, "") {
+        if !wavex_proto::is_chat_machine(&target) {
             return AttachmentRoute::Peer;
         }
         let device = self
@@ -526,7 +526,7 @@ impl DocHost {
             match attachment_store::put(&self.inner.http, &url, &bearer, bytes, progress).await {
                 Ok(()) => {
                     tracing::info!(chat = %send.chat_id, upload = %upload.upload_id, bytes = total,
-                        "attachment stored for its Cloud machine");
+                        "attachment stored for its chat machine");
                 }
                 Err(PutError::Unsupported) => {
                     tracing::info!(chat = %send.chat_id,
@@ -606,7 +606,7 @@ impl DocHost {
 
     fn fetches_from_store(&self) -> bool {
         self.inner.config.edge.is_some()
-            && wavex_proto::is_cloud_device(&self.inner.config.device_id, "")
+            && wavex_proto::is_chat_machine(&self.inner.config.device_id)
     }
 
     pub(super) fn fetch_from_store(&self, chat_id: &str, refs: &[String]) {

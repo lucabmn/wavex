@@ -25,6 +25,7 @@ pub mod methods {
     pub use wavex_proto::voice::remote::methods::*;
     pub const WATCH_PROJECT_SERVERS: &str = "WatchProjectServers";
     pub const WATCH_PREVIEWS: &str = "WatchPreviews";
+    pub const WATCH_DEVICE_PORT: &str = "WatchDevicePort";
     pub const LIST_HARNESSES: &str = "ListHarnesses";
     pub const CANCEL_INSTALL: &str = "CancelInstall";
     pub const INSTALL_HARNESS: &str = "InstallHarness";

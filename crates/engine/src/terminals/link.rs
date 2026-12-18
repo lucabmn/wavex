@@ -35,7 +35,7 @@ impl Service {
 }
 
 fn peer_allowed(peer: Option<&str>) -> bool {
-    peer.is_some_and(|peer| !wavex_proto::is_cloud_device(peer, ""))
+    wavex_preview::ports::owners_device(peer)
 }
 
 #[async_trait::async_trait]

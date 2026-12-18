@@ -14,6 +14,7 @@ local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
 local team = require("@account/team")
 local cloud = require("@account/cloud")
+local boxes = require("@account/boxes")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local Held = require("@app/screens/chat/held")
@@ -138,6 +139,7 @@ local function Composer(): Node
 	local device = ui.state("chat_device", nil :: string?)
 	local checkout = ui.state("chat_checkout", "worktree" :: string?)
 	local branch = ui.state("chat_branch", nil :: string?)
+	local carry = ui.state("chat_box_carry", true)
 	local project = ui.state("chat_project", nil :: string?)
 	local reach, take_reach = Where.draft_reach(device, project)
 	local locals: { [string]: State<any> } =
@@ -163,6 +165,7 @@ local function Composer(): Node
 					end
 					checkout:set(d.checkout)
 					branch:set(d.branch)
+					carry:set(true)
 					device:set(route.take_device() or d.device)
 					local asked = route.take_project()
 					project:set(if asked then asked.project elseif d.project ~= nil then d.project else route.current:peek().project)
@@ -357,7 +360,7 @@ local function Composer(): Node
 			local p = route.project:get()
 			d = if p then p.device else nil
 		end
-		return d
+		return boxes.home(d)
 	end
 	local function shows_catalog_of(d: string?): boolean
 		local shown = (store.catalog:get() :: any).device
@@ -402,6 +405,7 @@ local function Composer(): Node
 		project = project,
 		checkout = checkout,
 		branch = branch,
+		carry = carry,
 		active = new_chat,
 	}
 	local warm = Warm.bind {
@@ -430,7 +434,7 @@ local function Composer(): Node
 				return nil
 			end
 			local p = where.plan()
-			if p.cloud or p.worktree then
+			if p.cloud or p.box or p.worktree then
 				return nil
 			end
 			local here = (sessions.now:peek() :: any).here
@@ -570,6 +574,7 @@ local function Composer(): Node
 		sending = function(): boolean
 			return CloudMachine.sending_last(store.messages)
 		end,
+		row = open,
 	}
 	local outbox = ui.computed(function(): { any }?
 		local s = open()
@@ -712,9 +717,27 @@ local function Composer(): Node
 			end
 		end
 	end)
+	-- Of a Box, over the words and not in the pill: why this new chat can't have one, or what the open chat's is doing.
+	local banner = ui.computed(function(): any
+		if session_id:get() ~= nil then
+			return machine.banner:get()
+		end
+		if not boxes.provider_at(device:get()) then
+			return nil
+		end
+		local mine, why = own_notice:get(), where.blocked:get()
+		if mine and mine.box then
+			return { text = ui.t("chat.box.failed"):get(), detail = mine.text, tone = "danger", dismissable = true }
+		elseif why then
+			return { text = why, tone = "warning", action = if where.fixable:get() then ui.t("chat.where.box.open_settings"):get() else nil }
+		elseif boxes.without_logins(boxes.provider_at(device:get())) then
+			return { text = ui.t("chat.where.box.no_logins"):get(), action = ui.t("chat.where.box.open_settings"):get() }
+		end
+		return nil
+	end)
 	local notice = ui.computed(function(): any
 		local mine = own_notice:get()
-		if mine then
+		if mine and not mine.box then
 			if mine.key then
 				local said = table.clone(mine)
 				said.text = ui.t(mine.key):get()
@@ -723,7 +746,7 @@ local function Composer(): Node
 			return mine
 		end
 		local why = where.blocked:get()
-		if why then
+		if why and not boxes.provider_at(device:get()) then
 			return { tone = "warning", text = why }
 		end
 		local s = open()
@@ -734,7 +757,9 @@ local function Composer(): Node
 		if s and s.device and s.device ~= sessions.here:get() then
 			for _, d in sessions.devices:get() or {} do
 				if d.id == s.device then
-					host_unreachable, host = d.online == false, d.name
+					-- One that is stopped or being made isn't out of reach: a send gets it going.
+					local box = boxes.on_device(d.id)
+					host_unreachable, host = d.online == false and (box == nil or box.state == "running"), boxes.called(d)
 				end
 			end
 		end
@@ -912,7 +937,7 @@ local function Composer(): Node
 		end)
 	end
 
-	local function send(text: string, aside: boolean?)
+	local function send(text: string, aside: boolean?): boolean?
 		local at = session_id:peek()
 		if at and route.team_chat(at) ~= nil then
 			send_team(at, text)
@@ -921,6 +946,10 @@ local function Composer(): Node
 		if editing:peek() then
 			end_edit("commit")
 			return
+		end
+		if at == nil and where.blocked:peek() and not completions.command_of(shared.text:peek()) then
+			-- What stands over the words says why.
+			return false
 		end
 		local wavex = completions.command_of(shared.text:peek())
 		if wavex then
@@ -1030,15 +1059,12 @@ local function Composer(): Node
 				req.harness = m.harness
 			end
 		end
-		if where.blocked:peek() then
-			return
-		end
 		local plan = where.plan()
 		local failed = function(why: string?)
 			if aside and session_id:peek() ~= nil then
 				return
 			end
-			own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", dismissable = true }
+			own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", box = plan.box ~= nil, dismissable = true }
 			if shared.text:peek() == "" then
 				ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
 			end
@@ -1049,8 +1075,9 @@ local function Composer(): Node
 				own_notice:set { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
 			end
 		end
-		if plan.cloud then
-			local grant = take_reach()
+		if plan.cloud or plan.box then
+			-- Its machine is made after the chat is: the chat opens now, with the words in it, and says what is happening.
+			local grant = if plan.cloud then take_reach() else nil
 			warm.stop()
 			local chat_id = store.new_id()
 			req.project = plan.project
@@ -1060,6 +1087,7 @@ local function Composer(): Node
 			req.fresh = true
 			req.message_id = store.new_id()
 			req.worktree = plan.worktree
+			req.box = plan.box
 			own_notice:set(nil)
 			if aside then
 				store.creating(req)
@@ -1071,15 +1099,16 @@ local function Composer(): Node
 				route.open_session(chat_id)
 			end
 			sessions
-				.create({ id = chat_id, project = plan.project, branch = plan.branch, cloud = true, reach = grant })
+				.create({ id = chat_id, project = plan.project, branch = plan.branch, cloud = plan.cloud, reach = grant, box = plan.box })
 				:after(function(made: any)
 					local cwd = if type(made) == "table" then made.cwd else nil
 					req.cwd = if type(cwd) == "string" and cwd ~= "" then cwd else nil
 					store.created(chat_id)
 					store.send(req):after(function() end, if aside then aside_unsent else function(_e: any) end)
 				end, function(e: any)
-					local why = if type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
-						then e.message
+					local why = if plan.box
+						then boxes.failure(e)
+						elseif type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true) then e.message
 						else nil
 					store.create_failed(chat_id)
 					if aside then
@@ -1211,11 +1240,16 @@ local function Composer(): Node
 				on = d.name
 			end
 		end
+		local box = boxes.shown(s)
+		if box or boxes.is_box((s :: any).device) then
+			on = boxes.name(box and box.provider)
+		end
 		local machine = cloud.project_session(s.id, (s :: any).device)
 		return {
 			device = on,
 			name = name,
 			cloud = cloud.on_device((s :: any).device),
+			box = box ~= nil or boxes.is_box((s :: any).device),
 			reach = if machine then machine.reach else nil,
 			worktree = path ~= nil and s.cwd ~= nil and s.cwd ~= path,
 			project = project,
@@ -1332,6 +1366,9 @@ local function Composer(): Node
 			device = device,
 			devices = where.devices,
 			checkout = checkout,
+			carry = carry,
+			can_carry = where.can_carry,
+			on_fix_device = where.fix,
 			branch = branch,
 			branches = where.branches,
 			branches_empty = where.branches_empty,
@@ -1520,6 +1557,23 @@ local function Composer(): Node
 				own_notice:set(nil)
 			end,
 			on_notice_action = machine.wake,
+			banner = function(): any
+				return banner:get()
+			end,
+			on_banner = function()
+				if session_id:peek() == nil then
+					where.fix()
+				else
+					machine.on_banner()
+				end
+			end,
+			on_dismiss_banner = function()
+				if session_id:peek() == nil then
+					own_notice:set(nil)
+				else
+					machine.dismiss_banner()
+				end
+			end,
 			alerts = machine.alerts,
 			on_alert_action = machine.on_alert,
 			on_dismiss_alert = machine.dismiss,

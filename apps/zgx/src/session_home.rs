@@ -42,11 +42,25 @@ pub fn install(host: &ScriptHost) {
     } });
 }
 
-async fn call(method: &str, mut params: Json, arg: &Value) -> Result<Json, String> {
-    if let Some(device) = crate::files::route_to(field(arg, "device")).await {
+async fn call(method: &str, params: Json, arg: &Value) -> Result<Json, String> {
+    let parent = crate::files::route_to(field(arg, "device")).await;
+    let in_box = field(arg, "box");
+    engine::get().call(method, addressed(params, parent, in_box.as_deref())).await.map_err(|error| match said(error) {
+        error if error == "unsupported" || in_box.is_none() => error,
+        error => crate::boxes::words(&error),
+    })
+}
+
+/// Who is asked: the computer that keeps the project, also for a chat in a Box
+/// (`boxDeviceId`), where it makes the action run.
+fn addressed(mut params: Json, parent: Option<String>, in_box: Option<&str>) -> Json {
+    if let Some(device) = parent {
         params["targetDeviceId"] = Json::from(device);
     }
-    engine::get().call(method, params).await.map_err(said)
+    if let Some(device) = in_box {
+        params["boxDeviceId"] = Json::from(device);
+    }
+    params
 }
 
 fn said(error: String) -> String {
@@ -92,6 +106,18 @@ fn value(json: &Json) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_boxes_actions_are_asked_of_the_projects_computer() {
+        let run = json!({ "spaceId": "s", "chatId": "c", "actionId": "a", "cols": 80, "rows": 24 });
+        let here = addressed(run.clone(), None, Some("sbx-1"));
+        assert_eq!(here["boxDeviceId"], "sbx-1");
+        assert!(here.get("targetDeviceId").is_none(), "this computer keeps the project");
+        assert!(here.get("command").is_none(), "only the action's id goes out");
+        let there = addressed(run.clone(), Some("desk".into()), Some("sbx-1"));
+        assert_eq!((&there["targetDeviceId"], &there["boxDeviceId"]), (&json!("desk"), &json!("sbx-1")));
+        assert_eq!(addressed(run.clone(), None, None), run);
+    }
 
     #[test]
     fn the_snapshot_reaches_the_script_in_its_words() {

@@ -29,6 +29,8 @@ pub struct RelayedCallback {
 }
 
 mod api_keys;
+#[path = "box_link/accounts.rs"]
+mod box_accounts;
 mod muse;
 mod pins;
 mod oauth;
@@ -4498,11 +4500,24 @@ impl AgentAccounts {
     }
 
     async fn refresh_claude_slot_once(&self, slot: &Slot) -> Result<String, ProbeError> {
+        let updated = self.refresh_claude_oauth(&slot.credentials).await?;
+        let access_token = str_field(&updated, "accessToken").ok_or(ProbeError::NoCredentials {
+            why: NoCredentials::Missing,
+        })?;
+        let mut refreshed = slot.clone();
+        refreshed.credentials = with_claude_ai_oauth(&slot.credentials, updated);
+        refreshed.saved_at = now_ms();
+        if let Err(err) = self.write_slot(&refreshed) {
+            tracing::warn!(slot = %slot.id, error = %err, "refreshed slot write failed");
+        }
+        Ok(access_token)
+    }
+
+    async fn refresh_claude_oauth(&self, credentials: &serde_json::Value) -> Result<serde_json::Value, ProbeError> {
         let missing = ProbeError::NoCredentials {
             why: NoCredentials::Missing,
         };
-        let oauth = slot
-            .credentials
+        let oauth = credentials
             .get("claudeAiOauth")
             .ok_or(missing.clone())?
             .clone();
@@ -4558,13 +4573,7 @@ impl AgentAccounts {
                 }
             }
         }
-        let mut refreshed = slot.clone();
-        refreshed.credentials = with_claude_ai_oauth(&slot.credentials, updated);
-        refreshed.saved_at = now_ms();
-        if let Err(err) = self.write_slot(&refreshed) {
-            tracing::warn!(slot = %slot.id, error = %err, "refreshed slot write failed");
-        }
-        Ok(access_token)
+        Ok(updated)
     }
 }
 

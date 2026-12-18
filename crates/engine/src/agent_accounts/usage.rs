@@ -98,7 +98,7 @@ impl AgentAccounts {
         grok_usage_snapshot(&body).ok_or_else(|| schema_error("grok", &body))
     }
 
-    async fn refresh_grok_slot(&self, slot: &Slot) -> Result<Option<String>, ProbeError> {
+    pub(super) async fn refresh_grok_slot(&self, slot: &Slot) -> Result<Option<String>, ProbeError> {
         if !lock(&self.inner.inflight_refreshes).insert(slot.id.clone()) {
             return Ok(None);
         }

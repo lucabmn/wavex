@@ -28,6 +28,8 @@ export type Session = {
 	time: (number | string)?,
 	agent: Mark.Name?,
 	device: string?,
+	-- What its Box is called, for a chat that runs in one.
+	box: string?,
 	branch: string?,
 	subagents: number?,
 	pr: PullRequest?,
@@ -1088,6 +1090,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				gap = "$wavex.space.hair",
 				line(
 					title,
+					SessionRow.box_mark(function(): string?
+						return cur().box
+					end),
 					if s.pr then ui.show(details.pr, pr_badge(s.pr)) else nil,
 					subagents_pill(function(): number
 						return cur().subagents or 0
@@ -1525,7 +1530,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 						project_name = if in_project then (outer :: Group).name :: string else nil,
 						sessions = on,
 						tile = function(hidden: () -> boolean, live: Sessions?): Node
-							return group_tile(QUIET, Icon { name = if d == ix.here then "laptop" else "remote-server", size = 12 }, live or on, hidden)
+							return group_tile(QUIET, Icon { name = if d == ix.here then "laptop" elseif on[1] and on[1].box then "box" else "remote-server", size = 12 }, live or on, hidden)
 						end,
 					})
 				end

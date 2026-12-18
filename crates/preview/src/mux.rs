@@ -126,6 +126,7 @@ impl Frame {
     }
 }
 struct Slot {
+    tcp: bool,
     incoming: mpsc::Sender<Frame>,
     credit: Arc<Semaphore>,
     cancel: CancellationToken,
@@ -192,6 +193,10 @@ impl Mux {
     pub fn stream_count(&self) -> usize {
         self.0.slots.lock().unwrap().len()
     }
+    pub fn tcp_connections(&self) -> usize {
+        self.0.slots.lock().unwrap().values().filter(|s| s.tcp).count()
+    }
+
     async fn send(&self, frame: Frame) -> anyhow::Result<()> {
         tokio::select! { _ = self.0.stop.cancelled() => anyhow::bail!("preview connection closed"), result = self.0.outgoing.send(frame) => { result?; Ok(()) } }
     }
@@ -199,6 +204,7 @@ impl Mux {
         &self,
         id: u32,
         websocket: bool,
+        tcp: bool,
     ) -> anyhow::Result<(Stream, oneshot::Receiver<bool>)> {
         let mut slots = self.0.slots.lock().unwrap();
         anyhow::ensure!(
@@ -209,6 +215,7 @@ impl Mux {
         let (incoming, mut input) = mpsc::channel::<Frame>(WINDOW + 2);
         let (ready, result) = oneshot::channel();
         let slot = Arc::new(Slot {
+            tcp,
             incoming,
             credit: Arc::new(Semaphore::new(WINDOW)),
             cancel: self.0.stop.child_token(),
@@ -286,7 +293,7 @@ impl Mux {
         );
         let id = self.0.ids.fetch_add(2, Ordering::Relaxed);
         anyhow::ensure!(id < u32::MAX - 2, "preview stream ids exhausted");
-        let (stream, ready) = self.stream(id, websocket)?;
+        let (stream, ready) = self.stream(id, websocket, service.starts_with("tcp:"))?;
         self.send(Frame::new(
             if websocket { WS_OPEN } else { OPEN },
             id,
@@ -308,7 +315,7 @@ impl Mux {
                 "invalid preview OPEN"
             );
             let service = String::from_utf8(frame.data)?;
-            let Ok((mut stream, _)) = self.stream(frame.id, frame.kind == WS_OPEN) else {
+            let Ok((mut stream, _)) = self.stream(frame.id, frame.kind == WS_OPEN, false) else {
                 return self.send(Frame::new(CANCEL, frame.id, Vec::new())).await;
             };
             let mux = self.clone();

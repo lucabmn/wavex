@@ -2,6 +2,7 @@
 
 local ds = require("@ds")
 local toast = require("@ds/toast")
+local boxes = require("@account/boxes")
 local roster = require("@account/roster")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
@@ -176,12 +177,12 @@ local function heard(id: string, said: any)
 	stats:set_key({ id }, said)
 end
 
--- Asks every device that can answer: a computer or a machine that is on. A phone runs no engine.
+-- Asks every device that can answer: a computer or a machine that is on. A phone runs no engine, and a Box has no card here.
 local function ask_all()
 	clock:set(os.time())
 	for _, d in sessions.devices:peek() do
 		local id = d.id
-		if (d.here or d.online) and d.platform ~= "ios" and d.platform ~= "android" then
+		if (d.here or d.online) and not d.sandbox and d.platform ~= "ios" and d.platform ~= "android" then
 			roster.device_stats(id):after(function(said: any)
 				heard(id, if type(said) == "table" then said else false)
 			end, function()
@@ -242,6 +243,26 @@ end
 
 local function place_of(a: roster.Agent): string
 	return ui.t(`agents.place.{if a.place == "sandbox" or a.place == "cloud" then a.place else "host"}`):get()
+end
+
+-- Whether an agent can have a Box on this computer, and why not where it says so itself; nothing while it hasn't said.
+local function boxes_said(d: sessions.Device): string?
+	if d.here then
+		local here = roster.boxes_here()
+		if here.unavailable then
+			return ui.t("agents.devices.box_off", { reason = here.unavailable }):get()
+		elseif here.none then
+			return ui.t("agents.devices.box_none"):get()
+		elseif here.known then
+			local now = boxes.now:get()
+			local key = if now["local"].preparing then "box_preparing" elseif boxes.first("local") then "box_first" else "box_ready"
+			return ui.t(`agents.devices.{key}`):get()
+		end
+	end
+	if d.online == false or d.sandboxes == nil then
+		return nil
+	end
+	return ui.t(if d.sandboxes then "agents.devices.box_ready" else "agents.devices.box_none"):get()
 end
 
 local function agent_row(on_open: (agent: string) -> (), cloud: boolean)
@@ -352,21 +373,15 @@ local function card(cloud: boolean, on_open: (agent: string) -> ())
 							truncate = true,
 							literal = true,
 						},
-						if not cloud then ds.Text {
-							id = `microvm-status-{id}`,
+						if not cloud then ui.show(function(): boolean
+							return boxes_said(now:get()) ~= nil
+						end, ds.Text {
+							id = `box-status-{id}`,
 							function(): string
-								local d = now:get()
-								if d.here then
-									local local_vm = roster.sandboxes:get()
-									if local_vm.known then
-										return ui.t(if local_vm.unavailable then "agents.devices.vm_off" else "agents.devices.vm_ready"):get()
-									end
-								end
-								if d.online == false or d.sandboxes == nil then return ui.t("agents.devices.vm_unknown"):get() end
-								return ui.t(if d.sandboxes then "agents.devices.vm_ready" else "agents.devices.vm_remote"):get()
+								return boxes_said(now:get()) or ""
 							end,
-							style = "caption", tone = "secondary", wrap = true, w_full = true,
-						} else nil,
+							style = "caption", tone = "secondary", wrap = true, w_full = true, literal = true,
+						}) else nil,
 						ui.show(function(): boolean
 							return load() ~= ""
 						end, ds.Text { load, style = "caption", tone = "tertiary", wrap = true, literal = true }),

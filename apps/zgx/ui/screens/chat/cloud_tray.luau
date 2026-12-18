@@ -1,6 +1,8 @@
--- A chat's Cloud machine, on its composer's deck: tracked reads and the actions, nothing drawn.
+-- A chat's own machine, Cloud's or its Box, on its composer's deck: tracked reads and the actions, nothing drawn.
 
 local cloud = require("@account/cloud")
+local boxes = require("@account/boxes")
+local BoxMachine = require("@app/screens/chat/box_machine")
 local logic = require("@app/screens/chat/cloud_machine")
 local route = require("@app/screens/shell/route")
 local Held = require("@app/screens/chat/held")
@@ -18,6 +20,8 @@ export type Bind = {
 	waiting: (() -> { any }?)?,
 	retry: ((message: string?) -> ())?,
 	sending: (() -> boolean)?,
+	-- The session's row, where a Box that is still being made has no device yet.
+	row: (() -> any)?,
 }
 
 function M.bind(c: Bind): any
@@ -40,6 +44,14 @@ function M.bind(c: Bind): any
 	function b.session(): any
 		return cloud.session_for(c.chat(), c.device())
 	end
+	function b.box(): any
+		return boxes.shown(if c.row then c.row() else { id = c.chat(), device = c.device() })
+	end
+	local function box_doing(): any
+		local device = c.device()
+		return if device then boxes.doing:get()[device] else nil
+	end
+
 	ui.effect(function()
 		local s = b.session()
 		if s and HOUR:get() > 0 then
@@ -132,6 +144,11 @@ function M.bind(c: Bind): any
 		}
 	end)
 	function b.cloud_link(intent: boolean?): any
+		local box = b.box()
+		if box then
+			-- Its banner says it. A Box that isn't running isn't a computer that can't be reached.
+			return if box.state ~= "running" then { line = nil } else nil
+		end
 		local s = b.session()
 		if not s then
 			return nil
@@ -142,6 +159,31 @@ function M.bind(c: Bind): any
 			line = nil
 		end
 		return { line = line }
+	end
+	-- What the composer says of the chat's Box, over the words: in sight, for nothing else tells why an answer doesn't come.
+	b.banner = ui.computed(function(): BoxMachine.Banner?
+		local box = b.box()
+		if not box then
+			return nil
+		end
+		return BoxMachine.banner(box, { doing = box_doing(), waiting = c.sending ~= nil and c.sending() })
+	end)
+	function b.on_banner()
+		local device = c.device()
+		if boxes.is_box(device) then
+			boxes.get_going(device :: string)
+		end
+	end
+	function b.dismiss_banner()
+		local device = c.device()
+		if not boxes.is_box(device) then
+			return
+		end
+		if boxes.doing:peek()[device :: string] then
+			boxes.forget_failure(device :: string)
+		else
+			boxes.put_notice_away(device :: string)
+		end
 	end
 	function b.dismiss()
 		local s, a = b.session(), b.alert:peek()
@@ -166,6 +208,7 @@ function M.bind(c: Bind): any
 		end
 	end
 	function b.wake()
+
 		local chat = owner()
 		if chat then
 			cloud.wake(chat)
@@ -188,6 +231,7 @@ function M.bind(c: Bind): any
 		end
 	end
 	function b.on_alert(id: string)
+
 		local size = logic.size_of(id)
 		if size then
 			b.pick(size)

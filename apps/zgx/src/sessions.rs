@@ -280,8 +280,10 @@ enum Place {
     Hidden,
 }
 
+/// Whether the voice assistant can run there. A Box has the engine for it, and lasts only as long as its chat.
 fn hosts_voice(device: &Json) -> bool {
-    advertises(device, wavex_proto::voice::remote::CAPABILITY)
+    !device["id"].as_str().is_some_and(wavex_proto::is_sandbox_device)
+        && advertises(device, wavex_proto::voice::remote::CAPABILITY)
 }
 
 /// Whether a device's Wavex advertises a capability.
@@ -662,16 +664,21 @@ fn delete_action(host: &ScriptHost, a: Rc<Sessions>) {
 }
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
-    let s = SESSIONS.with(Rc::clone);
-    let window = s.next_window.get();
-    s.next_window.set(window + 1);
-    s.shared.borrow_mut().push((window, host.shared("sessions", s.value())));
-    let me = Rc::downgrade(&s);
+    let window = register(host);
+    let me = SESSIONS.with(Rc::downgrade);
     cx.on_closed(move || {
         if let Some(s) = me.upgrade() {
             s.shared.borrow_mut().retain(|(w, _)| *w != window);
         }
     });
+}
+
+/// Says the sessions to `host` from now on, as the window numbered here.
+pub fn register(host: &ScriptHost) -> u64 {
+    let s = SESSIONS.with(Rc::clone);
+    let window = s.next_window.get();
+    s.next_window.set(window + 1);
+    s.shared.borrow_mut().push((window, host.shared("sessions", s.value())));
     if !s.watching.replace(true) {
         let weak = Rc::downgrade(&s);
         engine::get().on_connect(move |rpc| {
@@ -716,6 +723,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         async move {
             if args.field("cloud").is_some_and(Value::truthy) {
                 a.create_on_cloud(args).await
+            } else if args.field("box").is_some_and(Value::truthy) {
+                a.create_in_box(args).await
             } else {
                 a.create(args).await.map_err(String::from)
             }
@@ -846,6 +855,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     let a = s;
     host.action("sessions.places", move |wanted| a.want(places_of_value(&wanted)));
+    window
 }
 
 pub(crate) fn other_devices_online() -> Vec<String> {
@@ -857,7 +867,7 @@ pub(crate) fn other_devices_online() -> Vec<String> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|d| !is_cloud(d))
+            .filter(|d| !is_cloud(d) && !d["id"].as_str().is_some_and(wavex_proto::is_sandbox_device))
             .filter(|d| d["lastSeenAt"].as_str().and_then(unix_seconds).is_some_and(|at| now - at <= ONLINE_SECS))
             .filter_map(|d| d["id"].as_str().map(str::to_owned))
             .filter(|id| Some(id.as_str()) != here.as_deref())
@@ -1396,6 +1406,39 @@ impl Sessions {
             crate::chat::made(&json!({ "chatId": id, "deviceId": device, "spaceId": project }));
         }
         Ok(Value::record([("id", Value::from(id.as_str())), ("cwd", Value::from(cwd))]))
+    }
+
+    /// A chat in a Box of its own. The engine answers once the Box is written
+    /// down and makes it meanwhile (`WatchBoxes`).
+    async fn create_in_box(&self, args: Value) -> Result<Value, String> {
+        let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
+        let wanted = crate::boxes::box_asked(&args).ok_or("invalid")?;
+        let project = field("project").ok_or("A Box works in a project.")?;
+        let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
+        let mut params = json!({ "op": "createChat", "chatId": id, "spaceId": project, "box": wanted });
+        if let Some(branch) = field("branch") {
+            params["branch"] = Json::from(branch);
+        }
+        if let Some(config) = args
+            .field("config")
+            .filter(|c| !matches!(c, Value::Nil))
+            .and_then(|c| serde_json::from_str::<Json>(&c.to_json()).ok())
+        {
+            params["config"] = config;
+        }
+        let made = engine::get().call("Mutate", params).await.map_err(|error| {
+            eprintln!("wavex-zgx: sessions: no Box: {error}");
+            crate::boxes::words(&error)
+        })?;
+        // An engine from before Boxes makes an ordinary chat of it, whose agent
+        // would run on this computer itself: not what was asked for.
+        let Some(device) = made["deviceId"].as_str().filter(|d| wavex_proto::is_sandbox_device(d)) else {
+            let _ = self.mutate(json!({ "op": "deleteChat", "chatId": id })).await;
+            return Err("outdated".into());
+        };
+        let cwd = made["cwd"].as_str().unwrap_or_default();
+        crate::chat::made(&json!({ "chatId": id, "deviceId": device, "spaceId": project }));
+        Ok(Value::record([("id", Value::from(id.as_str())), ("device", Value::from(device)), ("cwd", Value::from(cwd))]))
     }
 
     async fn fork(&self, args: Value) -> Result<Value, String> {
@@ -1977,6 +2020,14 @@ mod tests {
                 assert_eq!(super::tool_kind(name), kind, "{name:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_box_is_never_a_place_for_the_voice_assistant() {
+        let device = |id: &str| serde_json::json!({ "id": id, "capabilities": [wavex_proto::voice::remote::CAPABILITY] });
+        assert!(super::hosts_voice(&device("desk")));
+        assert!(!super::hosts_voice(&device("sbx-1")));
+        assert!(!super::hosts_voice(&serde_json::json!({ "id": "desk", "capabilities": [] })));
     }
 
     #[test]

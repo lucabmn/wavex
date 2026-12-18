@@ -7,11 +7,13 @@ local Icon = require("@ds/icon")
 local Tile = require("@ds/tile")
 local Tooltip = require("@ds/tooltip")
 local sessions = require("@account/sessions")
+local boxes = require("@account/boxes")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 local store = require("@app/screens/chat/store")
 local Dock = require("@app/screens/chat/dock")
 local api = require("@app/screens/panel/home_api")
+local ActionRuns = require("@app/screens/panel/action_runs")
 local Previews = require("@app/screens/panel/previews")
 local lanes_seen = require("@app/screens/panel/lanes_seen")
 
@@ -101,6 +103,8 @@ local function device_icon(d: sessions.Device?): Icon.Name
 		return "monitor"
 	elseif d.platform == "cloud" then
 		return "cloud"
+	elseif boxes.is_box(d.id) then
+		return "box"
 	elseif d.here then
 		return "laptop"
 	elseif d.platform == "linux" then
@@ -146,7 +150,8 @@ local function info(sid: string): Node
 	end
 	local function away(): boolean
 		local d = device()
-		return d ~= nil and not d.here and d.online == false
+		-- A Box this computer keeps is stopped or runs; it's never out of reach.
+		return d ~= nil and not d.here and d.online == false and boxes.on_device(d.id) == nil
 	end
 
 	local branch_info = ui.state(`panel_home_branch.{sid}`, nil :: any)
@@ -166,13 +171,18 @@ local function info(sid: string): Node
 		PanelHome.Row {
 			id = "panel-home-device",
 			lead = ui.presence(function(): string
-				return device_icon(device())
+				local c = chat()
+				return if c and boxes.is_box(c.device) then "box" else device_icon(device())
 			end, function(name: string): Node
 				return Icon { name = name :: Icon.Name, size = 16 }
 			end),
 			label = function(): string
-				local d = device()
-				return if d then d.name else locale.s("panel.home.unknown_device")
+				local c, d = chat(), device()
+				-- A Box that is being made, or stopped for long, is no device yet or any more.
+				return if c and boxes.is_box(c.device)
+					then boxes.device_name(c.device)
+					elseif d then boxes.called(d)
+					else locale.s("panel.home.unknown_device")
 			end,
 			trail = ui.show(away, ui.div {
 				role = "img",
@@ -251,16 +261,37 @@ local function info(sid: string): Node
 end
 
 local function actions(props: Props, sid: string): Node
-	local function context(): { space: string, device: string, slot: string }?
+	-- A Box has no actions of its own: they are its project's, kept on the project's computer, and only run in the Box.
+	local function context(): { space: string, device: string, slot: string, box: string? }?
 		local c = chat_of(sid)
 		if not c then
 			return nil
 		end
 		local p = project_of(c.project)
-		if not p or p.device ~= c.device then
+		local made = boxes.of_chat(c.id)
+		local box = if boxes.is_box(c.device) then c.device elseif made then made.deviceId else nil
+		if not p or (p.device ~= c.device and not box) then
 			return nil
 		end
-		return { space = p.id, device = c.device, slot = `{c.device}|{p.id}` }
+		return { space = p.id, device = p.device, slot = `{p.device}|{p.id}`, box = box }
+	end
+	-- Why none can run now; a stopped Box is no reason, for running one starts it.
+	local function held(): string?
+		local c = chat_of(sid)
+		local box = if c then boxes.on_device(c.device) or boxes.of_chat(c.id) else nil
+		if box and box.state == "creating" then
+			return locale.s("panel.home.actions_box_making")
+		elseif box and box.state == "failed" then
+			return locale.s("panel.home.actions_box_failed")
+		end
+		return nil
+	end
+	local function words(err: any): string
+		local c = context()
+		return if c and c.box
+			then ActionRuns.why(err, c.box)
+			elseif type(err) == "table" and err.message then tostring(err.message)
+			else tostring(err)
 	end
 	local ctx = ui.computed(function(): string?
 		local c = context()
@@ -270,17 +301,17 @@ local function actions(props: Props, sid: string): Node
 		local slot = ctx:get()
 		return if slot then actions_by:get()[slot] else nil
 	end
-	local function load(c: { space: string, device: string, slot: string })
+	local function load(c: { space: string, device: string, slot: string, box: string? })
 		local was = actions_by:peek()[c.slot]
 		actions_by:set_key(c.slot, { state = "loading", snapshot = if was then was.snapshot else nil })
-		api.actions(c.space, c.device):after(function(snapshot: any)
+		api.actions(c.space, c.device, c.box):after(function(snapshot: any)
 			actions_by:set_key(c.slot, { state = "ready", snapshot = snapshot })
 		end, function(err: any)
 			local m = if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
 			local before = actions_by:peek()[c.slot]
 			actions_by:set_key(c.slot, {
 				state = if m == "unsupported" then "unsupported" else "failed",
-				message = m,
+				message = words(err),
 				snapshot = if before then before.snapshot else nil,
 			})
 		end)
@@ -337,13 +368,13 @@ local function actions(props: Props, sid: string): Node
 		end
 		saving:set(true)
 		problem:set(nil)
-		api.save_action(c.space, c.device, { id = edit_id:peek(), name = n, command = cmd, icon = icon:peek(), setup = setup:peek() }):after(function(snapshot: any)
+		api.save_action(c.space, c.device, { id = edit_id:peek(), name = n, command = cmd, icon = icon:peek(), setup = setup:peek() }, c.box):after(function(snapshot: any)
 			actions_by:set_key(c.slot, { state = "ready", snapshot = snapshot })
 			saving:set(false)
 			editing:set(false)
 		end, function(err: any)
 			saving:set(false)
-			problem:set(if type(err) == "table" and err.message then tostring(err.message) else tostring(err))
+			problem:set(words(err))
 		end)
 	end
 	local function delete()
@@ -353,22 +384,22 @@ local function actions(props: Props, sid: string): Node
 			return
 		end
 		saving:set(true)
-		api.delete_action(c.space, c.device, id):after(function(snapshot: any)
+		api.delete_action(c.space, c.device, id, c.box):after(function(snapshot: any)
 			actions_by:set_key(c.slot, { state = "ready", snapshot = snapshot })
 			saving:set(false)
 			editing:set(false)
 		end, function(err: any)
 			saving:set(false)
-			problem:set(if type(err) == "table" and err.message then tostring(err.message) else tostring(err))
+			problem:set(words(err))
 		end)
 	end
 	local function run(a: any)
 		local c = context()
 		local s = now()
-		if not c or not s or s.state ~= "ready" then
+		if not c or not s or s.state ~= "ready" or held() then
 			return
 		end
-		props.open_action(a.name, { space = c.space, device = c.device, chat = sid, action = a.id })
+		props.open_action(a.name, { space = c.space, device = c.device, chat = sid, action = a.id, box = c.box })
 	end
 
 	local list = ui.computed(function(): { any }
@@ -383,7 +414,7 @@ local function actions(props: Props, sid: string): Node
 	end)
 	local function can_run(): boolean
 		local s = now()
-		return s ~= nil and s.state == "ready"
+		return s ~= nil and s.state == "ready" and held() == nil
 	end
 	local function action_row(_a: any, _i: State<number>, a: State<any>): Node
 		local gear_ring = PanelHome.inner(6)
@@ -646,6 +677,11 @@ local function actions(props: Props, sid: string): Node
 		gap = "$wavex.list.gap",
 		PanelHome.Heading { label = locale.t("panel.home.actions") },
 		ui.show(function(): boolean
+			return held() ~= nil
+		end, note(function(): string
+			return held() or ""
+		end)),
+		ui.show(function(): boolean
 			local s = now()
 			return (s == nil or s.state == "loading") and #list:get() == 0
 		end, note(function(): string
@@ -756,7 +792,7 @@ local function lanes(props: Props, sid: string): Node
 			if d.cloud or d.platform == "cloud" then
 				return { id = "cloud", name = d.name, here = false, cloud = true }
 			end
-			return { id = d.id, name = d.name, here = d.here }
+			return { id = d.id, name = boxes.called(d), here = d.here, box = boxes.is_box(d.id) }
 		end
 		if id and (id == "cloud" or string.sub(id, 1, 6) == "cloud-") then
 			return { id = "cloud", name = locale.s("settings.projects.cloud"), here = false, cloud = true }

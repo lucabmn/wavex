@@ -450,6 +450,29 @@ local function seed_of(id: string): number
 	return n
 end
 
+export type TurnLine = { text: string, spinner: boolean?, step: string?, summary: string? }
+
+local function turn_line(line: () -> TurnLine?): Node
+	return ui.row {
+		gap = "$space.2",
+		items = "center",
+		role = "status",
+		ui.show(function(): boolean
+			local l = line()
+			return l ~= nil and l.spinner == true
+		end, status.StatusIcon { kind = "working", size = 14 }),
+		ui.text {
+			function(): string
+				local l = line()
+				return if l then l.text else ""
+			end,
+			text_size = "$font.size.sm",
+			line_height = "$font.line.sm",
+			color = "$text.tertiary",
+		},
+	}
+end
+
 local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?, turn_state: ((m: Message, sending: boolean) -> TurnLine?)?): Node
 	local function said(): TurnLine?
 		local m = row:get()
@@ -551,29 +574,6 @@ local function track(id: string): (block: Ref) -> () -> ()
 			end
 		end
 	end
-end
-
-export type TurnLine = { text: string, spinner: boolean?, step: string?, summary: string? }
-
-local function turn_line(line: () -> TurnLine?): Node
-	return ui.row {
-		gap = "$space.2",
-		items = "center",
-		role = "status",
-		ui.show(function(): boolean
-			local l = line()
-			return l ~= nil and l.spinner == true
-		end, status.StatusIcon { kind = "working", size = 14 }),
-		ui.text {
-			function(): string
-				local l = line()
-				return if l then l.text else ""
-			end,
-			text_size = "$font.size.sm",
-			line_height = "$font.line.sm",
-			color = "$text.tertiary",
-		},
-	}
 end
 
 type View = {

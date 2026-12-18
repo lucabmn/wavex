@@ -245,6 +245,7 @@ function M.Lanes(props: LanesProps): Node
 			kind = "device",
 			here = d ~= nil and d.here == true,
 			cloud = d ~= nil and d.cloud == true,
+			box = d ~= nil and d.box == true,
 		}
 	end
 	local function detail_of(l: Lane): string
@@ -648,7 +649,7 @@ function M.Lanes(props: LanesProps): Node
 								weight = "$font.weight.semibold",
 							}, badge, g.hue or "gray", g.src, g.emoji, g.project)
 						end
-						return SessionRow.tile(Icon { name = if g.here then "laptop" elseif g.cloud then "cloud" else "remote-server", size = 12 }, badge)
+						return SessionRow.tile(Icon { name = if g.here then "laptop" elseif g.cloud then "cloud" elseif g.box then "box" else "remote-server", size = 12 }, badge)
 					end,
 					count = function(): number
 						return (now:get() :: Item).n or 0

@@ -86,7 +86,12 @@ local pages: { [string]: any } = {}
 local page_handlers: { [string]: any } = {}
 local web_nonce = ui.state("test_web_nonce", 0)
 local find_at = 1
-local function fake_web(id: string): any
+-- Every address a page was told to load, with the profile it was made in.
+local web_loaded: { string } = {}
+local web_loads = ui.state("test_web_loads", "")
+local web_made_list: { string } = {}
+local web_made = ui.state("test_web_made", "")
+local function fake_web(id: string, profile: string?): any
 	local fields: { [string]: any } = {
 		url = ui.state(`test_web_url_{id}`, ""),
 		title = ui.state(`test_web_title_{id}`, ""),
@@ -100,6 +105,8 @@ local function fake_web(id: string): any
 	local methods: { [string]: any } = {
 		load = function(_self: any, url: string)
 			web_note(`load:{url}`)
+			table.insert(web_loaded, `{profile}|{url}`)
+			web_loads:set(table.concat(web_loaded, ","))
 			fields.url:set(url)
 			fields.title:set(`Page at {string.match(url, "^%a+://([^/]+)") or url}`)
 			fields.can_go_back:set(true)
@@ -182,11 +189,18 @@ local function fake_web(id: string): any
 		end,
 	})
 end
-bapi.web = function(id: string, _options: any?): any
+bapi.web = function(id: string, options: any?): any
 	local w = pages[id]
 	if not w then
-		w = fake_web(id)
+		w = fake_web(id, options and options.profile)
+		-- A page made anew is nowhere yet.
+		ui.state(`test_web_url_{id}`, ""):set("")
+		ui.state(`test_web_title_{id}`, ""):set("")
 		pages[id] = w
+		if options then
+			table.insert(web_made_list, `{id}={options.profile}`)
+			web_made:set(table.concat(web_made_list, ","))
+		end
 		ui.state("test_web_last_id", ""):set(id)
 	end
 	return w
@@ -205,6 +219,53 @@ bapi.view = function(props: any): Node
 end
 bapi.open_externally = function(url: string)
 	web_note(`external:{url}`)
+end
+local ports_said: { string } = {}
+local ports_calls = ui.state("test_ports_calls", "")
+local ports = require("@app/screens/panel/ports") :: any
+ports.tell = function(action: string, arg: any)
+	table.insert(ports_said, if action == "ports.hold" then `hold:{arg.device}:{arg.port}{if arg.again then ":again" else ""}` else "release")
+	ports_calls:set(table.concat(ports_said, ","))
+end
+-- The host's side of the Boxes' profiles (src/box_web.rs), by what the tests say is open.
+local box_notes: { string } = {}
+local box_pages = ui.state("test_box_pages", "")
+local box_of: { [string]: string } = {}
+local function box_note(what: string)
+	table.insert(box_notes, what)
+	box_pages:set(table.concat(box_notes, ","))
+end
+ports.ask = function(name: string, arg: any): any
+	local kept = require("@app/account/boxes").on_device
+	if name == "box_web.profile" then
+		return if kept(arg) then `wavex-box-{arg}` else nil
+	elseif name == "box_web.page" then
+		box_of[arg.web] = arg.device
+		box_note(`{arg.web}={arg.device or "-"}`)
+		return if arg.device and kept(arg.device) then `wavex-box-{arg.device}` else nil
+	elseif name == "box_web.closed" then
+		box_of[arg] = nil
+		box_note(`closed:{arg}`)
+	elseif name == "box_web.judge" then
+		local mine = box_of[arg.web]
+		local port = tonumber(string.match(arg.url, "^http://localhost:(%d+)"))
+		for key, said in ports.said:peek() do
+			local device, there = string.match(key, "^(sbx%-[^:]+):(%d+)$")
+			if device and device ~= mine and port then
+				if said.state == "open" and said.port == port then
+					return { is = "taken", device = device }
+				elseif said.state == "opening" and tonumber(there) == port then
+					return { is = "settling" }
+				end
+			end
+		end
+		local label = string.match(arg.url, "^http://box%-(%w+)%.")
+		if label and mine ~= `sbx-{label}` then
+			return if table.find(arg.devices, `sbx-{label}`) then { is = "box", device = `sbx-{label}` } else { is = "gone" }
+		end
+		return { is = "open" }
+	end
+	return nil
 end
 local web_window = ui.state("test_web_window", "")
 ui.command {
@@ -278,13 +339,14 @@ ui.command {
 	end,
 }
 local web_nav_kind = ui.state("test_web_nav_kind", "committed")
+local web_nav_url = ui.state("test_web_nav_url", "https://example.com/next")
 ui.command {
 	id = "test.web_navigate",
 	title = "Web Navigate",
 	run = function()
 		for _, h in page_handlers do
 			if h.on_navigate then
-				h.on_navigate({ kind = web_nav_kind:peek(), url = "https://example.com/next" })
+				h.on_navigate({ kind = web_nav_kind:peek(), url = web_nav_url:peek() })
 			end
 		end
 	end,

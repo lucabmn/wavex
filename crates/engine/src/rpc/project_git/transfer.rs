@@ -125,6 +125,31 @@ fn branch(req: &Request) -> Result<&str, RpcError> {
         .filter(|s| !s.is_empty() && !s.starts_with('-') && !s.starts_with('(') && *s != "HEAD")
         .ok_or_else(|| fail("Choose a local branch with at least one commit."))
 }
+pub(crate) async fn bundle(path: &Path, branch: &str, head: &str, bundle: &Path) -> Result<(), RpcError> {
+    bundle_with_defaults(path, branch, head, bundle, &Default::default()).await
+}
+
+pub(crate) async fn bundle_with_defaults(
+    path: &Path,
+    branch: &str,
+    head: &str,
+    bundle: &Path,
+    defaults: &std::collections::BTreeMap<String, String>,
+) -> Result<(), RpcError> {
+    let file = bundle.to_str().ok_or_else(invalid)?;
+    let reference = format!("refs/heads/{branch}");
+    let mut args = vec!["bundle", "create", file, &reference];
+    args.extend(defaults.keys().map(String::as_str));
+    git(path, &args).await?;
+    let actual = git(path, &["bundle", "list-heads", file]).await?;
+    let mut expected = vec![format!("{head} {reference}")];
+    expected.extend(defaults.iter().map(|(r,h)| format!("{h} {r}")));
+    if actual.lines().count() != expected.len() || !expected.iter().all(|line| actual.lines().any(|a| a == line)) {
+        return Err(fail("The branch moved while copying. Refresh and retry."));
+    }
+    Ok(())
+}
+
 pub(super) async fn export(
     path: &Path,
     req: &Request,
@@ -145,17 +170,7 @@ pub(super) async fn export(
     }
     let tmp = io(tempfile::tempdir())?;
     let bundle = tmp.path().join("branch.bundle");
-    let file = bundle.to_str().ok_or_else(invalid)?;
-    git(
-        path,
-        &["bundle", "create", file, &format!("refs/heads/{branch}")],
-    )
-    .await?;
-    if git(path, &["bundle", "list-heads", file]).await?
-        != format!("{} refs/heads/{branch}", status.head)
-    {
-        return Err(fail("The branch moved while copying. Refresh and retry."));
-    }
+    self::bundle(path, branch, &status.head, &bundle).await?;
     let handle = io(std::fs::File::open(&bundle))?;
     let size = io(handle.metadata())?.len();
     Ok(json!({"size":size,"flow":register(&req.target_device_id,tmp,handle,true,size)?}))
@@ -232,4 +247,64 @@ pub(super) fn valid_name(name: &str) -> bool {
         && !name
             .chars()
             .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+}
+
+impl super::EngineRpc {
+    pub(crate) async fn copy_box_branch(&self, chat_id: &str) -> Result<wavex_rpc::RpcReply, RpcError> {
+        if !wavex_rpc::caller().is_person() {
+            return Err(fail("Only a person can copy a Box branch."));
+        }
+        let record = self.sandboxes.as_ref().and_then(|keeper| keeper.list().into_iter()
+            .find(|r| r.chat_id.as_deref() == Some(chat_id)))
+            .ok_or_else(|| fail("This computer does not own the Box."))?;
+        let device = &record.device_id;
+        let space = self.workspace.space(record.space_id.as_deref().ok_or_else(invalid)?).ok().flatten()
+            .filter(|s| s.device_id == self.workspace.device_id())
+            .ok_or_else(|| fail("The original project is unavailable on this computer."))?;
+        let call = |params| async move {
+            match self.forward(device, wavex_rpc::methods::PROJECT_GIT, params).await? {
+                wavex_rpc::RpcReply::Value(v) => Ok(v),
+                _ => Err(invalid()),
+            }
+        };
+        let reply = call(json!({"action":"boxExport","targetDeviceId":device,"space":chat_id})).await?;
+        let flow = reply["flow"].as_str().ok_or_else(invalid)?;
+        let size = reply["size"].as_u64().filter(|n| (1..=MAX).contains(n)).ok_or_else(invalid)?;
+        let tmp = io(tempfile::tempdir())?;
+        let bundle = tmp.path().join("branch.bundle");
+        let mut file = io(std::fs::File::create(&bundle))?;
+        let mut offset = 0;
+        while offset < size {
+            let block = call(json!({"action":"readBlock","targetDeviceId":device,"flow":flow,"offset":offset})).await?;
+            let data = block["data"].as_str().filter(|s| s.len() <= 2*CHUNK).ok_or_else(invalid)?;
+            let bytes = STANDARD.decode(data).map_err(|_| invalid())?;
+            if bytes.len() as u64 != (size-offset).min(CHUNK as u64) { return Err(invalid()); }
+            io(file.write_all(&bytes))?;
+            offset += bytes.len() as u64;
+        }
+        drop(file);
+        let result = install_branch(Path::new(&space.path), &bundle,
+            reply["branch"].as_str().ok_or_else(invalid)?, reply["head"].as_str().ok_or_else(invalid)?).await?;
+        Ok(wavex_rpc::RpcReply::Value(result))
+    }
+}
+
+pub(crate) async fn install_branch(path: &Path, bundle: &Path, branch: &str, head: &str) -> Result<Value, RpcError> {
+    let file = bundle.to_str().ok_or_else(invalid)?;
+    let source = format!("refs/heads/{branch}");
+    if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit())
+        || branch.len() > 1024 || branch.contains([':', '*', '\n', '\r'])
+        || git(path, &["check-ref-format", &source]).await.is_err()
+        || git(path, &["bundle", "list-heads", file]).await? != format!("{head} {source}") {
+        return Err(fail("The Box branch could not be verified."));
+    }
+    git(path, &["-c", "fetch.fsckObjects=true", "fetch", "--no-write-fetch-head", "--no-tags",
+        "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", "--", file, &source]).await?;
+    git(path, &["merge-base", "HEAD", head]).await
+        .map_err(|_| fail("The Box and project have no common history."))?;
+    let commits = git(path, &["rev-list", "--count", head, "--not", "--all"]).await?
+        .parse::<u64>().map_err(|_| invalid())?;
+    let name = format!("wavex/box-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    git(path, &["update-ref", "--no-deref", &format!("refs/heads/{name}"), head, ""]).await?;
+    Ok(json!({"branch":name,"commits":commits}))
 }

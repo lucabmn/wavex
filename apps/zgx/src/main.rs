@@ -10,6 +10,8 @@ mod auth;
 mod autostart;
 mod carried_settings;
 mod chat;
+mod box_web;
+mod boxes;
 mod cloud;
 mod usage;
 mod dev;
@@ -20,6 +22,7 @@ mod dock_win32;
 mod voice_call;
 mod completion;
 mod desktop_blur;
+mod device_ports;
 mod engine;
 mod engine_update;
 mod editor_menu;
@@ -61,6 +64,8 @@ mod visuals;
 mod audit_shots;
 #[cfg(test)]
 mod menu_tests;
+#[cfg(test)]
+mod boxes_live_tests;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]
@@ -649,6 +654,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     integrations::install(&host);
     acp_registry::install(cx, &host);
     github::install(cx, &host);
+    boxes::install(&host);
     cloud::install(cx, &host);
     usage::install(&host);
     sessions::install(cx, &host);
@@ -794,6 +800,8 @@ fn serve_with(
     pasted::install(&host, platform.clone());
     favicons::install(&host);
     previews::install(&host);
+    device_ports::install(&host);
+    box_web::install(&host);
     let looks_up = host.shared("looks_up", false);
     let view = host.view();
     let handle = cx.render(component(move |cx| {
