@@ -264,6 +264,9 @@ mod tests {
 
 pub const BOXES_CAPABILITY: &str = "boxes-v1";
 
+/// Passes the person's other devices on to the ports of the Boxes it keeps.
+pub const BOX_RELAY_CAPABILITY: &str = "box-relay-v1";
+
 pub fn is_chat_machine(id: &str) -> bool {
     id.starts_with(crate::CLOUD_DEVICE_PREFIX) || is_sandbox_device(id)
 }

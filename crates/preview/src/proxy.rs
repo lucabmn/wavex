@@ -2,6 +2,7 @@ use crate::{
     catalog::Catalog,
     mux::{Mux, Stream},
     peer::Peers,
+    relay,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
@@ -114,10 +115,10 @@ impl Router {
             .headers_mut()
             .insert("x-forwarded-proto", HeaderValue::from_static("http"));
         request.headers_mut().remove(header::PROXY_AUTHORIZATION);
-        let stream = if let Some(link) = self.catalog.box_link(&service.device_id) {
-            link.open(&format!("tcp:{}:{}", service.port, service.id), upgrade).await?
-        } else {
-            self.open(&service.device_id, &service.id, upgrade).await?
+        let target = format!("tcp:{}:{}", service.port, service.id);
+        let stream = match relay::open(&self.catalog, &self.peers, &service.device_id, &target, upgrade).await {
+            Some(opened) => opened?,
+            None => self.open(&service.device_id, &service.id, upgrade).await?,
         };
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;

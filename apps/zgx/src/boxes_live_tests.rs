@@ -1,6 +1,8 @@
 //! Boxes in the app itself against an engine that really runs them: the shell, its screens and the Rust behind them,
 //! with no window. It takes an engine made for tests, whose `mock` agent answers; it is never run by `cargo test`
 //! alone. `WAVEX_LIVE_BOXES` is a folder of the test's own, for its pictures and everything the app writes.
+//! `WAVEX_LIVE_KEEPER`, `<id>|<name>`, is another test engine of the same person: the Boxes are then that computer's,
+//! and everything is asked of the first one.
 //!
 //! What has no window stays out: the terminal's own drawing (its command is run as the terminal would run it, and
 //! typed into), the dock, dictation, voice, what looks at the screen, and plugins.
@@ -34,6 +36,26 @@ fn env(key: &str) -> String {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| panic!("{key} isn't set"))
 }
 
+/// The other computer that keeps this run's Boxes, by its id and its name.
+fn keeper() -> Option<(String, String)> {
+    let said = std::env::var("WAVEX_LIVE_KEEPER").ok().filter(|v| !v.trim().is_empty())?;
+    let (id, name) = said.split_once('|').expect("WAVEX_LIVE_KEEPER is <id>|<name>");
+    Some((id.to_owned(), name.to_owned()))
+}
+
+/// `params` for the computer that keeps the Boxes.
+fn to_keeper(mut params: Json) -> Json {
+    if let Some((id, _)) = keeper() {
+        params["targetDeviceId"] = Json::from(id);
+    }
+    params
+}
+
+/// What the interface calls that computer.
+fn there() -> String {
+    keeper().map_or_else(|| "this computer".into(), |(_, name)| name)
+}
+
 /// The folder this run may write to. Panics where the engine, or anything the app keeps, could be a person's.
 fn own_folder() -> PathBuf {
     let out = PathBuf::from(env("WAVEX_LIVE_BOXES"));
@@ -47,7 +69,10 @@ fn own_folder() -> PathBuf {
     let data = PathBuf::from(env("WAVEX_ZGX_ENGINE_DATA"));
     assert!(data.join("ipc-token").is_file(), "no engine's data in {}", data.display());
     let project = PathBuf::from(env("WAVEX_LIVE_PROJECT"));
-    assert!(project.join(".git").is_dir() && project.parent().and_then(Path::parent) == data.parent(), "{} isn't beside the engine's data", project.display());
+    let (beside, at) = (project.parent().and_then(Path::parent), data.parent());
+    // Another computer's project lies beside that one's data, in the same folder of test engines.
+    let ours = if keeper().is_some() { beside.and_then(Path::parent) == at.and_then(Path::parent) } else { beside == at };
+    assert!(project.join(".git").is_dir() && ours, "{} isn't beside the engine's data", project.display());
     for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
         let at = PathBuf::from(env(key));
         assert!(at.starts_with(&out), "{key} isn't in the test's folder: {}", at.display());
@@ -274,7 +299,7 @@ impl Live {
 
     /// The Box of a chat, as the engine has it and not as the app shows it.
     fn box_of(&mut self, chat: &str) -> Result<Option<Json>, String> {
-        let boxes = self.ask("ListBoxes", json!({}))?;
+        let boxes = self.ask("ListBoxes", to_keeper(json!({})))?;
         Ok(boxes["boxes"].as_array().into_iter().flatten().find(|b| b["chatId"] == chat).cloned())
     }
 
@@ -394,7 +419,7 @@ impl Live {
             self.ask("Mutate", json!({ "op": "deleteChat", "chatId": id }))?;
         }
         for _ in 0..60 {
-            let boxes = self.ask("ListBoxes", json!({}))?;
+            let boxes = self.ask("ListBoxes", to_keeper(json!({})))?;
             let left = boxes["boxes"].as_array().into_iter().flatten().filter(|b| mine.iter().any(|m| b["chatId"] == m.as_str())).count();
             if left == 0 {
                 return Ok(());
@@ -526,8 +551,14 @@ fn toast(live: &mut Live, seconds: u64, good: &str, bad: &str) -> Result<String,
 fn steps(live: &mut Live, out: &Path) {
     let (mut first, mut second) = (String::new(), String::new());
     live.step("project-and-box", |live| {
-        pick_where(live, "Project", "atlas")?;
-        pick_where(live, "Device", "Box on this computer")?;
+        // Another computer's project can be chosen once its place is.
+        if keeper().is_none() {
+            pick_where(live, "Project", "atlas")?;
+        }
+        pick_where(live, "Device", &format!("Box on {}", there()))?;
+        if keeper().is_some() {
+            pick_where(live, "Project", "atlas")?;
+        }
         live.see(5, "Bring uncommitted changes")?;
         Ok(String::new())
     });
@@ -640,8 +671,8 @@ fn steps(live: &mut Live, out: &Path) {
         let before = branches(&project)?;
         live.in_box(&first, "cd ~/atlas && echo one > from-the-app.txt && git add from-the-app.txt && git commit -qm 'From the app'")?;
         menu_of(live, &first)?;
-        live.press("role:menuitem \"Copy to this computer\"")?;
-        let said = toast(live, 90, "Copied to this computer", "Couldn't copy to this computer")?;
+        live.press(&format!("role:menuitem \"Copy to {}\"", there()))?;
+        let said = toast(live, 90, &format!("Copied to {}", there()), &format!("Couldn't copy to {}", there()))?;
         let new: Vec<String> = branches(&project)?.into_iter().filter(|b| !before.contains(b)).collect();
         let Some(branch) = new.first() else { return Err(format!("no new branch in the project; {said}")) };
         let log = Command::new("git").arg("-C").arg(&project).args(["log", "-1", "--format=%s", branch]).output().map_err(|e| e.to_string())?;
@@ -706,7 +737,7 @@ fn steps(live: &mut Live, out: &Path) {
         a_picture(&picture);
         live.press("#sidebar-actions >> role:button \"New chat\"")?;
         live.run(1.);
-        pick_where(live, "Device", "Box on this computer")?;
+        pick_where(live, "Device", &format!("Box on {}", there()))?;
         live.app.keys("escape");
         live.app.keys("escape");
         live.run(0.5);
@@ -769,7 +800,12 @@ fn steps(live: &mut Live, out: &Path) {
     live.step("settings", |live| {
         live.press("#sidebar-settings")?;
         live.press("#settings-nav >> \"Boxes\"")?;
-        live.see(10, "Your Boxes")?;
+        if let Some((_, name)) = keeper() {
+            live.press("#settings-page >> role:button \"Device\"")?;
+            live.press(&format!("role:menuitem \"{name}\""))?;
+        }
+        let titles = ["Your Boxes".to_owned(), format!("Boxes on {}", there())];
+        live.until(10, "the list of Boxes", |app| app.texts().iter().any(|t| titles.contains(t)))?;
         for title in [title_of(live, &first), title_of(live, &second)] {
             if live.app.target(&format!("#settings-page >> role:button \"Delete {title} and its Box\"")).is_err() {
                 return Err(format!("“{title}” isn't listed"));
@@ -784,7 +820,7 @@ fn steps(live: &mut Live, out: &Path) {
             }
             menu_of(live, chat)?;
             live.press("role:menuitem \"Delete chat and Box…\"")?;
-            live.see(5, "Work in it that was neither pushed nor copied to this computer is lost.")?;
+            live.see(5, &format!("Work in it that was neither pushed nor copied to {} is lost.", there()))?;
             live.press("role:dialog \"Delete chat and Box?\" >> role:button \"Delete\"")?;
             live.box_becomes(chat, None, 120)?;
             let rows = live.look("WatchChats", json!({}))?;

@@ -1,5 +1,13 @@
 # Wavex 4.0
 
+## 4.2.0
+
+Start and use a **Box on any of your own computers** from whichever one you sit at. Choose **Box on** that computer under **Work in**; Wavex takes the same repository there if it has it. The Box runs there with that computer's logins and settings, and the chat, terminals, previews and `localhost` work from here. **Settings → Boxes** shows each computer's Boxes. If the computer is off, the chat says so and never runs elsewhere instead.
+
+Writing to a stopped Box from another computer now starts it. In 4.1.0 only the computer that made the Box could.
+
+Both computers need 4.2.0 or later. An older one isn't offered for new Boxes, or asks for an update.
+
 ## 4.1.0
 
 Run a chat in a **Box**, an isolated Linux machine for that one chat. Pick a project with Git, start a new chat and choose **Box on this computer** under **Work in**. Your project, its branch with uncommitted changes, `.env` files, Git sign-in, agent logins and personal skills come along. Terminals, changes, project actions, Docker and previews work as they do on your computer. Chats without a Box work as before.

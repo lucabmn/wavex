@@ -3,6 +3,7 @@
 local sessions = require("@account/sessions")
 local roster = require("@account/roster")
 local team = require("@account/team")
+local boxes = require("@account/boxes")
 local look = require("@app/screens/shell/project_look")
 
 local M = {}
@@ -516,13 +517,15 @@ local function placed(project: string?, device: string): (string?, string)
 			return project, "cloud"
 		end
 	end
+	-- A Box works in a project of the computer it is on.
+	local computer = boxes.computer_at(device) or device
 	local p = project_of(project)
-	if p == nil or p.device == device then
+	if p == nil or p.device == computer then
 		return project, device
 	end
 	local named: sessions.Project? = nil
 	for _, q in now.projects do
-		if q.device == device then
+		if q.device == computer then
 			if p.repository and q.repository == p.repository then
 				return q.id, device
 			elseif p.github and q.github == p.github then
@@ -559,7 +562,7 @@ function M.new_chat(project: string?, device: string?)
 		if project == nil then
 			local c = chat_of(last_chat:peek())
 			if c and c.device then
-				project, device = c.project or "none", c.device
+				project, device = c.project or "none", boxes.place_beside(c.device) or c.device
 			end
 		end
 	end

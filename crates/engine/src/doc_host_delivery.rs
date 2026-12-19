@@ -95,6 +95,22 @@ impl DocHost {
     }
 }
 
+impl DocHost {
+    async fn nudge(&self, edge: &EdgeConfig, device: &str, chat: &str) -> Result<reqwest::Response, EngineError> {
+        let bearer = edge.bearer().await?;
+        let url = format!("{}/device/{device}/nudge", edge.url.trim_end_matches('/'));
+        self.inner
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .json(&serde_json::json!({ "chatId": chat }))
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|err| EngineError::Other(describe_http_error(err)))
+    }
+}
+
 async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
     const AWAITING_CREDITS: std::time::Duration = std::time::Duration::from_secs(60);
     let mut backoff = std::time::Duration::from_millis(500);
@@ -135,17 +151,15 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
         }
         let rows_flushed = host.inner.store.has_pending_chat_updates(chat).ok() == Some(false);
         let sent = async {
-            let bearer = edge.bearer().await?;
-            let url = format!("{}/device/{target}/nudge", edge.url.trim_end_matches('/'));
-            host.inner
-                .http
-                .post(url)
-                .bearer_auth(bearer)
-                .json(&serde_json::json!({ "chatId": chat }))
-                .timeout(std::time::Duration::from_secs(10))
-                .send()
-                .await
-                .map_err(|err| EngineError::Other(describe_http_error(err)))
+            // A stopped Box hears nothing. The computer that keeps it is told
+            // too, and starts it; one that is off is told once it is back.
+            if let Some(keeper) = host.workspace().and_then(|w| w.box_keeper(&target)) {
+                let told = host.nudge(&edge, &keeper, chat).await?;
+                if !told.status().is_success() && !matches!(told.status().as_u16(), 400 | 403) {
+                    return Ok(told);
+                }
+            }
+            host.nudge(&edge, &target, chat).await
         }
         .await;
         let accepted = match sent {
@@ -384,6 +398,72 @@ mod tests {
         .await
         .expect("the ninth chat's wake waited behind eight dead hosts");
         assert!(alive.load(Ordering::SeqCst) >= 1);
+        host.shutdown_workers().await;
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_for_a_box_of_another_computer_is_told_to_that_computer_too() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let edge = format!("http://{}", listener.local_addr().unwrap());
+        let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let heard = told.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let heard = heard.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0; 4096];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_owned();
+                    heard.lock().unwrap().push(line);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let workspace = WorkspaceHost::open(
+            store.clone(),
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "sender".into(),
+                device_name: "Sender".into(),
+                platform: "linux".into(),
+                org_id: "org".into(),
+                user_id: "user".into(),
+                edge: None,
+                local_only: false,
+            },
+        )
+        .unwrap();
+        workspace.create_space("project", "desk", "/work/project", None, true).unwrap();
+        workspace.create_chat_hosted("boxed", Some("project"), None, Some("sbx-1"), None, None, None, None).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while workspace.box_keeper("sbx-1").is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the project says which computer keeps the Box");
+        let host = DocHost::new(
+            store.clone(),
+            DocHostConfig {
+                device_id: "sender".into(),
+                default_harness: HarnessId::Mock,
+                edge: Some(EdgeConfig::with_static_token(&edge, "test")),
+            },
+        );
+        host.set_workspace(workspace.clone());
+        host.nudge_remote_host("boxed");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while store.sync_job_version("boxed", "remote-wake").unwrap().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the wake never finished");
+        let told = told.lock().unwrap().clone();
+        assert_eq!(told, ["POST /device/desk/nudge HTTP/1.1", "POST /device/sbx-1/nudge HTTP/1.1"]);
         host.shutdown_workers().await;
         server.abort();
     }

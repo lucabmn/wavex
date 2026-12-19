@@ -649,6 +649,32 @@ impl WorkspaceHost {
             && !self.read(|doc| doc.chat_parent_recorded(chat_id))
     }
 
+    /// The other computer that keeps a Box: the device's parent, or before
+    /// that is known the one its chat's project is on.
+    pub fn box_keeper(&self, device_id: &str) -> Option<String> {
+        if !wavex_proto::is_sandbox_device(device_id) {
+            return None;
+        }
+        if let Some(parent) = self.read(|doc| doc.device_parents()).remove(device_id) {
+            return (parent != self.device_id()).then_some(parent);
+        }
+        // Let go of the list before the registry is read: its writer takes them the other way round.
+        let projects: Vec<String> = self.inner.chats_tx.borrow().iter()
+            .filter(|chat| chat.device_id == device_id)
+            .filter_map(|chat| chat.space_id.clone())
+            .collect();
+        projects.iter().find_map(|id| self.space(id).ok().flatten())
+            .map(|space| space.device_id)
+            .filter(|keeper| keeper != self.device_id() && !wavex_proto::is_sandbox_device(keeper))
+    }
+
+    /// The same, where that computer passes connections on to its Boxes.
+    pub fn box_relay(&self, device_id: &str) -> Option<String> {
+        let keeper = self.box_keeper(device_id)?;
+        let devices = self.inner.devices_tx.borrow();
+        devices.iter().any(|d| d.id == keeper && d.supports(wavex_proto::BOX_RELAY_CAPABILITY)).then_some(keeper)
+    }
+
     pub fn space(&self, space_id: &str) -> Result<Option<Space>, EngineError> {
         Ok(self.read(|doc| doc.space(space_id))?)
     }

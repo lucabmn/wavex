@@ -4,7 +4,7 @@ use crate::{
     login::{self, CallbackForwarder, CallbackRoutes, CallbackTunnels},
     mux::{self, BoxIo, Connector},
     peer::Peers,
-    ports, proxy, signaling,
+    ports, proxy, relay, signaling,
 };
 use futures::{StreamExt, stream};
 use std::{
@@ -258,6 +258,7 @@ impl PreviewService {
             forwards: ports::Forwards::default(),
         }));
         service.serve_streams(ports::SERVICE_PREFIX, Arc::new(ports::Host));
+        service.serve_streams(relay::SERVICE_PREFIX, Arc::new(relay::Host(service.0.catalog.clone())));
         Ok(service)
     }
     pub fn serve_streams(&self, prefix: &str, handler: Arc<dyn Connector>) {
@@ -350,12 +351,17 @@ impl PreviewService {
                     "Direct connections to other devices aren't available"
                 ))
             })?;
-            peers.connect(device).await.map_err(ports::Refusal::Unreachable)?;
-            let device = device.to_owned();
+            let keeper = self.0.catalog.box_keeper(device);
+            peers.connect(keeper.as_deref().unwrap_or(device)).await.map_err(ports::Refusal::Unreachable)?;
+            let (catalog, device) = (self.0.catalog.clone(), device.to_owned());
             Arc::new(move || {
-                let (peers, device) = (peers.clone(), device.clone());
+                let (catalog, peers, device) = (catalog.clone(), peers.clone(), device.clone());
                 Box::pin(async move {
-                    Ok(Box::new(peers.open(&device, &ports::service_id(port), false).await?) as BoxIo)
+                    let stream = match relay::open(&catalog, &peers, &device, &format!("tcp:{port}"), false).await {
+                        Some(opened) => opened?,
+                        None => peers.open(&device, &ports::service_id(port), false).await?,
+                    };
+                    Ok(Box::new(stream) as BoxIo)
                 })
             })
         };
@@ -392,10 +398,10 @@ impl PreviewService {
             let (peers, device, service) = (peers.clone(), device.clone(), service.clone());
             let catalog = catalog.clone();
             Box::pin(async move {
-                let stream = if let Some(link) = catalog.box_link(&device) {
-                    link.open(&format!("tcp:{port}:{service}:{}", catalog.device_id()), false).await?
-                } else {
-                    peers.open(&device, &service, false).await?
+                let target = format!("tcp:{port}:{service}:{}", catalog.device_id());
+                let stream = match relay::open(&catalog, &peers, &device, &target, false).await {
+                    Some(opened) => opened?,
+                    None => peers.open(&device, &service, false).await?,
                 };
                 Ok(Box::new(stream) as BoxIo)
             })

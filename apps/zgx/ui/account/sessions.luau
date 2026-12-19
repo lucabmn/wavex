@@ -43,8 +43,8 @@ export type Child = Chat & {
 }
 export type ProjectIcon = { emoji: string?, image: string?, hue: string? }
 export type Project = { id: string, name: string, device: string, path: string, git: boolean, github: string?, repository: string?, created: number?, icon: ProjectIcon? }
--- `agents` and `sandboxes` are what a device's Wavex says it does for agents: run them at all, and run sandboxes for the ones at home on it.
-export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean?, sandbox: boolean?, placement: string?, agents: boolean?, cloud_agents: boolean?, sandboxes: boolean?, routines: boolean? }
+-- `agents` and `sandboxes` are what a device's Wavex says it does for agents: run them at all, and run sandboxes for the ones at home on it. `boxes` is one of the person's own computers where a chat's Box can be started from here, `boxes_outdated` one that keeps Boxes for itself alone until its Wavex is updated (account/boxes).
+export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean?, sandbox: boolean?, placement: string?, agents: boolean?, cloud_agents: boolean?, sandboxes: boolean?, boxes: boolean?, boxes_outdated: boolean?, routines: boolean? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
 export type Places = { pinned: { string }, sections: { Section } }
 export type Now = {

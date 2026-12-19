@@ -256,11 +256,11 @@ impl super::EngineRpc {
         }
         let record = self.sandboxes.as_ref().and_then(|keeper| keeper.list().into_iter()
             .find(|r| r.chat_id.as_deref() == Some(chat_id)))
-            .ok_or_else(|| fail("This computer does not own the Box."))?;
+            .ok_or_else(|| fail("The Box is kept by another computer."))?;
         let device = &record.device_id;
         let space = self.workspace.space(record.space_id.as_deref().ok_or_else(invalid)?).ok().flatten()
             .filter(|s| s.device_id == self.workspace.device_id())
-            .ok_or_else(|| fail("The original project is unavailable on this computer."))?;
+            .ok_or_else(|| fail("The Box's project is no longer there."))?;
         let call = |params| async move {
             match self.forward(device, wavex_rpc::methods::PROJECT_GIT, params).await? {
                 wavex_rpc::RpcReply::Value(v) => Ok(v),

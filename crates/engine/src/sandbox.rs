@@ -800,7 +800,7 @@ impl Sandboxes {
         if let Ok(devices) = workspace.read_devices()
             && let Some(mut own) = devices.into_iter().find(|d| d.id == self.inner.device_id)
         {
-            for capability in [wavex_proto::BOXES_CAPABILITY, wavex_proto::SANDBOX_CAPABILITY] {
+            for capability in [wavex_proto::BOXES_CAPABILITY, wavex_proto::BOX_RELAY_CAPABILITY, wavex_proto::SANDBOX_CAPABILITY] {
                 if !own.supports(capability) { own.capabilities.push(capability.into()); }
             }
             workspace.upsert_device_row(&own);
@@ -939,7 +939,7 @@ impl Sandboxes {
         let rt = self.runtime()?;
         let id = &record.device_id;
         let space = ws.space(record.space_id.as_deref().ok_or("Choose a project.")?).ok().flatten()
-            .filter(|s| s.device_id == self.inner.device_id).ok_or("This project isn't on this computer.")?;
+            .filter(|s| s.device_id == self.inner.device_id).ok_or("The project isn't on the computer the Box is for.")?;
         let progress = |step| self.step(id,step);
         if rt.deleting(id) { return Err("The Box was deleted.".into()); }
         let provisioned = rt.dir(id).join("provisioned").is_file();
@@ -1017,7 +1017,7 @@ impl Sandboxes {
     }
 
     pub(crate) async fn delete_box(&self, ws: &WorkspaceHost, id: &str) -> Result<(),String> {
-        let record = self.get(id).ok_or("This computer has no such Box.")?;
+        let record = self.get(id).ok_or("There is no such Box any more.")?;
         if let Some(agent) = record.agent_id.as_deref() && ws.agent(agent).is_some() {
             return Err("Delete the agent to remove its Box.".into());
         }
@@ -1038,6 +1038,11 @@ impl Sandboxes {
         self.get(id).is_some_and(|r| r.state != SandboxState::Running)
     }
 
+    /// Whether a chat, or the one it stands beside, is in a Box kept here.
+    pub(crate) fn keeps_chat(&self, ws: &WorkspaceHost, chat: &str) -> bool {
+        ws.chat(chat).ok().flatten().is_some_and(|chat| self.get(&chat.device_id).is_some())
+    }
+
     pub(crate) fn wake(&self, ws: &WorkspaceHost, chat: &str) {
         let Some(chat) = ws.chat(chat).ok().flatten() else { return };
         let id = chat.device_id;
@@ -1055,7 +1060,7 @@ impl Sandboxes {
 
     pub(crate) async fn wake_for_action(&self, ws: &WorkspaceHost, id: &str) -> Result<bool, String> {
         let _guard = self.machine(id).lock_owned().await;
-        let record = self.get(id).ok_or("This computer has no such Box.")?;
+        let record = self.get(id).ok_or("There is no such Box any more.")?;
         if self.pending_removal(id) || self.runtime().is_ok_and(|rt| rt.deleting(id)) {
             return Err("This Box is being removed.".into());
         }

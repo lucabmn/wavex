@@ -1149,7 +1149,7 @@ return ui.component(function(props: Props): Node
 										weight = "$font.weight.medium",
 										color = "$text.primary",
 									}
-									else ui.text {
+									else FadeText {
 										item.label,
 										text_size = "$font.size.md",
 										line_height = "$font.line.md",

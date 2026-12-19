@@ -1,0 +1,408 @@
+-- Boxes on the person's other computers, in a new chat: choosing one, the project taken along, what is sent, and what is said when that computer goes away. On ui/chat_fixture.luau with ui/boxes_stub.luau; src/boxes.rs runs every test named "boxes: …".
+
+local function settle(app: any)
+	app:frames(30)
+end
+
+local function rested(app: any)
+	app:wait("#never-shown", { timeout_ms = 900 })
+	settle(app)
+end
+
+local function showing(app: any, sel: string): boolean
+	if not app:has(sel) then
+		return false
+	end
+	local first = string.match(app:tree(sel), "[^\n]+") or ""
+	return string.find(first, " hidden", 1, true) == nil
+end
+
+local function home(...: string): any
+	local app = mount("chat_fixture.luau")
+	app:resize(960, 760)
+	app:command("go_home")
+	settle(app)
+	for _, c in { ... } do
+		app:command(`boxes.{c}`)
+	end
+	settle(app)
+	return app
+end
+
+local function panel(app: any)
+	if not showing(app, 'role:menuitem "Device"') then
+		app:click('role:button "Branch"')
+		settle(app)
+	end
+end
+
+local function open_row(app: any, row: string)
+	panel(app)
+	app:click(`role:menuitem "{row}"`)
+	settle(app)
+end
+
+local function close(app: any)
+	app:key("Escape")
+	app:key("Escape")
+	settle(app)
+end
+
+local function pick(app: any, row: string, option: string)
+	open_row(app, row)
+	app:click(`role:option ~"{option}"`)
+	settle(app)
+	close(app)
+end
+
+local function place(app: any, value: string)
+	app:set_state("chat_device", value)
+	settle(app)
+end
+
+local function send(app: any, words: string)
+	app:type('role:textbox "Message"', words)
+	app:key("Enter")
+	settle(app)
+end
+
+-- The names of the places offered, in their order.
+local function offered(app: any): string
+	app:resize(960, 1200)
+	open_row(app, "Device")
+	local out = {}
+	for line in app:tree("role:listbox"):gmatch("[^\n]+") do
+		for _, name in { "MacBook Pro", "Build box", "Old laptop", "Cabin laptop", "Box on this computer", "Box on Studio", "Box on Loft", "Box on Cabin laptop", "Cubicle Box from Studio", "Studio", "Loft", "Cubicle Box" } do
+			if line:find(`option "{name}`, 1, true) then
+				table.insert(out, name)
+				break
+			end
+		end
+	end
+	close(app)
+	return table.concat(out, ",")
+end
+
+local STUDIO, THERE = "box:local@studio", "Box on Studio"
+
+test("boxes: every computer that can make one is offered, after the computers themselves", function()
+	local app = home("four")
+	app:resize(960, 1200)
+	expect(offered(app)).to_be("MacBook Pro,Build box,Old laptop,Studio,Loft,Cabin laptop,Box on this computer,Box on Studio,Box on Loft,Cubicle Box")
+	open_row(app, "Device")
+	expect(app:has(`role:option ~"{THERE}" >> ~"Keeps the agent apart from your files."`)).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("boxes: without another computer that keeps any the places are as they were", function()
+	local app = home("offer")
+	expect(offered(app)).to_be("MacBook Pro,Build box,Old laptop,Box on this computer,Cubicle Box")
+end)
+
+test("boxes: a computer with a Wavex from before them is offered itself and no Box on it", function()
+	local app = home("two", "studio_old")
+	expect(offered(app)).to_be("MacBook Pro,Build box,Old laptop,Studio,Box on this computer,Cubicle Box")
+end)
+
+test("boxes: one that hasn't answered reads as checking, and then as it says", function()
+	local app = home("two", "studio_asking")
+	open_row(app, "Device")
+	expect(app:has(`role:option ~"{THERE}" >> ~"Checking whether a Box can start on Studio."`)).to_be(true)
+	expect(app:has('role:option ~"Set up"')).to_be(false)
+	close(app)
+	place(app, STUDIO)
+	expect(app:has('#composer-banner >> ~"Checking whether a Box can start on Studio."')).to_be(true)
+	expect(app:has('#composer-banner >> role:button "Open Settings"')).to_be(false)
+	app:command("boxes.two")
+	rested(app)
+	expect(showing(app, "#composer-banner")).to_be(false)
+	expect(app:state("chat_device")).to_be(STUDIO)
+end)
+
+test("boxes: the first one there says that it takes minutes", function()
+	local app = home("two", "studio_first")
+	open_row(app, "Device")
+	expect(app:has(`role:option ~"{THERE}" >> ~"about five minutes"`)).to_be(true)
+	expect(app:has('role:option ~"Box on this computer" >> ~"about five minutes"')).to_be(false)
+end)
+
+test("boxes: a computer that can't run one says why, and the way to fix it is its own Settings", function()
+	local app = home("two", "studio_unavailable")
+	open_row(app, "Device")
+	expect(app:has(`role:option ~"{THERE}" >> ~"Turn on virtualization"`)).to_be(true)
+	expect(app:has(`role:option ~"{THERE}" >> ~"Set up"`)).to_be(true)
+	app:click(`role:option ~"{THERE}"`)
+	settle(app)
+	expect(app:state("chat_device")).to_be("mac")
+	expect(app:state("shell_settings_page")).to_be("boxes")
+	expect(app:state("boxes_looking_at")).to_be("studio")
+end)
+
+test("boxes: Open Settings over a blocked chat is about the computer chosen", function()
+	local app = home("two")
+	place(app, STUDIO)
+	app:command("boxes.studio_unavailable")
+	rested(app)
+	expect(app:has('#composer-banner >> ~"On Studio: Turn on virtualization"')).to_be(true)
+	app:click('#composer-banner >> role:button "Open Settings"')
+	settle(app)
+	expect(app:state("boxes_looking_at")).to_be("studio")
+	place(app, "box:local")
+	app:command("boxes.unavailable")
+	rested(app)
+	app:click('#composer-banner >> role:button "Open Settings"')
+	settle(app)
+	expect(app:state("boxes_looking_at")).to_be_nil()
+end)
+
+test("boxes: Cubicle is offered from another computer only where it is connected there", function()
+	local app = home("two")
+	expect(offered(app)).never.to_contain("Cubicle Box from Studio")
+	app:command("boxes.studio_cubicle")
+	settle(app)
+	expect(offered(app)).to_contain("Box on this computer,Box on Studio,Cubicle Box,Cubicle Box from Studio")
+	close(app)
+	place(app, "box:cubicle@studio")
+	expect(app:state("chat_device")).to_be("box:cubicle@studio")
+	rested(app)
+	expect(app:has(`#composer-banner >> ~"Your logins don't go to Cubicle."`)).to_be(true)
+	app:command("boxes.logins")
+	rested(app)
+	expect(showing(app, "#composer-banner")).to_be(true)
+end)
+
+test("boxes: the same repository is taken along to another computer's, and back", function()
+	local app = home("two")
+	expect(app:state("chat_project")).to_be("atlas")
+	pick(app, "Device", THERE)
+	expect(app:state("chat_device")).to_be(STUDIO)
+	expect(app:state("chat_project")).to_be("atlas-studio")
+	expect(app:state("calls")).to_contain("refs:/srv/atlas:studio")
+	pick(app, "Device", "Box on this computer")
+	expect(app:state("chat_project")).to_be("atlas")
+	expect(app:state("chat_device")).to_be("box:local")
+	expect(app:error()).to_be_nil()
+end)
+
+test("boxes: the same repository goes before the one last used there", function()
+	local app = home("two")
+	place(app, "studio")
+	pick(app, "Project", "Quarry")
+	expect(app:state("chat_project")).to_be("quarry")
+	pick(app, "Device", "MacBook Pro")
+	pick(app, "Project", "Atlas")
+	place(app, "studio")
+	expect(app:state("chat_project")).to_be("atlas-studio")
+	place(app, "mac")
+	expect(app:state("chat_project")).to_be("atlas")
+end)
+
+test("boxes: without that repository there it is the project last used there", function()
+	local app = home("two", "studio_empty")
+	place(app, "studio")
+	pick(app, "Project", "Sketches")
+	place(app, "mac")
+	pick(app, "Project", "Atlas")
+	place(app, STUDIO)
+	expect(app:state("chat_project")).to_be("sketches")
+	expect(app:has('~"A Box needs a project with Git. Pick another, or Studio without a Box."')).to_be(true)
+end)
+
+test("boxes: a send names the computer the Box is made on, and its project", function()
+	local app = home("two")
+	pick(app, "Device", THERE)
+	send(app, "Fix the flaky test")
+	expect(app:state("calls")).to_contain("made:atlas-studio|-|main|-|box:local:")
+	expect(app:state("calls")).to_contain("@studio")
+	expect(app:has("#chat-session")).to_be(true)
+	expect(app:text("#composer-place-device[1]")).to_contain("Box · Studio")
+	expect(app:error()).to_be_nil()
+end)
+
+test("boxes: a send to one here names no computer", function()
+	local app = home("two")
+	place(app, "box:local")
+	send(app, "Fix the flaky test")
+	expect(app:state("calls")).to_contain("made:atlas|-|main|-|box:local:")
+	expect(app:state("calls")).never.to_contain("@")
+	expect(app:text("#composer-place-device[1]")).never.to_contain("·")
+end)
+
+test("boxes: models and logins are those of the computer that makes it", function()
+	local app = home("two")
+	place(app, STUDIO)
+	expect(app:state("chat_catalog_device")).to_be("studio")
+	place(app, "box:local")
+	expect(app:state("chat_catalog_device")).to_be("mac")
+end)
+
+test("boxes: its computer goes offline while chosen: the choice and the words stay, and nothing is sent", function()
+	local app = home("two")
+	pick(app, "Device", THERE)
+	app:type('role:textbox "Message"', "Fix the flaky test")
+	app:command("boxes.studio_off")
+	rested(app)
+	expect(app:state("chat_device")).to_be(STUDIO)
+	expect(app:state("chat_project")).to_be("atlas-studio")
+	expect(app:has('#composer-banner >> ~"Studio is offline."')).to_be(true)
+	expect(app:has('#composer-banner >> role:button "Open Settings"')).to_be(false)
+	app:key("Enter")
+	settle(app)
+	expect(app:has("#chat-home")).to_be(true)
+	expect(app:state("calls")).never.to_contain("made:")
+	expect(app:text('role:textbox "Message"')).to_contain("Fix the flaky test")
+	open_row(app, "Device")
+	expect(app:has(`role:option ~"{THERE}" >> ~"Studio is offline."`)).to_be(true)
+	close(app)
+	app:command("boxes.studio_on")
+	rested(app)
+	expect(showing(app, "#composer-banner")).to_be(false)
+	app:click('role:button "Send message"')
+	settle(app)
+	expect(app:state("calls")).to_contain("@studio")
+end)
+
+test("boxes: an offline computer's Box isn't offered to a chat that has another place", function()
+	local app = home("two", "studio_off")
+	expect(offered(app)).never.to_contain("Box on Studio")
+end)
+
+test("boxes: one removed while chosen gives way to this computer", function()
+	local app = home("two")
+	place(app, STUDIO)
+	app:command("boxes.studio_gone")
+	settle(app)
+	expect(app:state("chat_device")).to_be("mac")
+end)
+
+test("boxes: the choice of another computer's is remembered with its project", function()
+	local app = home("two")
+	pick(app, "Device", THERE)
+	app:command("go_s2")
+	settle(app)
+	app:command("go_home")
+	settle(app)
+	expect(app:state("chat_device")).to_be("mac")
+	app:set_state("chat_project", "atlas-studio")
+	settle(app)
+	expect(app:state("chat_device")).to_be(STUDIO)
+	expect(app:state("chat_project")).to_be("atlas-studio")
+end)
+
+test("boxes: a computer too old for them says so by name, and the words come back", function()
+	local app = home("two")
+	place(app, STUDIO)
+	app:command("create_fails")
+	send(app, "Fix the flaky test")
+	rested(app)
+	expect(app:has("#chat-home")).to_be(true)
+	expect(app:text('role:textbox "Message"')).to_contain("Fix the flaky test")
+	expect(app:has(`#composer-banner >> ~"Wavex on Studio can't do that yet. Update it there."`)).to_be(true)
+end)
+
+-- A chat sent to a Box on Studio that has answered.
+local function chat(app: any)
+	place(app, STUDIO)
+	send(app, "Fix the flaky test")
+end
+
+test("boxes: a chat in another computer's says each step, and the first one that it takes minutes", function()
+	local app = home("two", "studio_first")
+	chat(app)
+	app:command("boxes.step_template")
+	settle(app)
+	expect(app:has('#transcript >> ~"Preparing the first Box… This takes about five minutes, only the first time."')).to_be(true)
+	app:command("boxes.step_engine")
+	settle(app)
+	expect(app:has('#transcript >> ~"Getting the agent ready…"')).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("boxes: Try again and Start go to the computer that keeps it", function()
+	local app = home("two")
+	chat(app)
+	app:command("boxes.fail")
+	rested(app)
+	expect(app:has('#composer-banner >> ~"The Box didn\'t start"')).to_be(true)
+	app:click('role:button "Try again"')
+	settle(app)
+	expect(string.match(app:state("box_calls") :: any, "retry:sbx%-[^,@]+@studio")).never.to_be_nil()
+	app:command("boxes.run")
+	app:command("fixture.answered")
+	app:command("boxes.stop_all")
+	settle(app)
+	expect(app:has('~"The Box is stopped. It starts when you send."')).to_be(true)
+	app:click('role:button "Start"')
+	settle(app)
+	expect(string.match(app:state("box_calls") :: any, "start:sbx%-[^,@]+@studio")).never.to_be_nil()
+end)
+
+test("boxes: an action that didn't get there says it of the computer, never of the person", function()
+	local app = home("two")
+	chat(app)
+	app:command("boxes.run")
+	app:command("fixture.answered")
+	app:command("boxes.stop_all")
+	app:command("boxes.refuse_offline")
+	settle(app)
+	app:click('role:button "Start"')
+	settle(app)
+	expect(app:has(`#composer-banner >> ~"Studio can't be reached right now."`)).to_be(true)
+	expect(app:has('~"running in the background"')).to_be(false)
+end)
+
+test("boxes: with its computer offline the chat says so calmly and offers nothing that can't work", function()
+	for _, state in { "run", "stop_all", "fail", "step_project" } do
+		local app = home("two")
+		chat(app)
+		app:command("fixture.answered")
+		app:command(`boxes.{state}`)
+		app:command("boxes.studio_off")
+		rested(app)
+		expect(app:has('#composer-banner >> ~"Studio is offline. The Box is there again when Studio is."')).to_be(true)
+		for _, button in { "Start", "Try again" } do
+			expect(app:has(`#composer-banner >> role:button "{button}"`)).to_be(false)
+		end
+		expect(app:has('~"The Box didn\'t start"')).to_be(false)
+		expect(app:has('~"Starting the Box…"')).to_be(false)
+		expect(app:has(`~"Can't reach"`)).to_be(false)
+		expect(app:error()).to_be_nil()
+	end
+end)
+
+test("boxes: a message that waits for a computer that is away waits, without a spinner or a failure", function()
+	local app = home("two")
+	chat(app)
+	app:command("boxes.step_project")
+	app:command("boxes.studio_off")
+	rested(app)
+	expect(app:has('#transcript >> ~"Waiting for the Box"')).to_be(true)
+	expect(app:has('#transcript >> ~"Copying your project"')).to_be(false)
+	expect(app:has('#composer-banner >> ~"Studio is offline. Your message starts the Box when Studio is back online."')).to_be(true)
+	app:command("boxes.studio_on")
+	rested(app)
+	expect(app:has('#transcript >> ~"Copying your project into the Box…"')).to_be(true)
+end)
+
+test("boxes: an online computer whose Wavex is too old to share them says so, and nothing is sent", function()
+	local app = home("two", "studio_cubicle", "studio_outdated")
+	local names = offered(app)
+	expect(names).to_contain("Box on this computer,Box on Studio,Cubicle Box")
+	expect(names).never.to_contain("Cubicle Box from Studio")
+	open_row(app, "Device")
+	expect(app:has(`role:option ~"{THERE}" >> ~"Update Wavex on Studio to start Boxes there."`)).to_be(true)
+	expect(app:has(`role:option ~"{THERE}" >> ~"Set up"`)).to_be(false)
+	close(app)
+	place(app, STUDIO)
+	send(app, "Fix the flaky test")
+	expect(app:has("#chat-home")).to_be(true)
+	expect(app:state("calls")).never.to_contain("made:")
+	expect(app:text('role:textbox "Message"')).to_contain("Fix the flaky test")
+	expect(app:has('#composer-banner >> ~"Update Wavex on Studio to start Boxes there."')).to_be(true)
+	expect(app:has('#composer-banner >> role:button "Open Settings"')).to_be(false)
+end)
+
+test("boxes: one too old that is offline has no row of its own", function()
+	local app = home("two", "studio_outdated", "studio_off")
+	expect(offered(app)).never.to_contain("Box on Studio")
+end)

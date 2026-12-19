@@ -88,6 +88,8 @@ Your branch comes along with unpushed commits, uncommitted changes, `.env` files
 
 A Box stops when idle and starts again when you write. Deleting the chat deletes its Box, with any work you neither pushed nor copied.
 
+**On another of your computers:** under **Work in** you also find **Box on** each of your other computers that is online, for the projects there. The Box runs on that computer with its logins and settings, and you use the chat from here: terminals, previews and `localhost` included. Writing from any of your computers starts a stopped Box. The computer has to be on, and each one needs Wavex 4.2.0 or later.
+
 **Cubicle:** to run Boxes at [cubicle.sh](https://cubicle.sh) instead, add your own token in **Settings → Boxes**. Cubicle bills you for them. Logins, your Git sign-in and env files go there only after you turn that on.
 
 ## Multi-device sync (optional)

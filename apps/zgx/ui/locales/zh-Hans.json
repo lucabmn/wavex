@@ -2923,6 +2923,7 @@
       "description": "Box 中的对话拥有自己的机器，其中只有你的项目，无法访问你的其他文件。",
       "terms": "box 隔离 机器 cubicle vcpu 内存 空闲 环境变量",
       "loading": "正在加载 Box",
+      "last_seen": "以下为上次看到的状态。",
       "save_failed": "无法保存设置",
       "here": {
         "title": "此电脑",
@@ -2958,11 +2959,13 @@
       },
       "cubicle": {
         "description": "在 cubicle.sh 而非此电脑上运行的 Box。费用由 Cubicle 向你收取。",
+        "description_on": "在 cubicle.sh 而非 {device} 上运行的 Box。费用由 Cubicle 向你收取。",
         "terms": "令牌 连接 登录 环境变量 移除",
         "connected": "已连接",
         "token": {
           "label": "令牌",
           "description": "在 Cubicle 创建一个具有写入权限的令牌。它只保存在此电脑上。",
+          "description_on": "在 Cubicle 创建一个具有写入权限的令牌。它会发送到 {device}，并只保存在那里。",
           "connect": "连接",
           "remove": "移除",
           "remove_title": "移除 Cubicle 令牌？",
@@ -2976,6 +2979,8 @@
       },
       "list": {
         "title": "你的 Box",
+        "title_here": "此电脑上的 Box",
+        "title_on": "{device} 上的 Box",
         "terms": "列表 启动 停止 删除",
         "none": "还没有 Box",
         "none_description": "开始对话时，在“工作位置”中选择 Box。",
@@ -2999,12 +3004,15 @@
       "delete": {
         "title": "删除此 Box？",
         "body": "“{name}”的 Box 将被删除。其中既未推送也未复制到此电脑的工作将会丢失。",
+        "body_on": "“{name}”的 Box 将被删除。其中既未推送也未复制到 {device} 的工作将会丢失。",
         "body_empty": "“{name}”的 Box 将被删除。",
         "failed": "无法删除 Box",
         "chat_body": "“{name}”及其 Box 将被删除。Box 中既未推送也未复制到此电脑的工作将会丢失。",
+        "chat_body_on": "“{name}”及其 Box 将被删除。Box 中既未推送也未复制到 {device} 的工作将会丢失。",
         "chat_body_empty": "“{name}”及其 Box 将被删除。",
         "chat_failed": "无法删除对话",
-        "body_unowned": "它的对话已不存在。Box 中既未推送也未复制到此电脑的工作将会丢失。"
+        "body_unowned": "它的对话已不存在。Box 中既未推送也未复制到此电脑的工作将会丢失。",
+        "body_unowned_on": "它的对话已不存在。Box 中既未推送也未复制到 {device} 的工作将会丢失。"
       }
     }
   },
@@ -3757,13 +3765,17 @@
         "project_gone": "该项目已不存在。请选择其他项目或不选择项目。",
         "cloud_needs_project": "Cloud 对话需要在项目中运行。请选择 Cloud 可以打开的项目。",
         "box_needs_project": "Box 需要在项目中运行。请选择一个项目。",
-        "box_needs_git": "Box 需要使用 Git 的项目。请选择其他项目或此电脑。"
+        "box_needs_git": "Box 需要使用 Git 的项目。请选择其他项目或此电脑。",
+        "box_needs_git_on": "Box 需要使用 Git 的项目。请选择其他项目，或直接使用 {device}。"
       },
       "box": {
         "local": "此电脑上的 Box",
         "cubicle": "Cubicle Box",
+        "local_on": "{device} 上的 Box",
+        "cubicle_on": "{device} 的 Cubicle Box",
         "local_hint": "让智能体与你的文件隔离。",
         "cubicle_hint": "在 Cubicle 运行，使用你的账户。",
+        "cubicle_hint_on": "在 Cubicle 运行，使用 {device} 上的令牌。",
         "first_hint": "首次创建约需五分钟。",
         "open_settings": "打开设置",
         "no_logins": "你的登录信息不会带到 Cubicle。在 Box 内登录之前，智能体无法回复。"
@@ -3961,8 +3973,12 @@
       "retry": "重试",
       "interrupted_stopped": "已中断。Box 已停止。",
       "interrupted_failed": "已中断。Box 出现故障。",
+      "interrupted_away": "已中断。{why}",
       "resuming": "正在重新准备 Box…",
-      "waits": "正在等待 Box"
+      "waits": "正在等待 Box",
+      "back": "{device} 恢复在线后，Box 即可继续使用。",
+      "back_waiting": "{device} 恢复在线后，你的消息会启动 Box。",
+      "asking": "正在等待 {device} 响应"
     }
   },
   "panel": {
@@ -5874,15 +5890,27 @@
   "boxes": {
     "name": {
       "box": "Box",
-      "cubicle": "Cubicle Box"
+      "cubicle": "Cubicle Box",
+      "on": "{name} · {device}",
+      "computer": "该电脑"
+    },
+    "reach": {
+      "offline": "{device} 已离线。",
+      "silent": "目前无法连接 {device}。"
     },
     "reason": {
       "unknown": "正在检查能否在此启动 Box。",
       "local": "此电脑无法运行 Box。",
-      "cubicle": "需要你的 Cubicle 令牌。"
+      "cubicle": "需要你的 Cubicle 令牌。",
+      "outdated_on": "请更新 {device} 上的 Wavex，以便在那里启动 Box。",
+      "unknown_on": "正在检查能否在 {device} 上启动 Box。",
+      "local_on": "{device} 无法运行 Box。",
+      "cubicle_on": "需要在 {device} 上添加你的 Cubicle 令牌。",
+      "said_on": "{device}：{reason}"
     },
     "failure": {
       "outdated": "此版本的 Wavex 还不支持此操作。请在“关于”中更新。",
+      "outdated_there": "{device} 上的 Wavex 还不支持此操作。请在该电脑上更新。",
       "offline": "Wavex 后台未运行。请稍后重试。",
       "signed_out": "你已退出登录。请登录后重试。",
       "failed": "出了点问题。请稍后重试。"
@@ -5891,6 +5919,7 @@
       "stop": "停止 {name}",
       "start": "启动 {name}",
       "copy": "复制到此电脑",
+      "copy_on": "复制到 {device}",
       "busy": "请稍候",
       "delete": "删除对话和 Box…"
     },
@@ -5898,13 +5927,20 @@
       "start_failed": "无法启动 {name}",
       "stop_failed": "无法停止 {name}",
       "copying": "正在复制到此电脑…",
+      "copying_on": "正在复制到 {device}…",
       "copied": "已复制到此电脑",
+      "copied_on": "已复制到 {device}",
       "copied_body": "{n, plural, =0 {{branch} 上没有新提交。} other {{branch} 上有 # 个提交。}}你打开的文件保持不变。",
-      "copy_failed": "无法复制到此电脑"
+      "copy_failed": "无法复制到此电脑",
+      "copy_failed_on": "无法复制到 {device}"
     },
     "delete": {
       "with_chat": "{n, plural, one {它的 Box 也会被删除。} other {它们的 # 个 Box 也会被删除。}}",
       "with_chat_lost": "{n, plural, one {它的 Box 也会被删除。其中既未推送也未复制到此电脑的工作将会丢失。} other {它们的 # 个 Box 也会被删除。其中既未推送也未复制到此电脑的工作将会丢失。}}",
+      "with_chat_lost_on": "{n, plural, one {它的 Box 也会被删除。其中既未推送也未复制到 {device} 的工作将会丢失。} other {它们的 # 个 Box 也会被删除。其中既未推送也未复制到 {device} 的工作将会丢失。}}",
+      "with_chat_lost_several": "{n, plural, one {它的 Box 也会被删除。其中既未推送也未复制的工作将会丢失。} other {它们的 # 个 Box 也会被删除。其中既未推送也未复制的工作将会丢失。}}",
+      "later_on": "{device} 已离线。待其恢复在线后会删除 Box。",
+      "later": "离线电脑上的 Box 会在其恢复在线后删除。",
       "title": "删除对话和 Box？"
     }
   }

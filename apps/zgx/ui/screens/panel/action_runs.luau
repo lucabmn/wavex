@@ -20,20 +20,16 @@ local function what(run: any): string
 	return `{run.chat}|{run.action}`
 end
 
-local function box_runs(device: string?, all: { any }): boolean?
-	for _, b in all do
-		if b.deviceId == device then
-			return b.state == "running"
-		end
-	end
-	return nil
+local function box_runs(device: string?): boolean?
+	local b = boxes.on_device(device)
+	return if b then b.state == "running" else nil
 end
 
 -- What went wrong, in words.
 function M.why(err: any, box: string?): string
 	local said = if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
 	if box then
-		return boxes.failure(if said == "unsupported" then "outdated" else said)
+		return boxes.failure(if said == "unsupported" then "outdated" else said, boxes.keeper(box))
 	elseif said == "offline" then
 		return ui.t("panel.terminal.offline"):get()
 	elseif said == "unsupported" then
@@ -49,7 +45,7 @@ end
 -- Whether it waits for its Box to start.
 function M.starting(run: any): boolean
 	local now = on_way:get()[what(run)]
-	return now ~= nil and now.starting and box_runs(run.box, boxes.now:get().boxes) == false
+	return now ~= nil and now.starting and box_runs(run.box) == false
 end
 
 -- The tab's terminal is there; what draws it needs its command.
@@ -70,7 +66,7 @@ end
 
 local function go(key: string, tab: string, run: any)
 	local id = what(run)
-	local starting = run.box ~= nil and box_runs(run.box, boxes.now:peek().boxes) == false
+	local starting = run.box ~= nil and box_runs(run.box) == false
 	asked[id] = true
 	failed:set_key(tab, nil)
 	on_way:set_key(id, { key = key, tab = tab, starting = starting })

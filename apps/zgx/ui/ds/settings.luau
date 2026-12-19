@@ -130,7 +130,7 @@ function M.Section(props: SectionProps): Node
 		head = ui.column {
 			px = M.inset(),
 			gap = "$space.1",
-			if props.title then SectionTitle { props.title, trail = props.trail, heading = 2 } else nil,
+			if props.title then SectionTitle { props.title, trail = props.trail, heading = 2, wrap = true } else nil,
 			if props.description then Hint { props.description } else nil,
 		}
 	end

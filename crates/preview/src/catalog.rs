@@ -19,6 +19,7 @@ struct Inner {
     device_name: String,
     state: Mutex<State>,
     changes: watch::Sender<PreviewSnapshot>,
+    keepers: std::sync::OnceLock<crate::relay::Keepers>,
 }
 struct State {
     names: Names,
@@ -154,6 +155,7 @@ impl Catalog {
                 error: None,
             }),
             changes,
+            keepers: std::sync::OnceLock::new(),
         })))
     }
     pub fn device_id(&self) -> &str {
@@ -269,6 +271,18 @@ impl Catalog {
 
     pub(crate) fn box_link(&self, device: &str) -> Option<crate::mux::Mux> {
         self.0.state.lock().unwrap().links.get(device).cloned()
+    }
+
+    /// Who keeps the Boxes this computer doesn't (`relay`).
+    pub fn set_box_keepers(&self, keepers: crate::relay::Keepers) {
+        let _ = self.0.keepers.set(keepers);
+    }
+
+    pub(crate) fn box_keeper(&self, device: &str) -> Option<String> {
+        if !wavex_proto::is_sandbox_device(device) {
+            return None;
+        }
+        self.0.keepers.get()?(device)
     }
 
     pub fn remove_remote(&self, device: &str) {

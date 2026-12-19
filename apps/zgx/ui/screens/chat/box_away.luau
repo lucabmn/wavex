@@ -15,6 +15,13 @@ function M.said(target: any): BoxMachine.Banner?
 	if not box or box.state == "running" then
 		return nil
 	end
+	if box.state == "away" then
+		-- A title, so without the sentence's full stop.
+		local why = string.gsub(string.gsub(box.unreached or "", "%.$", ""), "。$", "")
+		return { text = why, detail = BoxMachine.back(box) }
+	elseif box.state == "asking" then
+		return { text = ui.t("chat.box.asking", { device = box.keeper or "" }):get() }
+	end
 	local said = BoxMachine.banner(box, { doing = if target.device then boxes.doing:get()[target.device] else nil })
 	if said and box.state == "stopped" and said.action and not said.detail then
 		said.text = ui.t("chat.box.stopped_short"):get()

@@ -150,8 +150,13 @@ local function info(sid: string): Node
 	end
 	local function away(): boolean
 		local d = device()
-		-- A Box this computer keeps is stopped or runs; it's never out of reach.
-		return d ~= nil and not d.here and d.online == false and boxes.on_device(d.id) == nil
+		local c = chat()
+		local box = if c then boxes.on_device(c.device) else nil
+		if box then
+			-- A Box is stopped or runs, and only out of reach with the computer that keeps it.
+			return box.state == "away"
+		end
+		return d ~= nil and not d.here and d.online == false
 	end
 
 	local branch_info = ui.state(`panel_home_branch.{sid}`, nil :: any)
@@ -284,7 +289,8 @@ local function actions(props: Props, sid: string): Node
 		elseif box and box.state == "failed" then
 			return locale.s("panel.home.actions_box_failed")
 		end
-		return nil
+		-- They are kept with the project: without its computer nobody can run them, though the Box may be up.
+		return if box then boxes.unreached(boxes.keeper(box.deviceId)) else nil
 	end
 	local function words(err: any): string
 		local c = context()

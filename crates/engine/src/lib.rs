@@ -459,6 +459,8 @@ impl EngineCore {
             local_device_name(&device_id),
         )
         .map_err(|e| EngineError::Other(e.to_string()))?;
+        let keepers = workspace.clone();
+        previews.catalog().set_box_keepers(Arc::new(move |device| keepers.box_relay(device)));
         previews.serve_streams(
             terminals::link::SERVICE_PREFIX,
             Arc::new(terminals::link::Service::new(terminals.clone())),
@@ -1062,7 +1064,10 @@ impl Engine {
             cursor_sdk_version: Some(wavex_harness::CursorHarness::sdk_version().into()),
             capabilities: {
                 let mut capabilities = wavex_proto::capabilities::current();
-                if boxes { capabilities.push(wavex_proto::BOXES_CAPABILITY.into()); }
+                if boxes {
+                    capabilities.push(wavex_proto::BOXES_CAPABILITY.into());
+                    capabilities.push(wavex_proto::BOX_RELAY_CAPABILITY.into());
+                }
                 if desktop_notify::enabled() {
                     capabilities
                         .push(wavex_proto::capabilities::DESKTOP_NOTIFICATIONS_V1.to_string());

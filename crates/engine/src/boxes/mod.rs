@@ -24,7 +24,7 @@ fn enrollment_error(status: u64) -> Option<&'static str> {
 }
 
 const SAVE: &str = "Wavex couldn't save the Box settings.";
-const MISSING: &str = "The Box information is missing on this computer.";
+const MISSING: &str = "The information about this Box is missing.";
 
 fn scripts() -> [(&'static str, String); 3] {
     [
@@ -92,7 +92,7 @@ impl Runtime {
     pub fn configure(&self, settings: BoxSettings) -> Result<(), String> {
         let limit = memory_limit();
         if settings.memory_mb > limit {
-            return Err(format!("Choose at most {limit} MB to leave enough memory for this computer."));
+            return Err(format!("Choose at most {limit} MB to leave enough memory for everything else."));
         }
         if !(1..=cpu_limit()).contains(&settings.cpus) || settings.memory_mb < 512 || settings.idle_minutes == 0 {
             return Err(format!("Choose 1 to {} CPUs, at least 512 MB and at least one idle minute.", cpu_limit()));

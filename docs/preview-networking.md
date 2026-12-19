@@ -90,7 +90,9 @@ The desktop holds `WatchDevicePort { deviceId, port }` for as long as a tab uses
 the port. The engine connects to the device once, to tell a port nothing listens
 on from a device out of reach, then listens on `127.0.0.1` and `[::1]` and carries
 each connection as one mux stream, `port:<port>` over P2P or `tcp:<port>` over a
-Box's link. The bytes are not interpreted: WebSockets, HMR and TLS pass as they
+Box's link. A Box of another computer is reached through that computer:
+`box:<box id>:tcp:<port>` over P2P to it, passed on over its link to the Box
+(`relay.rs`); previews and sign-in callbacks take the same way. The bytes are not interpreted: WebSockets, HMR and TLS pass as they
 are. It listens at the same port number, so the page's origin, cookies and
 absolute URLs stay what the server expects. Only where something on this computer
 has the number does it take another; the address bar still shows the original, and

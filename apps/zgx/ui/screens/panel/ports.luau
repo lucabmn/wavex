@@ -86,6 +86,11 @@ function M.device(tab: string, session: any): string?
 	return away(own or M.chat_device(session))
 end
 
+-- The computer whose Wavex a device's ports come through: for a Box the one that keeps it.
+function M.updated_on(device: string): string
+	return M.name(boxes.keeper(device) or device)
+end
+
 function M.name(device: string): string
 	for _, d in sessions.devices:get() do
 		if d.id == device then
@@ -113,7 +118,11 @@ function M.profile(tab: string, session: any): string?
 	if not now.known and not now.outdated then
 		return nil
 	end
-	if boxes.on_device(device) then
+	local box = boxes.on_device(device)
+	if box and boxes.keeper(device) then
+		-- Another computer's has no profile of its own here, and the host is never told of one.
+		return `{data.EPHEMERAL}{device}`
+	elseif box then
 		return M.ask("box_web.profile", device) or `{data.EPHEMERAL}{device}`
 	end
 	if sessions.now:get().state ~= "ready" then
@@ -145,6 +154,12 @@ function M.judge(web: string, url: string): Judged
 	local known: { string } = {}
 	for _, b in boxes.now:peek().boxes do
 		table.insert(known, b.deviceId)
+	end
+	-- Names alone: an address on one of another computer's Boxes is told as theirs.
+	for _, now in boxes.elsewhere:peek() do
+		for _, b in now.boxes do
+			table.insert(known, b.deviceId)
+		end
 	end
 	for _, d in sessions.devices:peek() do
 		if boxes.is_box(d.id) and not table.find(known, d.id) then

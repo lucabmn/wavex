@@ -97,24 +97,27 @@ async fn deliver(weak: std::sync::Weak<ClientInner>, chat: &str) {
             if team {
                 return Ok(());
             }
-            let token = inner.tokens.bearer().await?;
-            let response = crate::auth::http()
-                .post(super::urls::nudge(&live.edge, &row.device_id))
-                .bearer_auth(token)
-                .json(&serde_json::json!({ "chatId": chat }))
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .map_err(|err| crate::ClientError::Network(err.to_string()))?;
-            if matches!(response.status().as_u16(), 400 | 403) {
-                tracing::warn!(%chat, status = response.status().as_u16(), "host wake refused; not retrying");
-                return Ok(());
-            }
-            if !response.status().is_success() {
-                return Err(crate::ClientError::Network(format!(
-                    "host wake HTTP {}",
-                    response.status()
-                )));
+            // A stopped Box hears nothing: the computer that keeps it starts it.
+            for device in inner.workspace.box_keeper(&row).iter().chain([&row.device_id]) {
+                let token = inner.tokens.bearer().await?;
+                let response = crate::auth::http()
+                    .post(super::urls::nudge(&live.edge, device))
+                    .bearer_auth(token)
+                    .json(&serde_json::json!({ "chatId": chat }))
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await
+                    .map_err(|err| crate::ClientError::Network(err.to_string()))?;
+                if matches!(response.status().as_u16(), 400 | 403) {
+                    tracing::warn!(%chat, status = response.status().as_u16(), "host wake refused; not retrying");
+                    continue;
+                }
+                if !response.status().is_success() {
+                    return Err(crate::ClientError::Network(format!(
+                        "host wake HTTP {}",
+                        response.status()
+                    )));
+                }
             }
             Ok(())
         }

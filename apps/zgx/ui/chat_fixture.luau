@@ -517,6 +517,10 @@ local REFS: { [string]: { any } } = {
 		{ name = "fix/render-loop", current = false, worktree = "/tmp/atlas-wt/render-loop" },
 		{ name = "release/2.4", current = false },
 	},
+	["/srv/atlas"] = {
+		{ name = "main", current = true },
+		{ name = "release/2.4", current = false },
+	},
 	["/srv/borealis"] = {
 		{ name = "trunk", current = true },
 		{ name = "feature/sync", current = false },
@@ -1080,12 +1084,12 @@ end }
 local function seed()
 	local chats: { any } = {}
 	for id, m in META do
-		table.insert(chats, { id = id, title = m.title or id, project = m.project, device = "mac", updated = 0, created = 0, agent = m.agent })
+		table.insert(chats, { id = id, title = m.title or id, project = m.project, device = if m.box and m.device then m.device else "mac", updated = 0, created = 0, agent = m.agent })
 	end
 	table.sort(chats, function(a, b)
 		return (a.id :: string) < (b.id :: string)
 	end)
-	sessions.now:set(({
+	sessions.now:set(boxes_stub.with_computers({
 		state = "ready",
 		here = "mac",
 		devices = {
@@ -1104,7 +1108,7 @@ local function seed()
 		places = { pinned = {}, sections = {} },
 		places_ready = true,
 		archived = {},
-	}) :: any)
+	}))
 end
 seed()
 ui.command {
@@ -1224,7 +1228,7 @@ sessions_stub.create = function(req: any)
 	made_chats += 1
 	local id = req.id or `new{made_chats}`
 	note(`create:{req.project or "none"}:{req.config and req.config.model or ""}`)
-	note(`made:{req.project or "-"}|{req.device or "-"}|{req.branch or "-"}|{req.cwd or "-"}{if req.cloud then "|cloud" elseif req.box then `|box:{req.box.provider}:{req.box.carryChanges}` else ""}`)
+	note(`made:{req.project or "-"}|{req.device or "-"}|{req.branch or "-"}|{req.cwd or "-"}{if req.cloud then "|cloud" elseif req.box then `|box:{req.box.provider}:{req.box.carryChanges}{if req.box.on then `@{req.box.on}` else ""}` else ""}`)
 	META[id] = { title = "New chat", project = req.project, model = req.config and req.config.model }
 	if req.cloud then
 		META[id].device = `cloud-{id}`
@@ -1240,14 +1244,15 @@ sessions_stub.create = function(req: any)
 			CREATE_FAILS:set(false)
 			META[id] = nil
 			return { after = function(_self: any, _ok: any, bad: (any) -> ())
-				bad({ message = "Not enough memory for another Box. Stop an idle one and try again." })
+				bad({ message = if req.box.on then "outdated_there" else "Not enough memory for another Box. Stop an idle one and try again." })
 			end }
 		end
 		local value = { id = id, cwd = "/home/wavex/atlas", device = `sbx-{id}` }
 		return { after = function(_self: any, ok: (any) -> (), bad: (any) -> ())
 			local function land()
 				META[id].device = value.device
-				boxes_stub.made(id, req.box.provider)
+				boxes_stub.made(id, req.box.provider, req.box.on)
+				seed()
 				ok(value)
 			end
 			if SLOW_CLOUD_CREATE:peek() then

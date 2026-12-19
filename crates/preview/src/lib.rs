@@ -5,6 +5,7 @@ pub mod mux;
 pub mod peer;
 pub mod ports;
 pub mod proxy;
+pub mod relay;
 mod runtime;
 pub mod signaling;
 pub mod viewer;

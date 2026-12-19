@@ -2923,6 +2923,7 @@
       "description": "A chat in a Box has its own machine, with your project in it and the rest of your files out of reach.",
       "terms": "box isolated machine cubicle vcpu memory idle env",
       "loading": "Loading Boxes",
+      "last_seen": "This is how it was last seen.",
       "save_failed": "Couldn't save the setting",
       "here": {
         "title": "This computer",
@@ -2958,11 +2959,13 @@
       },
       "cubicle": {
         "description": "Boxes at cubicle.sh instead of on this computer. Cubicle bills you for them.",
+        "description_on": "Boxes at cubicle.sh instead of on {device}. Cubicle bills you for them.",
         "terms": "token connect login env files git sign-in remove",
         "connected": "Connected",
         "token": {
           "label": "Token",
           "description": "Create one with write access at Cubicle. It stays on this computer.",
+          "description_on": "Create one with write access at Cubicle. It is sent to {device} and stays there.",
           "connect": "Connect",
           "remove": "Remove",
           "remove_title": "Remove the Cubicle token?",
@@ -2976,6 +2979,8 @@
       },
       "list": {
         "title": "Your Boxes",
+        "title_here": "Boxes on this computer",
+        "title_on": "Boxes on {device}",
         "terms": "list start stop delete",
         "none": "No Boxes yet",
         "none_description": "Choose a Box under Work in when you start a chat.",
@@ -2999,12 +3004,15 @@
       "delete": {
         "title": "Delete this Box?",
         "body": "The Box of “{name}” is deleted. Work in it that was neither pushed nor copied to this computer is lost.",
+        "body_on": "The Box of “{name}” is deleted. Work in it that was neither pushed nor copied to {device} is lost.",
         "body_empty": "The Box of “{name}” is deleted.",
         "failed": "Couldn't delete the Box",
         "chat_body": "“{name}” and its Box are deleted. Work in the Box that was neither pushed nor copied to this computer is lost.",
+        "chat_body_on": "“{name}” and its Box are deleted. Work in the Box that was neither pushed nor copied to {device} is lost.",
         "chat_body_empty": "“{name}” and its Box are deleted.",
         "chat_failed": "Couldn't delete the chat",
-        "body_unowned": "Its chat is already gone. Work in the Box that was neither pushed nor copied to this computer is lost."
+        "body_unowned": "Its chat is already gone. Work in the Box that was neither pushed nor copied to this computer is lost.",
+        "body_unowned_on": "Its chat is already gone. Work in the Box that was neither pushed nor copied to {device} is lost."
       }
     }
   },
@@ -3757,13 +3765,17 @@
         "project_gone": "That project is no longer there. Pick another, or none.",
         "cloud_needs_project": "Cloud chats work in a project. Pick one Cloud can open.",
         "box_needs_project": "A Box works in a project. Pick one to use it.",
-        "box_needs_git": "A Box needs a project with Git. Pick another, or this computer."
+        "box_needs_git": "A Box needs a project with Git. Pick another, or this computer.",
+        "box_needs_git_on": "A Box needs a project with Git. Pick another, or {device} without a Box."
       },
       "box": {
         "local": "Box on this computer",
         "cubicle": "Cubicle Box",
+        "local_on": "Box on {device}",
+        "cubicle_on": "Cubicle Box from {device}",
         "local_hint": "Keeps the agent apart from your files.",
         "cubicle_hint": "Runs at Cubicle, on your account.",
+        "cubicle_hint_on": "Runs at Cubicle, with the token on {device}.",
         "first_hint": "The first one takes about five minutes.",
         "open_settings": "Open Settings",
         "no_logins": "Your logins don't go to Cubicle. The agent can't answer until you sign in inside the Box."
@@ -3961,8 +3973,12 @@
       "retry": "Try again",
       "interrupted_stopped": "Interrupted. The Box stopped.",
       "interrupted_failed": "Interrupted. The Box failed.",
+      "interrupted_away": "Interrupted. {why}",
       "resuming": "Getting the Box ready again…",
-      "waits": "Waiting for the Box"
+      "waits": "Waiting for the Box",
+      "back": "The Box is there again when {device} is.",
+      "back_waiting": "Your message starts the Box when {device} is back online.",
+      "asking": "Waiting for {device} to answer"
     }
   },
   "panel": {
@@ -5874,15 +5890,27 @@
   "boxes": {
     "name": {
       "box": "Box",
-      "cubicle": "Cubicle Box"
+      "cubicle": "Cubicle Box",
+      "on": "{name} · {device}",
+      "computer": "that computer"
+    },
+    "reach": {
+      "offline": "{device} is offline.",
+      "silent": "{device} can't be reached right now."
     },
     "reason": {
       "unknown": "Still checking whether a Box can start here.",
       "local": "Boxes can't run on this computer.",
-      "cubicle": "Needs your Cubicle token."
+      "cubicle": "Needs your Cubicle token.",
+      "outdated_on": "Update Wavex on {device} to start Boxes there.",
+      "unknown_on": "Checking whether a Box can start on {device}.",
+      "local_on": "Boxes can't run on {device}.",
+      "cubicle_on": "Needs your Cubicle token on {device}.",
+      "said_on": "On {device}: {reason}"
     },
     "failure": {
       "outdated": "This version of Wavex can't do that yet. Update it in About.",
+      "outdated_there": "Wavex on {device} can't do that yet. Update it there.",
       "offline": "Wavex isn't running in the background. Try again in a moment.",
       "signed_out": "You're signed out. Sign in and try again.",
       "failed": "Something went wrong. Try again in a moment."
@@ -5891,6 +5919,7 @@
       "stop": "Stop {name}",
       "start": "Start {name}",
       "copy": "Copy to this computer",
+      "copy_on": "Copy to {device}",
       "busy": "One moment",
       "delete": "Delete chat and Box…"
     },
@@ -5898,13 +5927,20 @@
       "start_failed": "Couldn't start the {name}",
       "stop_failed": "Couldn't stop the {name}",
       "copying": "Copying to this computer…",
+      "copying_on": "Copying to {device}…",
       "copied": "Copied to this computer",
+      "copied_on": "Copied to {device}",
       "copied_body": "{n, plural, =0 {No new commits on {branch}.} one {1 commit on {branch}.} other {# commits on {branch}.}} Your open files stay as they are.",
-      "copy_failed": "Couldn't copy to this computer"
+      "copy_failed": "Couldn't copy to this computer",
+      "copy_failed_on": "Couldn't copy to {device}"
     },
     "delete": {
       "with_chat": "{n, plural, one {Its Box is deleted too.} other {Their # Boxes are deleted too.}}",
       "with_chat_lost": "{n, plural, one {Its Box is deleted too. Work in it that was neither pushed nor copied to this computer is lost.} other {Their # Boxes are deleted too. Work in them that was neither pushed nor copied to this computer is lost.}}",
+      "with_chat_lost_on": "{n, plural, one {Its Box is deleted too. Work in it that was neither pushed nor copied to {device} is lost.} other {Their # Boxes are deleted too. Work in them that was neither pushed nor copied to {device} is lost.}}",
+      "with_chat_lost_several": "{n, plural, one {Its Box is deleted too. Work in it that was neither pushed nor copied is lost.} other {Their # Boxes are deleted too. Work in them that was neither pushed nor copied is lost.}}",
+      "later_on": "{device} is offline. The Box is deleted when it's back online.",
+      "later": "Boxes on offline computers are deleted when those are back online.",
       "title": "Delete chat and Box?"
     }
   }

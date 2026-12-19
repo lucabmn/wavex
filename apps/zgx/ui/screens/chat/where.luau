@@ -14,7 +14,7 @@ M.NO_PROJECT = "none"
 M.CLOUD = "cloud"
 local ONLINE_WINDOW = 70
 
--- `device` is the last one chosen, `projects` the project last chosen on each, and `places` where each project last ran: a Box is remembered with its project, as a device is.
+-- `device` is the last one chosen, `projects` the project last chosen on each, and `places` where each project last ran: a Box is remembered with its project and its computer, as a device is.
 M.remembered = ui.persist("chat_where", {
 	device = nil :: string?,
 	projects = {} :: { [string]: string },
@@ -40,7 +40,8 @@ export type Plan = {
 	cwd: string?,
 	worktree: boolean,
 	cloud: boolean?,
-	box: { provider: string, carryChanges: boolean }?,
+	-- `on` is the other computer it is made on.
+	box: { provider: string, carryChanges: boolean, on: string? }?,
 }
 
 local function ago(seconds: number): string
@@ -58,9 +59,6 @@ local function ago(seconds: number): string
 	return ui.t("chat.where.ago.days", { n = near(86400) }):get()
 end
 
-local function open_boxes()
-	route.settings("boxes")
-end
 
 type Refs = { key: string, state: "idle" | "loading" | "ready" | "error" | "away", list: { store.Ref } }
 
@@ -156,9 +154,30 @@ function M.bind(c: Choices)
 	local function in_box(): boolean
 		return boxes.is_box(c.device:get())
 	end
+	-- The computer whose projects a place works with: a Box's own, for a Box is made from the checkout there.
+	local function computer_of(device: string?): string?
+		if boxes.is_box(device) then
+			return boxes.keeper(device) or sessions.here:get()
+		end
+		return boxes.computer_at(device) or device
+	end
+	-- Whether a place is one to choose, whatever keeps a chat from starting there just now.
+	local function exists(device: string?): boolean
+		if boxes.provider_at(device) then
+			local other = boxes.other_at(device)
+			return other == nil or device_row(other) ~= nil
+		end
+		return device_row(device) ~= nil
+	end
+	local function same_repository(p: sessions.Project, q: sessions.Project): boolean
+		if p.github and q.github then
+			return string.lower(p.github) == string.lower(q.github)
+		end
+		return p.repository ~= nil and p.repository == q.repository
+	end
 	local function on_device(device: string?): { sessions.Project }
 		local out = {}
-		local on = if boxes.provider_at(device) or boxes.is_box(device) then sessions.here:get() else device
+		local on = computer_of(device)
 		for _, p in sessions.projects:get() do
 			if if device == M.CLOUD then cloud_repo(p) ~= nil else p.device == on then
 				table.insert(out, p)
@@ -194,10 +213,10 @@ function M.bind(c: Choices)
 			local name = boxes.device_name(chosen)
 			table.insert(out, 1, { value = chosen, label = name, short = name, box = true })
 		end
-		for _, provider in boxes.PROVIDERS do
+		local function box_here(provider: boxes.Provider)
 			local value = boxes.place(provider)
 			if not boxes.now:get().known and chosen ~= value then
-				continue
+				return
 			end
 			local why = boxes.reason(provider)
 			table.insert(out, {
@@ -209,6 +228,36 @@ function M.bind(c: Choices)
 					or ui.t(if boxes.first(provider) then "chat.where.box.first_hint" else `chat.where.box.{provider}_hint`):get(),
 				fix = why ~= nil,
 			})
+		end
+		local function box_on(provider: boxes.Provider, d: sessions.Device)
+			local up, value = online(d), boxes.place(provider, d.id)
+			-- Only where one can be had, or could be once something is set up or updated there: the computer's own row says that it is offline, and Cubicle is offered once it's connected there. The one chosen stays whatever happens.
+			local offered = up and (if provider == "local" then d.boxes == true or d.boxes_outdated == true else boxes.usable(value))
+			if not offered and chosen ~= value then
+				return
+			end
+			local why = if up then boxes.reason(value, true) else ui.t("boxes.reach.offline", { device = d.name }):get()
+			table.insert(out, {
+				value = value,
+				label = ui.t(`chat.where.box.{provider}_on`, { device = d.name }):get(),
+				short = boxes.name(provider, d.id),
+				box = true,
+				offline = not up or nil,
+				description = why
+					or (if boxes.first(value)
+						then ui.t("chat.where.box.first_hint")
+						elseif provider == "cubicle" then ui.t("chat.where.box.cubicle_hint_on", { device = d.name })
+						else ui.t("chat.where.box.local_hint")):get(),
+				fix = (up and boxes.fixable(value)) or nil,
+			})
+		end
+		for _, provider in boxes.PROVIDERS do
+			box_here(provider)
+			for _, d in computers() do
+				if not d.here then
+					box_on(provider, d)
+				end
+			end
 		end
 		if cloud_offered() then
 			table.insert(out, { value = M.CLOUD, label = "Cloud", cloud = true })
@@ -277,14 +326,13 @@ function M.bind(c: Choices)
 	local device_was: string? = c.device:peek()
 	local placed: string? = if device_was ~= nil then c.project:peek() else nil
 	local by_device = false
-	-- Where this project last ran, while that's still this computer or a Box on it.
+	-- Where this project last ran, while that's still its computer or a Box on it.
 	local function last_place(p: sessions.Project?): string?
-		local here = sessions.here:get()
-		if not p or here == nil or p.device ~= here then
+		if not p or sessions.here:get() == nil then
 			return nil
 		end
 		local place = (M.remembered:peek().places or {})[p.id]
-		return if place == here or boxes.provider_at(place) then place else nil
+		return if place and computer_of(place) == p.device and exists(place) then place else nil
 	end
 	ui.effect(function()
 		if not c.active() then
@@ -305,7 +353,7 @@ function M.bind(c: Choices)
 				return
 			end
 		end
-		if p and p.device == sessions.here:get() and boxes.provider_at(was) then
+		if p and boxes.provider_at(was) and boxes.computer_at(was) == p.device then
 			return
 		end
 		if boxes.is_box(was) and (not moved or placed == nil) then
@@ -339,11 +387,11 @@ function M.bind(c: Choices)
 			return
 		end
 		local d = c.device:get()
-		if d and (device_row(d) or d == M.CLOUD or boxes.provider_at(d) or (c.remember == false and boxes.is_box(d))) then
+		if d and (exists(d) or d == M.CLOUD or (c.remember == false and boxes.is_box(d))) then
 			return
 		end
 		local last = last_place(project_row(c.project:peek())) or M.remembered:peek().device
-		local pick = if last and (device_row(last) or (c.remember ~= false and boxes.provider_at(last))) then last else sessions.here:get()
+		local pick = if last and exists(last) and (c.remember ~= false or not boxes.provider_at(last)) then last else sessions.here:get()
 		if pick and pick ~= d then
 			c.device:set(pick)
 		end
@@ -371,8 +419,21 @@ function M.bind(c: Choices)
 		if chosen ~= nil and there(chosen) then
 			return
 		end
-		local last = if d then M.remembered:peek().projects[d] else nil
-		local pick = if last and there(last) then last elseif here[1] then here[1].id else M.NO_PROJECT
+		local projects_last = M.remembered:peek().projects
+		local last = if d then projects_last[d] else nil
+		if d and not (last and there(last)) then
+			last = projects_last[computer_of(d) or d]
+		end
+		-- The same repository there goes before the one last used there.
+		local from, same = if d ~= M.CLOUD then project_row(chosen) else nil, nil :: string?
+		if from then
+			for _, p in here do
+				if same_repository(from, p) and (same == nil or p.id == last) then
+					same = p.id
+				end
+			end
+		end
+		local pick = if same then same elseif last and there(last) then last elseif here[1] then here[1].id else M.NO_PROJECT
 		by_device = true
 		c.project:set(pick)
 	end)
@@ -418,14 +479,14 @@ function M.bind(c: Choices)
 			end
 			return
 		end
-		if not device_row(d) and not boxes.provider_at(d) then
+		if not exists(d) then
 			return
 		end
 		local projects, places = r.projects, r.places or {}
 		local row = project_row(p)
 		local keep_project = p ~= nil and (p == M.NO_PROJECT or row ~= nil)
 		-- While a project and its device are still finding each other, neither is a choice.
-		local keep_place = row ~= nil and (row.device == d or (boxes.provider_at(d) ~= nil and row.device == sessions.here:get()))
+		local keep_place = row ~= nil and row.device == computer_of(d)
 		if r.device == d and (not keep_project or projects[d] == p) and (not keep_place or places[p :: string] == d) then
 			return
 		end
@@ -584,9 +645,13 @@ function M.bind(c: Choices)
 
 	-- Whether what blocks the send is put right in Settings, Boxes.
 	local fixable = ui.computed(function(): boolean
-		local provider = new_box()
-		return c.active() and provider ~= nil and boxes.now:get().known and not boxes.usable(provider)
+		return c.active() and new_box() ~= nil and boxes.fixable(c.device:get())
 	end)
+	-- Opens Settings, Boxes on the computer it's about: the row's that was pressed, or the chosen one's.
+	local function fix(place: string?)
+		boxes.look_at(boxes.other_at(if boxes.provider_at(place) then place else c.device:peek()))
+		route.settings("boxes")
+	end
 	local blocked = ui.computed(function(): string?
 		if not c.active() then
 			return nil
@@ -601,18 +666,24 @@ function M.bind(c: Choices)
 		if on_cloud() and (id == nil or id == M.NO_PROJECT) then
 			return ui.t("chat.where.blocked.cloud_needs_project"):get()
 		end
-		local provider = new_box()
-		if provider then
-			-- Said and not worked around: a chat meant for a Box never runs on the computer itself instead.
-			local why = boxes.reason(provider)
+		if new_box() then
+			-- Said and not worked around: a chat meant for a Box never runs on a computer itself instead, nor on another one.
+			local place = c.device:get()
+			local other = device_row(boxes.other_at(place))
+			if other and not online(other) then
+				return ui.t("boxes.reach.offline", { device = other.name }):get()
+			end
+			local why = boxes.reason(place)
 			if why then
 				return why
 			end
 			local p = project_row(id)
-			if not p then
+			if not p or p.device ~= computer_of(place) then
 				return ui.t("chat.where.blocked.box_needs_project"):get()
 			elseif not p.git then
-				return ui.t("chat.where.blocked.box_needs_git"):get()
+				return if other
+					then ui.t("chat.where.blocked.box_needs_git_on", { device = other.name }):get()
+					else ui.t("chat.where.blocked.box_needs_git"):get()
 			end
 		end
 		return nil
@@ -634,7 +705,11 @@ function M.bind(c: Choices)
 				branch = name,
 				cwd = nil,
 				worktree = false,
-				box = { provider = provider, carryChanges = can_carry() and c.carry ~= nil and c.carry:peek() },
+				box = {
+					provider = provider,
+					carryChanges = can_carry() and c.carry ~= nil and c.carry:peek(),
+					on = boxes.other_at(c.device:peek()),
+				},
 			}
 		end
 		if c.checkout:peek() == "worktree" and p.git then
@@ -655,7 +730,7 @@ function M.bind(c: Choices)
 		branches_empty = branches_empty,
 		blocked = blocked,
 		fixable = fixable,
-		fix = open_boxes,
+		fix = fix,
 		can_carry = can_carry,
 		plan = plan,
 		refs = refs,

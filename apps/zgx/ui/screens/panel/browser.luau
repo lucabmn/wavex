@@ -1703,7 +1703,7 @@ Page = ui.component(function(props: Props): Node
 			end, function(shown: string): Node
 				local which = string.match(shown, "^%S+") or "opening"
 				local w = waiting:peek()[id]
-				local args = { device = if w then Ports.name(w.device) else "", port = if w then tostring(w.port) else "" }
+				local args = { device = if not w then "" elseif which == "outdated" then Ports.updated_on(w.device) else Ports.name(w.device), port = if w then tostring(w.port) else "" }
 				if which == "box" then
 					return BoxAway.View {
 						icon = "global",

@@ -141,9 +141,20 @@ function M.icon(platform: string): any
 end
 local icon_of = M.icon
 
-function M.picker(shown: () -> string?, choose: (id: string) -> (), extra: (() -> { any })?): Node
+-- `among` leaves out the computers a page has nothing to show of.
+function M.picker(shown: () -> string?, choose: (id: string) -> (), extra: (() -> { any })?, among: ((d: sessions.Device) -> boolean)?): Node
 	local function computers(): { sessions.Device }
-		return sessions.computers(sessions.devices:get(), true)
+		local all = sessions.computers(sessions.devices:get(), true)
+		if not among then
+			return all
+		end
+		local out = {}
+		for _, d in all do
+			if among(d) then
+				table.insert(out, d)
+			end
+		end
+		return out
 	end
 	local function here(): string
 		for _, d in sessions.devices:get() or {} do

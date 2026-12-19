@@ -57,7 +57,7 @@ local function session_items(): { Item }
 				src = if p then (route.look(p.id) or {}).src else nil,
 				emoji = if p then (route.look(p.id) or {}).emoji else nil,
 				branch = c.branch,
-				device = devices[c.device],
+				device = devices[c.device] or (if boxes.is_box(c.device) then boxes.device_name(c.device) else nil),
 				box = boxes.is_box(c.device),
 				archived = archived,
 			},

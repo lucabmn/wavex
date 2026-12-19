@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 const VERSION: &str = "0.8.5";
-const UNSUPPORTED: &str = "This computer can't run local Boxes.";
+const UNSUPPORTED: &str = "Boxes need a 64-bit Windows PC, a Mac with Apple silicon, or Linux.";
 const DOWNLOAD: &str = "Wavex couldn't install the Box runtime.";
 const INSPECT: &str = "Wavex couldn't check the local Boxes.";
 
@@ -105,7 +105,7 @@ impl Runtime {
     pub fn available(&self) -> Result<(), String> {
         release()?;
         if cfg!(target_os = "linux") && !Path::new("/dev/kvm").exists() {
-            return Err("Local Boxes need KVM on this computer.".into());
+            return Err("Boxes need KVM, and it isn't available. Check that virtualization is on in the firmware settings.".into());
         }
         Ok(())
     }

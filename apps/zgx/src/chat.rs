@@ -1508,7 +1508,7 @@ impl Chats {
             return;
         }
         self.catalog_state.set(CatalogState::Loading);
-        let mock = std::env::var("WAVEX_ZGX_MOCK").is_ok_and(|v| v == "1");
+        let mock = offers_mock();
         let list = match engine::get().call("ListHarnesses", json!({ "includeRegistry": true })).await {
             Ok(list) => list,
             Err(error) => {
@@ -1634,7 +1634,7 @@ impl Chats {
 
     fn catalog_on(self: &Rc<Self>, device: &str) {
         let here = self.here.borrow().clone();
-        // For a Box the engine answers with this computer's own agents and models, so they are here already.
+        // A Box has the agents and models of the computer that keeps it, and the pages name that one. One nobody tells of is taken for this computer's.
         if device.is_empty() || here.as_deref() == Some(device) || wavex_proto::is_sandbox_device(device) {
             if self.remote.borrow_mut().take().is_some() {
                 self.publish_catalog();
@@ -6222,10 +6222,17 @@ fn waiting_value(items: &[Json]) -> Value {
     )
 }
 
+/// Whether the agent made for tests can be chosen.
+fn offers_mock() -> bool {
+    std::env::var("WAVEX_ZGX_MOCK").is_ok_and(|v| v == "1")
+}
+
 fn offered(h: &Json, device: &str) -> bool {
     let session_machine = device.starts_with("cloud-");
-    h["id"].as_str() != Some("mock")
-        && h["installed"].as_bool() != Some(false)
+    if h["id"].as_str() == Some("mock") {
+        return offers_mock();
+    }
+    h["installed"].as_bool() != Some(false)
         && (session_machine || h["enabled"].as_bool() != Some(false))
 }
 

@@ -730,7 +730,7 @@ local function Composer(): Node
 			return { text = ui.t("chat.box.failed"):get(), detail = mine.text, tone = "danger", dismissable = true }
 		elseif why then
 			return { text = why, tone = "warning", action = if where.fixable:get() then ui.t("chat.where.box.open_settings"):get() else nil }
-		elseif boxes.without_logins(boxes.provider_at(device:get())) then
+		elseif boxes.without_logins(device:get()) then
 			return { text = ui.t("chat.where.box.no_logins"):get(), action = ui.t("chat.where.box.open_settings"):get() }
 		end
 		return nil
@@ -1107,7 +1107,7 @@ local function Composer(): Node
 					store.send(req):after(function() end, if aside then aside_unsent else function(_e: any) end)
 				end, function(e: any)
 					local why = if plan.box
-						then boxes.failure(e)
+						then boxes.failure(e, plan.box.on)
 						elseif type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true) then e.message
 						else nil
 					store.create_failed(chat_id)
@@ -1242,7 +1242,7 @@ local function Composer(): Node
 		end
 		local box = boxes.shown(s)
 		if box or boxes.is_box((s :: any).device) then
-			on = boxes.name(box and box.provider)
+			on = if box then box.name else boxes.device_name((s :: any).device)
 		end
 		local machine = cloud.project_session(s.id, (s :: any).device)
 		return {

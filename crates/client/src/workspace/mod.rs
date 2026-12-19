@@ -113,6 +113,19 @@ impl WorkspaceStore {
         (state, prefs, roster)
     }
 
+    /// The computer that keeps a chat's Box, where the chat is in one: its
+    /// device's parent, or before that is known the one its project is on.
+    /// It starts a Box that is stopped.
+    pub(crate) fn box_keeper(&self, chat: &wavex_proto::Chat) -> Option<String> {
+        if !wavex_proto::is_sandbox_device(&chat.device_id) {
+            return None;
+        }
+        let (state, _, roster) = self.read();
+        let project = || state.spaces.iter().find(|s| Some(&s.id) == chat.space_id.as_ref()).map(|s| &s.device_id);
+        let keeper = roster.device_parents.get(&chat.device_id).or_else(project)?;
+        (!wavex_proto::is_sandbox_device(keeper)).then(|| keeper.clone())
+    }
+
     pub(crate) fn chat(&self, chat_id: &str) -> Option<wavex_proto::Chat> {
         self.state()
             .0

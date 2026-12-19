@@ -79,9 +79,10 @@ local function in_box(app: any, provider: string?)
 	close(app)
 end
 
+-- On a computer that had its first Box: what that one downloaded and prepared is only looked at again.
 local STEPS = {
-	step_runtime = "Downloading what a Box needs…",
-	step_template = "Preparing the first Box…",
+	step_runtime = "Making a Box…",
+	step_template = "Making a Box…",
 	step_machine = "Starting the Box…",
 	step_project = "Copying your project into the Box…",
 	step_engine = "Getting the agent ready…",

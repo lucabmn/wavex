@@ -51,11 +51,50 @@ local function fill()
 	}
 end
 
+-- Studio keeps Boxes too: one that runs, one that has stopped, one at Cubicle, and one of an agent.
+local function fill_two()
+	fill()
+	stub.two()
+	stub.publish_on("studio", {
+		cubicle = { connected = true, label = "Example team" },
+		boxes = {
+			{ deviceId = "sbx-r1", provider = "local", chatId = "r1", state = "running", createdAt = 4 },
+			{ deviceId = "sbx-r2", provider = "local", chatId = "r2", state = "stopped", createdAt = 3 },
+			{ deviceId = "sbx-r3", provider = "cubicle", chatId = "r3", state = "stopped", createdAt = 2 },
+			{ deviceId = "sbx-agent", provider = "local", agentId = "scout", state = "running", createdAt = 1 },
+		},
+	})
+	local now = table.clone(sessions.now:peek() :: any)
+	now.chats = table.clone(now.chats)
+	for _, c in {
+		chat("r1", "Render the new map tiles", "sbx-r1", "quarry"),
+		chat("r2", "Tidy the import script", "sbx-r2", "atlas-studio"),
+		chat("r3", "Compare two search engines", "sbx-r3", "quarry"),
+	} do
+		table.insert(now.chats, c)
+	end
+	now.projects = table.clone(now.projects)
+	now.projects[1] = table.clone(now.projects[1])
+	now.projects[1].github = "acme/atlas"
+	sessions.now:set(now)
+	local chats = table.clone(ui.shared("fixture.chats", {} :: { [string]: any }):peek())
+	for id, at in { r1 = "quarry", r2 = "atlas-studio", r3 = "quarry" } do
+		chats[id] = { session = { id = id, state = "ready", device = `sbx-{id}`, project = at, cwd = `/work/{at}`, title = "A chat in a Box on Studio" } }
+	end
+	ui.shared("fixture.chats", {} :: { [string]: any }):set(chats)
+end
+
 -- A Box that doesn't run answers for no files, as the engine says it.
 local files_api = require("@app/screens/files/api") :: any
 local list_files = files_api.list
 files_api.list = function(target: any, dir: string): any
-	for _, b in boxes.now:peek().boxes do
+	local all = table.clone(boxes.now:peek().boxes)
+	for _, now in boxes.elsewhere:peek() do
+		for _, b in now.boxes do
+			table.insert(all, b)
+		end
+	end
+	for _, b in all do
 		if b.deviceId == target.device and b.state ~= "running" then
 			return {
 				after = function(_: any, _ok: any, bad: (any) -> ())
@@ -146,6 +185,9 @@ end
 			ui.after(0, function()
 				drop_chat(id)
 				stub.publish { boxes = without(boxes.now:peek().boxes, "chatId", id) }
+				for computer, now in boxes.elsewhere:peek() do
+					stub.publish_on(computer, { boxes = without(now.boxes, "chatId", id) })
+				end
 				ok(nil)
 			end)
 		end,
@@ -212,6 +254,29 @@ for _, c in {
 	{ "fill", "Boxes: chats in Boxes of every state", fill },
 	{ "none", "Boxes: there are none", function()
 		stub.publish { boxes = {} }
+	end },
+	{ "fill_two", "Boxes: chats in Boxes here and on Studio", fill_two },
+	{ "studio_box_up", "Boxes: the Box at Cubicle that Studio keeps answers itself", function()
+		local now = table.clone(sessions.now:peek() :: any)
+		now.devices = table.clone(now.devices)
+		table.insert(now.devices, { id = "sbx-r3", name = "wavex-r3", platform = "linux", here = false, online = true, sandbox = true })
+		sessions.now:set(now)
+	end },
+	{ "studio_unheard", "Boxes: Studio is off and never answered", function()
+		stub.off("studio")
+		stub.publish_on("studio", { known = false, boxes = {} })
+	end },
+	{ "new_beside", "Boxes: a new chat beside one on Studio, from the sidebar's group", function()
+		route.new_chat("atlas", boxes.place_named("Box · Studio", "atlas-studio"))
+		ui.state("box_new", ""):set(`{route.current:peek().project or "-"}|{route.take_device() or "-"}`)
+	end },
+	{ "copy_names", "Boxes: how they are called and which place each name is", function()
+		local out = {}
+		for _, id in { "sbx-b1", "sbx-r1", "sbx-r3", "sbx-agent" } do
+			local name = boxes.device_name(id)
+			table.insert(out, `{name}={boxes.place_named(name) or "-"}={boxes.home(id) or "-"}`)
+		end
+		ui.state("box_names", ""):set(table.concat(out, ";"))
 	end },
 	{ "settings", "Boxes: their page in Settings", function()
 		route.settings("boxes")

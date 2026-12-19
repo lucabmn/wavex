@@ -778,11 +778,10 @@ end
 
 local function device_named(name: string, project: string?): string?
 	local now = sessions.now:peek()
-	for _, provider in boxes.PROVIDERS do
-		if name == boxes.name(provider) then
-			-- Beside chats that run in Boxes a new one gets a Box too, its own.
-			return boxes.place(provider)
-		end
+	-- Beside chats that run in Boxes a new one gets a Box too, its own, on the same computer.
+	local place = boxes.place_named(name, project)
+	if place then
+		return place
 	end
 	local own: string? = nil
 	for _, p in now.projects do

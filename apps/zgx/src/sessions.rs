@@ -287,6 +287,18 @@ fn hosts_voice(device: &Json) -> bool {
 }
 
 /// Whether a device's Wavex advertises a capability.
+/// Whether the person's other devices reach the Boxes a computer keeps.
+fn passes_on(device: &Json) -> bool {
+    advertises(device, wavex_proto::BOX_RELAY_CAPABILITY)
+}
+
+/// One of the person's own computers that keeps Boxes.
+fn keeps_boxes(device: &Json) -> bool {
+    advertises(device, wavex_proto::BOXES_CAPABILITY)
+        && !is_cloud(device)
+        && !device["id"].as_str().is_some_and(|id| wavex_proto::is_sandbox_device(id) || wavex_proto::is_enrolled_computer(id))
+}
+
 fn advertises(device: &Json, capability: &str) -> bool {
     device["capabilities"].as_array().is_some_and(|all| all.iter().any(|c| c == capability))
 }
@@ -858,6 +870,11 @@ pub fn register(host: &ScriptHost) -> u64 {
     window
 }
 
+/// The person's other computers that keep Boxes, and whether each is online.
+pub(crate) fn box_computers() -> Vec<(String, bool)> {
+    SESSIONS.with(|s| s.box_computers(now_seconds()))
+}
+
 pub(crate) fn other_devices_online() -> Vec<String> {
     let now = now_seconds();
     SESSIONS.with(|s| {
@@ -981,6 +998,7 @@ impl Sessions {
         for (_, shared) in self.shared.borrow().iter() {
             shared.set(value.clone());
         }
+        crate::boxes::computers_changed(&self.box_computers(now_seconds()));
         self.look_again();
     }
 
@@ -1129,6 +1147,22 @@ impl Sessions {
         self.live_replaced();
     }
 
+    fn box_computers(&self, now: i64) -> Vec<(String, bool)> {
+        let here = self.here.borrow();
+        let Some(here) = here.as_deref() else { return Vec::new() };
+        self.devices
+            .borrow()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| keeps_boxes(d) && d["id"].as_str().is_some_and(|id| id != here))
+            .filter_map(|d| {
+                let online = d["lastSeenAt"].as_str().and_then(unix_seconds).is_some_and(|at| now - at <= ONLINE_SECS);
+                Some((d["id"].as_str()?.to_owned(), online))
+            })
+            .collect()
+    }
+
     fn devices_value(&self, now: i64) -> Value {
         let here = self.here.borrow();
         let devices: Vec<Value> = self
@@ -1160,6 +1194,10 @@ impl Sessions {
                             && !wavex_proto::is_enrolled_computer(id),
                     )),
                     ("sandboxes", Value::Bool(advertises(d, wavex_proto::capabilities::SANDBOX_DEVICE_V1))),
+                    // Whether a chat in a Box can be started there from any of the person's computers,
+                    // or could once its Wavex is updated: 4.1.0 keeps Boxes for itself only.
+                    ("boxes", Value::Bool(keeps_boxes(d) && (here.as_deref() == Some(id) || passes_on(d)))),
+                    ("boxes_outdated", Value::Bool(keeps_boxes(d) && here.as_deref() != Some(id) && !passes_on(d))),
                     // How readily the person lets new agents go there.
                     ("placement", Value::from(d["placement"].as_str().unwrap_or("normal"))),
                 ];
@@ -1416,6 +1454,10 @@ impl Sessions {
         let project = field("project").ok_or("A Box works in a project.")?;
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
         let mut params = json!({ "op": "createChat", "chatId": id, "spaceId": project, "box": wanted });
+        let on = crate::boxes::box_asked_of(&args);
+        if let Some(computer) = &on {
+            params["targetDeviceId"] = Json::from(computer.as_str());
+        }
         if let Some(branch) = field("branch") {
             params["branch"] = Json::from(branch);
         }
@@ -1431,10 +1473,10 @@ impl Sessions {
             crate::boxes::words(&error)
         })?;
         // An engine from before Boxes makes an ordinary chat of it, whose agent
-        // would run on this computer itself: not what was asked for.
+        // would run on that computer itself: not what was asked for.
         let Some(device) = made["deviceId"].as_str().filter(|d| wavex_proto::is_sandbox_device(d)) else {
             let _ = self.mutate(json!({ "op": "deleteChat", "chatId": id })).await;
-            return Err("outdated".into());
+            return Err(if on.is_some() { "outdated_there" } else { "outdated" }.into());
         };
         let cwd = made["cwd"].as_str().unwrap_or_default();
         crate::chat::made(&json!({ "chatId": id, "deviceId": device, "spaceId": project }));
@@ -2476,6 +2518,36 @@ mod tests {
             let home = d.field("id").map(crate::auth::text).as_deref() == Some("home");
             assert_eq!(d.field("cloud_agents"), Some(&zgx_script::Value::Bool(home)));
         }
+    }
+
+    #[test]
+    fn a_box_can_be_started_on_ones_own_computers_that_share_theirs() {
+        let now = now_seconds();
+        let s = Sessions::default();
+        *s.here.borrow_mut() = Some("here".into());
+        let both = json!(["boxes-v1", "box-relay-v1"]);
+        *s.devices.borrow_mut() = json!([
+            { "id": "here", "capabilities": ["boxes-v1"] },
+            { "id": "studio", "capabilities": both, "lastSeenAt": iso(now - 5) },
+            { "id": "attic", "capabilities": both, "lastSeenAt": iso(now - 5000) },
+            { "id": "older", "capabilities": ["boxes-v1"], "lastSeenAt": iso(now - 5) },
+            { "id": "oldest", "capabilities": ["agents-v1"], "lastSeenAt": iso(now - 5) },
+            { "id": "srv-1", "capabilities": both, "lastSeenAt": iso(now - 5) },
+            { "id": "sbx-1", "capabilities": both, "lastSeenAt": iso(now - 5) },
+        ]);
+        let v = s.value();
+        let said = |id: &str, field: &str| {
+            let row = v.field("devices").unwrap().list().iter().find(|d| d.field("id").map(crate::auth::text).as_deref() == Some(id)).unwrap().clone();
+            row.field(field) == Some(&zgx_script::Value::Bool(true))
+        };
+        for (id, boxes, outdated) in [
+            ("here", true, false), ("studio", true, false), ("attic", true, false), ("older", false, true),
+            ("oldest", false, false), ("srv-1", false, false), ("sbx-1", false, false),
+        ] {
+            assert_eq!((said(id, "boxes"), said(id, "boxes_outdated")), (boxes, outdated), "{id}");
+        }
+        let watched = s.box_computers(now);
+        assert_eq!(watched, [("studio".to_owned(), true), ("attic".to_owned(), false), ("older".to_owned(), true)]);
     }
 
     #[test]

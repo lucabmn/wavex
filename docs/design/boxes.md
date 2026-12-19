@@ -80,7 +80,7 @@ Streams the host opens:
 1. `seed`: the project and settings, once.
 2. `grants`: short-lived logins, before each run and before they run out.
 3. `tcp:<port>`: a connection to the port on the guest's loopback, IPv4 or IPv6. Previews of a Box use this instead of
-   WebRTC whenever the viewer is the Box's parent. Other devices keep the existing path.
+   WebRTC. Another of the person's devices asks the parent for it, see "From another computer".
 4. `health`.
 
 A picture or file on a message for a Box is staged on the host and delivered once the Box is up
@@ -180,10 +180,30 @@ message waits in the queue, and progress arrives through `WatchBoxes`. All of it
 agent may not call any of these, except that an agent in a Box may start child chats in the same Box.
 A device that can make Boxes advertises `boxes-v1`, so another of the person's devices can ask it to.
 
+## From another computer
+
+The person sits at one computer (the viewer) and uses a Box that another one (the keeper) makes and runs.
+
+- Every Box method takes `targetDeviceId`, the keeper. So does `createChat` with `box`; the project has to be one on
+  the keeper. Project, branch, logins, skills and settings are the keeper's.
+- The keeper is the Box's `parentDeviceId`, or before its device row is there the computer its chat's project is on
+  (`WorkspaceHost::box_keeper`). Models and agents of a Box are asked of it.
+- The app watches `WatchBoxes` on each of the person's other computers that advertises `boxes-v1` and is online
+  (`apps/zgx/src/boxes.rs`, published as `boxes_elsewhere`). What a computer last said stays while it is offline.
+- Ports and previews go through the keeper, as a stream `box:<box id>:tcp:<port>…` over P2P that it passes on over the
+  box link (`crates/preview/src/relay.rs`). The guest's network keeps it off private addresses, so a direct connection
+  fails more often than not. Only the person's own devices may open one, only to a Box kept there, and only `tcp:`:
+  never `seed` or `grants`. A keeper that does this advertises `box-relay-v1`; an older one is said to need an update.
+- A stopped Box hears nothing, so whoever sends its chat a message also nudges the keeper, which starts it. The edge
+  holds the nudge for a keeper that is off, and the Box starts once that one is back. The same goes for deleting.
+- Browser tabs on another computer's Box use a profile that isn't kept: nobody would say here that the Box is gone.
+
 ## Tests that count
 
 Doubles cover states and refusals. They don't prove a Box works. Done means, on a real microVM against a
 local dev edge: a chat with the mock agent answers from the guest; an unpushed commit, an uncommitted
 file and `.env` are there; `git push` to a local HTTPS remote works with the carried credential; a dev
 server in the guest opens in the preview panel; stop, start and write again works; the guest reaches no
-host port and holds no refresh token; deleting the chat leaves no VM, disk or device row.
+host port and holds no refresh token; deleting the chat leaves no VM, disk or device row. For a second computer: two
+engines of one account with data folders of their own, where the second makes, uses, stops, wakes and deletes a Box on
+the first, also while the first is off.

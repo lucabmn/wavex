@@ -2422,7 +2422,15 @@ impl DocHost {
         Ok(handle)
     }
 
+    /// Another of the person's devices sent a chat something. One in a Box
+    /// kept here only needs the Box: it reads its own chat once it runs.
     pub fn enqueue_wakeup(&self, chat_id: &str) -> Result<(), EngineError> {
+        if let (Some(boxes), Some(workspace)) = (self.inner.boxes.get(), self.workspace())
+            && boxes.keeps_chat(&workspace, chat_id)
+        {
+            boxes.wake(&workspace, chat_id);
+            return Ok(());
+        }
         self.inner
             .store
             .schedule_sync_job(chat_id, if chat_id == "*" { "reconcile" } else { "wake" })?;
