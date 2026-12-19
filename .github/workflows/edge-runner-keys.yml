@@ -1,0 +1,58 @@
+# Gives the edge the key pair it signs the tokens of Boxes, sandboxes, servers and Cloud machines with
+# (edge/src/runner-token.ts). Without it every Box is refused with 503.
+# Run by hand, once. It never replaces a key that is there: that would cut off every machine that has joined.
+name: edge runner keys
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  keys:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: cloudflare
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      WRANGLER_SEND_METRICS: "false"
+    defaults:
+      run:
+        working-directory: edge
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: edge/package-lock.json
+      - run: npm ci
+      - name: make the pair where there is none
+        shell: bash
+        run: |
+          set -euo pipefail
+          names="$(npx wrangler secret list --name wavex-edge --format json | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).map((s) => s.name).join("\n")')"
+          private=no; public=no
+          grep -qx RUNNER_JWT_PRIVATE_KEY <<<"$names" && private=yes
+          grep -qx RUNNER_JWT_PUBLIC_KEY <<<"$names" && public=yes
+          echo "private key there: $private, public key there: $public"
+          if [ "$private" = yes ] && [ "$public" = yes ]; then
+            echo "Both are there; nothing to do."; exit 0
+          fi
+          if [ "$private" = yes ] || [ "$public" = yes ]; then
+            echo "::error::Only one of the two keys is there. Nothing was changed; a person has to decide."; exit 1
+          fi
+          # From one process into the other: neither printed nor written to a file.
+          node -e '
+            const { generateKeyPairSync } = require("node:crypto");
+            const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+            process.stdout.write(JSON.stringify({
+              RUNNER_JWT_PRIVATE_KEY: JSON.stringify(privateKey.export({ format: "jwk" })),
+              RUNNER_JWT_PUBLIC_KEY: JSON.stringify(publicKey.export({ format: "jwk" })),
+            }));
+          ' | npx wrangler secret bulk --name wavex-edge
