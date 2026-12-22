@@ -168,10 +168,18 @@ export class DeviceRoom implements DurableObject {
       const connId = url.searchParams.get("connId") ?? crypto.randomUUID();
       const pair = new WebSocketPair();
       if (role === "host") {
-        for (const stale of this.ctx.getWebSockets(HOST_TAG)) {
+        const stales = this.ctx.getWebSockets(HOST_TAG);
+        for (const stale of stales) {
           try {
             stale.close(4409, "superseded by new host connection");
           } catch {
+          }
+        }
+        // The new host knows none of the old one's calls: clients must ask again.
+        if (stales.length) {
+          for (const client of this.ctx.getWebSockets()) {
+            const cs = client.deserializeAttachment() as SocketState | null;
+            if (cs?.role === "client") this.deliver(client, { s: "", k: RELAY_KIND }, encodeRelayError("host_closed"));
           }
         }
         this.ctx.acceptWebSocket(pair[1], [HOST_TAG]);

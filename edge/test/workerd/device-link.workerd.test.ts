@@ -70,6 +70,24 @@ const relayed = async (bearer: string, target: string, query: string, h: Awaited
   return { header: h.seen.find((f) => f.s === `s-${connId}`)!, stamped: res.headers.get("x-wavex-caller-device") };
 };
 
+describe("host replacement", () => {
+  it("tells connected clients when a new host takes over, so they ask again", async () => {
+    const owner = `user_${rand()}`;
+    const target = `desk-${rand()}`;
+    await host(owner, target);
+    const res = await dial(owner, target, "role=client&connId=c-watch");
+    expect(res.status).toBe(101);
+    const client = res.webSocket!;
+    client.accept();
+    client.binaryType = "arraybuffer";
+    const kinds: string[] = [];
+    client.addEventListener("message", (e) => kinds.push(decodeDeviceFrame(new Uint8Array(e.data as ArrayBuffer)).header.k));
+    await host(owner, target);
+    await expect.poll(() => kinds.includes(" relay")).toBe(true);
+    client.close();
+  });
+});
+
 describe("relay device stamp", () => {
   it("stamps a dial that proves its device, and never relays a device a client wrote", async () => {
     const owner = `user_${rand()}`;

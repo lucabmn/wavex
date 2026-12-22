@@ -33,6 +33,7 @@ it("returns a retryable outage for DO fetch and directory RPC failures and keeps
     expect(await reply.json()).toEqual({ error: "unavailable" });
   }
   expect((await request("/plugin-keys", new TypeError("bug"))).status).toBe(500);
+  expect((await request("/plugin-keys", Object.assign(new TypeError("x is undefined"), { remote: true }))).status).toBe(500);
 });
 
 it("only caches positive checks for one exact runner enrollment for 60 seconds", async () => {
