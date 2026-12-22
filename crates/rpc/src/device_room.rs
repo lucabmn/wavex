@@ -233,7 +233,9 @@ pub trait TokenSource: Send + Sync + 'static {
 async fn token_changed(changes: &mut Option<tokio::sync::watch::Receiver<u64>>) {
     match changes {
         Some(changes) => {
-            let _ = changes.changed().await;
+            if changes.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
         }
         None => std::future::pending::<()>().await,
     }
@@ -269,7 +271,7 @@ impl HostRelayConfig {
             edge_url: edge_url.into(),
             device_id: device_id.into(),
             token,
-            retry: Duration::from_secs(5),
+            retry: Duration::from_secs(60),
             max_jitter: Duration::from_secs(2),
             on_connected: None,
         }
@@ -311,69 +313,63 @@ impl HostRelay {
     ) -> Self {
         let task = tokio::spawn(async move {
             let mut wake = wavex_sync::wake::subscribe();
-            let mut online = wavex_sync::wake::subscribe_online();
             let mut token_changes = config.token.subscribe();
             let mut delay = HOST_REJOIN_MIN;
             loop {
+                let mut hold = Duration::ZERO;
+                let mut auth = false;
                 match config.token.token().await {
                     Ok(token) => {
                         let url = device_room_ws_url(
-                            &config.edge_url,
-                            &config.device_id,
-                            "host",
-                            None,
-                            &token,
+                            &config.edge_url, &config.device_id, "host", None, &token,
                         );
                         let url = format!("{url}&nudgeAck=1");
-                        let started = tokio::time::Instant::now();
-                        let outcome = {
-                            let session =
-                                host_session(&url, &service, &on_nudge, config.on_connected.as_ref());
-                            tokio::pin!(session);
-                            loop {
-                                tokio::select! {
-                                    outcome = &mut session => break outcome,
-                                    _ = token_changed(&mut token_changes) => {
-                                        if matches!(config.token.token().await, Err(TokenError::SignedOut)) {
-                                            tracing::info!(
-                                                "device-room: credentials removed; closing host session"
-                                            );
-                                            break Ok(());
+                        let session = host_session(&url, &service, &on_nudge, config.on_connected.as_ref());
+                        tokio::pin!(session);
+                        loop {
+                            tokio::select! {
+                                outcome = &mut session => {
+                                    match outcome {
+                                        Ok((uptime, code)) => {
+                                            tracing::info!(?code, ?uptime, "device-room: host session ended");
+                                            if uptime >= HOST_HEALTHY_SESSION {
+                                                delay = HOST_REJOIN_MIN;
+                                            }
+                                            if code == Some(4409) {
+                                                hold = SUPERSEDED_HOLD;
+                                            }
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(error = %err.error, "device-room: host dial failed");
+                                            hold = err.hold;
+                                            auth = err.auth;
                                         }
                                     }
+                                    break;
                                 }
-                            }
-                        };
-                        let healthy = started.elapsed() >= HOST_HEALTHY_SESSION;
-                        match outcome {
-                            Ok(()) => {
-                                tracing::info!("device-room: host session ended; reconnecting");
-                                delay = HOST_REJOIN_MIN;
-                            }
-                            Err(err) => {
-                                tracing::warn!(error = %err, "device-room: host session failed");
-                                delay = if healthy {
-                                    HOST_REJOIN_MIN
-                                } else {
-                                    (delay * 2).min(config.retry)
-                                };
+                                _ = token_changed(&mut token_changes) => {
+                                    if matches!(config.token.token().await, Err(TokenError::SignedOut)) {
+                                        auth = true;
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
                     Err(TokenError::SignedOut) => {
+                        auth = true;
                         delay = config.retry;
                     }
                     Err(err) => {
+                        auth = true;
                         tracing::warn!(error = %err, "device-room: token unavailable; retrying");
-                        delay = (delay * 2).min(config.retry);
                     }
                 }
-                while online.try_recv().is_ok() {}
+                let wait = host_retry(&mut delay, &config, hold);
                 tokio::select! {
-                    _ = tokio::time::sleep(delay + jitter(config.max_jitter)) => {}
-                    _ = wake.recv() => { delay = HOST_REJOIN_MIN; }
-                    _ = online.recv() => { delay = HOST_REJOIN_MIN; }
-                    _ = token_changed(&mut token_changes) => { delay = HOST_REJOIN_MIN; }
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = wake.recv(), if hold.is_zero() => {}
+                    _ = token_changed(&mut token_changes), if auth && hold.is_zero() => {}
                 }
             }
         });
@@ -388,9 +384,46 @@ impl Drop for HostRelay {
 }
 
 const HOST_REJOIN_MIN: Duration = Duration::from_millis(250);
-const DIAL_ATTEMPTS: u32 = 3;
-const DIAL_RETRY_SPACING: Duration = Duration::from_millis(1500);
-const HOST_HEALTHY_SESSION: Duration = Duration::from_secs(30);
+const HOST_HEALTHY_SESSION: Duration = Duration::from_secs(60);
+const SUPERSEDED_HOLD: Duration = Duration::from_secs(300);
+
+fn host_retry(delay: &mut Duration, config: &HostRelayConfig, hold: Duration) -> Duration {
+    let base = (*delay).min(config.retry);
+    *delay = (base * 2).min(config.retry);
+    let spread = config.max_jitter.min(base / 2);
+    let floor = base.min(config.retry.saturating_sub(spread));
+    hold.max(floor + jitter(spread))
+}
+
+struct DialError {
+    error: RpcError,
+    auth: bool,
+    hold: Duration,
+}
+
+impl From<RpcError> for DialError {
+    fn from(error: RpcError) -> Self {
+        Self { error, auth: false, hold: Duration::ZERO }
+    }
+}
+
+impl From<tokio_tungstenite::tungstenite::Error> for DialError {
+    fn from(err: tokio_tungstenite::tungstenite::Error) -> Self {
+        let mut failure = Self::from(RpcError::Transport(format!("device room unreachable: {err}")));
+        if let tokio_tungstenite::tungstenite::Error::Http(response) = err {
+            let status = response.status().as_u16();
+            failure.auth = matches!(status, 401 | 403);
+            if matches!(status, 429 | 503) {
+                let seconds = response.headers().get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(60);
+                failure.hold = Duration::from_secs(seconds.min(86400));
+            }
+        }
+        failure
+    }
+}
 
 fn jitter(max: Duration) -> Duration {
     let nanos = std::time::SystemTime::now()
@@ -480,36 +513,54 @@ async fn host_session(
     service: &Arc<dyn RpcService>,
     on_nudge: &NudgeHandler,
     on_connected: Option<&Arc<dyn Fn() + Send + Sync>>,
-) -> Result<(), RpcError> {
-    let ws = wavex_sync::dial::connect_ws(url)
-        .await
-        .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
+) -> Result<(Duration, Option<u16>), DialError> {
+    use futures::{SinkExt, StreamExt};
+
+    let ws = wavex_sync::dial::connect_ws(url).await?;
+    let started = tokio::time::Instant::now();
     tracing::info!("device-room: host connected");
     if let Some(on_connected) = on_connected {
         on_connected();
     }
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(256);
-    let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
-    let transport = wavex_sync::socket::pump_with_timing(
-        ws,
-        out_rx,
-        in_tx,
-        WsMessage::Binary,
-        binary_frame,
-        PING_INTERVAL,
-        SILENCE_LEASE,
-    );
-    let mut conns: HashMap<String, VirtualConn> = HashMap::new();
-    let dispatch = async {
-        while let Some(bytes) = in_rx.recv().await {
-            handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge).await;
+    // The shared pump swallows Close frames. Preserve the server's ownership
+    // decision here, with independent read and write leases so a busy writer
+    // cannot conceal a dead connection.
+    let (mut sink, mut stream) = ws.socket.split();
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
+    let writer = async {
+        let mut ping = wavex_sync::wake::beat_interval(PING_INTERVAL);
+        loop {
+            let frame = tokio::select! {
+                Some(bytes) = out_rx.recv() => WsMessage::Binary(bytes),
+                _ = ping.tick() => WsMessage::Text("ping".into()),
+            };
+            if !matches!(tokio::time::timeout(SILENCE_LEASE, sink.send(frame)).await, Ok(Ok(()))) {
+                return;
+            }
         }
     };
-    tokio::select! {
-        _ = transport => {},
-        _ = dispatch => {},
-    }
-    Ok(())
+    let reader = async {
+        let mut conns = HashMap::new();
+        while let Ok(Some(Ok(frame))) = tokio::time::timeout(SILENCE_LEASE, stream.next()).await {
+            match frame {
+                WsMessage::Close(close) => return close.map(|c| u16::from(c.code)),
+                WsMessage::Binary(bytes) => {
+                    let dispatch = handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge);
+                    if tokio::time::timeout(SILENCE_LEASE, dispatch).await.is_err() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let code = tokio::select! {
+        biased;
+        code = reader => code,
+        _ = writer => None,
+    };
+    Ok((started.elapsed(), code))
 }
 
 fn binary_frame(frame: WsMessage) -> Option<Vec<u8>> {
@@ -613,13 +664,11 @@ pub struct DeviceLink {
 
 impl DeviceLink {
     pub async fn connect(url: &str) -> Result<Self, RpcError> {
-        Self::connect_seen(url).await.map(|(link, _)| link)
+        Self::connect_seen(url).await.map(|(link, _)| link).map_err(|e| e.error)
     }
 
-    async fn connect_seen(url: &str) -> Result<(Self, Option<String>), RpcError> {
-        let (ws, headers) = wavex_sync::dial::connect_ws_with_headers(url)
-            .await
-            .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
+    async fn connect_seen(url: &str) -> Result<(Self, Option<String>), DialError> {
+        let (ws, headers) = wavex_sync::dial::connect_ws_with_headers(url).await?;
         let stamped = headers
             .get("x-wavex-caller-device")
             .and_then(|v| v.to_str().ok())
@@ -638,6 +687,8 @@ impl DeviceLink {
         let (closed_tx, closed_rx) = watch::channel::<Option<String>>(None);
         let last_used = Arc::new(Mutex::new(tokio::time::Instant::now()));
         let used = last_used.clone();
+        let client = Arc::new(RpcClient::new(out_tx, in_rx));
+        let waiting = Arc::downgrade(&client);
 
         let pump = tokio::spawn(async move {
             let transport = wavex_sync::socket::pump_with_timing(
@@ -651,15 +702,11 @@ impl DeviceLink {
             );
             let protocol = async {
                 let mut ping = wavex_sync::wake::beat_interval(client_ping_interval());
-                let mut last_echo = tokio::time::Instant::now();
-                let mut echo_seen = false;
+                let mut probing: Option<tokio::time::Instant> = None;
                 let mut reassembling: Vec<u8> = Vec::new();
                 let echo_frame =
                     encode_device_frame(&DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND), &[])
                         .unwrap_or_default();
-                if !echo_frame.is_empty() {
-                    let _ = wire_tx.send(echo_frame.clone()).await;
-                }
                 loop {
                     tokio::select! {
                         frame = out_rx.recv() => match frame {
@@ -691,15 +738,16 @@ impl DeviceLink {
                                         break code;
                                     }
                                     Ok((header, payload)) if header.k == RPC_KIND => {
-                                        last_echo = tokio::time::Instant::now();
-                                        *lock(&used) = last_echo;
+                                        probing = None;
+                                        *lock(&used) = tokio::time::Instant::now();
                                         let text = String::from_utf8_lossy(&payload).into_owned();
                                         if in_tx.send(text).await.is_err() {
                                             break "client dropped".to_string();
                                         }
                                     }
                                     Ok((header, payload)) if header.k == RPC_CHUNK_KIND => {
-                                        last_echo = tokio::time::Instant::now();
+                                        probing = None;
+                                        *lock(&used) = tokio::time::Instant::now();
                                         if reassembling.len() + payload.len() > MAX_REASSEMBLED_BYTES {
                                             break "reply too large".to_string();
                                         }
@@ -713,8 +761,7 @@ impl DeviceLink {
                                         }
                                     }
                                     Ok((header, _)) if header.k == ECHO_KIND => {
-                                        last_echo = tokio::time::Instant::now();
-                                        echo_seen = true;
+                                        probing = None;
                                     }
                                     Ok(_) => {}
                                     Err(err) => {
@@ -727,15 +774,19 @@ impl DeviceLink {
                             }
                         },
                         _ = ping.tick() => {
-                            if !echo_frame.is_empty()
-                                && wire_tx.send(echo_frame.clone()).await.is_err()
-                            {
+                            // Text ping/pong leases both sockets. The relay sends host_closed
+                            // to subscribers. Probe end-to-end only for an unanswered request.
+                            if !waiting.upgrade().is_some_and(|c| c.awaiting_reply()) {
+                                probing = None;
+                                continue;
+                            }
+                            let since = probing.get_or_insert_with(tokio::time::Instant::now);
+                            if since.elapsed() >= client_echo_deadline() {
+                                break "host echo silent".to_string();
+                            }
+                            if wire_tx.send(echo_frame.clone()).await.is_err() {
                                 break "connection lost".to_string();
                             }
-                        }
-                        _ = tokio::time::sleep_until(last_echo + client_echo_deadline()), if echo_seen => {
-                            tracing::warn!("device-room: host echo silent past deadline; link suspect");
-                            break "host echo silent".to_string();
                         }
                     }
                 }
@@ -748,7 +799,7 @@ impl DeviceLink {
         });
 
         Self {
-            client: Arc::new(RpcClient::new(out_tx, in_rx)),
+            client,
             closed_rx,
             pump,
             last_used,
@@ -827,7 +878,7 @@ impl LinkCacheConfig {
             edge_url: edge_url.into(),
             token,
             cooldown_base: Duration::from_secs(5),
-            cooldown_max: Duration::from_secs(60),
+            cooldown_max: Duration::from_secs(300),
             probe_timeout: Duration::from_secs(10),
             liveness: None,
             caller_proof: None,
@@ -845,6 +896,7 @@ struct DialState {
     failures: u32,
     last_failure: Option<Instant>,
     cooldown_until: Option<Instant>,
+    auth: bool,
 }
 
 pub struct LinkCache {
@@ -882,7 +934,9 @@ impl LinkCache {
             let weak = Arc::downgrade(&cache);
             tokio::spawn(async move {
                 let mut wake = wavex_sync::wake::subscribe();
-                let mut online = wavex_sync::wake::subscribe_online();
+                // Every successful WebSocket dial broadcasts online, even if its
+                // subsequent readiness probe returns host_offline. Only real
+                // peer transitions (reset_cooldown) should clear such failures.
                 let mut token_changes = weak
                     .upgrade()
                     .and_then(|cache| cache.config.token.subscribe());
@@ -894,11 +948,6 @@ impl LinkCache {
                             lock(&cache.links).clear();
                             lock(&cache.dial_state).clear();
                             tracing::info!("peer: links + cooldowns cleared after wake");
-                        }
-                        result = online.recv() => {
-                            if result.is_err() { return; }
-                            let Some(cache) = weak.upgrade() else { return };
-                            lock(&cache.dial_state).clear();
                         }
                         _ = token_changed(&mut token_changes) => {
                             let Some(cache) = weak.upgrade() else { return };
@@ -913,11 +962,11 @@ impl LinkCache {
                             } else {
                                 cache.revoked.store(false, Ordering::Release);
                             }
-                            lock(&cache.dial_state).clear();
+                            lock(&cache.dial_state).retain(|_, state| !signed_out && !state.auth);
                             if signed_out {
                                 tracing::info!("peer: credentials removed; links closed");
                             } else {
-                                tracing::info!("peer: dial cooldowns cleared after token refresh");
+                                tracing::info!("peer: authentication cooldowns cleared after token refresh");
                             }
                         }
                     }
@@ -955,33 +1004,24 @@ impl LinkCache {
         if let Some(message) = self.cooling(device_id) {
             return Err(RpcError::Transport(message));
         }
-        let mut last_err = None;
-        for attempt in 0..DIAL_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(DIAL_RETRY_SPACING * attempt).await;
-            }
-            match self.dial(device_id).await {
-                Ok(link) => {
-                    lock(&self.dial_state).remove(device_id);
-                    let mut links = lock(&self.links);
-                    if self.revoked.load(Ordering::Acquire) {
-                        return Err(RpcError::Transport("not signed in".into()));
-                    }
-                    links.insert(device_id.to_string(), link.clone());
-                    drop(links);
-                    self.linked.notify_one();
-                    self.spawn_evictor(device_id.to_string(), &link);
-                    tracing::info!(device = %device_id, "peer: connected via device room");
-                    return Ok(link.client());
-                }
-                Err(err) => {
-                    tracing::debug!(device = %device_id, attempt, error = %err, "peer: dial attempt failed");
-                    last_err = Some(err);
-                }
-            }
+        // One attempt per cooldown. Retrying inside the lock multiplied every
+        // offline probe and prevented concurrent callers from failing fast.
+        let link = self.dial(device_id).await.map_err(|err| {
+            tracing::debug!(device = %device_id, error = %err.error, "peer: dial failed");
+            self.note_failure(device_id, &err);
+            err.error
+        })?;
+        lock(&self.dial_state).remove(device_id);
+        let mut links = lock(&self.links);
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(RpcError::Transport("not signed in".into()));
         }
-        self.note_failure(device_id);
-        Err(last_err.unwrap_or(RpcError::Closed))
+        links.insert(device_id.to_string(), link.clone());
+        drop(links);
+        self.linked.notify_one();
+        self.spawn_evictor(device_id.to_string(), &link);
+        tracing::info!(device = %device_id, "peer: connected via device room");
+        Ok(link.client())
     }
 
     async fn close_idle_links(weak: std::sync::Weak<Self>, linked: Arc<tokio::sync::Notify>) {
@@ -1054,7 +1094,7 @@ impl LinkCache {
         ))
     }
 
-    fn note_failure(&self, device_id: &str) {
+    fn note_failure(&self, device_id: &str, error: &DialError) {
         let mut state = lock(&self.dial_state);
         let entry = state.entry(device_id.to_string()).or_default();
         if entry
@@ -1070,16 +1110,21 @@ impl LinkCache {
             .cooldown_base
             .saturating_mul(1u32 << (entry.failures - 1).min(16))
             .min(self.config.cooldown_max);
-        entry.cooldown_until = Some(Instant::now() + backoff);
+        entry.auth = error.auth;
+        entry.cooldown_until = Some(Instant::now() + backoff.max(error.hold));
     }
 
-    async fn dial(&self, device_id: &str) -> Result<Arc<DeviceLink>, RpcError> {
+    async fn dial(&self, device_id: &str) -> Result<Arc<DeviceLink>, DialError> {
         let token = self
             .config
             .token
             .token()
             .await
-            .map_err(|e| RpcError::Transport(e.to_string()))?;
+            .map_err(|e| DialError {
+                error: RpcError::Transport(e.to_string()),
+                auth: true,
+                hold: Duration::ZERO,
+            })?;
         let conn_id = uuid::Uuid::new_v4().to_string();
         let mut url = device_room_ws_url(
             &self.config.edge_url,
@@ -1155,6 +1200,52 @@ impl LinkCache {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn token_rotation_only_releases_auth_failures() {
+        use super::*;
+        struct Token(watch::Sender<u64>);
+        #[async_trait]
+        impl TokenSource for Token {
+            async fn token(&self) -> Result<String, TokenError> {
+                Ok("token".into())
+            }
+
+            fn subscribe(&self) -> Option<watch::Receiver<u64>> {
+                Some(self.0.subscribe())
+            }
+        }
+        let token = Arc::new(Token(watch::channel(0).0));
+        let cache = LinkCache::new(LinkCacheConfig::new("", token.clone()));
+        tokio::task::yield_now().await;
+        for (device, status) in [("auth", 401), ("busy", 503)] {
+            let response = tokio_tungstenite::tungstenite::http::Response::builder()
+                .status(status).body(None).unwrap();
+            cache.note_failure(device, &tokio_tungstenite::tungstenite::Error::Http(response).into());
+        }
+        wavex_sync::wake::notify_online();
+        token.0.send(1).unwrap();
+        tokio::task::yield_now().await;
+        assert!(cache.cooling("auth").is_none());
+        assert!(cache.cooling("busy").is_some());
+    }
+
+    #[test]
+    fn short_sessions_back_off_and_server_holds_take_priority() {
+        use super::*;
+        let mut config = HostRelayConfig::new("", "device", Arc::new(StaticToken("test".into())));
+        config.max_jitter = Duration::ZERO;
+        let mut delay = HOST_REJOIN_MIN;
+        for ms in [250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000] {
+            assert_eq!(host_retry(&mut delay, &config, Duration::ZERO), Duration::from_millis(ms));
+        }
+        assert_eq!(host_retry(&mut delay, &config, SUPERSEDED_HOLD), Duration::from_secs(300));
+        let response = tokio_tungstenite::tungstenite::http::Response::builder()
+            .status(503).header("Retry-After", "180").body(None).unwrap();
+        let err = DialError::from(tokio_tungstenite::tungstenite::Error::Http(response));
+        assert_eq!(err.hold, Duration::from_secs(180));
+        assert!(!err.auth);
+    }
+
     #[test]
     fn a_rejoin_jitters_within_what_its_relay_allows() {
         for _ in 0..200 {
@@ -1300,6 +1391,8 @@ mod tests {
             progress,
         };
         let link = DeviceLink::from_socket(socket);
+        let _watch = link.client().subscribe_scoped("test.watch", serde_json::Value::Null)
+            .await.unwrap();
         tokio::task::yield_now().await;
         drop(link);
         let mut received = Vec::new();

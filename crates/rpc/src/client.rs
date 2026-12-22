@@ -134,6 +134,15 @@ impl RpcClient {
         self.shared.lock().len()
     }
 
+    // Settled streams can be silent forever. Ignore abandoned calls too.
+    pub(crate) fn awaiting_reply(&self) -> bool {
+        self.shared.lock().values().any(|entry| match entry {
+            Pending::Call(tx) => !tx.is_closed(),
+            Pending::CheckedStream { ready: Some(tx), .. } => !tx.is_closed(),
+            _ => false,
+        })
+    }
+
     pub fn close_reason(&self) -> Option<String> {
         self.close_reason.get().cloned()
     }
