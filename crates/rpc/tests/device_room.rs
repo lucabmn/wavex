@@ -34,6 +34,7 @@ struct RelayState {
     host: Option<mpsc::UnboundedSender<Out>>,
     clients: HashMap<String, mpsc::UnboundedSender<Out>>,
     blackhole_host_bound: bool,
+    echoes: usize,
     largest_host_message: usize,
 }
 
@@ -184,6 +185,9 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
             st.largest_host_message = st.largest_host_message.max(bytes.len());
         }
         if !is_host {
+            if header.k == "echo" {
+                st.echoes += 1;
+            }
             if st.blackhole_host_bound {
                 continue;
             }
@@ -622,16 +626,18 @@ async fn host_offline_fails_fast_and_cools_down() {
 }
 
 #[tokio::test]
-async fn presence_reset_clears_cooldown_immediately() {
+async fn presence_reset_clears_cooldown_but_token_rotation_does_not() {
     let relay = FakeRelay::start().await;
-    let mut config =
-        LinkCacheConfig::new(relay.edge_url(), Arc::new(StaticToken("test-user".into())));
+    let token = Arc::new(RecoveringToken::new(Some("test-user")));
+    let mut config = LinkCacheConfig::new(relay.edge_url(), token.clone());
     config.cooldown_base = Duration::from_secs(120);
     config.cooldown_max = Duration::from_secs(120);
     config.probe_timeout = Duration::from_millis(1_500);
     let links = LinkCache::new(config);
 
     assert!(links.client("dev-a").await.is_err(), "no host: dial fails");
+    token.replace("refreshed");
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let Err(err) = links.client("dev-a").await else {
         panic!("must fail fast while cooling")
     };
@@ -649,6 +655,26 @@ async fn presence_reset_clears_cooldown_immediately() {
             .expect("echo")["host"],
         "host-a"
     );
+}
+
+#[tokio::test]
+async fn superseded_host_holds_even_across_token_refresh() {
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token = Arc::new(RecoveringToken::new(Some("test-user")));
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut config = relay_config(&url, 50);
+    config.token = token.clone();
+    let _host = HostRelay::spawn(config, TestService::new("host"), noop_nudge());
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+    socket.close(Some(CloseFrame {
+        code: 4409.into(),
+        reason: "superseded".into(),
+    })).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    token.replace("rotated");
+    assert!(tokio::time::timeout(Duration::from_secs(1), listener.accept()).await.is_err());
 }
 
 #[tokio::test]
@@ -766,16 +792,22 @@ async fn zombie_relay_path_trips_the_echo_deadline() {
 
     let url = device_room_ws_url(&relay.edge_url(), "dev-a", "client", Some("c-echo"), "tok");
     let link = DeviceLink::connect(&url).await.expect("client link dials");
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert!(!link.is_closed(), "echoing link must stay open");
+    let client = link.client();
+    let _watch = client.subscribe_scoped("Never", serde_json::Value::Null).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(!link.is_closed());
+    assert_eq!(relay.state.lock().unwrap().echoes, 0);
 
     relay.set_blackhole_host_bound(true);
+    let call = tokio::spawn(async move { client.call("Echo", serde_json::Value::Null).await });
     wait_until(|| link.is_closed()).await;
     assert_eq!(
         link.closed().borrow().as_deref(),
         Some("host echo silent"),
         "the zombie path must be ruled dead by the echo deadline"
     );
+    assert!(call.await.unwrap().is_err());
+    assert!(relay.state.lock().unwrap().echoes > 0);
     wavex_rpc::device_room::set_client_liveness_for_tests(Duration::ZERO, Duration::ZERO);
 }
 
@@ -801,7 +833,8 @@ async fn nudge_ack_requires_durable_acceptance_and_echoes_the_exact_token() {
     rx.recv().await.unwrap();
     assert!(relay.state.lock().unwrap().nudge_acks.is_empty());
     accept.store(true, Ordering::SeqCst);
-    relay.nudge_receipt("chat", Some("receipt-v2"));
+    relay.nudge_receipt("*", Some("receipt-v2"));
+    assert_eq!(rx.recv().await.unwrap(), "*");
     tokio::time::timeout(Duration::from_secs(3), async {
         while relay.state.lock().unwrap().nudge_acks.is_empty() {
             tokio::task::yield_now().await;
@@ -811,7 +844,7 @@ async fn nudge_ack_requires_durable_acceptance_and_echoes_the_exact_token() {
     .unwrap();
     assert_eq!(
         relay.state.lock().unwrap().nudge_acks[0],
-        serde_json::json!({"chatId":"chat","token":"receipt-v2"})
+        serde_json::json!({"chatId":"*","token":"receipt-v2"})
     );
 }
 
