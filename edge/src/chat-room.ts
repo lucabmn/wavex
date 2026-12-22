@@ -102,6 +102,13 @@ export class ChatRoom implements DurableObject {
   private legacyReadAt = 0;
   private legacySignaledAt = 0;
   private hostWokenAt = 0;
+  private hostCache?: { key: string; device: string; expires: number };
+  private hostVersion = 0;
+
+  private invalidateHost(): void {
+    this.hostCache = undefined;
+    this.hostVersion++;
+  }
   private relayDirtyMarked = false;
   private staleQueueChecked = false;
 
@@ -146,6 +153,12 @@ export class ChatRoom implements DurableObject {
       return json({ error: READ_ONLY.code, message: READ_ONLY.message }, 403);
     }
 
+    if (url.pathname === "/host-changed" && request.method === "POST") {
+      if (runner || member || owner !== userId) return json({ error: "forbidden" }, 403);
+      this.invalidateHost();
+      return new Response(null, { status: 204 });
+    }
+
     if (url.pathname === MEMBER_ASKED_PATH && request.method === "GET") {
       if (runner || member || (owner && owner !== userId)) return json({ error: "forbidden" }, 403);
       return json({ at: memberLastAsked(sql, url.searchParams.get("member") ?? "") ?? null });
@@ -158,6 +171,7 @@ export class ChatRoom implements DurableObject {
       const chatId = url.searchParams.get("chatId") ?? "";
       const hint = url.searchParams.get("hostDevice") ?? "";
       const hostDevice = hint && validWakeRoute(chatId, hint) ? hint : "";
+      if (hostDevice && this.hostCache && this.hostCache.device !== hostDevice) this.invalidateHost();
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
       const state: SocketState = {
@@ -335,6 +349,7 @@ export class ChatRoom implements DurableObject {
       const chatId = url.searchParams.get("chatId") ?? "";
       const hint = url.searchParams.get("hostDevice") ?? "";
       const hostDevice = hint && validWakeRoute(chatId, hint) ? hint : "";
+      if (hostDevice && this.hostCache && this.hostCache.device !== hostDevice) this.invalidateHost();
       if (batchId === "" || batchId.length > 128) {
         this.recordPush(device, false, member);
         return json({ error: "bad_push" }, 400);
@@ -404,6 +419,7 @@ export class ChatRoom implements DurableObject {
     }
 
     if (url.pathname === "/reset" && request.method === "POST") {
+      this.invalidateHost();
       sql.exec("DELETE FROM rows");
       sql.exec("DELETE FROM meta");
       sql.exec("DELETE FROM blobs");
@@ -880,6 +896,10 @@ export class ChatRoom implements DurableObject {
   }
 
   private async chatHost(state: SocketState): Promise<string | null | undefined> {
+    const key = JSON.stringify([state.orgId, state.userId, state.chatId]);
+    const now = Date.now();
+    if (this.hostCache?.key === key && this.hostCache.expires > now) return this.hostCache.device;
+    const version = this.hostVersion;
     try {
       const room = this.env.REGISTRY_ROOMS.get(
         this.env.REGISTRY_ROOMS.idFromName(`reg1/${state.orgId}/${state.userId}`)
@@ -889,7 +909,9 @@ export class ChatRoom implements DurableObject {
       });
       if (!reply.ok) return undefined;
       const { deviceId } = (await reply.json()) as { deviceId?: string | null };
-      return deviceId ?? null;
+      // No host grants broader delivery rights. Never cache that decision.
+      if (deviceId && version === this.hostVersion) this.hostCache = { key, device: deviceId, expires: now + 60_000 };
+      return version === this.hostVersion ? deviceId ?? null : undefined;
     } catch (error) {
       console.warn("chat relay: registry unavailable", String(error));
       return undefined;

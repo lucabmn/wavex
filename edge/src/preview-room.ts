@@ -2,11 +2,11 @@ import { AUTH_USER_HEADER, type Env } from "./env";
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.localhost$/;
+const SWEEP_MS = 5 * 60_000;
 const MAX_MESSAGE = 1024 * 1024;
 type Attachment = {
   device: string;
   connection: string;
-  connected: number;
   lastSeen: number;
   budgetAt: number;
   messages: number;
@@ -78,7 +78,6 @@ export class PreviewRoom {
     server.serializeAttachment({
       device,
       connection: crypto.randomUUID(),
-      connected: now,
       lastSeen: now,
       budgetAt: now,
       messages: 0,
@@ -89,7 +88,7 @@ export class PreviewRoom {
       const peer = this.info(other).device;
       if (peer && peer !== device) this.send(server, { type: "catalog", device: peer, services: this.catalog(peer) });
     }
-    await this.state.storage.setAlarm(now + 30000);
+    if (await this.state.storage.getAlarm() === null) await this.state.storage.setAlarm(now + SWEEP_MS);
     return new Response(null, { status: 101, webSocket: client });
   }
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -132,11 +131,12 @@ export class PreviewRoom {
     for (const ws of this.sockets()) {
       const info = this.info(ws);
       const pong = this.state.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0;
-      if (now - Math.max(info.lastSeen, pong) > 45000 || now - info.connected > 15 * 60000) {
-        await this.remove(ws); ws.close(1000, "Refresh device presence");
+      if (now - Math.max(info.lastSeen, pong) > 45_000) {
+        await this.remove(ws);
+        this.close(ws, 1000, "Preview timed out");
       }
     }
-    if (this.sockets().some(ws => this.info(ws).device)) await this.state.storage.setAlarm(now + 30000);
+    if (this.sockets().length) await this.state.storage.setAlarm(now + SWEEP_MS);
   }
   private catalog(device: string): Service[] {
     const row = this.state.storage.sql.exec<{ services: string }>("SELECT services FROM preview_catalog WHERE device = ?", device).toArray()[0];
@@ -144,7 +144,12 @@ export class PreviewRoom {
   }
   private sockets(): WebSocket[] { return this.state.getWebSockets().filter(ws => this.info(ws)?.device); }
   private info(ws: WebSocket): Attachment { return ws.deserializeAttachment() as Attachment; }
-  private send(ws: WebSocket, value: object): void { try { ws.send(JSON.stringify(value)); } catch { ws.close(1011, "Signaling disconnected"); } }
+  private close(ws: WebSocket, code: number, reason: string): void {
+    try { ws.close(code, reason); } catch { /* Already disconnected. */ }
+  }
+  private send(ws: WebSocket, value: object): void {
+    try { ws.send(JSON.stringify(value)); } catch { this.close(ws, 1011, "Signaling disconnected"); }
+  }
   private broadcast(value: object, except: WebSocket): void {
     for (const ws of this.sockets()) if (ws !== except && !this.info(ws).publisher) this.send(ws, value);
   }
@@ -154,5 +159,6 @@ export class PreviewRoom {
     const device = info.device; ws.serializeAttachment({ ...info, device: "" });
     this.state.storage.sql.exec("DELETE FROM preview_catalog WHERE device = ?", device);
     this.broadcast({ type: "gone", device }, ws);
+    if (!this.sockets().length) await this.state.storage.deleteAlarm();
   }
 }

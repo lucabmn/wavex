@@ -526,6 +526,9 @@ export interface WorkerErrorContext {
   readonly host?: string;
 }
 
+// Bound both repeated errors and high-cardinality paths per isolate.
+const capturedUntil = new Map<string, number>();
+
 export const captureWorkerError = async (
   env: Pick<Env, "ERRORS_DB">,
   err: unknown,
@@ -538,6 +541,14 @@ export const captureWorkerError = async (
     const message = rawMsg ? `${name}: ${rawMsg}` : name;
     const stack = err instanceof Error ? (err.stack ?? null) : null;
     const cleanPath = context.path ? context.path.split("?", 1)[0] : undefined;
+    const now = Date.now();
+    const key = JSON.stringify([cleanPath ?? context.handler, message.slice(0, 512)]);
+    if ((capturedUntil.get(key) ?? 0) > now) return;
+    if (capturedUntil.size >= 60) {
+      for (const [k, until] of capturedUntil) if (until <= now) capturedUntil.delete(k);
+      if (capturedUntil.size >= 60) return;
+    }
+    capturedUntil.set(key, now + 60_000);
     const location = cleanPath
       ? `${context.method ? `${context.method.toUpperCase()} ` : ""}${cleanPath}`
       : `worker:${context.handler}`;

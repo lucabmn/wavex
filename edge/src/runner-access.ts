@@ -1,9 +1,13 @@
 import type { Verified } from "./auth";
 import { AUTH_USER_HEADER, type Env } from "./env";
-import { json } from "./http";
+import { json, unavailable } from "./http";
 import { cloudAccountName, isCloudAgentDevice, isProjectDevice } from "./cloud/policy";
 import { isSandboxDevice } from "./runner-authority";
 import { isEnrolledDevice } from "./servers";
+
+// Keep only the latest positive enrollment per device. A replacement
+// immediately evicts the old token here. Other isolates expire it in 60s.
+const enrollments = new Map<string, { at: number; expires: number }>();
 
 // Device ids survive an explicit fresh start. Bind each signed token to
 // its enrollment, including routes that never enter a chat or device room.
@@ -16,17 +20,25 @@ export const runnerEnrollmentGate = async (
     // Name-only development tokens have no enrollment claim.
     if (auth.enrolledAt === undefined && env.AUTH_MODE === "dev") return;
     if (!orgId || auth.enrolledAt === undefined) return json({ error: "revoked" }, 403);
+    const key = JSON.stringify([orgId, userId, deviceId]);
+    const now = Date.now();
+    const cached = enrollments.get(key);
+    if (cached?.at === auth.enrolledAt && cached.expires > now) return;
     try {
       const room = env.REGISTRY_ROOMS.get(env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`));
       const reply = await room.fetch(`https://registry/runner-active?device=${encodeURIComponent(deviceId)}&at=${auth.enrolledAt}`, {
         headers: { [AUTH_USER_HEADER]: userId }
       });
-      if (reply.status === 204) return;
+      if (reply.status === 204) {
+        if (enrollments.size >= 2048) enrollments.delete(enrollments.keys().next().value!);
+        enrollments.set(key, { at: auth.enrolledAt, expires: now + 60_000 });
+        return;
+      }
       if (reply.status === 403) return json({ error: "revoked" }, 403);
     } catch {
       // Retry an unavailable registry without accepting the token.
     }
-    return json({ error: "unavailable" }, 503);
+    return unavailable();
   }
   if (!isCloudAgentDevice(deviceId) && !isProjectDevice(deviceId)) return json({ error: "revoked" }, 403);
   if (isProjectDevice(deviceId) && env.AUTH_MODE === "dev" && !auth.accountDeviceId && auth.enrolledAt === undefined) return;
@@ -37,7 +49,7 @@ export const runnerEnrollmentGate = async (
       if (await account.cloudRunnerActive({ orgId, userId }, deviceId, auth.enrolledAt)) return;
     }
   } catch {
-    return json({ error: "unavailable" }, 503);
+    return unavailable();
   }
   return json({ error: "revoked", message: "This Cloud device is not enrolled." }, 403);
 };

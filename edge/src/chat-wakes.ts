@@ -10,9 +10,9 @@ export interface ChatWake extends Record<string, SqlStorageValue> {
 export const validWakeRoute = (chat: string, host: string): boolean =>
   /^[A-Za-z0-9_-]{1,64}$/.test(chat) && /^[A-Za-z0-9_-]{1,128}$/.test(host);
 
-export const PERMANENT_WAKE_REJECTIONS = new Set([400, 403]);
+export const PERMANENT_WAKE_REJECTIONS = new Set([400, 403, 404]);
 
-export const MAX_WAKE_ATTEMPTS = 1440;
+export const MAX_WAKE_ATTEMPTS = 30;
 
 export function ensureChatWakes(sql: SqlStorage): void {
   sql.exec("CREATE TABLE IF NOT EXISTS chat_wake (id INTEGER PRIMARY KEY CHECK(id=1), chat_id TEXT NOT NULL, host_device TEXT NOT NULL, user_id TEXT NOT NULL, token TEXT NOT NULL, attempts INTEGER NOT NULL, next_at INTEGER NOT NULL)");
@@ -32,7 +32,7 @@ export function finishChatWake(sql: SqlStorage, token: string): void {
 }
 
 export function retryChatWake(sql: SqlStorage, wake: ChatWake): void {
-  const delay = Math.min(60_000, 1000 * 2 ** Math.min(wake.attempts, 6));
+  const delay = Math.min(600_000, 1000 * 2 ** Math.min(wake.attempts, 10));
   sql.exec("UPDATE chat_wake SET attempts=attempts+1,next_at=? WHERE id=1 AND token=?",
     Date.now() + delay, wake.token);
 }

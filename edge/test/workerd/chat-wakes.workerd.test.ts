@@ -35,23 +35,14 @@ async function retryNow(chat: string) {
 }
 const waitForRetry = (chat: string) => expect.poll(() => runInDurableObject(chatRoom(chat), (_i, state) => pendingChatWake(state.storage.sql)?.attempts)).toBeGreaterThan(0);
 
-it("delivers an HTTPS-accepted prompt with the phone offline and no relaunch or separate nudge", async () => {
+it("drops an ownerless wake on 404 and keeps the accepted prompt readable", async () => {
   const chat = crypto.randomUUID(), host = crypto.randomUUID();
   const response = await post(chat, host);
   expect(response.status, await response.text()).toBe(200);
-  await waitForRetry(chat);
-  await runInDurableObject(chatRoom(chat), async (_i, state) => {
-    const wake = pendingChatWake(state.storage.sql)!;
-    expect(wake.chat_id).toBe(chat);
-    expect(wake.host_device).toBe(host);
-    expect(logStats(state.storage.sql).rowCount).toBe(1);
-    expect(await state.storage.getAlarm()).not.toBeNull();
-    expect(await state.storage.getAlarm()).toBeLessThanOrEqual(Date.now() + 2000);
-    expect(Number([...state.storage.sql.exec("SELECT value FROM meta WHERE key='backupDue'")][0].value)).toBeGreaterThan(Date.now() + 60_000);
-  });
+  // A device which has never claimed its room returns a permanent 404.
+  await expect.poll(() => runInDurableObject(chatRoom(chat), (_i, state) => pendingChatWake(state.storage.sql))).toBeUndefined();
   const desktop = await hostSocket(host);
-  await retryNow(chat);
-  await expect.poll(() => desktop.wakes.map(w => w.chatId)).toContain(chat);
+  expect(desktop.wakes).toEqual([]);
   await runInDurableObject(chatRoom(chat), (_i, state) => { expect(pendingChatWake(state.storage.sql)).toBeUndefined(); });
   const pull = await SELF.fetch(`https://edge/chat2/${chat}/rows?device=${host}`, { headers: auth });
   expect(pull.status).toBe(200);
@@ -67,6 +58,7 @@ it("delivers an HTTPS-accepted prompt with the phone offline and no relaunch or 
 
 it("keeps a websocket-accepted prompt's wake after the phone socket closes", async () => {
   const chat = crypto.randomUUID(), host = crypto.randomUUID();
+  await deviceRoom(host).fetch("https://device/claim", { method: "POST", headers: { "x-wavex-auth-user": owner } });
   const response = await SELF.fetch(`https://edge/chat2/${chat}/ws?device=phone&hostDevice=${host}`, { headers: { ...auth, upgrade: "websocket" } });
   expect(response.status).toBe(101);
   const phone = response.webSocket!; phone.accept(); phone.binaryType = "arraybuffer";
@@ -77,9 +69,8 @@ it("keeps a websocket-accepted prompt's wake after the phone socket closes", asy
   phone.send(encodeFrame(FRAME.push, { batchId: "phone-prompt" }, new Uint8Array([4, 5])));
   await expect.poll(() => kinds).toContain(FRAME.ack);
   phone.close();
-  await waitForRetry(chat);
+  await expect.poll(() => runInDurableObject(deviceRoom(host), (_i, state) => pendingNudges(state.storage.sql).length)).toBe(1);
   const desktop = await hostSocket(host);
-  await retryNow(chat);
   await expect.poll(() => desktop.wakes.map(w => w.chatId)).toContain(chat);
   await runInDurableObject(chatRoom(chat), (_i, state) => {
     expect([...rowsAfter(state.storage.sql, 0)][0].bytes).toEqual(new Uint8Array([4, 5]));
@@ -95,6 +86,17 @@ it("retains accepted bytes through device queue saturation and hands off with bo
     for (let i = 0; i < NUDGE_CAP; i++) enqueueNudge(state.storage.sql, `queued-${i}`);
   });
   const response = await post(chat, host); expect(response.status, await response.text()).toBe(200);
+  await waitForRetry(chat);
+  await runInDurableObject(chatRoom(chat), (_i, state) => {
+    const sql = state.storage.sql;
+    const wake = pendingChatWake(sql)!;
+    retryChatWake(sql, { ...wake, attempts: 20 });
+    expect(pendingChatWake(sql)!.next_at - Date.now()).toBeGreaterThan(599_000);
+    sql.exec("UPDATE chat_wake SET attempts=29");
+  });
+  await retryNow(chat);
+  await expect.poll(() => runInDurableObject(chatRoom(chat), (_i, state) => pendingChatWake(state.storage.sql))).toBeUndefined();
+  await post(chat, host, "second");
   await waitForRetry(chat);
   await runInDurableObject(deviceRoom(host), (_i, state) => { state.storage.sql.exec("DELETE FROM pending_nudges WHERE chat_id='queued-0'"); });
   await retryNow(chat);
@@ -182,6 +184,7 @@ it("moves the backup deadline a day on when rows land during the upload", async 
   const chat = crypto.randomUUID();
   const room = chatRoom(chat);
   const response = await post(chat, crypto.randomUUID(), "first"); expect(response.status).toBe(200); await response.text();
+  await expect.poll(() => runInDurableObject(room, (_i, state) => pendingChatWake(state.storage.sql))).toBeUndefined();
   await runInDurableObject(room, async (instance, state) => {
     const sql = state.storage.sql;
     sql.exec("DELETE FROM chat_wake");
