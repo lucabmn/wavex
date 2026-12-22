@@ -191,6 +191,9 @@ local function looping(props: ContainerProps, start: (el: Element) -> Animation,
 end
 
 local function ring(ink: string, size: number): Node
+	if prefers.software then
+		return Icon { name = "status-working", size = size, color = ink }
+	end
 	return looping({
 		w = size,
 		h = size,

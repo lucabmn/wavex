@@ -21,6 +21,7 @@ pub const SHARED_READ: &[(&str, Option<&str>)] = &[
     ("zgx.window.active", None),
     ("system.reduced_transparency", None),
     ("system.popups_blur", None),
+    ("system.software_rendering", None),
     ("window.corner_radius", None),
     ("window.blur", None),
     ("platform", None),

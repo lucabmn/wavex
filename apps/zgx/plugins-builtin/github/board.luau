@@ -143,7 +143,7 @@ local Row = function(props: { item: Item, chosen: () -> boolean, on_click: () ->
 	}
 end
 
-return function(wavex: any, pulls: any, _Viewer: any): (props: { page: any, panel: any? }) -> Node
+return function(wavex: any, pulls: any): (props: { page: any, panel: any? }) -> Node
 	T = wavex
 	local FILTERS = {}
 	for _, f in FILTER_KEYS do

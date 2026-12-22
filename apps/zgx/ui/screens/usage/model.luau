@@ -25,7 +25,13 @@ M.clock = ui.state("usage_clock", os.time())
 
 -- A refresh timestamp is not a content key. Keep the chart trees and the
 -- user's selected square alive across quiet refreshes with identical data.
+-- Each section has its own count, moved only when what it shows changed:
+-- the period before slides with the clock, so the totals change on nearly
+-- every refresh while the chats, the chart and the breakdown don't.
 M.figures = ui.state("usage_figures_revision", 0)
+M.chart = ui.state("usage_chart_revision", 0)
+M.breakdown = ui.state("usage_breakdown_revision", 0)
+M.chats = ui.state("usage_chats_revision", 0)
 M.grid = ui.state("usage_grid_revision", 0)
 M.rhythm = ui.state("usage_rhythm_revision", 0)
 M.map_now = ui.state("usage_grid_now", nil :: number?)
@@ -46,10 +52,33 @@ local function half(map: any): number?
 	return if map and map.now then math.floor((map.now - (map.start or 0)) / 1800) else nil
 end
 
+-- Whether the fields a section reads are the same in both reports.
+local function same(old: any, new: any, keys: { string }): boolean
+	for _, k in keys do
+		if not equal(old[k], new[k], nil) then
+			return false
+		end
+	end
+	return true
+end
+
+local function tokens_of(r: any): number?
+	return if r.totals then r.totals.tokens else nil
+end
+
 local function publish(next_report: any)
 	local old = M.report:peek()
 	if not old or not equal(old, next_report, { generated = true, to = true, map = true, rhythm = true }) then
 		M.figures:set(M.figures:peek() + 1)
+	end
+	if not old or not same(old, next_report, { "buckets", "providers", "unit", "from", "tracked_since", "available" }) then
+		M.chart:set(M.chart:peek() + 1)
+	end
+	if not old or tokens_of(old) ~= tokens_of(next_report) or not same(old, next_report, { "providers", "models", "accounts", "available" }) then
+		M.breakdown:set(M.breakdown:peek() + 1)
+	end
+	if not old or not same(old, next_report, { "chats", "providers", "available" }) then
+		M.chats:set(M.chats:peek() + 1)
 	end
 	local map = next_report.map
 	if not old or half(old.map) ~= half(map) or not equal(old.map, map, { now = true }) then

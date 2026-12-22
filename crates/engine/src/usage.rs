@@ -23,7 +23,21 @@ pub(crate) struct Query {
     map_to: Option<i64>,
     #[serde(default)]
     progressive: bool,
+    /// Rows as arrays over one table of their words (`COMPACT_COLUMNS`), not
+    /// as objects: a month of a busy ledger is tens of thousands of turns,
+    /// and their field names and repeated chat titles were most of the reply
+    /// and of the time to write it. Older callers leave it out.
+    #[serde(default)]
+    compact: bool,
 }
+
+/// A compact row's columns, in order. Each word is its place in `words`,
+/// 0 for none; the times are UTC milliseconds; the counts are null when the
+/// turn's tokens weren't counted.
+pub(crate) const COMPACT_COLUMNS: [&str; 12] = [
+    "chat", "agent", "harness", "model", "account", "label", "title", "agent_name",
+    "start", "end", "input", "output",
+];
 
 pub(crate) struct Ledger {
     writer: Mutex<Connection>,
@@ -257,14 +271,72 @@ impl Ledger {
         Ok(())
     }
 
+    // The turns of the range and of the map's day, in the order they started.
+    const SELECT: &str = "SELECT chat,agent,harness,model,provider,account,label,
+            started_at,finished_at,outcome,input_tokens,output_tokens FROM turns
+            WHERE (finished_at >= ? AND started_at < ?) OR (finished_at >= ? AND started_at < ?)
+            ORDER BY started_at,rowid";
+
+    // The turns as compact rows (`COMPACT_COLUMNS`), each word written once.
+    fn compact_rows(&self, q: &Query, title: impl Fn(&str) -> Option<String>, agent_name: impl Fn(&str) -> Option<String>)
+        -> rusqlite::Result<Value> {
+        let db = self.db();
+        db.execute("DELETE FROM turns WHERE finished_at < ?", [now_ms() - RETENTION])?;
+        let since: Option<i64> = db.query_row("SELECT since FROM meta WHERE id=1", [], |r| r.get(0))?;
+        let mut words: Vec<Value> = vec![Value::Null];
+        let mut places = std::collections::HashMap::<String, usize>::new();
+        let mut word = |s: Option<&str>| -> usize {
+            let Some(s) = s else { return 0 };
+            if let Some(at) = places.get(s) {
+                return *at;
+            }
+            words.push(Value::from(s));
+            places.insert(s.to_owned(), words.len() - 1);
+            words.len() - 1
+        };
+        // A chat's title and an agent's name, looked up once each.
+        let mut titles = std::collections::HashMap::<String, usize>::new();
+        let mut names = std::collections::HashMap::<String, usize>::new();
+        let mut stmt = db.prepare_cached(Self::SELECT)?;
+        let mut found = stmt.query(params![q.from, q.to, q.map_from, q.map_to])?;
+        let mut rows = Vec::new();
+        while let Some(r) = found.next()? {
+            let text = |i: usize| r.get_ref(i).and_then(|v| Ok(v.as_str_or_null()?));
+            let chat = text(0)?.unwrap_or_default();
+            let agent = text(1)?;
+            let title_at = match titles.get(chat) {
+                Some(at) => *at,
+                None => {
+                    let at = word(title(chat).as_deref());
+                    titles.insert(chat.to_owned(), at);
+                    at
+                }
+            };
+            let name_at = match agent {
+                None => 0,
+                Some(id) => match names.get(id) {
+                    Some(at) => *at,
+                    None => {
+                        let at = word(agent_name(id).as_deref());
+                        names.insert(id.to_owned(), at);
+                        at
+                    }
+                },
+            };
+            rows.push(json!([
+                word(Some(chat)), word(agent), word(text(2)?), word(text(3)?), word(text(5)?), word(text(6)?),
+                title_at, name_at, r.get::<_, i64>(7)?, r.get::<_, i64>(8)?,
+                r.get::<_, Option<i64>>(10)?, r.get::<_, Option<i64>>(11)?,
+            ]));
+        }
+        Ok(json!({"tracked_since": since, "columns": COMPACT_COLUMNS, "words": words, "rows": rows}))
+    }
+
     fn rows(&self, q: Query) -> rusqlite::Result<Value> {
         let db = self.db();
         db.execute("DELETE FROM turns WHERE finished_at < ?", [now_ms() - RETENTION])?;
         let since: Option<i64> = db.query_row("SELECT since FROM meta WHERE id=1", [], |r| r.get(0))?;
-        let mut stmt = db.prepare("SELECT chat,agent,harness,model,provider,account,label,
-            started_at,finished_at,outcome,input_tokens,output_tokens FROM turns
-            WHERE (finished_at >= ? AND started_at < ?) OR (finished_at >= ? AND started_at < ?)
-            ORDER BY started_at,rowid")?;
+        let mut stmt = db.prepare(Self::SELECT)?;
         let rows = stmt.query_map(params![q.from, q.to, q.map_from, q.map_to], |r| {
             let string = |i: usize| r.get::<_, Option<String>>(i);
             let number = |i: usize| r.get::<_, Option<i64>>(i);
@@ -288,14 +360,20 @@ impl Ledger {
         if !query.progressive {
             self.backfill(&chats, docs, false).map_err(|e| e.to_string())?;
         }
-        let mut data = self.rows(query).map_err(|e| e.to_string())?;
         let titles: std::collections::HashMap<_, _> = chats.iter().map(|c| (&*c.id, &c.title)).collect();
         let agents: std::collections::HashMap<_, _> = workspace.read_agents().into_iter()
             .map(|a| (a.id, a.name)).collect();
-        for row in data["rows"].as_array_mut().unwrap() {
-            row["title"] = json!(row["chat"].as_str().and_then(|id| titles.get(id)));
-            row["agent_name"] = json!(row["agent"].as_str().and_then(|id| agents.get(id)));
-        }
+        let mut data = if query.compact {
+            self.compact_rows(&query, |id| titles.get(id).and_then(|t| (*t).clone()),
+                |id| agents.get(id).cloned()).map_err(|e| e.to_string())?
+        } else {
+            let mut data = self.rows(query).map_err(|e| e.to_string())?;
+            for row in data["rows"].as_array_mut().unwrap() {
+                row["title"] = json!(row["chat"].as_str().and_then(|id| titles.get(id)));
+                row["agent_name"] = json!(row["agent"].as_str().and_then(|id| agents.get(id)));
+            }
+            data
+        };
         if importing {
             data["importing"] = json!(true);
             if self.backfill.try_lock().is_ok() {
@@ -337,7 +415,7 @@ mod tests {
     }
 
     fn all() -> Query {
-        Query { from: 0, to: now_ms()+1, map_from: None, map_to: None, progressive: false }
+        Query { from: 0, to: now_ms()+1, map_from: None, map_to: None, progressive: false, compact: false }
     }
 
     #[test]
@@ -376,6 +454,109 @@ mod tests {
             .with_pins(|_, _| Some("b".into()));
         ledger.begin("c", None, HarnessId::Muse, String::new()).finish(DoneStatus::Completed);
         assert_eq!(ledger.rows(all()).unwrap()["rows"][0]["account"], "b");
+    }
+
+    /// What a report costs here: on a profile's copy (`USAGE_PROFILE`, a
+    /// folder with copies of `docs.sqlite3` and `usage.sqlite3`; never the
+    /// profile itself), then on a ledger of `USAGE_TURNS` turns a month.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "a measurement: USAGE_PROFILE=<a copy of a profile's folder>"]
+    async fn usage_report_cost() {
+        use std::time::Instant;
+        let dir = std::path::PathBuf::from(std::env::var("USAGE_PROFILE").expect("USAGE_PROFILE"));
+        let store = std::sync::Arc::new(wavex_sync::DocsStore::open(&dir).unwrap());
+        let docs = DocHost::new(store.clone(), crate::doc_host::DocHostConfig {
+            device_id: "bench".into(), default_harness: HarnessId::Mock, edge: None });
+        let t = Instant::now();
+        let workspace = WorkspaceHost::open(store, crate::workspace_host::WorkspaceHostConfig {
+            device_id: "bench".into(), device_name: "bench".into(), platform: "windows".into(),
+            org_id: "org".into(), user_id: "user".into(), edge: None, local_only: true }).unwrap();
+        println!("workspace opened in {:?}", t.elapsed());
+        for _ in 0..2 {
+            let t = Instant::now();
+            let n = workspace.read_chats().unwrap().len();
+            println!("read_chats: {n} chats in {:?}", t.elapsed());
+        }
+        let day = 86_400_000;
+        let measure = |name: &str, ledger: &std::sync::Arc<Ledger>| {
+            let now = now_ms();
+            for (range, days) in [("day", 1), ("week", 7), ("month", 30)] {
+                for compact in [false, true] {
+                    let q = Query { from: now - 2 * days * day, to: now, map_from: Some(now - day), map_to: Some(now),
+                        progressive: true, compact };
+                    let t = Instant::now();
+                    let v = ledger.report(q, &workspace, &docs).unwrap();
+                    let made = t.elapsed();
+                    let t = Instant::now();
+                    let bytes = serde_json::to_vec(&v).unwrap();
+                    let wire = t.elapsed();
+                    let t = Instant::now();
+                    let _: Value = serde_json::from_slice(&bytes).unwrap();
+                    let read = t.elapsed();
+                    println!("{name} {range}{}: {} rows, report {made:?}, json {wire:?} ({} KB), read {read:?}",
+                        if compact { " compact" } else { "" }, v["rows"].as_array().unwrap().len(), bytes.len() / 1024);
+                }
+            }
+        };
+        let real = std::sync::Arc::new(Ledger::open(&dir, watch::channel(None).1).unwrap());
+        measure("profile", &real);
+        let turns: i64 = std::env::var("USAGE_TURNS").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000);
+        let big = tempfile::tempdir().unwrap();
+        let ledger = std::sync::Arc::new(Ledger::open(big.path(), watch::channel(None).1).unwrap());
+        {
+            let mut db = ledger.db();
+            let tx = db.transaction().unwrap();
+            let now = now_ms();
+            for i in 0..turns * 2 {
+                let start = now - 60 * day + i * (60 * day / (turns * 2));
+                Row { chat: &format!("chat-{}", i % 400), agent: Some(&format!("agent-{}", i % 24)),
+                    harness: "codex", model: "m", provider: None, account: Some("a"), label: None,
+                    started: start, finished: start + 60_000, outcome: "completed", counts: Some((1000, 100)) }
+                    .insert(&tx, Some(&i.to_string())).unwrap();
+            }
+            tx.execute("UPDATE meta SET imported=1", []).unwrap();
+            tx.commit().unwrap();
+        }
+        measure(&format!("{turns} turns a month"), &ledger);
+    }
+
+    #[test]
+    fn usage_compact_rows_carry_what_the_rows_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = serde_json::from_value(json!({"accounts":[
+            {"id":"a","provider":"one","harness":"pi","active":true,"email":"a@example.com"}
+        ],"warnings":[]})).unwrap();
+        let ledger = Ledger::open(dir.path(), watch::channel(Some(snapshot)).1).unwrap();
+        let mut turn = ledger.begin("c", Some("agent".into()), HarnessId::Pi, "one/model".into());
+        turn.observe(&AgentEvent::Usage { input_tokens: 9, output_tokens: 2 });
+        turn.finish(DoneStatus::Completed);
+        ledger.begin("c", None, HarnessId::Codex, "".into()).finish(DoneStatus::Interrupted);
+        ledger.begin("d", None, HarnessId::Codex, "".into()).finish(DoneStatus::Completed);
+        let rows = ledger.rows(all()).unwrap();
+        let compact = ledger.compact_rows(&all(), |id| (id == "c").then(|| "Fix it".to_owned()),
+            |id| (id == "agent").then(|| "Ada".to_owned())).unwrap();
+        assert_eq!(compact["tracked_since"], rows["tracked_since"]);
+        assert_eq!(compact["columns"], json!(COMPACT_COLUMNS));
+        let words = compact["words"].as_array().unwrap();
+        assert!(words[0].is_null());
+        // Each word once: "c", "agent", "pi", "one/model", "a", "a@example.com", "Fix it", "Ada", "codex", "", "d".
+        assert_eq!(words.len(), 12);
+        let word = |row: &Value, at: usize| words[row[at].as_u64().unwrap() as usize].clone();
+        let made = compact["rows"].as_array().unwrap();
+        assert_eq!(made.len(), 3);
+        for (full, row) in rows["rows"].as_array().unwrap().iter().zip(made) {
+            for (at, key) in ["chat", "agent", "harness", "model", "account", "label"].iter().enumerate() {
+                assert_eq!(word(row, at), full[*key], "{key}");
+            }
+            assert_eq!(row[8], full["start"]);
+            assert_eq!(row[9], full["end"]);
+            assert_eq!(row[10], full["input"]);
+            assert_eq!(row[11], full["output"]);
+        }
+        assert_eq!(word(&made[0], 6), "Fix it");
+        assert_eq!(word(&made[0], 7), "Ada");
+        assert!(word(&made[1], 7).is_null());
+        assert!(word(&made[2], 6).is_null());
     }
 
     #[test]

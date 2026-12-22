@@ -303,6 +303,11 @@ pub mod methods {
     pub const GET_CHECKOUT_DIFF: &str = "GetCheckoutDiff";
     pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
     pub const GET_CHECKOUT_FILE_DIFF_TEXT: &str = "GetCheckoutFileDiffText";
+    pub const LIST_USAGE_HUBS: &str = "ListUsageHubs";
+    pub const ADD_USAGE_HUB: &str = "AddUsageHub";
+    pub const UPDATE_USAGE_HUB: &str = "UpdateUsageHub";
+    pub const REMOVE_USAGE_HUB: &str = "RemoveUsageHub";
+    pub const USE_USAGE_HUB_RESET: &str = "UseUsageHubReset";
     pub const USAGE_REPORT: &str = "UsageReport";
     pub const LIST_AGENT_ACCOUNTS: &str = "ListAgentAccounts";
     pub const ACTIVATE_AGENT_ACCOUNT: &str = "ActivateAgentAccount";

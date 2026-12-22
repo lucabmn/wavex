@@ -64,7 +64,10 @@ impl FileEvents {
         };
         *self.shared.wanted.lock().unwrap_or_else(PoisonError::into_inner) = wanted;
         let folders = files.iter().filter_map(|f| f.parent().map(Path::to_path_buf)).chain(dirs);
-        let roots = roots(folders.map(|f| reachable(&absolute(&f))).collect());
+        // Resolve each distinct parent just once, even for a directory
+        // containing hundreds of watched scripts.
+        let folders: std::collections::BTreeSet<_> = folders.collect();
+        let roots = roots(folders.iter().map(|f| reachable(&absolute(f))).collect());
         if roots != self.roots || self.degraded() {
             let mut readers = Vec::with_capacity(roots.len());
             let mut unread = false;

@@ -1420,6 +1420,13 @@ impl DocHost {
         lock(&self.inner.sessions).clone()
     }
 
+    // Keep the sleep checkpoint behind a boot scan that may still write
+    // interrupted turns. Unlike hold_work this leaves other chats usable.
+    pub(crate) fn recovery_guard(&self) -> impl Drop + use<> {
+        self.inner.dispatching.fetch_add(1, Ordering::SeqCst);
+        DispatchGuard(self.inner.dispatching.clone())
+    }
+
     fn dispatch_guard(&self) -> Option<DispatchGuard> {
         self.inner.dispatching.fetch_add(1, Ordering::SeqCst);
         let guard = DispatchGuard(self.inner.dispatching.clone());
@@ -1513,9 +1520,11 @@ impl DocHost {
         let Some(sessions) = self.sessions() else {
             return;
         };
+        sessions.wait_for_recovery(&handle.chat_id).await;
         if !self.is_host(&handle.chat_id)
             || sessions.has_run(&handle.chat_id)
             || sessions.reviving(&handle.chat_id)
+            || sessions.revival_pending(&handle.chat_id)
         {
             return;
         }
@@ -1949,6 +1958,9 @@ impl DocHost {
         let handle = self.open_local(chat_id)?;
         let focus = self.inner.focus_clock.fetch_add(1, Ordering::AcqRel) + 1;
         handle.last_focus.fetch_max(focus, Ordering::AcqRel);
+        if let Some(sessions) = self.sessions() {
+            sessions.prioritize_recovery(chat_id);
+        }
         Self::note_reopen(&handle);
         self.activate_sync(&handle);
         Ok(())
@@ -3496,6 +3508,9 @@ impl DocHost {
     }
 
     async fn salvage_chat_transcript(&self, chat_id: &str) -> Result<(), String> {
+        if let Some(sessions) = self.sessions() {
+            sessions.wait_for_recovery(chat_id).await;
+        }
         let stored = self
             .inner
             .store
@@ -4919,6 +4934,7 @@ impl DocHost {
         let Some(sessions) = self.sessions() else {
             return;
         };
+        sessions.wait_for_recovery(&handle.chat_id).await;
         if !self.is_host(&handle.chat_id) {
             return;
         }
@@ -5016,6 +5032,7 @@ impl DocHost {
         let Some(sessions) = self.sessions() else {
             return Ok(false);
         };
+        sessions.wait_for_recovery(chat_id).await;
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!("this device no longer hosts chat {chat_id}")));
         }
@@ -6152,6 +6169,7 @@ impl DocHost {
         let Some(sessions) = self.sessions() else {
             return;
         };
+        sessions.wait_for_recovery(&handle.chat_id).await;
         if !self.is_host(&handle.chat_id) {
             return;
         }

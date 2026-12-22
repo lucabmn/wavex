@@ -2851,6 +2851,11 @@ fn forwardable(method: &str) -> bool {
             | methods::STOP_COMMAND
             | methods::LIST_BACKGROUND_COMMANDS
             | methods::WATCH_BACKGROUND_COMMANDS
+            | methods::LIST_USAGE_HUBS
+            | methods::ADD_USAGE_HUB
+            | methods::UPDATE_USAGE_HUB
+            | methods::REMOVE_USAGE_HUB
+            | methods::USE_USAGE_HUB_RESET
             | methods::USAGE_REPORT
             | methods::LIST_AGENT_ACCOUNTS
             | methods::ACTIVATE_AGENT_ACCOUNT
@@ -6248,6 +6253,15 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&status)
             }
+            methods::LIST_USAGE_HUBS
+            | methods::ADD_USAGE_HUB
+            | methods::UPDATE_USAGE_HUB
+            | methods::REMOVE_USAGE_HUB
+            | methods::USE_USAGE_HUB_RESET => {
+                Box::pin(crate::agent_accounts::usage_hubs::handle(
+                    &self.agent_accounts, method, params,
+                )).await
+            }
             methods::USAGE_REPORT => {
                 let query = parse_params(params)?;
                 let ledger = self.sessions.usage()
@@ -7229,6 +7243,18 @@ mod tests {
         let forced: ListModelsParams =
             serde_json::from_value(serde_json::json!({"harness":"codex","force":true})).unwrap();
         assert!(forced.force);
+    }
+
+    #[test]
+    fn usage_hubs_route_between_devices_but_are_not_exposed_to_agents() {
+        for method in [
+            methods::LIST_USAGE_HUBS, methods::ADD_USAGE_HUB, methods::UPDATE_USAGE_HUB,
+            methods::REMOVE_USAGE_HUB, methods::USE_USAGE_HUB_RESET,
+        ] {
+            assert!(forwardable(method));
+            assert!(!wavex_rpc::peer_refused(method, &serde_json::json!({})));
+            assert!(!wavex_rpc::agent_allowed(method));
+        }
     }
 
     #[test]

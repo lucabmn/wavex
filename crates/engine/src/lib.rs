@@ -81,6 +81,7 @@ pub mod box_link;
 pub mod self_schedule;
 pub mod sign_in_catalog;
 pub mod sessions;
+mod startup;
 pub mod team_device;
 pub mod team_member;
 pub mod source_control;
@@ -213,7 +214,7 @@ pub struct EngineCore {
     updater_wake: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     cloud: std::sync::Mutex<Option<runner::CloudRunner>>,
     _agent_ledger: wavex_harness::process::registry::Attachment,
-    _instance_lock: InstanceLock,
+    _instance_lock: Arc<InstanceLock>,
 }
 
 impl EngineCore {
@@ -260,6 +261,17 @@ impl EngineCore {
         edge: Option<EdgeConfig>,
         lock: InstanceLock,
     ) -> Result<Self, EngineError> {
+        Self::build_core(profile, registry, default_harness, edge, lock, None)
+    }
+
+    fn build_core(
+        profile: EngineProfile,
+        registry: Arc<HarnessRegistry>,
+        default_harness: HarnessId,
+        edge: Option<EdgeConfig>,
+        lock: InstanceLock,
+        after_core: Option<&mut Vec<Box<dyn FnOnce() + Send>>>,
+    ) -> Result<Self, EngineError> {
         let data_dir = profile.device_root();
         std::fs::create_dir_all(data_dir)?;
         update_trial::refuse_mid_update(data_dir)?;
@@ -269,10 +281,12 @@ impl EngineCore {
         let device_id = load_or_create_device_id(data_dir)?;
         registry.load_prefs(data_dir);
         let async_delegation = Arc::new(orchestration::AsyncDelegation::open(data_dir));
+        tracing::debug!(target: "wavex_engine::startup", "opening docs");
         let store = Arc::new(DocsStore::open(profile.store_root())?);
         if store.recovery().is_some() {
             runner::note_store_recovered(chrono::Utc::now().timestamp_millis());
         }
+        tracing::debug!(target: "wavex_engine::startup", "docs open");
         let store_for_import = store.clone();
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
@@ -292,6 +306,7 @@ impl EngineCore {
         if holds_work {
             doc_host.hold_work();
         }
+        tracing::debug!(target: "wavex_engine::startup", "opening workspace");
         let workspace = WorkspaceHost::open(
             store,
             WorkspaceHostConfig {
@@ -310,6 +325,7 @@ impl EngineCore {
             own.capabilities.retain(|c| c != wavex_proto::CLOUD_SESSION_CAPABILITY);
             workspace.upsert_device_row(&own);
         }
+        tracing::debug!(target: "wavex_engine::startup", "workspace open");
         doc_host.set_workspace(workspace.clone());
         // A member's engine keeps its organization's team apart from the
         // person's own registry: a doc and a file of its own.
@@ -340,6 +356,10 @@ impl EngineCore {
             let workspace = workspace.clone();
             registry.follow_cloud_choices(move |harness| workspace.cloud_agent_choices(harness));
         }
+        // Arm the gate before a queue worker can observe these sessions.
+        // Trial, wake and sandbox checkout have their own release points.
+        let scan = (after_core.is_some() && !holds_work && !box_project)
+            .then(|| sessions.defer_recovery());
         doc_host.set_sessions(sessions.clone());
         sessions.follow_chat_deletions(workspace.watch_chats());
         // A team's device clears up what the team's deletions leave of its chats.
@@ -384,20 +404,29 @@ impl EngineCore {
             mcp_servers.set_allowance(Arc::new(move |chat_id| workspace.allowed_servers(chat_id)));
         }
         sessions.set_mcp_servers(mcp_servers.clone());
-        if let Some(bin_dir) = managed::ensure_cli_shim(data_dir) {
-            wavex_harness::set_wavex_cli_bin_dir(bin_dir);
-            sessions.set_cli_shim_ready(true);
-        } else {
-            sessions.set_cli_shim_ready(false);
-        }
         sessions.set_doc_host(doc_host.clone());
-        if !holds_work {
-            match sessions.recover_stale() {
-                Ok(0) => {}
-                Ok(recovered) => tracing::info!(recovered, "stale sessions recovered on boot"),
-                Err(err) => tracing::error!(error = %err, "stale-session recovery failed"),
+        if let Some(jobs) = after_core {
+            // Use the existing authenticated bridge until the path has
+            // passed the same ownership checks as a synchronous install.
+            sessions.set_cli_shim_ready(false);
+            let dir = data_dir.to_owned();
+            let runs = sessions.clone();
+            jobs.push(Box::new(move || startup::install_shim(&runs, &dir)));
+            if let Some(scan) = scan {
+                let (runs, host) = (sessions.clone(), doc_host.clone());
+                let guard = host.recovery_guard();
+                jobs.push(Box::new(move || {
+                    let _guard = guard;
+                    startup::recover(&runs, &host, Some(scan), false);
+                }));
+            } else if !holds_work {
+                startup::recover(&sessions, &doc_host, None, box_project);
             }
-            if !box_project { doc_host.boot_recovery_finished(); }
+        } else {
+            startup::install_shim(&sessions, data_dir);
+            if !holds_work {
+                startup::recover(&sessions, &doc_host, None, box_project);
+            }
         }
         doc_host.spawn_transcript_salvage(profile.store_root().join("journals"));
         let repos = Repos::new(data_dir, &device_id);
@@ -476,6 +505,7 @@ impl EngineCore {
             uploads.add_read_only_root(&root);
         }
         doc_host.set_uploads(uploads.clone());
+        tracing::debug!(target: "wavex_engine::startup", "opening accounts");
         let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
         let codex_home = if runner::is_cloud_platform() {
             credentials::managed_codex_home(data_dir)
@@ -517,6 +547,7 @@ impl EngineCore {
             sandboxes.install(runtime,&workspace,&doc_host);
             sandboxes.clone().spawn(workspace.clone(), &doc_host);
         }
+        tracing::debug!(target: "wavex_engine::startup", "opening ledger");
         match usage::Ledger::open(profile.store_root(), agent_accounts.watch_snapshots()) {
             Ok(ledger) => sessions.set_usage(ledger.with_pins(agent_accounts.pin_reader())),
             Err(error) => tracing::warn!(%error, "usage ledger unavailable"),
@@ -598,7 +629,7 @@ impl EngineCore {
             cloud: std::sync::Mutex::new(None),
             viewport_focus,
             _agent_ledger: agent_ledger,
-            _instance_lock: lock,
+            _instance_lock: Arc::new(lock),
         })
     }
 
@@ -868,6 +899,7 @@ pub struct Engine {
 
 pub struct EngineRuntime {
     core: EngineCore,
+    startup: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     host_relay: std::sync::Mutex<Option<wavex_rpc::HostRelay>>,
     notifier: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -930,6 +962,12 @@ impl EngineRuntime {
 
     pub async fn shutdown(&self) {
         self.stop_notifier();
+        let startup = std::mem::take(&mut *self.startup.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for job in startup {
+            if let Err(err) = job.await {
+                tracing::error!(error = %err, "startup worker failed");
+            }
+        }
         self.core
             .doc_host
             .checkpoint_relayed_chats_before_stop(std::time::Duration::from_secs(5))
@@ -1132,21 +1170,19 @@ impl Engine {
         if handed.is_some() {
             registry.expect_run_environment();
         }
-        let core = match lock {
-            Some(lock) => EngineCore::assemble_with_profile_locked(
-                profile,
-                registry,
-                config.default_harness,
-                edge.clone(),
-                lock,
-            )?,
-            None => EngineCore::assemble_with_profile(
-                profile,
-                registry,
-                config.default_harness,
-                edge.clone(),
-            )?,
+        let lock = match lock {
+            Some(lock) => lock,
+            None => {
+                std::fs::create_dir_all(profile.device_root())?;
+                InstanceLock::acquire(profile.device_root())?
+            }
         };
+        let mut jobs = Vec::new();
+        let core = EngineCore::build_core(
+            profile, registry, config.default_harness, edge.clone(), lock,
+            cfg!(windows).then_some(&mut jobs),
+        )?;
+        tracing::debug!(target: "wavex_engine::startup", "core built");
         core.set_auth(auth.clone());
         core.registry
             .set_commit_credit(Arc::new(commit_credit::CommitCredit::open(
@@ -1272,6 +1308,7 @@ impl Engine {
             tokens: Arc::new(auth.clone()),
         });
         core.previews.start(projects, preview_signaling).await;
+        tracing::debug!(target: "wavex_engine::startup", "previews started");
         let quiescent = core.update_quiescence(runner::is_cloud_platform());
         core.harness_updates.set_compatibility_feed(format!(
             "{}/releases/harness-compatibility.json",
@@ -1307,8 +1344,19 @@ impl Engine {
         }
         core.set_updater(updater);
         tracing::info!(device_id = %core.device_id, "engine core assembled");
+        let startup = jobs.into_iter().map(|job| {
+            // A dropped runtime must not let a replacement engine enter
+            // the same profile while a blocking worker still writes it.
+            let lock = core._instance_lock.clone();
+            tokio::task::spawn_blocking(move || {
+                let _lock = lock;
+                job();
+            })
+        }).collect();
         if !runner::is_cloud_platform() {
-            wavex_harness::acp::prewarm_managed_adapters();
+            // PATH discovery may visit slow drives and run version probes.
+            // Neither local RPC nor a peer connection needs their results.
+            tokio::task::spawn_blocking(wavex_harness::acp::prewarm_managed_adapters);
         }
 
         let host_relay = edge.as_ref().map(|edge| {
@@ -1338,6 +1386,7 @@ impl Engine {
             .then(|| desktop_notify::spawn(&core, config.data_dir.clone()));
         Ok(EngineRuntime {
             core,
+            startup: std::sync::Mutex::new(startup),
             host_relay: std::sync::Mutex::new(host_relay),
             notifier: std::sync::Mutex::new(notifier),
         })

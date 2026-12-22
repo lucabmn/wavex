@@ -497,7 +497,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
 
+    zgx::profile::mark("requesting plugins");
     preload(&bridge);
+    zgx::profile::mark("plugin preload finished");
 
     let weak = Rc::downgrade(&bridge);
     engine::get().on_connect(move |rpc| {
@@ -661,7 +663,11 @@ pub fn prepare_live() -> PathBuf {
     if stamp.still_laid(&ui, &root) && (id == live::BUILTIN || recorded.is_some()) {
         gate(recorded.as_ref());
         LIVE_JUDGED.with(|j| *j.borrow_mut() = recorded);
-        let (_, overlay) = live::plan(&root, &id, &Default::default(), false);
+        let overlay = if id == live::BUILTIN {
+            live::Overlay { template: id.clone(), ..Default::default() }
+        } else {
+            live::plan(&root, &id, &Default::default(), false).1
+        };
         LIVE_OVERLAY.with(|o| *o.borrow_mut() = overlay);
         let laid = live::Laid { ui_stamp: stamp.ui, id, template_stamp: stamp.template, ..Default::default() };
         LIVE_LAID.with(|l| *l.borrow_mut() = laid);
@@ -672,7 +678,7 @@ pub fn prepare_live() -> PathBuf {
         return fallback;
     }
     zgx::profile::mark("Wavex's own interface copied");
-    let template_before = live::LaunchStamp::now(&ui, &root, &id).template;
+    let template_before = if id == live::BUILTIN { String::new() } else { live::template_stamp(&root.join(&id)) };
     let copy = if id == live::BUILTIN {
         None
     } else {
@@ -1240,7 +1246,9 @@ impl Bridge {
         *self.loaded.borrow_mut() = want.clone();
         self.host.set_plugins(want);
         if !self.first_load.get() {
+            zgx::profile::mark("reloading plugin scripts");
             self.reload();
+            zgx::profile::mark("plugin scripts reloaded");
         }
     }
 

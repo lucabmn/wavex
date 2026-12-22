@@ -31,14 +31,14 @@ fn chatgpt_access(email: &str, account_id: &str, plan: &str) -> String {
 
 type Handler = dyn Fn(&str, &str, &str) -> (u16, String) + Send + Sync;
 
-struct MockServer {
-    base: String,
+pub(super) struct MockServer {
+    pub(super) base: String,
     hits: Arc<Mutex<Vec<String>>>,
     _task: tokio::task::JoinHandle<()>,
 }
 
 impl MockServer {
-    async fn start(
+    pub(super) async fn start(
         handler: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
     ) -> Self {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -104,7 +104,7 @@ impl MockServer {
         }
     }
 
-    fn hits(&self, prefix: &str) -> usize {
+    pub(super) fn hits(&self, prefix: &str) -> usize {
         lock(&self.hits)
             .iter()
             .filter(|h| h.starts_with(prefix))

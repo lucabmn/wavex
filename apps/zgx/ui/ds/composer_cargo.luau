@@ -1,3 +1,4 @@
+local prefers = require("@self/prefers")
 local Icon = require("@self/icon")
 local HoverCard = require("@self/hover_card")
 local Mark = require("@self/mark")
@@ -61,7 +62,9 @@ local function n(token: string, fallback: number): number
 	return if type(v) == "number" then v else fallback
 end
 
-local HOLLOW = ui.layer_shader([[
+local lazy_shader = require("@self/lazy_shader")
+local HOLLOW = lazy_shader(function()
+	return ui.layer_shader([[
 fn layer(input:LayerInput)->vec4<f32> {
  let c=vec2(input.size.x-input.params[0].x,input.params[0].y);
  let d=distance(input.p,c);
@@ -69,8 +72,12 @@ fn layer(input:LayerInput)->vec4<f32> {
  return vec4(input.color.rgb,input.color.a*(1.-cut));
 }
 ]])
+end)
 
 local function hollow(lit: () -> boolean): { [string]: any }
+	if prefers.software then
+		return {}
+	end
 	local box = ui.ref()
 	local width = n("wavex.composer.chip.hollow", 2)
 	ui.effect(function()
@@ -82,7 +89,7 @@ local function hollow(lit: () -> boolean): { [string]: any }
 	end)
 	return {
 		ref = box,
-		layer_shader = HOLLOW,
+		layer_shader = HOLLOW(),
 		layer_params = { { CROSS / 2 - CROSS_OUT, CROSS / 2 - CROSS_OUT, CROSS / 2 + width, 0 } },
 	}
 end

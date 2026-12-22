@@ -38,7 +38,9 @@ local prefers = require("@self/prefers")
 local W, H = 300, 420
 local TILT = 12
 
-local shine = ui.shader(ds_decode.GLYPHS .. [[
+local lazy_shader = require("@self/lazy_shader")
+local shine = lazy_shader(function()
+	return ui.shader(ds_decode.GLYPHS .. [[
 fn spectrum(t: f32) -> vec3<f32> {
 	return vec3<f32>(0.5) + 0.5 * cos(6.2831853 * (vec3<f32>(fract(t)) + vec3<f32>(0.0, 0.33, 0.67)));
 }
@@ -118,8 +120,10 @@ fn fill(input: FillInput) -> vec4<f32> {
 	}
 	return vec4<f32>(rgb, a * k);
 }]])
+end)
 
-local glare = ui.shader([[
+local glare = lazy_shader(function()
+	return ui.shader([[
 fn fill(input: FillInput) -> vec4<f32> {
 	let uv = input.p / input.size;
 	let off = uv - input.params[0].xy;
@@ -127,8 +131,10 @@ fn fill(input: FillInput) -> vec4<f32> {
 	if (k <= 0.001) { return vec4<f32>(0.0); }
 	return vec4<f32>(vec3<f32>(1.0), exp(-dot(off, off) * 5.0) * 0.22 * k);
 }]])
+end)
 
-local sky = ui.layer_shader(ds_decode.GLYPHS .. [[
+local sky = lazy_shader(function()
+	return ui.layer_shader(ds_decode.GLYPHS .. [[
 fn layer(input: LayerInput) -> vec4<f32> {
 	let px = max(input.params[0].x, 1.0);
 	let cell_size = vec2<f32>(6.0, 8.0) * px;
@@ -148,6 +154,7 @@ fn layer(input: LayerInput) -> vec4<f32> {
 	let k = lit * 0.62;
 	return vec4<f32>(ink * k + own.rgb * 0.88 * (1.0 - k), own.a);
 }]])
+end)
 
 local function numbered(n: number): string
 	return `{string.format("%03d", (n // 1000) % 1000)}·{string.format("%03d", n % 1000)}`
@@ -381,7 +388,7 @@ return ui.component(function(props: Props): Node
 				right = 0,
 				top = 0,
 				bottom = 0,
-				layer_shader = sky,
+				layer_shader = if prefers.software then nil else sky(),
 				layer_params = { { 1.5, sky_origin[1], sky_origin[2], 0 } },
 				table.unpack(steady),
 			},
@@ -473,7 +480,7 @@ return ui.component(function(props: Props): Node
 					right = 0,
 					top = 0,
 					bottom = 0,
-					bg_shader = shine,
+					bg_shader = shine(),
 					shader_params = { { 0.5, 0.5, 1, mode } },
 				},
 				ui.div {
@@ -483,7 +490,7 @@ return ui.component(function(props: Props): Node
 					right = 0,
 					top = 0,
 					bottom = 0,
-					bg_shader = glare,
+					bg_shader = glare(),
 					shader_params = { { 0.5, 0.5, 1, 0 } },
 				},
 			}

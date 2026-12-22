@@ -1,3 +1,4 @@
+local prefers = require("@self/prefers")
 local motion = require("@self/motion")
 
 export type Glyph = "agent" | "subagent"
@@ -105,6 +106,30 @@ return function(props: Props): Node
 	local name: Glyph = props.glyph or "agent"
 	local size = props.size or 16
 	local drawn = props.drawn or (if name == "subagent" then SMALL else 0)
+	if prefers.software then
+		local rows = GLYPHS[name].rows
+		local width = if drawn > 0 then math.min(size, drawn) else size
+		local tile = width / (#rows[1] + (#rows[1] - 1) * GAP)
+		local step = tile * (1 + GAP)
+		return ui.canvas {
+			w = size,
+			h = size,
+			shrink = 0,
+			aria_hidden = true,
+			class = `agent-loader-{name}`,
+			draw = function(c, w, h)
+				for r, row in rows do
+					for i = 1, #row do
+						if string.sub(row, i, i) == "#" then
+							local x = (w - width) / 2 + (i - 1) * step
+							local y = (h - tile) / 2 + (r - (#rows + 1) / 2) * step
+							c:rect(x, y, tile, tile, props.ink or "$text.secondary")
+						end
+					end
+				end
+			end,
+		}
+	end
 	local cycle = GLYPHS[name].cycle
 	local period = cycle * 1000
 	local playing = false

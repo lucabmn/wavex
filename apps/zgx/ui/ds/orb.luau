@@ -11,7 +11,7 @@ export type Props = {
 	id: string?,
 }
 
-local EVERY = 33
+local EVERY = if require("@self/prefers").software then 125 else 33
 
 function M.ink(white: number, alpha: number, dark: boolean): string
 	local w = math.clamp(white, 0, 1)

@@ -16,21 +16,24 @@ type Tile = {
 	note: string?,
 }
 
-local function tile(t: Tile): Node
+-- A tile follows its place in the list as the report changes: its words change in place, nothing is built again (the period before slides with the clock, so the totals change on nearly every refresh).
+local function tile(first: Tile, now: () -> Tile): Node
 	return ui.column {
-		id = `usage-number-{t.id}`,
+		id = `usage-number-{first.id}`,
 		class = "usage-number",
 		role = "group",
-		label = t.label,
+		label = first.label,
 		grow = 1,
 		basis = 0,
 		min_w = 0,
 		px = "$space.4",
 		py = "$space.3",
 		gap = "$wavex.space.hair",
-		ds.Text { t.label, style = "caption", tone = "tertiary", literal = true, truncate = true, h = 18 },
+		ds.Text { first.label, style = "caption", tone = "tertiary", literal = true, truncate = true, h = 18 },
 		ui.text {
-			t.value,
+			function(): string
+				return now().value
+			end,
 			literal = true,
 			tabular = true,
 			truncate = true,
@@ -40,16 +43,33 @@ local function tile(t: Tile): Node
 			weight = "$font.weight.semibold",
 			color = "$text.primary",
 		},
-		ds.Text { t.sub or " ", style = "caption", tone = "tertiary", literal = true, truncate = true, h = 18 },
+		ds.Text {
+			function(): string
+				return now().sub or " "
+			end,
+			style = "caption",
+			tone = "tertiary",
+			literal = true,
+			truncate = true,
+			h = 18,
+		},
 		ui.row {
 			h = 18,
 			items = "center",
 			gap = "$space.1",
 			min_w = 0,
-			if t.change
-				then ui.text {
-					t.change.text,
-					label = t.change.said,
+			ui.show(function(): boolean
+				return now().change ~= nil
+			end, function(): Node
+				return ui.text {
+					function(): string
+						local c = now().change
+						return if c then c.text else ""
+					end,
+					label = function(): string
+						local c = now().change
+						return if c then c.said else ""
+					end,
 					literal = true,
 					tabular = true,
 					shrink = 0,
@@ -57,9 +77,12 @@ local function tile(t: Tile): Node
 					weight = "$font.weight.medium",
 					color = "$text.secondary",
 				}
-				else nil,
+			end),
 			ds.Text {
-				if t.change then model.before_words() elseif t.note then t.note else " ",
+				function(): string
+					local t = now()
+					return if t.change then model.before_words() elseif t.note then t.note else " "
+				end,
 				style = "caption",
 				tone = "tertiary",
 				literal = true,
@@ -124,9 +147,14 @@ local function vrule(): Node
 end
 
 function M.Numbers(): Node
+	-- The tiles of the report shown, made again as it changes; the tiles themselves stay.
+	local current = ui.computed(function(): { Tile }?
+		local r = model.report:get()
+		return if r then tiles(r) else nil
+	end)
 	return ui.presence(function(): string
 		local r = model.report:get()
-		return `{if parts.wide() then "wide" else "narrow"}:{tostring(model.figures:get())}:{model.range:get()}:{if r then "r" else ""}`
+		return `{if parts.wide() then "wide" else "narrow"}:{if r then "r" else ""}`
 	end, function(key: string): Node
 		local r = model.report:peek()
 		if not r then
@@ -147,7 +175,16 @@ function M.Numbers(): Node
 					table.insert(row, vrule())
 				end
 				if list[j] then
-					table.insert(row, tile(list[j]))
+					local at = j
+					local last = list[j]
+					table.insert(row, tile(list[j], function(): Tile
+						local now = current:get()
+						-- Kept while a report without the tiles stands (the section shows something else then).
+						if now and now[at] then
+							last = now[at]
+						end
+						return last
+					end))
 				else
 					table.insert(row, ui.div { grow = 1, basis = 0, min_w = 0 })
 				end

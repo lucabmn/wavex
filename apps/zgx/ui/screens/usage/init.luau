@@ -5,6 +5,7 @@ local locale = require("@ds/locale")
 local model = require("@app/screens/usage/model")
 local parts = require("@app/screens/usage/parts")
 local limits = require("@app/screens/usage/limits")
+local hubs = require("@app/screens/usage/hubs")
 local numbers = require("@app/screens/usage/numbers")
 local map = require("@app/screens/usage/map")
 local spend = require("@app/screens/usage/spend")
@@ -38,6 +39,7 @@ end
 
 local function refresh()
 	limits.refresh()
+	hubs.refresh()
 	model.load(true)
 end
 
@@ -259,11 +261,12 @@ function M.Page(): Node
 					max_w = COLUMN,
 					gap = "$space.7",
 					on_resize = function(size: any)
-						if math.abs(parts.width:peek() - size.w) >= 1 then
+						-- A column laid out at no width (the page leaving, or not yet placed) says nothing of the room: the map, built for the width, would be built twice more.
+						if size.w >= 1 and math.abs(parts.width:peek() - size.w) >= 1 then
 							parts.width:set(size.w)
 						end
 					end,
-					ui.column { w_full = true, gap = "$space.6", head(), limits.Section() },
+					ui.column { w_full = true, gap = "$space.6", head(), limits.Section(), hubs.Section() },
 					report_sections(),
 				},
 			},

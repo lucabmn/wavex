@@ -416,6 +416,9 @@ impl Rpc {
     }
 
     fn send(&self, method: &str, params: Value) -> u64 {
+        if zgx::profile::enabled() && matches!(method, "WatchChats" | "WatchDocMessages") {
+            zgx::profile::mark(method);
+        }
         let id = self.0.next_id.get();
         self.0.next_id.set(id + 1);
         self.post(json!({ "id": id, "method": method, "params": params }).to_string());

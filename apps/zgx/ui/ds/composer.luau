@@ -19,7 +19,6 @@ local ask = require("@self/composer_ask")
 local mentions = require("@self/composer_mentions")
 local locale = require("@self/locale")
 local Tooltip = require("@self/tooltip")
-local VoiceWave = require("@self/voice_wave").VoiceWave
 local context_usage = require("@self/context_usage")
 local TextMetrics = require("@self/composer_metrics")
 local Draft = require("@self/draft_text")
@@ -956,7 +955,10 @@ local function place_line(p: Place): { Child }
 	}
 end
 
-local VOICE = ui.shader([[
+local software = require("@self/prefers").software
+local lazy_shader = require("@self/lazy_shader")
+local VOICE = lazy_shader(function()
+	return ui.shader([[
 fn fill(input: FillInput) -> vec4<f32> {
  let ink = input.params[0];
  let n = floor(input.size.x / 4.0);
@@ -974,6 +976,7 @@ fn fill(input: FillInput) -> vec4<f32> {
  return vec4(ink.rgb, ink.a * a);
 }
 ]], { fps = 30 })
+end)
 
 local lightboxes = 0
 
@@ -1634,14 +1637,14 @@ return ui.component(function(props: Props): Node
 						shrink = 0,
 						rounded = "$radius.full",
 						bg = "$wavex.composer.voice.ink",
-						opacity = ui.loop { from = 0.35, to = 1, duration = 900, fps = 30 },
+						opacity = if software then 1 else ui.loop { from = 0.35, to = 1, duration = 900, fps = 30 },
 					},
-					if spoken and spoken.levels and spoken.phase then VoiceWave { levels = spoken.levels, phase = spoken.phase } else ui.div {
+					if spoken and spoken.levels and spoken.phase then require("@self/voice_wave").VoiceWave { levels = spoken.levels, phase = spoken.phase } else ui.div {
 						grow = 1,
 						h = 16,
 						min_w = 24,
-						bg_shader = VOICE,
-						shader_clock = true,
+						bg_shader = VOICE(),
+						shader_clock = not software,
 						shader_params = { ui.theme.get("wavex.composer.voice.ink"), { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
 					},
 					ui.text {

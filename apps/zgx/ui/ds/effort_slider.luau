@@ -44,7 +44,9 @@ local function ink(look: Look): string
 	return `$wavex.effort.{look.token}`
 end
 
-local FIELD = ui.shader(decode.GLYPHS .. [[
+local lazy_shader = require("@self/lazy_shader")
+local FIELD = lazy_shader(function()
+	return ui.shader(decode.GLYPHS .. [[
 fn es_hash(p:vec2<f32>)->f32 { return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
 fn es_noise(p:vec2<f32>)->f32 {
  let i=floor(p); let f=fract(p); let u=f*f*(3.-2.*f);
@@ -74,6 +76,7 @@ fn fill(input:FillInput)->vec4<f32> {
  return vec4(ink.rgb,ink.a*lit*(.45+.55*d));
 }
 ]], { fps = FPS })
+end)
 
 return ui.component(function(props: Props): Node
 	local given = props.levels
@@ -226,7 +229,7 @@ return ui.component(function(props: Props): Node
 			ref = el,
 			w = inner,
 			h = H - 4,
-			bg_shader = FIELD,
+			bg_shader = FIELD(),
 			shader_params = { ink(l), { 1, 0.04, l.to, 1.4 }, { l.wander, l.drift, 3, pos:peek() - 2 }, { 0, 0, 0, 0 } },
 			on_mount = function(node)
 				anime.utils.set(node, { shaderParam11 = pos:peek() - 2 })

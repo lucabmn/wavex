@@ -13,6 +13,7 @@ local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
+local usage_hubs = require("@app/screens/settings/usage_hubs")
 
 local M = {}
 
@@ -58,6 +59,7 @@ search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.te
 		terms = ui.t("settings.providers.skills_separate.terms"),
 	},
 	{ key = "more", title = ui.t("settings.providers.more.label"), terms = ui.t("settings.providers.more.terms") },
+	{ key = "usage_hubs", title = ui.t("settings.providers.hubs.title"), terms = ui.t("settings.providers.hubs.terms") },
 })
 
 local function now(): agents.Now
@@ -558,6 +560,19 @@ local function more(): Node
 	)
 end
 
+-- The CLIProxyAPI hubs whose accounts' limits the Usage page shows, on the device shown.
+local function hubs(): Node
+	return search.anchor(
+		"usage_hubs",
+		usage_hubs.Section {
+			device = function(): string
+				return now().target or ""
+			end,
+			device_name = device_name,
+		}
+	)
+end
+
 local function body(k: string): Node
 	if k == "looking" then
 		return ds.ProviderCard.Loading()
@@ -567,9 +582,9 @@ local function body(k: string): Node
 		end, agents.load)
 	end
 	if k == "cloud" then
-		return ui.column { w_full = true, gap = "$space.6", cards() }
+		return ui.column { w_full = true, gap = "$space.6", cards(), hubs() }
 	end
-	return ui.column { w_full = true, gap = "$space.6", cards(), more() }
+	return ui.column { w_full = true, gap = "$space.6", cards(), more(), hubs() }
 end
 
 local function POLICIES(): { any }

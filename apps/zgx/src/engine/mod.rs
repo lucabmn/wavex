@@ -376,6 +376,7 @@ impl Engine {
             }
             match dialed {
                 Ok((rpc, port)) => {
+                    zgx::profile::mark("engine IPC connected");
                     self.port.set(Some(port));
                     delay = Duration::from_millis(250);
                     said = None;
@@ -397,6 +398,7 @@ impl Engine {
                     for listener in listeners {
                         listener(&rpc);
                     }
+                    zgx::profile::mark("engine listeners installed");
                     let reason = rpc.pump().await;
                     if self.supervision.get() != turn {
                         return;

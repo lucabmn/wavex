@@ -1763,6 +1763,39 @@
         "description": "Hide {name}'s own MCP servers and connectors, so it uses the ones in Settings → MCP without duplicates or extra tokens.",
         "unavailable": "{name} can't hide its own MCP servers, so it keeps them beside Wavex's.",
         "terms": "mcp servers connectors built-in duplicates tokens chatgpt apps claude.ai own hide"
+      },
+      "hubs": {
+        "title": "Usage hubs",
+        "terms": "cliproxyapi hub usage limits source management key proxy",
+        "description": "Show the plan limits of the accounts on a CLIProxyAPI hub you already run. Wavex only reads them: it doesn't start the hub, sign in there or send chats through it.",
+        "add": "Connect a hub",
+        "add_description": "By its address and management key",
+        "add_title": "Connect a usage hub",
+        "edit_title": "Edit {name}",
+        "form_body": "Wavex reads the hub's accounts and their limits, from {device}. The key stays on that device.",
+        "connect": "Connect",
+        "save": "Save",
+        "checking": "Checking the hub…",
+        "name": "Name",
+        "name_placeholder": "Home hub",
+        "url": "Address",
+        "key": "Management key",
+        "key_hint": "The secret key of the hub's management API.",
+        "key_kept": "A key is set. Leave this empty to keep it.",
+        "key_set": "Set",
+        "error_url": "Enter the hub's address.",
+        "error_key": "Enter the hub's management key.",
+        "added": "Connected {name}",
+        "saved": "Saved {name}",
+        "remove_title": "Remove {name}?",
+        "remove_body": "Wavex stops reading the limits of its accounts. The hub and its accounts stay as they are.",
+        "remove": "Remove",
+        "remove_named": "Remove {name}",
+        "edit": "Edit {name}",
+        "couldnt_remove": "Couldn't remove {name}",
+        "reading": "Reading…",
+        "read": "{accounts} · Read {ago}",
+        "cant_read": "Can't read"
       }
     },
     "devices": {
@@ -5885,6 +5918,21 @@
       "body_day": "No agent or chat worked today. Turns, time and tokens show here as soon as one does.",
       "body_week": "No agent or chat worked in the last 7 days. Turns, time and tokens show here as soon as one does.",
       "body_month": "No agent or chat worked in the last 30 days. Turns, time and tokens show here as soon as one does."
+    },
+    "hubs": {
+      "title": "CLIProxyAPI · {name}",
+      "line": "{accounts} · Read {ago}",
+      "reading": "Reading the hub…",
+      "failed_line": "Couldn't read the hub",
+      "failed_since": "Couldn't read the hub · Last read {ago}",
+      "no_accounts": "The hub has no accounts yet.",
+      "off": "Off at the hub",
+      "off_line": "Turned off at the hub.",
+      "unsupported": "Wavex doesn't read limits for {provider}; its models are listed below.",
+      "models": "{n, plural, one {# model} other {# models}}",
+      "reset_used": "Reset used",
+      "reset_failed": "Couldn't use the reset",
+      "settings": "Hub settings"
     }
   },
   "boxes": {
@@ -5942,6 +5990,17 @@
       "later_on": "{device} is offline. The Box is deleted when it's back online.",
       "later": "Boxes on offline computers are deleted when those are back online.",
       "title": "Delete chat and Box?"
+    }
+  },
+  "usage_hubs": {
+    "unknown_provider": "Other",
+    "error": {
+      "failed": "The hub couldn't be read. Try again in a moment.",
+      "unreachable": "Couldn't reach the hub at this address. Check the URL and that the hub is running.",
+      "unauthorized": "The hub refused the management key. Check the key set for its management API.",
+      "not_a_hub": "This address answers, but not as a CLIProxyAPI hub. Check the URL.",
+      "offline": "That device is offline, so its hubs can't be asked right now.",
+      "timeout": "The hub took too long to answer. Try again in a moment."
     }
   }
 }

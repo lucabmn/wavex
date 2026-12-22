@@ -1,3 +1,4 @@
+local prefers = require("@self/prefers")
 local effects = require("@self/effects")
 
 local M = {}
@@ -172,7 +173,7 @@ local Wallpaper = ui.component(function(props: Props): Node
 				overflow = "hidden",
 				provide = props.provide,
 				layer_on = shown,
-				layer_shader = effects.shader(how),
+				layer_shader = if prefers.software then nil else effects.shader(how),
 				layer_params = function(): { any }
 					return effects.params {
 						strength = strength(),

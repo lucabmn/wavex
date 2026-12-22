@@ -1,10 +1,17 @@
 --!strict
 
 local wavex = require("./wavex")("git")
-local PanelHome = require("@ds/panel_home")
 local Repo = require("./repo")(wavex)
 local words = require("./words")(wavex)
-local View = require("./view")(wavex, Repo, words)
+-- Tab registration and the turn watcher are live at launch. Only a
+-- mounted Git tab needs the diff renderer and commit history.
+type ViewProps = { tab: any, view: string, panel: any? }
+local render: ((ViewProps) -> Node)? = nil
+local function View(props: ViewProps): Node
+	local draw = render or require("./view")(wavex, Repo, words)
+	render = draw
+	return draw(props)
+end
 
 wavex.tab(Repo.KINDS.changes, function(tab: any): Node
 	return View { tab = tab, view = "changes", panel = wavex.context("panel") }
@@ -43,6 +50,7 @@ wavex.place {
 				end)
 			end
 		end)
+		local PanelHome = require("@ds/panel_home")
 		local function row(id: string, icon: string, label: () -> string, view: string, letter: string): Node
 			return PanelHome.Choice {
 				id = id,
@@ -66,7 +74,9 @@ wavex.place {
 
 wavex.place {
 	at = "slot:wavex.panel.branch",
-	after = require("./branch_row")(wavex, Repo),
+	after = function(): Node
+		return require("./branch_row")(wavex, Repo)()
+	end,
 }
 
 do

@@ -240,14 +240,19 @@ local NONE = [[
 fn fx_effect(input:LayerInput,g:vec3<f32>,q:vec2<f32>,fp:f32)->vec3<f32> {return fx_lin(input.color.rgb);}
 ]]
 
-local SOURCES = { dither = DITHER, ascii = ascii(), halftone = HALFTONE, scanlines = SCANLINES } :: { [string]: string }
-
-local made: { [string]: any } = { none = ui.layer_shader(COMMON .. NONE) }
-for name, source in SOURCES do
-	made[name] = ui.layer_shader(COMMON .. source)
-end
+-- Validation and GPU warmup start at ui.layer_shader. Prepare just the
+-- selected effect and share it across wallpaper layers in this VM.
+local SOURCES: { [string]: string } = { none = NONE, dither = DITHER, halftone = HALFTONE, scanlines = SCANLINES }
+local made: { [string]: any } = {}
 function M.shader(name: string): any
-	return made[name] or made.none
+	if name == "ascii" and not SOURCES.ascii then
+		SOURCES.ascii = ascii()
+	end
+	local key = if SOURCES[name] then name else "none"
+	if not made[key] then
+		made[key] = ui.layer_shader(COMMON .. SOURCES[key])
+	end
+	return made[key]
 end
 
 export type Grid = { w: number, h: number, x: number?, y: number?, zoom: number? }

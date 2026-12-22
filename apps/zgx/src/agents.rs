@@ -1578,6 +1578,14 @@ fn banked(summary: &Json, spent: Option<&str>) -> (u64, Vec<Value>) {
 }
 
 fn account_value(account: &Json, reset: Option<&Reset>, cloud: bool) -> Value {
+    Value::record(account_fields(account, reset, cloud))
+}
+
+pub(crate) fn hub_account_fields(account: &Json) -> Vec<(&'static str, Value)> {
+    account_fields(account, None, false)
+}
+
+fn account_fields(account: &Json, reset: Option<&Reset>, cloud: bool) -> Vec<(&'static str, Value)> {
     let windows = account["usageWindows"].as_array().cloned().unwrap_or_default();
     let week = windows
         .iter()
@@ -1638,7 +1646,7 @@ fn account_value(account: &Json, reset: Option<&Reset>, cloud: bool) -> Value {
             fields.push((name, Value::from(at as f64)));
         }
     }
-    Value::record(fields)
+    fields
 }
 
 #[derive(Default)]

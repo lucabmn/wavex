@@ -104,6 +104,29 @@ fn mirror_reading(
 ) -> std::io::Result<usize> {
     let changed = std::sync::atomic::AtomicUsize::new(0);
     let jobs: Vec<(&String, &PathBuf)> = want.iter().collect();
+    // The first launch lays down over a thousand files twice. Build each
+    // missing tree out of sight and publish it with one rename, avoiding a
+    // read, temporary file and rename for each individual destination.
+    if !jobs.is_empty() && to.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && let Some(parent) = to.parent()
+    {
+        std::fs::create_dir_all(parent)?;
+        let stage = tempfile::Builder::new().prefix(".lay-").tempdir_in(parent)?;
+        let dirs: BTreeSet<_> = want.keys().filter_map(|rel| Path::new(rel).parent()).collect();
+        for dir in dirs {
+            std::fs::create_dir_all(stage.path().join(dir))?;
+        }
+        in_parallel(&jobs, |&(rel, from)| {
+            let bytes = std::fs::read(from)?;
+            read(rel, &bytes);
+            std::fs::write(stage.path().join(rel), bytes)
+        })?;
+        match std::fs::rename(stage.path(), to) {
+            Ok(()) => return Ok(jobs.len()),
+            Err(error) if !to.is_dir() => return Err(error),
+            Err(_) => {} // A concurrent launch won. Reconcile its tree below.
+        }
+    }
     in_parallel(&jobs, |&(rel, from)| {
         let bytes = std::fs::read(from)?;
         read(rel, &bytes);
@@ -153,14 +176,22 @@ fn in_parallel<T: Sync>(jobs: &[T], work: impl Fn(&T) -> std::io::Result<()> + S
 pub fn sync_wavex(ui: &Path, templates: &Path) -> std::io::Result<usize> {
     let dir = templates.join(WAVEX);
     let want = files(ui, |rel| !not_the_app(rel));
-    let hashes = std::sync::Mutex::new(BTreeMap::new());
+    // Build the catalog on the copy workers from the exact bytes being
+    // installed. Keep the path order independent of worker completion.
+    let index = std::sync::Mutex::new(BTreeMap::new());
     let changed = mirror_reading(&dir, &want, |rel| rel == "wavex-template.json", |rel, bytes| {
-        hashes.lock().unwrap_or_else(|p| p.into_inner()).insert(rel.to_string(), hash(bytes));
+        let entry = (hash(bytes), super::templates::catalog_entry(rel, bytes));
+        index.lock().unwrap_or_else(|p| p.into_inner()).insert(rel.to_string(), entry);
     })?;
-    let hashes: BTreeMap<String, String> = hashes.into_inner().unwrap_or_else(|p| p.into_inner());
+    let mut screens = Vec::new();
+    let mut hashes = BTreeMap::new();
+    for (rel, (hash, screen)) in index.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        hashes.insert(rel, hash);
+        screens.extend(screen);
+    }
     let json = |v: serde_json::Value| serde_json::to_vec_pretty(&v).unwrap_or_default();
     put(&dir.join(".hashes.json"), &json(serde_json::json!(hashes)))?;
-    put(&dir.join(".catalog.json"), &json(super::templates::catalog(ui)))?;
+    put(&dir.join(".catalog.json"), &json(serde_json::json!({ "screens": screens })))?;
     put(
         &dir.join("wavex-template.json"),
         &json(serde_json::json!({
@@ -710,6 +741,23 @@ mod tests {
             vec!["screens/card.luau"]
         );
         let _ = std::fs::remove_dir_all(&templates);
+    }
+
+    #[test]
+    fn first_mirror_is_published_only_when_complete() {
+        let root = dir("first-mirror");
+        let (from, to) = (root.join("from"), root.join("to"));
+        write(&from, "app.luau", "-- app");
+        write(&from, "screens/chat.luau", "-- chat");
+        let want = files(&from, |_| true);
+        let mut incomplete = want.clone();
+        incomplete.insert("missing.luau".into(), root.join("missing"));
+        assert!(mirror(&to, &incomplete, |_| false).is_err());
+        assert!(!to.exists());
+        assert_eq!(mirror(&to, &want, |_| false).unwrap(), 2);
+        assert_eq!(read(&to, "screens/chat.luau"), "-- chat");
+        assert_eq!(mirror(&to, &want, |_| false).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

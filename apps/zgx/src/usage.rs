@@ -19,7 +19,7 @@ pub fn install(host: &ScriptHost) {
                 .ok_or("invalid")?;
             let mut params = json!({
                 "progressive":true, "from":period.previous, "to":period.end,
-                "mapFrom":period.map_start, "mapTo":period.map_end,
+                "mapFrom":period.map_start, "mapTo":period.map_end, "compact":true,
             });
             if let Some(id) = device { params["targetDeviceId"] = json!(id); }
             match engine::get().call("UsageReport", params).await {
@@ -125,7 +125,7 @@ impl Stats {
 }
 
 struct Lane<'a> {
-    row: &'a Json,
+    row: &'a Turn<'a>,
     cells: [i64; 48],
     turns: u64,
     active: i64,
@@ -152,7 +152,53 @@ fn ranked(items: impl Iterator<Item = Json>) -> Vec<Json> {
     items
 }
 
-fn field<'a>(row: &'a Json, key: &str) -> &'a str { row[key].as_str().unwrap_or_default() }
+// A turn as the engine sent it: an object a row, or (asked `compact`) an
+// array a row over the reply's `columns`, each word its place in `words`.
+// An engine that doesn't know `compact` (another device's, older) answers
+// in objects.
+struct Turn<'a> {
+    chat: &'a str,
+    agent: Option<&'a str>,
+    harness: &'a str,
+    model: Option<&'a str>,
+    account: Option<&'a str>,
+    label: Option<&'a str>,
+    title: Option<&'a str>,
+    agent_name: Option<&'a str>,
+    start: Option<i64>,
+    end: Option<i64>,
+    input: Option<u64>,
+    output: Option<u64>,
+}
+
+fn turns(data: &Json) -> Vec<Turn<'_>> {
+    let rows = data["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let Some(words) = data["words"].as_array() else {
+        return rows.iter().map(|row| Turn {
+            chat: row["chat"].as_str().unwrap_or_default(), agent: row["agent"].as_str(),
+            harness: row["harness"].as_str().unwrap_or_default(), model: row["model"].as_str(),
+            account: row["account"].as_str(), label: row["label"].as_str(), title: row["title"].as_str(),
+            agent_name: row["agent_name"].as_str(), start: row["start"].as_i64(), end: row["end"].as_i64(),
+            input: row["input"].as_u64(), output: row["output"].as_u64(),
+        }).collect();
+    };
+    let columns = data["columns"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let at = |name: &str| columns.iter().position(|c| c.as_str() == Some(name));
+    let [chat, agent, harness, model, account, label, title, agent_name, start, end, input, output] =
+        ["chat", "agent", "harness", "model", "account", "label", "title", "agent_name", "start", "end", "input", "output"]
+            .map(at);
+    let word = |row: &Json, i: Option<usize>| -> Option<&str> {
+        words.get(row[i?].as_u64()? as usize)?.as_str()
+    };
+    rows.iter().map(|row| Turn {
+        chat: word(row, chat).unwrap_or_default(), agent: word(row, agent),
+        harness: word(row, harness).unwrap_or_default(), model: word(row, model),
+        account: word(row, account), label: word(row, label), title: word(row, title),
+        agent_name: word(row, agent_name), start: start.and_then(|i| row[i].as_i64()),
+        end: end.and_then(|i| row[i].as_i64()), input: input.and_then(|i| row[i].as_u64()),
+        output: output.and_then(|i| row[i].as_u64()),
+    }).collect()
+}
 
 fn report(p: Period, data: &Json, local: impl Fn(i64) -> NaiveDateTime) -> Json {
     let hourly = p.range == "day";
@@ -163,10 +209,11 @@ fn report(p: Period, data: &Json, local: impl Fn(i64) -> NaiveDateTime) -> Json 
     let mut providers = BTreeMap::<&str, (Stats, Stats)>::new();
     let mut models = BTreeMap::<(&str, &str), (Stats, Stats)>::new();
     let mut accounts = BTreeMap::<(&str, Option<&str>), (Stats, Option<&str>)>::new();
-    let mut chats = BTreeMap::<&str, (Stats, &Json, i64)>::new();
+    let mut chats = BTreeMap::<&str, (Stats, &Turn, i64)>::new();
     let mut total = Stats::default();
     let mut prev = Stats::default();
     let mut longest = Json::Null;
+    let rows = turns(data);
     let bucket = |t: NaiveDateTime| {
         if hourly {
             t.hour() as usize
@@ -174,14 +221,14 @@ fn report(p: Period, data: &Json, local: impl Fn(i64) -> NaiveDateTime) -> Json 
             (p.buckets.len() as i64 - 1 + (t.date() - p.today).num_days()) as usize
         }
     };
-    for row in data["rows"].as_array().into_iter().flatten() {
-        let (Some(start), Some(end)) = (row["start"].as_i64(), row["end"].as_i64()) else { continue };
+    for row in &rows {
+        let (Some(start), Some(end)) = (row.start, row.end) else { continue };
         let end = end.min(p.end);
         if end < start || start >= p.end { continue; }
-        let h = field(row, "harness");
-        let model = field(row, "model");
-        let chat = field(row, "chat");
-        let agent = row["agent"].as_str();
+        let h = row.harness;
+        let model = row.model.unwrap_or_default();
+        let chat = row.chat;
+        let agent = row.agent;
         let in_map = (p.map_start..p.map_end).contains(&start);
         if in_map || (end > p.map_start && start < p.map_end) {
             let key = agent.map_or_else(|| format!("harness:{h}"), |id| format!("agent:{id}"));
@@ -197,9 +244,9 @@ fn report(p: Period, data: &Json, local: impl Fn(i64) -> NaiveDateTime) -> Json 
         // Attribute a turn and its indivisible counters to its start.
         // Activity is clipped independently into every period it touches.
         let counts = Stats {
-            turns: 1, input: row["input"].as_u64().unwrap_or(0),
-            output: row["output"].as_u64().unwrap_or(0), active: 0,
-            untracked: u64::from(row["input"].is_null() && row["output"].is_null()),
+            turns: 1, input: row.input.unwrap_or(0),
+            output: row.output.unwrap_or(0), active: 0,
+            untracked: u64::from(row.input.is_none() && row.output.is_none()),
         };
         if start < p.start && end >= p.previous {
             let mut s = if start >= p.previous { counts } else { Stats::default() };
@@ -217,7 +264,7 @@ fn report(p: Period, data: &Json, local: impl Fn(i64) -> NaiveDateTime) -> Json 
             let hour = start - i64::from(t.minute()*60 + t.second()) * 1000 - i64::from(t.nanosecond()/1_000_000);
             hours.entry(hour).or_default().add(counts);
             if longest["ms"].as_i64().is_none_or(|old| end - start > old) {
-                longest = json!({"chat":chat,"title":row["title"],"harness":h,"model":model,
+                longest = json!({"chat":chat,"title":row.title,"harness":h,"model":model,
                     "start":seconds(start),"ms":end-start});
             }
         }
@@ -230,9 +277,9 @@ fn report(p: Period, data: &Json, local: impl Fn(i64) -> NaiveDateTime) -> Json 
         total.add(s);
         providers.entry(h).or_default().0.add(s);
         models.entry((h, model)).or_default().0.add(s);
-        let account = accounts.entry((h, row["account"].as_str())).or_default();
+        let account = accounts.entry((h, row.account)).or_default();
         account.0.add(s);
-        account.1 = row["label"].as_str().or(account.1);
+        account.1 = row.label.or(account.1);
         let c = chats.entry(chat).or_insert((Stats::default(), row, end));
         c.0.add(s);
         if end >= c.2 { c.1 = row; c.2 = end; }
@@ -261,14 +308,14 @@ fn report(p: Period, data: &Json, local: impl Fn(i64) -> NaiveDateTime) -> Json 
     })));
     let chat_count = chats.len();
     let mut chats = ranked(chats.into_iter().map(|(chat,(s,row,last))| json!({
-        "chat":chat,"title":row["title"],"harness":row["harness"],"model":row["model"],"agent":row["agent"],
+        "chat":chat,"title":row.title,"harness":row.harness,"model":row.model,"agent":row.agent,
         "tokens":s.tokens(),"turns":s.turns,"active_ms":s.active,"last":seconds(last)
     })));
     chats.truncate(10);
     let lanes = ranked(lanes.into_iter().map(|(key,lane)| {
-        let h = field(lane.row, "harness");
-        let agent = lane.row["agent"].as_str();
-        let name = agent.map_or_else(|| known_harness_name(h), |a| lane.row["agent_name"].as_str().unwrap_or(a));
+        let h = lane.row.harness;
+        let agent = lane.row.agent;
+        let name = agent.map_or_else(|| known_harness_name(h), |a| lane.row.agent_name.unwrap_or(a));
         let peak = lane.cells.iter().max().filter(|&&n| n > 0)
             .and_then(|max| lane.cells.iter().position(|v| v == max)).map(|i| i+1);
         json!({"key":key,"name":name,"kind":if agent.is_some() {"agent"} else {"harness"},
@@ -289,6 +336,23 @@ fn report(p: Period, data: &Json, local: impl Fn(i64) -> NaiveDateTime) -> Json 
             "lanes":lanes},
         "rhythm":rhythm,"chats":chats
     })
+}
+
+/// Rows as the engine writes them when asked `compact`, from rows as objects.
+#[cfg(test)]
+fn compact_of(rows: &[Json]) -> Json {
+    const COLUMNS: [&str; 12] = ["chat", "agent", "harness", "model", "account", "label", "title", "agent_name",
+        "start", "end", "input", "output"];
+    let mut words = vec![Json::Null];
+    let mut places = std::collections::HashMap::<String, usize>::new();
+    let rows: Vec<Json> = rows.iter().map(|r| Json::Array(COLUMNS.iter().map(|c| match *c {
+        "start" | "end" | "input" | "output" => r[*c].clone(),
+        _ => json!(r[*c].as_str().map_or(0, |s| *places.entry(s.to_owned()).or_insert_with(|| {
+            words.push(json!(s));
+            words.len() - 1
+        }))),
+    }).collect())).collect();
+    json!({"columns": COLUMNS, "words": words, "rows": rows})
 }
 
 #[cfg(test)]
@@ -354,6 +418,29 @@ mod tests {
     }
 
     #[test]
+    fn usage_compact_rows_make_the_same_report() {
+        let now = ms("2026-12-14T12:00:00Z");
+        let mut rows = vec![row(now - 3_600_000, now - 3_000_000), row(now - 90_000_000, now - 89_000_000),
+            row(now - 8 * 86_400_000, now - 8 * 86_400_000 + 5_000)];
+        for key in ["agent", "model", "input", "output", "title", "agent_name"] {
+            rows[1][key] = Json::Null;
+        }
+        rows[2]["chat"] = json!("d");
+        rows[2]["account"] = json!("acct");
+        rows[2]["label"] = json!("Work");
+        for range in ["day", "week", "month"] {
+            let objects = report(Period::new(range, None, now, &Utc).unwrap(), &json!({"rows": rows}), utc);
+            let arrays = report(Period::new(range, None, now, &Utc).unwrap(), &compact_of(&rows), utc);
+            assert_eq!(objects, arrays, "{range}");
+        }
+        let month = report(Period::new("month", None, now, &Utc).unwrap(), &compact_of(&rows), utc);
+        assert_eq!(month["totals"]["turns"], 3);
+        assert_eq!(month["providers"][0]["untracked_turns"], 1);
+        assert_eq!(month["accounts"].as_array().unwrap().iter().filter(|a| a["label"] == "Work").count(), 1);
+        assert_eq!(month["map"]["lanes"][0]["name"], "Ada");
+    }
+
+    #[test]
     fn usage_dst_gap_and_fold_preserve_elapsed_time() {
         // European clock transitions, independent of the test machine's zone.
         for (instant, before, after, middle) in [
@@ -372,3 +459,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "usage_cost_tests.rs"]
+mod cost_tests;

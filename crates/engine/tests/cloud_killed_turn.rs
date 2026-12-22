@@ -369,6 +369,23 @@ async fn a_revived_turn_waits_for_the_machines_logins() {
 }
 
 #[tokio::test]
+async fn stop_after_recovery_prevents_the_pending_restart() {
+    let now = now_ms();
+    let disk = Disk::new()
+        .user_message("m1", now - 60_000)
+        .streaming_reply("a1", now - 30_000)
+        .open_journal();
+    let (core, requests) = disk.boot();
+    // The current-thread runtime hasn't polled the queued revival yet.
+    assert!(error_notes(&core).iter().any(|note| note.contains("resuming")));
+    core.sessions.stop_turn(CHAT).await.unwrap();
+    settle().await;
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(!core.sessions.has_run(CHAT));
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_recent_kill_resumes_the_turn() {
     let now = now_ms();
     let disk = Disk::new()

@@ -185,6 +185,7 @@ impl DeferredEngine {
 
             match Engine::assemble_runtime_with_lock(&config, auth, profile, lock).await {
                 Ok(runtime) => {
+                    tracing::debug!(target: "wavex_engine::startup", "runtime assembled");
                     let service: Arc<dyn RpcService> = runtime.core().rpc_service();
                     if let Some(port) = served_ipc_port {
                         runtime.core().sessions.set_ipc_token_file(ipc_token_file);
@@ -195,6 +196,7 @@ impl DeferredEngine {
                     } else {
                         runtime.core().sessions.set_no_ipc_port();
                     }
+                    tracing::debug!(target: "wavex_engine::startup", "agent endpoint initialized");
                     on_ready(&runtime);
                     *runtime_slot.lock().await = Some(runtime);
                     if assembled.set(service).is_err() {
@@ -204,6 +206,7 @@ impl DeferredEngine {
                         return;
                     }
                     state_tx.send_replace(DeferredState::Ready);
+                    tracing::debug!(target: "wavex_engine::startup", "workspace RPC ready");
                 }
                 Err(err) => {
                     tracing::error!(error = %err, "engine assembly failed");

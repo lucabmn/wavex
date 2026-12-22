@@ -265,6 +265,9 @@ impl RunJournal {
             let Some(chat_id) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
+            if self.shutdown_path(chat_id).is_err() {
+                continue;
+            }
             let at = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|s| s.trim().parse().ok())
@@ -502,9 +505,11 @@ impl RunJournal {
         Ok(None)
     }
 
-    pub fn stale_sessions(&self) -> Result<Vec<String>, JournalError> {
+    // List names before reading tails so a restored chat can jump ahead of
+    // large journals on a slow disk.
+    pub(crate) fn journal_ids(&self) -> Result<Vec<String>, JournalError> {
         self.flush_all();
-        let mut stale = Vec::new();
+        let mut ids = Vec::new();
         for entry in std::fs::read_dir(&self.dir)? {
             let entry = entry?;
             let path = entry.path();
@@ -514,9 +519,25 @@ impl RunJournal {
             let Some(chat_id) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            match last_valid_line(&path)? {
-                Some((_, AgentEvent::Done { .. })) | None => {}
-                Some(_) => stale.push(chat_id.to_string()),
+            if self.path_for(chat_id).is_ok() {
+                ids.push(chat_id.to_string());
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn is_stale(&self, chat_id: &str) -> Result<bool, JournalError> {
+        Ok(!matches!(
+            last_valid_line(&self.path_for(chat_id)?)?,
+            Some((_, AgentEvent::Done { .. })) | None
+        ))
+    }
+
+    pub fn stale_sessions(&self) -> Result<Vec<String>, JournalError> {
+        let mut stale = Vec::new();
+        for chat_id in self.journal_ids()? {
+            if self.is_stale(&chat_id)? {
+                stale.push(chat_id);
             }
         }
         stale.sort();

@@ -1,3 +1,4 @@
+local prefers = require("@self/prefers")
 local Icon = require("@self/icon")
 local control = require("@self/control")
 local locale = require("@self/locale")
@@ -253,7 +254,7 @@ function M.Dot(props: DotProps): Node
 		relative = true,
 		label = props.label,
 		role = if props.label then "img" else nil,
-		if props.pulse
+		if props.pulse and not prefers.software
 			then ui.div {
 				absolute = true,
 				left = 0,

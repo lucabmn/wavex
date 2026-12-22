@@ -998,6 +998,10 @@ impl Sessions {
         for (_, shared) in self.shared.borrow().iter() {
             shared.set(value.clone());
         }
+        if zgx::profile::enabled() && self.chats.borrow().as_array().is_some_and(|rows| !rows.is_empty()) {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| crate::startup_frame("sidebar chats published", "sidebar frame complete"));
+        }
         crate::boxes::computers_changed(&self.box_computers(now_seconds()));
         self.look_again();
     }

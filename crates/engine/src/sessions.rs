@@ -348,11 +348,15 @@ struct RoutedSteer {
 
 #[derive(Debug, Clone)]
 struct Revival {
+    stops_seen: u64,
     message_id: String,
     continuation: Option<String>,
 }
 
 struct Inner {
+    // Set before wiring the doc host on a deferred boot. Reads and sync
+    // proceed while only writers of a still-interrupted turn have to wait.
+    recovery: OnceLock<crate::startup::Recovery>,
     voice: crate::voice::VoiceManager,
     device_id: String,
     runtime_tasks: Mutex<HashMap<String, Vec<wavex_proto::BackgroundTask>>>,
@@ -549,6 +553,7 @@ impl SessionsEngine {
                 device_id,
                 runtime_tasks: Mutex::new(HashMap::new()),
                 command_tasks: Mutex::new(HashMap::new()),
+                recovery: OnceLock::new(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 revive_after_shutdown: std::sync::atomic::AtomicBool::new(true),
                 revivals: Mutex::new(HashMap::new()),
@@ -778,6 +783,7 @@ impl SessionsEngine {
     }
 
     pub fn retain_viewer(&self, chat_id: &str) -> Viewer {
+        self.prioritize_recovery(chat_id);
         lock(&self.inner.viewers.open)
             .entry(chat_id.to_owned())
             .or_default()
@@ -1170,7 +1176,11 @@ impl SessionsEngine {
     }
 
     pub fn any_active(&self) -> bool {
-        lock(&self.inner.statuses).values().any(is_active)
+        // An update must not replace the engine while a boot worker is
+        // settling a turn or its revival is waiting for the harness.
+        self.inner.recovery.get().is_some_and(crate::startup::Recovery::active)
+            || !lock(&self.inner.revivals_starting).is_empty()
+            || lock(&self.inner.statuses).values().any(is_active)
             || lock(&self.inner.runs)
                 .values()
                 .any(|r| r.voice_active.live())
@@ -1387,6 +1397,7 @@ impl SessionsEngine {
         stops_seen: Option<u64>,
         idle: bool,
     ) -> Result<String, EngineError> {
+        self.wait_for_recovery(chat_id).await;
         let scratch_root = self
             .inner
             .scratch_root
@@ -1721,6 +1732,9 @@ impl SessionsEngine {
         let mut runs = lock(&self.inner.runs);
         let stops = self.inner.user_stop_count(chat_id);
         let moved_on = superseded || (revival.is_some() && runs.contains_key(chat_id));
+        // A Stop can arrive after recovery scheduled a revival but before
+        // its harness is ready. Respect it at the same boundary as a retry.
+        let stops_seen = stops_seen.or_else(|| revival.as_ref().map(|r| r.stops_seen));
         let stopped = stops_seen.is_some_and(|seen| seen != stops);
         let shutting_down = stops_seen.is_some()
             && self
@@ -1739,6 +1753,9 @@ impl SessionsEngine {
                 tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
             } else {
                 tracing::info!(chat = %chat_id, stopped, "start retry abandoned");
+                if revival.is_some() {
+                    lock(&self.inner.resuming).remove(chat_id);
+                }
                 self.inner.abandon_retry(chat_id, shutting_down && !stopped);
             }
             return Ok(String::new());
@@ -2295,6 +2312,7 @@ impl SessionsEngine {
     }
 
     pub async fn interrupt(&self, chat_id: &str) -> Result<bool, EngineError> {
+        self.wait_for_recovery(chat_id).await;
         self.note_user_stop(chat_id);
         self.terminate(chat_id).await
     }
@@ -2316,6 +2334,7 @@ impl SessionsEngine {
     }
 
     pub async fn stop_turn(&self, chat_id: &str) -> Result<bool, EngineError> {
+        self.wait_for_recovery(chat_id).await;
         const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
         enum StopTarget {
             Terminate,
@@ -2471,28 +2490,65 @@ impl SessionsEngine {
         lock(&self.inner.revivals).contains_key(chat_id)
     }
 
+    pub(crate) fn defer_recovery(&self) -> crate::startup::Scan {
+        let (recovery, scan) = crate::startup::Recovery::new();
+        assert!(self.inner.recovery.set(recovery).is_ok());
+        scan
+    }
+
+    pub(crate) async fn wait_for_recovery(&self, chat_id: &str) {
+        if let Some(recovery) = self.inner.recovery.get() {
+            recovery.wait(chat_id).await;
+        }
+    }
+
+    pub(crate) fn prioritize_recovery(&self, chat_id: &str) {
+        if let Some(recovery) = self.inner.recovery.get() {
+            recovery.prioritize(chat_id);
+        }
+    }
+
     pub fn recover_stale(&self) -> Result<usize, EngineError> {
+        self.recover_boot(None)
+    }
+
+    pub(crate) fn recover_boot(&self, scan: Option<crate::startup::Scan>) -> Result<usize, EngineError> {
         const MAX_AUTO_RESUME: u32 = 3;
         const RESUME_FRESH_MS: i64 = 12 * 60 * 60 * 1000;
 
-        let mut cut_off: std::collections::BTreeMap<String, Option<i64>> = self
-            .inner
-            .journal
-            .stale_sessions()?
+        let journal = &self.inner.journal;
+        let mut pending: std::collections::BTreeMap<_, _> = journal
+            .journal_ids()?
             .into_iter()
             .map(|chat_id| (chat_id, None))
             .collect();
-        for (chat_id, at) in self.inner.journal.shutdown_interrupts()? {
-            if cut_off.contains_key(&chat_id) || self.inner.ended_by_shutdown(&chat_id) {
-                cut_off.entry(chat_id).or_insert(Some(at));
-            } else {
-                tracing::info!(chat = %chat_id, "shutdown mark over a turn that ended otherwise: ignored");
-                self.inner.journal.clear_shutdown_interrupt(&chat_id);
-            }
+        for (chat_id, at) in journal.shutdown_interrupts()? {
+            pending.insert(chat_id, Some(at));
         }
         let mut recovered = 0usize;
-        for (chat_id, shutdown_at) in cut_off {
-            self.inner.journal.clear_shutdown_interrupt(&chat_id);
+        if let Some(scan) = &scan {
+            scan.found(pending.keys().cloned());
+        }
+        while !pending.is_empty() {
+            let priority = scan.as_ref().and_then(|s| s.take_priority());
+            let (chat_id, marked_at) = priority
+                .and_then(|id| pending.remove_entry(&id))
+                .or_else(|| pending.pop_first())
+                .expect("nonempty journal list");
+            let _turn = scan.as_ref().map(|s| s.recovering(&chat_id));
+            // An unfinished tail takes precedence over a shutdown marker.
+            let shutdown_at = if journal.is_stale(&chat_id)? {
+                None
+            } else if marked_at.is_none() {
+                continue;
+            } else if self.inner.ended_by_shutdown(&chat_id) {
+                marked_at
+            } else {
+                tracing::info!(chat = %chat_id, "shutdown mark over a turn that ended otherwise: ignored");
+                journal.clear_shutdown_interrupt(&chat_id);
+                continue;
+            };
+            journal.clear_shutdown_interrupt(&chat_id);
             if lock(&self.inner.runs).contains_key(&chat_id) {
                 continue;
             }
@@ -2624,6 +2680,7 @@ impl SessionsEngine {
             lock(&self.inner.revivals).insert(
                 chat_id.clone(),
                 Revival {
+                    stops_seen: self.inner.user_stop_count(&chat_id),
                     message_id: user_id.clone(),
                     continuation,
                 },

@@ -3,7 +3,15 @@ use zgx_script::{ScriptHost, Value};
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.shared("system.popups_blur", !cfg!(windows));
-    let shared = host.shared("system.reduced_transparency", false);
+    let software = zgx_gpu::software_only();
+    host.shared("system.software_rendering", software);
+    let shared = host.shared("system.reduced_transparency", software);
+    if software {
+        // The window has no glass. Keep the solid theme even if the OS
+        // changes its transparency preference while we're running.
+        cx.ui.theme().override_reduced_motion(Some(true));
+        return;
+    }
     #[cfg(windows)]
     {
         shared.set(Value::Bool(windows::reduced()));
@@ -17,6 +25,35 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     }
     #[cfg(not(windows))]
     let _ = (cx, shared, Value::Nil);
+}
+
+#[cfg(test)]
+mod tests {
+    use zgx_script::{ScriptHost, Value, testing::TestApp};
+
+    #[test]
+    fn attaching_a_file_keeps_software_windows_on_the_raster() {
+        for software in [false, true] {
+            let path = crate::ui_dir().join("composer_fixture.luau");
+            let app = TestApp::new(|runtime| {
+                let host = ScriptHost::new(runtime, path);
+                host.shared("system.software_rendering", software);
+                host
+            });
+            app.ui.scene.borrow_mut().resize(1200., 800.);
+            app.frames(25);
+            let files = Value::from_json(r#"[{"id":"f1","kind":"file","name":"notes.md"}]"#).unwrap();
+            app.host.set_state("test_composer_cargo", files).unwrap();
+            for _ in 0..30 {
+                app.frame();
+                if software {
+                    assert!(!app.ui.scene.borrow().has_layer_shaders());
+                }
+            }
+            assert_eq!(app.error(), None);
+            assert_eq!(app.ui.scene.borrow().has_layer_shaders(), !software);
+        }
+    }
 }
 
 #[cfg(windows)]

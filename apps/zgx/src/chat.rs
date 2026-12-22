@@ -2633,6 +2633,10 @@ impl View {
         };
         self.subagents.set(Value::List(subagents.into()));
         self.messages.set(Value::List(list.into()));
+        if zgx::profile::enabled() && self.open.borrow().as_ref().is_some_and(|open| open.heard) {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| crate::startup_frame("chat transcript published", "chat frame complete"));
+        }
         self.publish_draft();
         self.after_model_moved();
     }

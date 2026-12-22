@@ -8,7 +8,7 @@ local M = {}
 
 export type Who = { id: string, name: string, src: (string | () -> string?)?, unknown: boolean? }
 
-local CUT = ui.layer_shader([[
+local CUT = if require("@self/prefers").software then nil else ui.layer_shader([[
 fn layer(input:LayerInput)->vec4<f32> {
  let w=input.size.x;
  let d=distance(input.p,vec2(input.params[0].x*w,.5*input.size.y))-input.params[0].y*w;
@@ -172,15 +172,8 @@ export type TimestampProps = { at: number, compact: boolean?, size: ("xs" | "sm"
 
 M.Timestamp = ui.component(function(props: TimestampProps): Node
 	local now = ui.use_state(os.time())
-	local timer = anime.createTimer {
-		duration = 60000,
-		loop = true,
-		onLoop = function()
-			now:set(os.time())
-		end,
-	}
-	ui.on_cleanup(function()
-		timer:cancel()
+	ui.every(60000, function()
+		now:set(os.time())
 	end)
 	local size = props.size or "sm"
 	return ui.text {

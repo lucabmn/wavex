@@ -272,7 +272,16 @@ local function window_row(w: Window): Node
 	}
 end
 
-local function badge_row(a: Account): Node
+-- When each account shown was last asked, by its id: a provider asked again moves this, and the line that says so, not the
+-- account's block (built again, its bars would fill again from nothing).
+local checked = ui.state("usage_limits_checked", {} :: { [string]: number })
+
+-- An account's place among those shown: the same id may stand under two providers.
+local function place(harness: string, group: string?, id: string): string
+	return `{harness}/{group or ""}/{id}`
+end
+
+local function badge_row(a: Account, key: string): Node
 	return ui.row {
 		w_full = true,
 		h = 24,
@@ -295,7 +304,8 @@ local function badge_row(a: Account): Node
 		if a.fetched
 			then ui.text {
 				function(): string
-					return ui.t("usage.limits.checked", { ago = locale.ago(model.clock:get() - (a.fetched :: number)) }):get()
+					local at = checked:get()[key] or (a.fetched :: number)
+					return ui.t("usage.limits.checked", { ago = locale.ago(model.clock:get() - at) }):get()
 				end,
 				literal = true,
 				shrink = 0,
@@ -353,12 +363,12 @@ local function error_row(a: Account): Node
 	}
 end
 
-local function account_block(a: Account): Node
+local function account_block(a: Account, key: string): Node
 	local rows: { [any]: any } = {
 		class = "usage-account",
 		w_full = true,
 		gap = "$space.2",
-		badge_row(a),
+		badge_row(a, key),
 	}
 	if a.error then
 		table.insert(rows, error_row(a))
@@ -409,7 +419,7 @@ local function provider_block(p: Provider): Node
 				table.insert(inner, parts.rule())
 			end
 			first = false
-			table.insert(inner, account_block(a))
+			table.insert(inner, account_block(a, place(p.harness, g.name, a.id)))
 		end
 	end
 	return parts.frame {
@@ -496,7 +506,7 @@ local function signature(list: { Provider }): string
 		for _, g in p.groups do
 			table.insert(out, g.name or "")
 			for _, a in g.accounts do
-				table.insert(out, `{a.id}|{a.email}|{a.plan}|{a.active}|{a.error or ""}|{a.fetched or ""}|{a.banked or ""}|{#(a.resets or {})}`)
+				table.insert(out, `{a.id}|{a.email}|{a.plan}|{a.active}|{a.error or ""}|{a.fetched ~= nil}|{a.banked or ""}|{#(a.resets or {})}`)
 				for _, w in a.windows do
 					table.insert(out, `{w.label}:{w.used}:{w.resets or ""}`)
 				end
@@ -531,6 +541,19 @@ end
 
 function M.Section(): Node
 	local providers = ui.computed(M.providers)
+	ui.effect(function()
+		local at: { [string]: number } = {}
+		for _, p in providers:get() do
+			for _, g in p.groups do
+				for _, a in g.accounts do
+					if a.fetched then
+						at[place(p.harness, g.name, a.id)] = a.fetched
+					end
+				end
+			end
+		end
+		checked:set(at)
+	end)
 	ui.effect(function()
 		local key = device_key()
 		if key ~= "" then
@@ -625,5 +648,9 @@ function M.Section(): Node
 		},
 	}
 end
+
+-- For the usage hubs' accounts (screens/usage/hubs.luau): the same window rows, in the same grid.
+M.WindowRow = window_row
+M.grid = grid
 
 return M

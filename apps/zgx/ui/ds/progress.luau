@@ -1,3 +1,4 @@
+local prefers = require("@self/prefers")
 local motion = require("@self/motion")
 local control = require("@self/control")
 local locale = require("@self/locale")
@@ -165,6 +166,25 @@ M.ProgressRing = ui.component(function(props: RingProps): Node
 	local spin = props.value == nil
 	local stroke = math.max(1.5, size / 8)
 	local GROOVE = 0.18
+	if prefers.software then
+		return ui.canvas {
+			w = size,
+			h = size,
+			shrink = 0,
+			role = "status",
+			label = function()
+				return said(props.label, get())
+			end,
+			draw = function(c, w, h)
+				local r = (w - stroke) / 2
+				local v = math.clamp(get() or (if spin then 0.7 else 0), 0, 1)
+				c:stroke(ui.path():arc(w / 2, h / 2, r, 0, 360), "$wavex.secondary.hover", stroke)
+				if v > 0 then
+					c:stroke(ui.path():arc(w / 2, h / 2, r, -90, 360 * v), ink(props.tone), stroke, { cap = "round" })
+				end
+			end,
+		}
+	end
 	local ring = ui.ref()
 	if not spin then
 		ui.effect(function()

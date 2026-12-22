@@ -1,3 +1,4 @@
+local software = require("@self/prefers").software
 local M = {}
 
 M.BAR, M.GAP, M.FLOOR, M.H = 3, 3, 0.08, 16
@@ -65,7 +66,7 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any }): Node
 		top = 0,
 		bottom = 0,
 		items = "center",
-		gap = M.GAP,
+		gap = ui.raw(M.GAP, "match the six-pixel pitch of the waveform baseline"),
 	}
 	for i = M.COUNT, 1, -1 do
 		table.insert(row, bar(levels, i))
@@ -90,12 +91,12 @@ M.VoiceWave = ui.component(function(props: { levels: any, phase: any }): Node
 		min_w = 24,
 		overflow = "hidden",
 		fade_x = { 28, 0 },
-		layer_shader = SWEEP,
-		layer_clock = true,
+		layer_shader = if software then nil else SWEEP,
+		layer_clock = not software,
 		layer_on = function(): boolean
 			return phase:get() == "finalizing"
 		end,
-		ui.show(waiting, baseline(0, true), ui.div {
+		if software then ui.row(row) else ui.show(waiting, baseline(0, true), ui.div {
 			absolute = true,
 			left = 0,
 			right = 0,

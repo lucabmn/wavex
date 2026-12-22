@@ -16,6 +16,7 @@ beta = []
 layout_probe = []
 
 [dependencies]
+tempfile = "3"
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"] }
 zgx = { git = "https://github.com/zeronsh/zgx", rev = "95e8d09ea1d50ac2e2a59e2384d5360168998659" }
 zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "95e8d09ea1d50ac2e2a59e2384d5360168998659", features = ["mimalloc", "terminal", "webkitgtk"] }
@@ -108,9 +109,6 @@ codegen-units = 1
 
 [build-dependencies]
 embed-resource = "3.0.11"
-
-[dev-dependencies]
-tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }

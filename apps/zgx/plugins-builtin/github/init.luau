@@ -5,8 +5,9 @@ local Badge = require("./badge")
 local CardRow = require("./card_row")
 local pulls = require("./pulls")(wavex)
 local watch = require("./watch")(wavex, pulls)
-local Viewer = require("./viewer")(wavex, pulls)
-local Board = require("./board")(wavex, pulls, Viewer)
+-- Keep watching pull requests even if neither view has opened.
+local viewer: (({ tab: any }) -> Node)? = nil
+local board: (({ page: any, panel: any? }) -> Node)? = nil
 require("./notices")(wavex, watch)
 
 wavex.place {
@@ -56,10 +57,14 @@ require("./git_history")(wavex, pulls)
 
 wavex.place {
 	at = "slot:wavex.panel.details",
-	after = require("./panel_row")(wavex, watch),
+	after = function(): Node
+		return require("./panel_row")(wavex, watch)()
+	end,
 }
 
 wavex.tab("github-pr", function(tab: any): Node
+	local Viewer = viewer or require("./viewer")(wavex, pulls)
+	viewer = Viewer
 	return Viewer { tab = tab }
 end)
 
@@ -68,6 +73,8 @@ wavex.page {
 	title = wavex.t("page.pulls"),
 	icon = "pull-request",
 	build = function(page: any): Node
+		local Board = board or require("./board")(wavex, pulls)
+		board = Board
 		return Board { page = page, panel = wavex.context("panel") }
 	end,
 }

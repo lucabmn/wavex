@@ -21,24 +21,19 @@ pub fn title(module: &str) -> String {
         .join(" › ")
 }
 
-pub fn catalog(ui: &Path) -> serde_json::Value {
-    let mut screens = Vec::new();
-    for (rel, path) in super::live::files(&ui.join("screens"), |rel| rel.ends_with(".luau")) {
-        let Ok(source) = std::fs::read_to_string(&path) else { continue };
-        let rel = format!("screens/{rel}");
-        let module = module_of(&rel);
-        if module.starts_with("@app/screens/onboarding") {
-            continue;
-        }
-        screens.push(serde_json::json!({
-            "module": module,
-            "file": rel,
-            "title": title(&module),
-            "description": describe(&source),
-            "elements": elements(&source),
-        }));
+pub fn catalog_entry(rel: &str, bytes: &[u8]) -> Option<serde_json::Value> {
+    if !rel.starts_with("screens/") || !rel.ends_with(".luau") || rel.starts_with("screens/onboarding") {
+        return None;
     }
-    serde_json::json!({ "screens": screens })
+    let source = std::str::from_utf8(bytes).ok()?;
+    let module = module_of(rel);
+    Some(serde_json::json!({
+        "module": module,
+        "file": rel,
+        "title": title(&module),
+        "description": describe(source),
+        "elements": elements(source),
+    }))
 }
 
 pub fn elements(source: &str) -> Vec<String> {
@@ -148,7 +143,10 @@ mod tests {
     #[test]
     fn the_catalog_says_what_each_screen_draws_and_the_elements_it_names() {
         let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
-        let catalog = catalog(&ui);
+        let root = tempfile::tempdir().unwrap();
+        super::super::live::sync_wavex(&ui, root.path()).unwrap();
+        let file = root.path().join(super::super::live::WAVEX).join(".catalog.json");
+        let catalog: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         let screens = catalog["screens"].as_array().unwrap();
         let bar = screens.iter().find(|s| s["module"] == "@app/screens/shell/title_bar").unwrap();
         assert_eq!(bar["file"], "screens/shell/title_bar.luau");

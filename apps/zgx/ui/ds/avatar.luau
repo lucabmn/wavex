@@ -1,3 +1,4 @@
+local prefers = require("@self/prefers")
 local palette = require("@self/palette")
 
 export type Props = {
@@ -78,7 +79,8 @@ local function waves(props: Props): Node
 		rounded = "$radius.full",
 		overflow = "hidden",
 		label = props.label,
-		bg_shader = WAVES,
+		bg = if prefers.software then `$palette.{hue(0)}.500` else nil,
+		bg_shader = if prefers.software then nil else WAVES,
 		shader_params = { colors[1], colors[2], colors[3], { next(), next(), next(), next() } },
 	}
 end

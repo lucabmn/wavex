@@ -14,6 +14,7 @@ mod box_web;
 mod boxes;
 mod cloud;
 mod usage;
+mod usage_hubs;
 mod dev;
 mod dictation;
 mod dock;
@@ -185,6 +186,7 @@ fn raise_open_files() {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    zgx::profile::mark("desktop main");
     #[cfg(unix)]
     raise_open_files();
     let argv: Vec<String> = std::env::args().collect();
@@ -293,6 +295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     compile_ahead(&screen)?;
+    zgx::profile::mark("compilation scheduled");
     if matches!(screen, Screen::Onboarding | Screen::Main | Screen::Dock) {
         engine::start_ahead();
     }
@@ -422,7 +425,27 @@ fn open(cx: &mut WindowContext, entry: &str, inspect: bool) {
     }
 }
 
+thread_local! {
+    static STARTUP_FRAMES: std::cell::OnceCell<zgx::frame::FrameClock> = const { std::cell::OnceCell::new() };
+}
+
+/// Publication can precede a long first layout. Allow one full frame, then
+/// mark when the window is servicing its next refresh (ZGX_PROFILE only).
+fn startup_frame(published: &'static str, ready: &'static str) {
+    zgx::profile::mark(published);
+    if let Some(frames) = STARTUP_FRAMES.with(|slot| slot.get().cloned()) {
+        engine::get().spawn(async move {
+            frames.next().await;
+            frames.next().await;
+            zgx::profile::mark(ready);
+        });
+    }
+}
+
 fn open_main(cx: &mut WindowContext, inspect: bool) {
+    if zgx::profile::enabled() {
+        STARTUP_FRAMES.with(|slot| { let _ = slot.set(cx.frames.clone()); });
+    }
     if cfg!(feature = "beta") {
         let from = engine::data_dir().map(|dir| dir.join("ui-settings.json"));
         let state = zgx_script::app_data_dir(APP_ID).map(|dir| dir.join("script-state").join("app.luau"));
@@ -431,6 +454,7 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     let live = plugins::prepare_live();
     zgx::profile::mark("templates laid");
     let host = script_host_at(cx, live, "app.luau");
+    zgx::profile::mark("main host installed");
     host.shared("window", "main");
     dock::main_opened(cx, &host);
     plugins::install(cx, &host);
@@ -657,6 +681,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     boxes::install(&host);
     cloud::install(cx, &host);
     usage::install(&host);
+    usage_hubs::install(&host);
     sessions::install(cx, &host);
     updates::install(&host);
     projects::install(&host);
@@ -787,8 +812,13 @@ fn serve_with(
     chrome: Option<zgx::compose::View>,
     role: menu_bar::Role,
 ) -> zgx::compose::ViewHandle {
+    zgx::profile::mark("loading scripts");
     let _ = host.reload();
     cx.tasks.spawn(host.watch(Duration::from_millis(250)));
+    if zgx::profile::enabled() {
+        let (compiled, _, _, hits, _) = zgx_script::compile_ahead_counts();
+        zgx::profile::mark(&format!("scripts loaded ({compiled} precompiled, {hits} hits)"));
+    }
     if inspect {
         zgx_script::inspect::prepare();
     }
@@ -986,7 +1016,8 @@ fn wavex_window(width: f64, height: f64) -> WindowOptions {
         height,
         decorations: cfg!(target_os = "macos"),
         titlebar: Titlebar::Inset,
-        glass: Some(wavex_glass()),
+        // Glass implies a transparent surface, which rules out zgx's 1x raster.
+        glass: (!zgx_gpu::software_only()).then(wavex_glass),
         caption_height: Some(38.),
         ..Default::default()
     }
@@ -1118,6 +1149,13 @@ mod ui_path_tests {
 
 #[cfg(test)]
 mod glass_tests {
+    #[test]
+    fn software_windows_allow_the_raster() {
+        let options = super::wavex_window(1240., 820.);
+        assert_eq!(options.is_transparent(), !zgx_gpu::software_only());
+        assert_eq!(options.renderer, None);
+    }
+
     #[test]
     fn the_window_s_glass_is_plain_everywhere() {
         let glass = super::wavex_glass();

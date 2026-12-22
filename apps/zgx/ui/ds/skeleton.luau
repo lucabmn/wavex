@@ -1,3 +1,4 @@
+local prefers = require("@self/prefers")
 local M = {}
 
 export type Props = { w: any?, h: number?, w_full: boolean?, grow: number?, rounded: string? }
@@ -12,7 +13,7 @@ function M.Bar(props: Props): Node
 		rounded = props.rounded or "$radius.sm",
 		bg = "$wavex.secondary.hover",
 		aria_hidden = true,
-		opacity = ui.loop { from = 0.55, to = 1, duration = 900, yoyo = true, ease = "inOut(2)", fps = 30 },
+		opacity = if prefers.software then 0.8 else ui.loop { from = 0.55, to = 1, duration = 900, yoyo = true, ease = "inOut(2)", fps = 30 },
 	}
 end
 

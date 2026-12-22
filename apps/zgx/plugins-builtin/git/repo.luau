@@ -43,7 +43,6 @@ local SAFETY = 60000
 local MAX_LINES = 2000
 
 return function(wavex: any)
-	local gitds = require("@ds/git")
 	local M = {}
 
 	function M.problem(err: any): Problem
@@ -357,6 +356,7 @@ return function(wavex: any)
 					if lines[#lines] == "" then
 						table.remove(lines)
 					end
+					local gitds = require("@ds/git")
 					done({ lines = gitds.parse(lines, MAX_LINES), cut = d.cut or #lines > MAX_LINES })
 				end, function(err: any)
 					done({ problem = M.problem(err) })

@@ -1763,6 +1763,39 @@
         "description": "隐藏 {name} 自带的 MCP 服务器和连接器，让它只使用「设置 → MCP」中的服务器，避免重复和多余的 token。",
         "unavailable": "{name} 无法隐藏自带的 MCP 服务器，会与 Wavex 的一起使用。",
         "terms": "mcp 服务器 连接器 内置 重复 token chatgpt 应用 claude.ai 自带 隐藏"
+      },
+      "hubs": {
+        "title": "用量中枢",
+        "terms": "cliproxyapi 中枢 用量 额度 来源 管理密钥 代理",
+        "description": "显示你已在运行的 CLIProxyAPI 中枢上各账户的套餐额度。Wavex 只读取它们：不会启动中枢、不在中枢登录，也不会通过它发送对话。",
+        "add": "连接中枢",
+        "add_description": "通过地址和管理密钥",
+        "add_title": "连接用量中枢",
+        "edit_title": "编辑 {name}",
+        "form_body": "Wavex 从 {device} 读取中枢的账户及其额度。密钥只保存在该设备上。",
+        "connect": "连接",
+        "save": "保存",
+        "checking": "正在检查中枢…",
+        "name": "名称",
+        "name_placeholder": "家用中枢",
+        "url": "地址",
+        "key": "管理密钥",
+        "key_hint": "中枢管理 API 的密钥。",
+        "key_kept": "已设置密钥。留空则保留原密钥。",
+        "key_set": "已设置",
+        "error_url": "请输入中枢的地址。",
+        "error_key": "请输入中枢的管理密钥。",
+        "added": "已连接 {name}",
+        "saved": "已保存 {name}",
+        "remove_title": "移除 {name}？",
+        "remove_body": "Wavex 将不再读取其账户的额度。中枢及其账户保持不变。",
+        "remove": "移除",
+        "remove_named": "移除 {name}",
+        "edit": "编辑 {name}",
+        "couldnt_remove": "无法移除 {name}",
+        "reading": "正在读取…",
+        "read": "{accounts} · 读取于{ago}",
+        "cant_read": "无法读取"
       }
     },
     "devices": {
@@ -5885,6 +5918,21 @@
       "body_day": "今天还没有智能体或对话工作。一旦开始，轮次、时长和 Token 会显示在这里。",
       "body_week": "过去 7 天没有智能体或对话工作。一旦开始，轮次、时长和 Token 会显示在这里。",
       "body_month": "过去 30 天没有智能体或对话工作。一旦开始，轮次、时长和 Token 会显示在这里。"
+    },
+    "hubs": {
+      "title": "CLIProxyAPI · {name}",
+      "line": "{accounts} · 读取于{ago}",
+      "reading": "正在读取中枢…",
+      "failed_line": "无法读取中枢",
+      "failed_since": "无法读取中枢 · 上次读取于{ago}",
+      "no_accounts": "此中枢还没有账户。",
+      "off": "已在中枢停用",
+      "off_line": "已在中枢停用。",
+      "unsupported": "Wavex 不读取 {provider} 的额度；下方列出了它的模型。",
+      "models": "{n, plural, other {# 个模型}}",
+      "reset_used": "已使用重置",
+      "reset_failed": "无法使用重置",
+      "settings": "中枢设置"
     }
   },
   "boxes": {
@@ -5942,6 +5990,17 @@
       "later_on": "{device} 已离线。待其恢复在线后会删除 Box。",
       "later": "离线电脑上的 Box 会在其恢复在线后删除。",
       "title": "删除对话和 Box？"
+    }
+  },
+  "usage_hubs": {
+    "unknown_provider": "其他",
+    "error": {
+      "failed": "无法读取此中枢。请稍后重试。",
+      "unreachable": "无法通过此地址连接到中枢。请检查 URL，并确认中枢正在运行。",
+      "unauthorized": "中枢拒绝了管理密钥。请检查为其管理 API 设置的密钥。",
+      "not_a_hub": "此地址有响应，但不是 CLIProxyAPI 中枢。请检查 URL。",
+      "offline": "该设备已离线，暂时无法查询它的中枢。",
+      "timeout": "中枢响应超时。请稍后重试。"
     }
   }
 }

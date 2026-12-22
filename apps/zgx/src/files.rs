@@ -657,7 +657,10 @@ impl Files {
             if !root.is_absolute() {
                 return Ok(Value::Nil);
             }
-            return Ok(local_artwork(&root).map_or(Value::Nil, found));
+            // The sidebar asks for all project logos at once. Even a local
+            // checkout can be on a sleeping disk or a network share.
+            let art = crate::plugins::off_thread(move || local_artwork(&root)).await.flatten();
+            return Ok(art.map_or(Value::Nil, found));
         }
         let params = self.params(Some(target)).await?;
         for path in ARTWORK_PATHS {

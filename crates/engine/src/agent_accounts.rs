@@ -28,6 +28,7 @@ pub struct RelayedCallback {
     pub location: Option<String>,
 }
 
+pub(crate) mod usage_hubs;
 mod api_keys;
 #[path = "box_link/accounts.rs"]
 mod box_accounts;
@@ -596,6 +597,7 @@ struct CachedClaudeCredentials {
 }
 
 struct Inner {
+    hubs: tokio::sync::OnceCell<Arc<usage_hubs::Hubs>>,
     config: AgentAccountsConfig,
     http: reqwest::Client,
     endpoints: ProbeEndpoints,
@@ -687,6 +689,7 @@ impl AgentAccounts {
             .unwrap_or_default();
         Self {
             inner: Arc::new(Inner {
+                hubs: tokio::sync::OnceCell::new(),
                 config,
                 http,
                 endpoints,

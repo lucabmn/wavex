@@ -1,3 +1,4 @@
+local prefers = require("@self/prefers")
 local tree_line = require("@self/tree_line")
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
@@ -3326,7 +3327,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 						end,
 					},
 				}
-				if cut then
+				if cut and not prefers.software then
 					held.layer_shader = NOTCH
 					local half = EMPTY_TILE / 2 + EMPTY_GAP
 					local radius = ((ui.theme.get("radius.sm") :: number?) or 4) + EMPTY_GAP

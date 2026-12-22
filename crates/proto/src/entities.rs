@@ -1506,6 +1506,85 @@ pub struct AgentAccount {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UsageHub {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub api: Option<String>,
+    pub state: String,
+    pub error: Option<String>,
+    pub fetched_at: Option<i64>,
+    pub accounts: Vec<UsageHubAccount>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageHubAccount {
+    pub id: String,
+    pub auth_index: String,
+    pub provider: String,
+    pub harness: Option<HarnessId>,
+    pub email: Option<String>,
+    pub plan_label: Option<String>,
+    pub disabled: bool,
+    pub usage_windows: Vec<AgentUsageWindow>,
+    pub usage_fetched_at: Option<i64>,
+    pub usage_error: Option<String>,
+    pub codex_reset_credits: Option<CodexResetCredits>,
+    pub models: Vec<String>,
+    pub unsupported: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListUsageHubsParams {
+    #[serde(default)]
+    pub force: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_device_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddUsageHubParams {
+    pub name: Option<String>,
+    pub url: String,
+    pub management_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_device_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateUsageHubParams {
+    pub id: String,
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub management_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_device_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveUsageHubParams {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_device_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UseUsageHubResetParams {
+    pub hub_id: String,
+    pub account_id: String,
+    pub credit_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_device_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CodexResetCredits {
     pub available_count: u64,
     pub credits: Vec<CodexResetCredit>,

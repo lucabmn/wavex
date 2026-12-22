@@ -988,8 +988,15 @@ fn install_windows_cli_shim(bin_dir: &Path, exe: &Path, is_real_wavex_exe: bool)
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
             Err(_) => false,
         };
+        // The current hard link has already been hashed and compared by
+        // open file identity. Keep its verified handle alive through this
+        // check instead of reading the entire engine executable twice.
+        let digest = || match &exe_state {
+            ExistingWindowsExe::Managed { already_current: true, sha256, .. } => Some(sha256.clone()),
+            _ => file_sha256_hex(exe),
+        };
         if marker_safe
-            && let Some(exe_sha256) = file_sha256_hex(exe)
+            && let Some(exe_sha256) = digest()
         {
             let final_marker_body = format!(
                 "{WINDOWS_EXE_MARKER_HEADER}sha256={exe_sha256}\ntarget={}\n",

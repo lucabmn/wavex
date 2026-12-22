@@ -221,9 +221,27 @@ local function the_map(map: any, side: number, label_w: number, right_w: number)
 		local cell = math.clamp(s.cell + dc, 1, CELLS)
 		selected:set({ lane = lane, cell = cell })
 	end
+	-- What every lane's squares share, written once a map and not once a square: each half hour's span by the clock,
+	-- and a square's words for the time it held (most squares of most lanes hold none).
+	local spans: { string } = {}
+	for ci = 1, CELLS do
+		spans[ci] = model.half_hour(start + (ci - 1) * HALF)
+	end
+	local tips: { [string]: string } = {}
+	local function tip_for(ci: number, ms: number, later: boolean): string
+		local key = if later then `{ci}:later` else `{ci}:{ms}`
+		local tip = tips[key]
+		if not tip then
+			tip = if later
+				then ui.t("usage.map.tip_later", { span = spans[ci] }):get()
+				else ui.t("usage.map.tip", { span = spans[ci], active = model.duration(ms) }):get()
+			tips[key] = tip
+		end
+		return tip
+	end
 	local rows: { [any]: any } = { w_full = true, gap = "$wavex.space.hair" }
 	for li, lane in lanes do
-		local cells: { [any]: any } = { items = "center", gap = "$wavex.space.hair", shrink = 0 }
+		local cells: { [any]: any } = { relative = true, items = "center", gap = "$wavex.space.hair", shrink = 0 }
 		-- The square chosen in this lane (0: none here). Each square follows its lane's, not the choice itself: a pointer
 		-- moving over the map wakes the squares of the lanes it touches, not every square of every lane.
 		local chosen = ui.computed(function(): number
@@ -236,11 +254,8 @@ local function the_map(map: any, side: number, label_w: number, right_w: number)
 			local later = current ~= nil and ci > current
 			local level = shade(ms / HALF / 1000)
 			local elapsed: (() -> number)? = nil
-			local tip = if later
-				then ui.t("usage.map.tip_later", { span = model.half_hour(at) }):get()
-				else ui.t("usage.map.tip", { span = model.half_hour(at), active = model.duration(ms) }):get()
 			local extra: { [any]: any } = {
-				tooltip = tip,
+				tooltip = tip_for(ci, ms, later),
 				tooltip_delay = 500,
 				opacity = if later then 0.45 else nil,
 				on_hover = function(inside: boolean)
@@ -255,28 +270,28 @@ local function the_map(map: any, side: number, label_w: number, right_w: number)
 				extra.border = 1
 				extra.border_color = "$text.tertiary"
 			end
-			table.insert(cells, ui.div {
-				relative = true,
-				shrink = 0,
-				square(level, size(), extra, elapsed, ms),
-				-- Built only where it shows: hundreds of squares otherwise each pay for an edge that one of them wears.
-				ui.show(function(): boolean
-					return chosen:get() == ci
-				end, function(): Node
-					return ui.div {
-						absolute = true,
-						left = -2,
-						top = -2,
-						right = -2,
-						bottom = -2,
-						rounded = "$radius.sm",
-						border = 1,
-						border_color = "$text.primary",
-						pointer_events = "none",
-					}
-				end),
-			})
+			table.insert(cells, square(level, size(), extra, elapsed, ms))
 		end
+		-- The edge round the chosen square: one a lane, over the square it moves to (squares a side apart, `GAP` between),
+		-- not one built into each of hundreds of squares.
+		local step = size() + GAP
+		table.insert(cells, ui.show(function(): boolean
+			return chosen:get() > 0
+		end, function(): Node
+			return ui.div {
+				absolute = true,
+				left = function(): number
+					return (chosen:get() - 1) * step - 2
+				end,
+				top = -2,
+				w = size() + 4,
+				h = size() + 4,
+				rounded = "$radius.sm",
+				border = 1,
+				border_color = "$text.primary",
+				pointer_events = "none",
+			}
+		end))
 		local name = ui.row {
 			w = if label_w > 0 then label_w else nil,
 			grow = if label_w > 0 then nil else 1,
@@ -483,8 +498,13 @@ function M.Section(): Node
 			if not ran(r.map) then
 				return "empty"
 			end
-			-- The squares' side follows the room: the map is built again as it changes.
-			local label, side, right = fit(parts.width:get())
+			-- The squares' side follows the room: the map is built again as it changes, and only once the room is known
+			-- (the page's first frame ever), not for a guess and again for the room.
+			local width = parts.width:get()
+			if width <= 0 then
+				return "loading"
+			end
+			local label, side, right = fit(width)
 			return `map:{tostring(model.grid:get())}:{label}:{right}:{side}`
 		end, function(key: string): Node
 			if key == "loading" then
@@ -533,6 +553,9 @@ local function the_rhythm(rhythm: { { number } }): Node
 	return ui.presence(function(): string
 		-- The map's columns: an hour here spans the map's two half hours, so the hours line up down the page.
 		local width = parts.width:get()
+		if width <= 0 then
+			return nil :: any
+		end
 		local label, side = fit(width)
 		if label == 0 then
 			-- Narrow: short weekdays, and the squares in what is left.
