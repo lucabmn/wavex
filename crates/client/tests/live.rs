@@ -837,7 +837,7 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
     );
 
     drop(relay);
-    host.set_presence(wavex_client_now() - 60_000);
+    host.set_presence(wavex_client_now() - 300_000);
     until("the host to read offline", 10, || {
         client.workspace().device(HOST).is_some_and(|d| !d.online)
     })

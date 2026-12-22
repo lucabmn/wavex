@@ -71,7 +71,7 @@ impl Computer {
     }
 
     fn away(&self) {
-        self.registry.set_presence(now_ms() - 60_000);
+        self.registry.set_presence(now_ms() - 300_000);
     }
 }
 

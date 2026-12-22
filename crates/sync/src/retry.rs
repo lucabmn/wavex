@@ -54,8 +54,9 @@ pub fn minimum(error: &Error) -> Duration {
 }
 
 pub fn http_floor(status: u16, headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> Duration {
+    // A 401 is mostly a token that ran out moments ago: the next try carries a fresh one.
     let floor = match status {
-        401 | 403 => REFUSED,
+        403 => REFUSED,
         429 => Duration::from_secs(30),
         _ => Duration::ZERO,
     };
@@ -85,6 +86,8 @@ mod tests {
             .status(status).header("Retry-After", "30").body(None).unwrap());
         assert_eq!(minimum(&error(503u16)), Duration::from_secs(30));
         assert_eq!(minimum(&error(403)), Duration::from_secs(600));
+        let expired = tokio_tungstenite::tungstenite::http::Response::builder().status(401).body(None).unwrap();
+        assert_eq!(minimum(&Error::Http(expired)), Duration::ZERO);
         let samples: Vec<_> = (0..100).map(|_| Backoff::default().next_delay(REFUSED) - REFUSED).collect();
         assert!(samples.iter().all(|d| d.as_millis() <= 1000));
         assert!(samples.iter().any(|d| d.as_millis() < 500));
