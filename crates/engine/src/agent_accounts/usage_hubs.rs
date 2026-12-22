@@ -1,5 +1,6 @@
-//! Device-local CLIProxyAPI subscriptions. Nothing opens the store, builds an
-//! HTTP client or schedules work until a window asks for hubs.
+//! Device-local CLIProxyAPI subscriptions and optional chat credentials.
+mod chats;
+pub(crate) use chats::{check_target, is_hub};
 mod client;
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,8 @@ type Result<T> = std::result::Result<T, &'static str>;
 // private file so an interrupted URL edit cannot associate a key with a new host.
 #[derive(Clone, Serialize, Deserialize)]
 struct Stored {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat: Option<chats::Chat>,
     key: String,
     snapshot: UsageHub,
     checked_at: i64,
@@ -52,7 +55,16 @@ pub(crate) async fn handle(
     method: &str,
     params: Value,
 ) -> std::result::Result<RpcReply, RpcError> {
-    let hubs = accounts
+    hubs(accounts)
+        .await
+        .map_err(|e| RpcError::Failed(e.into()))?
+        .dispatch(method, params)
+        .await
+        .map_err(|e| RpcError::Failed(e.into()))
+}
+
+async fn hubs(accounts: &AgentAccounts) -> Result<&Arc<Hubs>> {
+    accounts
         .inner
         .hubs
         .get_or_try_init(|| async {
@@ -68,10 +80,6 @@ pub(crate) async fn handle(
             .map_err(|_| STORAGE)?
         })
         .await
-        .map_err(|e| RpcError::Failed(e.into()))?;
-    hubs.dispatch(method, params)
-        .await
-        .map_err(|e| RpcError::Failed(e.into()))
 }
 
 // Never format a deserialization error containing the supplied input.
@@ -92,12 +100,14 @@ impl Hubs {
             .timeout(DEADLINE)
             .build()
             .map_err(|_| "unreachable")?;
-        Ok(Arc::new(Self {
+        let hubs = Arc::new(Self {
             path,
             client,
             entries: Mutex::new(entries),
             active: Mutex::new(None),
-        }))
+        });
+        hubs.poll_models();
+        Ok(hubs)
     }
 
     async fn dispatch(self: &Arc<Self>, method: &str, data: Value) -> Result<RpcReply> {
@@ -116,8 +126,10 @@ impl Hubs {
                 let p: AddUsageHubParams = params(data)?;
                 let url = client::normalize(&p.url)?;
                 let mut entry = Stored {
+                    chat: None,
                     key: p.management_key.trim().to_owned(),
                     snapshot: UsageHub {
+                        use_for_chats: false,
                         id: new_id(),
                         name: p.name.unwrap_or_default(),
                         url,
@@ -130,7 +142,8 @@ impl Hubs {
                     checked_at: 0,
                     gate: Arc::default(),
                 };
-                self.validate(&mut entry).await?;
+                self.validate(&mut entry, p.use_for_chats, p.client_key)
+                    .await?;
                 let hub = entry.snapshot.clone();
                 self.commit(move |entries| entries.push(entry)).await?;
                 self.watch().await;
@@ -139,15 +152,15 @@ impl Hubs {
             methods::UPDATE_USAGE_HUB => {
                 let p: UpdateUsageHubParams = params(data)?;
                 let (mut entry, _guard) = self.acquire(&p.id).await?;
-                if let Some(name) = p.name {
+                if let Some(name) = p.name.clone() {
                     entry.snapshot.name = name;
                 }
                 let previous = entry.snapshot.url.clone();
-                if let Some(url) = p.url {
-                    entry.snapshot.url = client::normalize(&url)?;
+                if let Some(url) = &p.url {
+                    entry.snapshot.url = client::normalize(url)?;
                 }
                 let changed = previous != entry.snapshot.url;
-                if let Some(key) = p.management_key {
+                if let Some(key) = &p.management_key {
                     entry.key = key.trim().to_owned();
                 } else if changed
                     && client::origin(&previous)? != client::origin(&entry.snapshot.url)?
@@ -157,8 +170,19 @@ impl Hubs {
                 if changed {
                     entry.snapshot.api = None;
                     entry.snapshot.accounts.clear();
+                    entry.chat = None;
                 }
-                self.validate(&mut entry).await?;
+                if p.use_for_chats == Some(false)
+                    && p.url.is_none()
+                    && p.management_key.is_none()
+                    && p.name.is_none()
+                {
+                    entry.chat = None;
+                    entry.snapshot.use_for_chats = false;
+                } else {
+                    self.validate(&mut entry, p.use_for_chats, p.client_key)
+                        .await?;
+                }
                 self.replace(entry).await?
             }
             methods::REMOVE_USAGE_HUB => {
@@ -179,7 +203,12 @@ impl Hubs {
         RpcReply::value(&hub).map_err(|_| STORAGE)
     }
 
-    async fn validate(&self, entry: &mut Stored) -> Result<()> {
+    async fn validate(
+        &self,
+        entry: &mut Stored,
+        enabled: Option<bool>,
+        key: Option<String>,
+    ) -> Result<()> {
         if entry.key.is_empty() || reqwest::header::HeaderValue::from_str(&entry.key).is_err() {
             return Err("unauthorized");
         }
@@ -191,7 +220,15 @@ impl Hubs {
         if hub.name.contains(&entry.key) || hub.url.contains(&entry.key) {
             return Err("Remove the management key from the name or address.");
         }
-        self.read(entry).await
+        hub.use_for_chats = enabled.unwrap_or(hub.use_for_chats);
+        if hub.use_for_chats {
+            chats::check_url(&hub.url)?;
+        }
+        self.read(entry).await.map_err(|e| match e {
+            "unreachable" if entry.snapshot.use_for_chats => "The hub is unreachable.",
+            _ => e,
+        })?;
+        self.configure_chat(entry, key).await
     }
 
     async fn read(&self, entry: &mut Stored) -> Result<()> {
@@ -251,6 +288,11 @@ impl Hubs {
                 .iter_mut()
                 .find(|e| e.snapshot.id == entry.snapshot.id)
             {
+                // Selection can change while HTTP is in flight.
+                let mut entry = entry;
+                if let (Some(next), Some(previous)) = (&mut entry.chat, &old.chat) {
+                    next.active.clone_from(&previous.active);
+                }
                 *old = entry;
             }
         })

@@ -37,7 +37,11 @@ impl AgentHost for EngineAgentHost {
 
     fn models(&self, harness: HarnessId) -> BoxFuture<'static, Result<Vec<Model>, String>> {
         let (registry, data_dir) = (self.registry.clone(), self.data_dir.clone());
+        let accounts = self.accounts.clone();
         Box::pin(async move {
+            if let Some(models) = accounts.hub_models(harness, None).await? {
+                return Ok(models);
+            }
             let lease = Arc::new(registry.execution_lease(harness).await);
             let resolved = registry.resolve(harness).map_err(|e| e.to_string())?;
             crate::model_catalogs::list_with_lease(&data_dir, resolved, false, Some(lease))
@@ -114,6 +118,14 @@ impl AgentHost for EngineAgentHost {
     }
 
     fn set_pin(&self, harness: HarnessId, chat: &str, account: Option<&str>) -> Result<(), String> {
+        if account.is_some_and(crate::agent_accounts::usage_hubs::is_hub)
+            && let Some(row) = self.workspace.chat(chat).map_err(|e| e.to_string())?
+        {
+            crate::agent_accounts::usage_hubs::check_target(&row.device_id)?;
+            if row.device_id != self.doc_host.device_id() {
+                return Err("Pin a hub account on the computer that runs the chat.".into());
+            }
+        }
         self.accounts.set_pin(harness, chat, account);
         Ok(())
     }

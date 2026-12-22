@@ -501,6 +501,11 @@ impl ClaudeHarness {
         if caps_context_at_200k(request) {
             cmd.env("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
         }
+        if request.env.contains_key("ANTHROPIC_AUTH_TOKEN") && request.env.contains_key("ANTHROPIC_BASE_URL") {
+            crate::clear_hub_conflicts(&mut cmd);
+            // Settings files can reintroduce a subscription, helper or another endpoint.
+            cmd.args(["--setting-sources", ""]);
+        }
         crate::apply_run_env(&mut cmd, &request.env);
         if request.env.contains_key("ANTHROPIC_API_KEY") && request.env.contains_key("ANTHROPIC_BASE_URL") {
             cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
@@ -2410,6 +2415,18 @@ mod tests {
 mod access_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hub_launch_uses_bearer_auth_without_settings_credentials() {
+        let mut r = request(AccessMode::FullAccess, false, false);
+        r.env.insert("ANTHROPIC_AUTH_TOKEN".into(), "fixture-secret".into());
+        r.env.insert("ANTHROPIC_BASE_URL".into(), "https://hub.invalid".into());
+        let cmd = ClaudeHarness::build_command(std::path::Path::new("claude"), &r, false);
+        let args: Vec<_> = cmd.as_std().get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(args.windows(2).any(|w| w == ["--setting-sources", ""]));
+        assert!(!args.join(" ").contains("fixture-secret"));
+        assert!(cmd.as_std().get_envs().any(|(k, v)| k == "ANTHROPIC_AUTH_TOKEN" && v.unwrap() == "fixture-secret"));
+    }
 
     fn request(access: AccessMode, auto_approve: bool, plan: bool) -> RunRequest {
         RunRequest {

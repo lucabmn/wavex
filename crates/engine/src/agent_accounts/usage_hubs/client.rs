@@ -61,7 +61,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 // A hub may reflect the Authorization header even in a successful response.
-fn echoes(value: &Value, key: &str) -> bool {
+pub(super) fn echoes(value: &Value, key: &str) -> bool {
     match value {
         Value::String(s) => s.contains(key),
         Value::Array(values) => values.iter().any(|v| echoes(v, key)),
@@ -70,7 +70,7 @@ fn echoes(value: &Value, key: &str) -> bool {
     }
 }
 
-async fn body(mut response: Response) -> Result<Value> {
+pub(super) async fn body(mut response: Response) -> Result<Value> {
     match response.status().as_u16() {
         200..=299 => {}
         401 | 403 => return Err("unauthorized"),
@@ -137,7 +137,11 @@ impl<'a> Api<'a> {
                 .and_then(Value::as_array_mut)
                 .ok_or(INVALID)?;
             for file in files.iter() {
-                if id(file).is_none() || provider(file).is_none() || echoes(file, &entry.key) {
+                if id(file).is_none()
+                    || provider(file).is_none()
+                    || echoes(file, &entry.key)
+                    || entry.chat.as_ref().is_some_and(|c| echoes(file, &c.key))
+                {
                     return Err(INVALID);
                 }
             }
@@ -161,7 +165,10 @@ impl<'a> Api<'a> {
             .ok_or(INVALID)?
             .iter()
             .filter_map(|m| field(m, "id").or_else(|| m.as_str()))
-            .filter(|m| !m.contains(&self.entry.key))
+            .filter(|m| {
+                !m.contains(&self.entry.key)
+                    && !self.entry.chat.as_ref().is_some_and(|c| m.contains(&c.key))
+            })
             .map(str::to_owned)
             .collect())
     }
@@ -223,7 +230,13 @@ impl<'a> Api<'a> {
         }
         let value = serde_json::from_str(response["body"].as_str().ok_or(PROVIDER)?)
             .map_err(|_| PROVIDER)?;
-        if echoes(&value, &self.entry.key) {
+        if echoes(&value, &self.entry.key)
+            || self
+                .entry
+                .chat
+                .as_ref()
+                .is_some_and(|c| echoes(&value, &c.key))
+        {
             return Err(PROVIDER);
         }
         Ok(value)

@@ -5,6 +5,17 @@ use zgx_script::{ScriptHost, Value};
 use crate::{agents::hub_account_fields, auth::text, engine};
 
 pub fn install(host: &ScriptHost) {
+    host.async_action("usage_hubs.models", move |args| {
+        let arg = |key| args.field(key).map(text).filter(|v| !v.is_empty());
+        let params = json!({
+            "harness": arg("harness"), "accountId": arg("account"),
+            "chatId": arg("chat"), "targetDeviceId": arg("device"),
+        });
+        async move {
+            let data = engine::get().call("ListModels", params).await?;
+            Ok(list(&data, |model| string(&model["id"])))
+        }
+    });
     for (action, method) in [
         ("usage_hubs.list", "ListUsageHubs"),
         ("usage_hubs.add", "AddUsageHub"),
@@ -38,6 +49,12 @@ fn params(method: &str, args: &Value) -> Json {
             let mut fields = json!({
                 "name": args.field("name").map(text), "url": arg("url"), "managementKey": arg("key"),
             });
+            if let Some(Value::Bool(enabled)) = args.field("use_for_chats") {
+                fields["useForChats"] = json!(enabled);
+            }
+            if let Some(key) = args.field("client_key") {
+                fields["clientKey"] = json!(text(key));
+            }
             if method == "UpdateUsageHub" {
                 fields["id"] = json!(arg("id"));
             }
@@ -82,6 +99,7 @@ fn hub(data: &Json) -> Value {
         ("name", string(&data["name"])),
         ("url", string(&data["url"])),
         ("api", string(&data["api"])),
+        ("use_for_chats", Value::Bool(data["useForChats"] == true)),
         ("state", string(&data["state"])),
         ("error", string(&data["error"])),
         (

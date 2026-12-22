@@ -1002,6 +1002,7 @@ impl AgentAccounts {
         if let Some(login) = antigravity {
             accounts.push(login.account());
         }
+        self.append_hubs(&mut accounts).await;
         Ok(AgentAccountsSnapshot { accounts, warnings })
     }
 
@@ -1032,6 +1033,12 @@ impl AgentAccounts {
             _ => None,
         };
         *lock(&self.inner.claude_credentials) = None;
+        if usage_hubs::is_hub(account_id) {
+            self.hub_models(harness, Some(account_id)).await
+                .map_err(|why| EngineError::Other(why.into()))?;
+            self.select_hub(harness, Some(account_id)).await?;
+            return self.list_locked(false).await;
+        }
         self.list_locked(false).await?;
         let slot = self
             .read_slots(harness)
@@ -1072,6 +1079,7 @@ impl AgentAccounts {
                 )));
             }
         }
+        self.select_hub(harness, None).await?;
         *lock(&self.inner.claude_credentials) = None;
         self.list_locked(false).await
     }
@@ -1351,6 +1359,9 @@ impl AgentAccounts {
         harness: HarnessId,
         account_id: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
+        if usage_hubs::is_hub(account_id) {
+            return Err(EngineError::Other("Turn off Use for chats in the hub settings.".into()));
+        }
         if account_id.len() != 16
             || !account_id
                 .bytes()

@@ -1507,6 +1507,8 @@ pub struct AgentAccount {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageHub {
+    #[serde(default)]
+    pub use_for_chats: bool,
     pub id: String,
     pub name: String,
     pub url: String,
@@ -1547,6 +1549,10 @@ pub struct ListUsageHubsParams {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddUsageHubParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_for_chats: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_key: Option<String>,
     pub name: Option<String>,
     pub url: String,
     pub management_key: String,
@@ -1557,6 +1563,10 @@ pub struct AddUsageHubParams {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateUsageHubParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_for_chats: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_key: Option<String>,
     pub id: String,
     pub name: Option<String>,
     pub url: Option<String>,

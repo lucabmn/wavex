@@ -288,6 +288,7 @@ impl AgentAccounts {
             detected.identity_known = name.is_some();
             self.snapshot_detected(harness, &detected)?;
             self.set_claude_key(Some(&slot_id_for(harness, &detected.account_key)))?;
+            self.select_hub(harness, None).await?;
             return self.list_locked(false).await;
         }
         match harness {
@@ -459,6 +460,9 @@ impl AgentAccounts {
         account_id: &str,
         name: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
+        if super::usage_hubs::is_hub(account_id) {
+            return Err(EngineError::Other("Rename this account in the hub settings.".into()));
+        }
         if account_id.len() != 16
             || !account_id
                 .bytes()

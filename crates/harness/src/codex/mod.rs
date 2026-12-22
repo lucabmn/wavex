@@ -1088,11 +1088,24 @@ struct AppServer {
     stderr_tail: crate::StderrTail,
 }
 
-fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, HarnessError> {
+fn app_server_command(exe: &Path, request: &RunRequest) -> Command {
     let mut cmd = Command::new(exe);
-    cmd.arg("app-server");
     crate::compose_child_path(&mut cmd, exe);
+    if let Some(url) = request.env.get("WAVEX_CLIPROXYAPI_URL") {
+        crate::clear_hub_conflicts(&mut cmd);
+        let base = Value::String(url.clone());
+        cmd.arg("-c").arg(format!(
+            r#"model_providers.cliproxyapi={{name="CLIProxyAPI",base_url={base},env_key="WAVEX_CLIPROXYAPI_KEY",wire_api="responses"}}"#
+        ));
+        cmd.args(["-c", r#"model_provider="cliproxyapi""#]);
+    }
+    cmd.arg("app-server");
     crate::apply_run_env(&mut cmd, &request.env);
+    cmd
+}
+
+fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, HarnessError> {
+    let mut cmd = app_server_command(exe, request);
     if !request.cwd.is_empty() {
         cmd.current_dir(&request.cwd);
     }
@@ -1543,6 +1556,9 @@ async fn run_session(session: Session) {
         p.insert("sandbox".into(), sandbox_mode(sandbox).into());
         if let Some(reviewer) = reviewer(&request) {
             p.insert("approvalsReviewer".into(), reviewer.into());
+        }
+        if request.env.contains_key("WAVEX_CLIPROXYAPI_URL") {
+            p.insert("modelProvider".into(), "cliproxyapi".into());
         }
         if let Some(model) = &request.model {
             p.insert("model".into(), Value::String(model.clone()));
@@ -3074,6 +3090,18 @@ mod tests {
         assert!(!legacy_model_page(&page));
         assert!(legacy_model_page(&json!({"data":[{"model":"old"}]})));
         assert!(!legacy_model_page(&json!({"data":[]})));
+    }
+
+    #[test]
+    fn hub_launch_overrides_provider_without_key_in_arguments() {
+        let mut r = run_request(AccessMode::FullAccess, false);
+        r.env.insert("WAVEX_CLIPROXYAPI_URL".into(), "https://hub.invalid/v1".into());
+        r.env.insert("WAVEX_CLIPROXYAPI_KEY".into(), "fixture-secret".into());
+        let cmd = app_server_command(std::path::Path::new("codex"), &r);
+        let args: Vec<_> = cmd.as_std().get_args().map(|v| v.to_str().unwrap()).collect();
+        assert_eq!(args, ["-c", r#"model_providers.cliproxyapi={name="CLIProxyAPI",base_url="https://hub.invalid/v1",env_key="WAVEX_CLIPROXYAPI_KEY",wire_api="responses"}"#,
+            "-c", r#"model_provider="cliproxyapi""#, "app-server"]);
+        assert!(cmd.as_std().get_envs().any(|(k, v)| k == "WAVEX_CLIPROXYAPI_KEY" && v.unwrap() == "fixture-secret"));
     }
 
     fn run_request(access: AccessMode, plan: bool) -> RunRequest {

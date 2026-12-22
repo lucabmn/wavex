@@ -59,6 +59,10 @@ struct ChatParams {
 #[serde(rename_all = "camelCase")]
 struct ListModelsParams {
     harness: HarnessId,
+    account_id: Option<String>,
+    chat_id: Option<String>,
+    #[serde(default)]
+    native_only: bool,
     #[serde(default)]
     force: bool,
 }
@@ -496,6 +500,8 @@ struct ResizeTerminalParams {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListAgentAccountsParams {
+    #[serde(default)]
+    refresh_hub_models: bool,
     #[serde(default)]
     force_usage: Option<bool>,
 }
@@ -3616,6 +3622,14 @@ impl RpcService for EngineRpc {
             skills.authorize(&params)?;
         }
         let mut params = params;
+        if params["accountId"].as_str().is_some_and(crate::agent_accounts::usage_hubs::is_hub)
+            || (matches!(method, methods::ADD_USAGE_HUB | methods::UPDATE_USAGE_HUB)
+                && (params["useForChats"] == true || params["clientKey"].is_string()))
+        {
+            let target = params["targetDeviceId"].as_str().unwrap_or_else(|| self.doc_host.device_id());
+            crate::agent_accounts::usage_hubs::check_target(target)
+                .map_err(|e| RpcError::Failed(e.into()))?;
+        }
         // A Box runs the agents of the computer that keeps it, and is asked about them
         // before it is up. Answered by falling through: a second pass through `handle`
         // overflows the stack.
@@ -3623,6 +3637,9 @@ impl RpcService for EngineRpc {
             && let Some(id) = params["targetDeviceId"].as_str().filter(|id| wavex_proto::is_sandbox_device(id)).map(str::to_owned)
         {
             let keeper = self.keeper_elsewhere(&id);
+            if method == methods::LIST_MODELS {
+                params["nativeOnly"] = true.into();
+            }
             if let Some(fields) = params.as_object_mut() {
                 fields.remove("targetDeviceId");
                 fields.remove("deviceId");
@@ -3923,6 +3940,13 @@ impl RpcService for EngineRpc {
                 if self.workspace.team_device().is_some() {
                     crate::team_device::MEMBER_HARNESSES.check(p.harness)
                         .map_err(|why| RpcError::Failed(why.into()))?;
+                }
+                if !p.native_only {
+                    let pinned = p.chat_id.as_deref().and_then(|chat| self.agent_accounts.pin_reader()(p.harness, chat));
+                    if let Some(models) = self.agent_accounts.hub_models(p.harness, p.account_id.as_deref().or(pinned.as_deref()))
+                        .await.map_err(|e| RpcError::Failed(e.into()))? {
+                        return RpcReply::value(&models);
+                    }
                 }
                 let lease = std::sync::Arc::new(self.registry.execution_lease(p.harness).await);
                 let harness = self
@@ -6286,6 +6310,9 @@ impl RpcService for EngineRpc {
             }
             methods::LIST_AGENT_ACCOUNTS => {
                 let p: ListAgentAccountsParams = parse_params(params)?;
+                if p.refresh_hub_models || p.force_usage == Some(true) {
+                    self.agent_accounts.refresh_hub_models().await;
+                }
                 let snapshot = self
                     .agent_accounts
                     .list(p.force_usage.unwrap_or(false))

@@ -56,14 +56,14 @@ pub(crate) struct PinRun {
     pub credential: String,
 }
 
-fn fingerprint(prefix: &str, secret: &str) -> String {
+pub(super) fn fingerprint(prefix: &str, secret: &str) -> String {
     let digest = Sha256::digest(secret.as_bytes());
     let hex: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
     format!("{prefix}:{hex}")
 }
 
 fn pinnable(harness: HarnessId) -> bool {
-    matches!(harness, HarnessId::ClaudeCode | HarnessId::Muse)
+    matches!(harness, HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Muse)
 }
 
 impl AgentAccounts {
@@ -80,6 +80,9 @@ impl AgentAccounts {
     }
 
     pub fn pin_mechanism(&self, account: &AgentAccount) -> Option<&'static str> {
+        if super::usage_hubs::is_hub(&account.id) {
+            return Some("env");
+        }
         if account.auth_kind == Some(AgentAuthKind::ApiKey) {
             return None;
         }
@@ -151,6 +154,11 @@ impl AgentAccounts {
         if let Some(entry) = existing {
             return entry.account;
         }
+        // Only hub accounts can be pinned for Codex. Existing pins above must
+        // still be resolved (and fail closed if the hub was disconnected).
+        if harness == HarnessId::Codex && !self.has_codex_hub().await {
+            return None;
+        }
         let hook = lock(&self.inner.pin_hook).clone()?;
         hook(harness, chat.to_owned()).await
     }
@@ -201,9 +209,14 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
         chat_id: Option<&str>,
         request: &mut wavex_proto::RunRequest,
     ) -> Result<(), String> {
-        if pinnable(harness)
-            && let Some(chat) = chat_id
-            && let Some(account) = self.0.pin_for_run(harness, chat).await
+        let pin = match chat_id {
+            Some(chat) if pinnable(harness) => self.0.pin_for_run(harness, chat).await,
+            _ => None,
+        };
+        if self.0.prepare_hub(harness, pin.as_deref(), request).await? {
+            return Ok(());
+        }
+        if let Some(account) = pin
             && let Some(run) = self.0.pin_run(harness, &account).await?
         {
             for (key, value) in run.env {
@@ -225,6 +238,13 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
         let pinned = chat_id
             .filter(|_| pinnable(harness))
             .and_then(|chat| lock(&self.0.inner.pins).entry(harness, chat).cloned());
+        let account = pinned.as_ref().and_then(|e| e.account.as_deref());
+        if let Some(credential) = self.0.hub_credential(harness, account).await {
+            return Some(credential);
+        }
+        if harness == HarnessId::Codex {
+            return None;
+        }
         if let Some(entry) = pinned {
             let run = match entry.account {
                 Some(account) => self.0.pin_run(harness, &account).await.ok().flatten(),

@@ -509,6 +509,28 @@ pub fn compose_child_path_ahead(
     apply_login_shell_env(cmd.as_std_mut());
 }
 
+/// Clear both inherited credentials and engine-supplied overrides for hub launches.
+pub fn hub_conflict(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.starts_with("ANTHROPIC_")
+        || name.starts_with("CLAUDE_CODE_OAUTH")
+        || name.starts_with("CLAUDE_CODE_USE_")
+        || name.starts_with("CLAUDE_CODE_GATEWAY")
+        || name.starts_with("CLAUDE_CODE_AUTH")
+        || name.starts_with("OPENAI_")
+        || name.starts_with("WAVEX_CLIPROXYAPI_")
+        || matches!(name.as_str(), "CODEX_API_KEY" | "CODEX_ACCESS_TOKEN" | "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR")
+}
+
+fn clear_hub_conflicts(cmd: &mut process::Command) {
+    let explicit: Vec<_> = cmd.as_std_mut().get_envs().map(|(k, _)| k.to_owned()).collect();
+    for name in explicit.into_iter().chain(std::env::vars_os().map(|(k, _)| k)) {
+        if name.to_str().is_some_and(hub_conflict) {
+            cmd.env_remove(name);
+        }
+    }
+}
+
 pub fn apply_run_env(cmd: &mut process::Command, env: &std::collections::BTreeMap<String, String>) {
     for (key, value) in env {
         cmd.env(key, value);

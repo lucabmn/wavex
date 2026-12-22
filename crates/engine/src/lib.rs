@@ -59,6 +59,7 @@ pub mod managed;
 pub mod mcp_servers;
 mod hosted_models;
 mod model_catalogs;
+mod model_source;
 pub mod model_publish;
 mod plugin_agents;
 pub mod plugins;
@@ -551,6 +552,10 @@ impl EngineCore {
         match usage::Ledger::open(profile.store_root(), agent_accounts.watch_snapshots()) {
             Ok(ledger) => sessions.set_usage(ledger.with_pins(agent_accounts.pin_reader())),
             Err(error) => tracing::warn!(%error, "usage ledger unavailable"),
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let accounts = agent_accounts.clone();
+            runtime.spawn(async move { accounts.start_hub_models().await });
         }
         registry.set_account_environment(Arc::new(agent_accounts::PinRunEnvironment(
             agent_accounts.clone(),

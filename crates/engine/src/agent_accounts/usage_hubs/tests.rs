@@ -4,6 +4,311 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const KEY: &str = "synthetic-management-secret";
 
+const CLIENT: &str = "synthetic-client-secret";
+
+#[tokio::test]
+async fn hub_chat_discovery_maps_models_without_returning_secrets() {
+    for legacy in [false, true] {
+        let (_dir, hubs) = store();
+        let server = MockServer::start(move |method, path, _| {
+            assert_eq!(method, "GET");
+            match path {
+                "/v8/management/credentials" => reply(json!({"files":[]})),
+                "/v8/management/config/access/api-keys" if legacy => (404, "{}".into()),
+                "/v8/management/config/access/api-keys" => reply(json!(["", CLIENT])),
+                "/v0/management/api-keys" if legacy => reply(json!({"api-keys":[CLIENT]})),
+                "/v1/models" => reply(json!({"data":[
+                    {"id":"claude-new"},{"id":"gpt-future"},{"id":"codex-test"},
+                    {"id":"vendor/claude-test"},{"id":"gpt-future"},{"id":"other"},
+                    {"id":format!("gpt-{CLIENT}")},{"id":format!("claude-{KEY}")}
+                ]})),
+                _ => panic!("unexpected route"),
+            }
+        })
+        .await;
+        let hub = rpc(
+            &hubs,
+            methods::ADD_USAGE_HUB,
+            json!({
+                "name":"Test","url":server.base,"managementKey":KEY,"useForChats":true
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(hub["useForChats"], true);
+        assert!(!hub.to_string().contains(CLIENT));
+        let accounts = AgentAccounts::new(super::super::AgentAccountsConfig::isolated(_dir.path()));
+        accounts.inner.hubs.set(hubs.clone()).ok().unwrap();
+        let mut rows = vec![];
+        accounts.append_hubs(&mut rows).await;
+        assert_eq!(rows.len(), 2);
+        assert!(!json!(rows).to_string().contains(CLIENT));
+        assert_eq!(rows[0].display_name.as_deref(), Some("CLIProxyAPI · Test"));
+        assert_eq!(accounts.pin_mechanism(&rows[1]), Some("env"));
+        for (row, ids) in rows.iter().zip([
+            ["claude-new", "vendor/claude-test"],
+            ["gpt-future", "codex-test"],
+        ]) {
+            let models = accounts
+                .hub_models(row.harness, Some(&row.id))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                ids
+            );
+            let listed = accounts.activate(row.harness, &row.id).await.unwrap();
+            let active: Vec<_> = listed
+                .accounts
+                .iter()
+                .filter(|a| a.harness == row.harness && a.active)
+                .collect();
+            assert_eq!(active.len(), 1);
+            assert_eq!(active[0].id, row.id);
+        }
+        assert_eq!(server.hits("GET /v1/models"), 5);
+        let reopened = Hubs::open(hubs.path.clone()).unwrap();
+        let entries = reopened.entries.lock().await;
+        assert_eq!(entries[0].chat.as_ref().unwrap().key, CLIENT);
+        drop(entries);
+        let again = AgentAccounts::new(super::super::AgentAccountsConfig::isolated(_dir.path()));
+        again.inner.hubs.set(reopened.clone()).ok().unwrap();
+        let mut restored = vec![];
+        again.append_hubs(&mut restored).await;
+        assert!(restored.iter().all(|row| row.active));
+        assert_eq!(restored.len(), 2);
+        let env = super::super::PinRunEnvironment(again.clone());
+        use crate::registry::RunEnvironment;
+        let codex = restored[1].clone();
+        again.select_hub(codex.harness, None).await.unwrap();
+        again.set_pin_hook(Arc::new(move |harness, chat| {
+            let id = (harness == codex.harness && chat == "first").then(|| codex.id.clone());
+            Box::pin(async move { id })
+        }));
+        let mut first: wavex_proto::RunRequest = serde_json::from_value(json!({
+            "prompt":"p","cwd":".","sandbox":"workspace-write"
+        }))
+        .unwrap();
+        env.prepare(wavex_proto::HarnessId::Codex, Some("first"), &mut first)
+            .await
+            .unwrap();
+        assert_eq!(first.env["WAVEX_CLIPROXYAPI_KEY"], CLIENT);
+        for row in &restored {
+            let claude = row.harness == wavex_proto::HarnessId::ClaudeCode;
+            again.set_pin(row.harness, "chat", Some(&row.id));
+            again.select_hub(row.harness, None).await.unwrap();
+            let mut r: wavex_proto::RunRequest = serde_json::from_value(json!({
+                "prompt":"p","cwd":".","sandbox":"workspace-write"
+            }))
+            .unwrap();
+            for key in [
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "anthropic_api_key",
+                "OPENAI_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "CLAUDE_CODE_USE_BEDROCK",
+            ] {
+                r.env.insert(key.into(), "unrelated-secret".into());
+            }
+            env.prepare(row.harness, Some("chat"), &mut r)
+                .await
+                .unwrap();
+            assert!(!r.env.values().any(|v| v == "unrelated-secret" || v == KEY));
+            assert!(!format!("{r:?}").contains(CLIENT));
+            assert!(!json!(r).to_string().contains(CLIENT));
+            assert!(
+                !env.credential(row.harness, Some("chat"))
+                    .await
+                    .unwrap()
+                    .contains(CLIENT)
+            );
+            if claude {
+                assert_eq!(r.env["ANTHROPIC_BASE_URL"], server.base);
+                assert_eq!(r.env["ANTHROPIC_AUTH_TOKEN"], CLIENT);
+                assert_eq!(r.model.unwrap(), "claude-new");
+            } else {
+                assert_eq!(
+                    r.env["WAVEX_CLIPROXYAPI_URL"],
+                    format!("{}/v1", server.base)
+                );
+                assert_eq!(r.env["WAVEX_CLIPROXYAPI_KEY"], CLIENT);
+                assert_eq!(r.model.unwrap(), "gpt-future");
+            }
+        }
+        assert_eq!(server.hits("GET /v1/models"), 5);
+        rpc(
+            &reopened,
+            methods::UPDATE_USAGE_HUB,
+            json!({"id":hub["id"],"useForChats":false}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !std::fs::read_to_string(&hubs.path)
+                .unwrap()
+                .contains(CLIENT)
+        );
+        assert!(
+            again
+                .hub_models(rows[0].harness, Some(&rows[0].id))
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn hub_chat_manual_key_refresh_and_last_good_catalog() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_dir, hubs) = store();
+    let step = Arc::new(AtomicUsize::new(0));
+    let state = step.clone();
+    let server = MockServer::start(move |_, path, _| match path {
+        "/v8/management/credentials" => reply(json!({"files":[]})),
+        "/v8/management/config/access/api-keys" => reply(json!([])),
+        "/v1/models" => match state.load(Ordering::SeqCst) {
+            0 => (401, CLIENT.into()),
+            1 => reply(json!({"data":[{"id":"claude-first"}]})),
+            2 => reply(json!({"data":[{"id":"claude-next"},{"id":"gpt-next"}]})),
+            _ => (503, CLIENT.into()),
+        },
+        _ => panic!("unexpected route"),
+    })
+    .await;
+    let mut args = json!({"url":server.base,"managementKey":KEY,"useForChats":true});
+    assert_eq!(
+        rpc(&hubs, methods::ADD_USAGE_HUB, args.clone())
+            .await
+            .unwrap_err(),
+        "Add a key under access.api-keys in the hub's config"
+    );
+    args["clientKey"] = CLIENT.into();
+    assert_eq!(
+        rpc(&hubs, methods::ADD_USAGE_HUB, args.clone())
+            .await
+            .unwrap_err(),
+        "The hub refused the client key."
+    );
+    assert!(hubs.entries.lock().await.is_empty());
+    step.store(1, Ordering::SeqCst);
+    rpc(&hubs, methods::ADD_USAGE_HUB, args).await.unwrap();
+    let accounts = AgentAccounts::new(super::super::AgentAccountsConfig::isolated(_dir.path()));
+    accounts.inner.hubs.set(hubs.clone()).ok().unwrap();
+    let mut rows = vec![];
+    accounts.append_hubs(&mut rows).await;
+    assert_eq!(rows.len(), 1);
+    step.store(2, Ordering::SeqCst);
+    accounts.refresh_hub_models().await;
+    rows.clear();
+    accounts.append_hubs(&mut rows).await;
+    assert_eq!(rows.len(), 2);
+    step.store(3, Ordering::SeqCst);
+    let list = accounts
+        .hub_models(rows[0].harness, Some(&rows[0].id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(list[0].id, "claude-next");
+    assert_eq!(server.hits("GET /v8/management/config/access/api-keys"), 1);
+}
+
+#[test]
+fn hub_chat_only_on_the_connected_computer() {
+    for target in ["sbx-test", "cloud-test", wavex_proto::CLOUD_ACCOUNTS_DEVICE] {
+        assert_eq!(
+            check_target(target),
+            Err("Hub accounts are unavailable on Boxes and Cloud machines.")
+        );
+    }
+    assert!(check_target("desktop").is_ok());
+    assert!(chats::check_url("http://hub.invalid").is_err());
+    assert!(chats::check_url("https://hub.invalid").is_ok());
+    assert!(chats::check_url("http://127.0.0.1:8317").is_ok());
+}
+
+#[tokio::test]
+async fn hub_chat_uses_separate_bearers_and_refreshes_stale_runs() {
+    use crate::model_source::ModelSource;
+    let (dir, hubs) = store();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for (route, key, data) in [
+            ("/v8/management/credentials", KEY, json!({"files":[]})),
+            (
+                "/v8/management/config/access/api-keys",
+                KEY,
+                json!([CLIENT]),
+            ),
+            ("/v1/models", CLIENT, json!({"data":[{"id":"gpt-first"}]})),
+            ("/v1/models", CLIENT, json!({"data":[{"id":"gpt-second"}]})),
+            ("/v1/models", CLIENT, json!({"data":[{"id":"gpt-third"}]})),
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut raw = vec![];
+            while !raw.ends_with(b"\r\n\r\n") {
+                raw.push(socket.read_u8().await.unwrap());
+                assert!(raw.len() < 8192);
+            }
+            let request = String::from_utf8(raw).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with(&format!("get {route} ")));
+            assert!(request.contains(&format!("authorization: bearer {key}\r\n")));
+            assert!(!request.contains(if key == KEY { CLIENT } else { KEY }));
+            let body = data.to_string();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let hub = rpc(
+        &hubs,
+        methods::ADD_USAGE_HUB,
+        json!({"url":url,"managementKey":KEY,"useForChats":true}),
+    )
+    .await
+    .unwrap();
+    let accounts = AgentAccounts::new(super::super::AgentAccountsConfig::isolated(dir.path()));
+    accounts.inner.hubs.set(hubs.clone()).ok().unwrap();
+    let harness = wavex_proto::HarnessId::Codex;
+    let mut rows = vec![];
+    accounts.append_hubs(&mut rows).await;
+    accounts
+        .select_hub(harness, Some(&rows[1].id))
+        .await
+        .unwrap();
+    let mut r: wavex_proto::RunRequest =
+        serde_json::from_value(json!({"prompt":"p","cwd":".","sandbox":"workspace-write"}))
+            .unwrap();
+    accounts.prepare_hub(harness, None, &mut r).await.unwrap();
+    assert_eq!(r.model.take().unwrap(), "gpt-first");
+    hubs.entries.lock().await[0]
+        .chat
+        .as_mut()
+        .unwrap()
+        .models
+        .fetched_at = now_ms() - AUTO_MS;
+    accounts.prepare_hub(harness, None, &mut r).await.unwrap();
+    assert_eq!(r.model.take().unwrap(), "gpt-second");
+    hubs.entries.lock().await[0]
+        .chat
+        .as_mut()
+        .unwrap()
+        .models
+        .fetched_at = now_ms() - 1_800_000;
+    hubs.refresh_models(1_800_000).await;
+    assert_eq!(hubs.entries.lock().await[0].cached().ids, ["gpt-third"]);
+    assert_eq!(hub["useForChats"], true);
+    server.await.unwrap();
+}
+
 fn store() -> (tempfile::TempDir, Arc<Hubs>) {
     let dir = tempfile::tempdir().unwrap();
     let hubs = Hubs::open(dir.path().join("hubs.json")).unwrap();
