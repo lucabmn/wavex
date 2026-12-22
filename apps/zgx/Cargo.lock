@@ -5580,7 +5580,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-cli"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5595,7 +5595,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-launch"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -5603,7 +5603,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-notify"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "objc",
  "sha2",
@@ -5613,22 +5613,22 @@ dependencies = [
 
 [[package]]
 name = "wavex-orb"
-version = "4.2.1"
+version = "4.3.0"
 
 [[package]]
 name = "wavex-plugin-guard"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "wavex-preview-label"
-version = "4.2.1"
+version = "4.3.0"
 
 [[package]]
 name = "wavex-proto"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "chrono",
  "pulldown-cmark 0.12.2",
@@ -5639,7 +5639,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-theme"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5653,7 +5653,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-update"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -5670,7 +5670,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-visual"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -5682,7 +5682,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-visual-gpu"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "pollster",
  "tracing",
@@ -5692,7 +5692,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-voice"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -5708,7 +5708,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-voice-media"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "async-trait",
  "same-file",
@@ -5723,7 +5723,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-voice-session"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -6712,7 +6712,7 @@ dependencies = [
 
 [[package]]
 name = "zatex"
-version = "4.2.1"
+version = "4.3.0"
 dependencies = [
  "ttf-parser",
 ]
