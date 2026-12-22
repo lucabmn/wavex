@@ -223,7 +223,11 @@ pub fn install(host: &ScriptHost) {
     let a = agents.clone();
     host.action("agents.watch_device", move |key| a.watch_device(text(&key)));
     let a = agents.clone();
-    host.action("agents.refresh_device", move |key| a.load_device(text(&key), true));
+    host.action("agents.refresh_device", move |key| {
+        let device = text(&key);
+        crate::chat::refresh_models(&device);
+        a.load_device(device, true);
+    });
     let a = agents.clone();
     host.async_action("agents.switch_on", move |args| {
         let a = a.clone();

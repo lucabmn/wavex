@@ -1170,7 +1170,10 @@ impl EngineRpc {
                         wavex_proto::providers::provider_name(p.harness)
                     ))));
                 }
-                if let Some(models) = self.cloud_models(p.harness).await {
+                let hosted = crate::hosted_models::HostedModels::shared(self.repos.data_dir());
+                let (cloud, _) = tokio::join!(self.cloud_models(p.harness), hosted.refresh(p.force));
+                if let Some(models) = cloud {
+                    let models = hosted.apply_cloud(p.harness, models);
                     return Some(RpcReply::value(&models));
                 }
                 let fallback = self
@@ -1178,6 +1181,9 @@ impl EngineRpc {
                     .resolve(p.harness)
                     .map(|harness| harness.fallback_models())
                     .unwrap_or_default();
+                let fallback = hosted.apply(
+                    p.harness, fallback, None, crate::hosted_models::Source::BuiltIn,
+                );
                 if !fallback.is_empty() {
                     tracing::info!(harness = p.harness.as_str(),
                         "Cloud models: fallback list until Cloud discovers one");
@@ -3953,8 +3959,9 @@ impl RpcService for EngineRpc {
                     .registry
                     .resolve(p.harness)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let models = crate::model_catalogs::list_with_lease(
+                let models = crate::model_catalogs::list_with_sources(
                     self.repos.data_dir(),
+                    self.agent_accounts.model_sources(p.harness, self.repos.data_dir()),
                     harness,
                     p.force,
                     Some(lease),

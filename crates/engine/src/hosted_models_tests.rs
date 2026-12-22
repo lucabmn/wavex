@@ -66,7 +66,7 @@ fn relabels_keep_what_the_row_launches() {
     let list = hosted(serde_json::json!([
         {"id": "claude-haiku-4-5", "label": " Haiku 4.5 (legacy) ", "description": "Older"}
     ]));
-    let models = apply(catalog(), &list, None, Source::Cli);
+    let models = apply(catalog(), &list, None, Source::BuiltIn);
     let haiku = models.iter().find(|m| m.id == "claude-haiku-4-5").unwrap();
     assert_eq!(haiku.label, "Haiku 4.5 (legacy)");
     assert_eq!(haiku.description.as_deref(), Some("Older"));
@@ -128,7 +128,7 @@ fn the_cli_default_wins_and_a_hosted_default_only_replaces_the_built_in_guess() 
     let missing = hosted(serde_json::json!([{"id": "claude-nova-1", "default": true}]));
     assert_eq!(
         default_of(&apply(catalog(), &missing, None, Source::BuiltIn)),
-        ["claude-opus-5-5"]
+        ["claude-nova-1"]
     );
 }
 
@@ -325,7 +325,10 @@ fn only_https_on_wavex_sh_may_serve_the_list() {
             "https://staging.wavex.codes",
             Some("https://staging.wavex.codes/models/v1.json"),
         ),
-        ("https://wavex.codes", Some("https://wavex.codes/models/v1.json")),
+        (
+            "https://wavex.codes",
+            Some("https://wavex.codes/models/v1.json"),
+        ),
         ("http://edge.wavex.codes", None),
         ("https://edge.wavex.codes:8443", None),
         ("https://wavex.codes.evil.example", None),
@@ -377,7 +380,7 @@ fn good() -> Vec<u8> {
 }
 
 fn label_of(hosted: &Arc<HostedModels>) -> String {
-    let models = hosted.apply(HarnessId::ClaudeCode, catalog(), None, Source::Cli);
+    let models = hosted.apply(HarnessId::ClaudeCode, catalog(), None, Source::BuiltIn);
     models
         .iter()
         .find(|m| m.id == "claude-haiku-4-5")
@@ -449,16 +452,16 @@ async fn bad_oversized_or_failed_replies_keep_the_last_good_list() {
 }
 
 #[tokio::test]
-async fn a_404_retires_the_list() {
+async fn a_404_preserves_the_list() {
     let dir = tempfile::tempdir().unwrap();
     let (url, _) = server(vec![(200, Some("\"v1\""), good()), (404, None, vec![])]).await;
     let hosted = HostedModels::new(dir.path(), Some(url.clone()), true);
     hosted.fetch().await.unwrap();
-    hosted.fetch().await.unwrap();
-    assert_eq!(label_of(&hosted), "Haiku 4.5");
+    assert!(hosted.fetch().await.is_err());
+    assert_eq!(label_of(&hosted), "Haiku 4.5 (hosted)");
     assert_eq!(
         label_of(&HostedModels::new(dir.path(), Some(url), true)),
-        "Haiku 4.5"
+        "Haiku 4.5 (hosted)"
     );
 }
 
@@ -481,17 +484,59 @@ fn a_corrupt_disk_copy_is_ignored() {
 }
 
 #[tokio::test]
-async fn a_stale_list_refreshes_in_the_background_without_blocking() {
+async fn concurrent_picker_refreshes_share_one_request() {
     let dir = tempfile::tempdir().unwrap();
     let (url, seen) = server(vec![(200, Some("\"v1\""), good())]).await;
     let hosted = HostedModels::new(dir.path(), Some(url), true);
     assert_eq!(label_of(&hosted), "Haiku 4.5");
-    for _ in 0..200 {
-        if label_of(&hosted) == "Haiku 4.5 (hosted)" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::join!(hosted.refresh(true), hosted.refresh(true));
     assert_eq!(label_of(&hosted), "Haiku 4.5 (hosted)");
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn production_is_v1_and_covers_the_builtin_agents() {
+    let list = validate(include_bytes!(
+        "../../../edge/src/models/production-v1.json"
+    ))
+    .unwrap();
+    for harness in HarnessId::ALL {
+        if harness != HarnessId::Mock {
+            assert!(list.harnesses.contains_key(harness.as_str()));
+        }
+    }
+}
+
+#[test]
+fn live_ids_and_names_win_and_the_catalog_fills_gaps_without_a_cli() {
+    let list = hosted(serde_json::json!([
+        {"id":"next", "label":"Catalog", "efforts":["high"], "default":true},
+        {"id":"legacy", "deprecated":true}
+    ]));
+    let live = vec![
+        row("next", "Live"),
+        row("unannounced", "New"),
+        row("legacy", "Old"),
+    ];
+    let actual = apply(live, &list, None, Source::Cli);
+    assert_eq!(ids(&actual), ["next", "unannounced"]);
+    assert_eq!(actual[0].label, "Live");
+    let fallback = apply(Vec::new(), &list, None, Source::BuiltIn);
+    assert_eq!(ids(&fallback), ["next"]);
+    assert_eq!(fallback[0].label, "Catalog");
+    assert_eq!(fallback[0].reasoning_levels, [ReasoningLevel::High]);
+    assert!(fallback[0].default);
+}
+
+#[test]
+fn complete_catalog_replaces_bundled_ids_but_preserves_user_and_live_ids() {
+    let mut list = hosted(serde_json::json!([{"id":"next","default":true}]));
+    list.complete = true;
+    let input = vec![
+        row("legacy", "Legacy"),
+        row("gateway/custom", "gateway/custom"),
+    ];
+    let actual = apply(input.clone(), &list, None, Source::BuiltIn);
+    assert_eq!(ids(&actual), ["gateway/custom", "next"]);
+    assert_eq!(apply(input.clone(), &list, None, Source::Cli), input);
 }

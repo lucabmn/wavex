@@ -903,6 +903,7 @@ pub struct Engine {
 }
 
 pub struct EngineRuntime {
+    catalog_refresh: tokio::task::JoinHandle<()>,
     core: EngineCore,
     startup: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     host_relay: std::sync::Mutex<Option<wavex_rpc::HostRelay>>,
@@ -966,6 +967,7 @@ impl EngineRuntime {
     }
 
     pub async fn shutdown(&self) {
+        self.catalog_refresh.abort();
         self.stop_notifier();
         let startup = std::mem::take(&mut *self.startup.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         for job in startup {
@@ -995,6 +997,7 @@ impl EngineRuntime {
 
 impl Drop for EngineRuntime {
     fn drop(&mut self) {
+        self.catalog_refresh.abort();
         self.stop_notifier();
         self.host_relay
             .lock()
@@ -1389,7 +1392,15 @@ impl Engine {
 
         let notifier = desktop_notify::enabled()
             .then(|| desktop_notify::spawn(&core, config.data_dir.clone()));
+        let hosted = hosted_models::HostedModels::shared(core.repos.data_dir());
+        let catalog_refresh = tokio::spawn(async move {
+            loop {
+                hosted.refresh(false).await;
+                tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
+            }
+        });
         Ok(EngineRuntime {
+            catalog_refresh,
             core,
             startup: std::sync::Mutex::new(startup),
             host_relay: std::sync::Mutex::new(host_relay),

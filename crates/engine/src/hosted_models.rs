@@ -16,7 +16,7 @@ const MAX_ALIASES: usize = 8;
 const MAX_ID: usize = 128;
 const MAX_LABEL: usize = 64;
 const MAX_DESCRIPTION: usize = 200;
-pub const TTL: Duration = Duration::from_secs(6 * 60 * 60);
+pub const TTL: Duration = Duration::from_secs(3 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(30 * 60);
 const TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_EDGE: &str = "https://edge.wavex.codes";
@@ -32,6 +32,10 @@ pub struct HostedList {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostedHarness {
+    /// Complete fallback catalogs supersede bundled IDs. Older partial
+    /// overlays retain their additive semantics.
+    #[serde(default)]
+    pub complete: bool,
     #[serde(default)]
     pub models: Vec<HostedModel>,
 }
@@ -49,6 +53,8 @@ pub struct HostedModel {
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
+    pub deprecated: bool,
+    #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default)]
     pub efforts: Vec<String>,
@@ -58,6 +64,7 @@ pub struct HostedModel {
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
+        && !id.starts_with('-')
         && id.len() <= MAX_ID
         && id
             .bytes()
@@ -127,7 +134,7 @@ pub fn validate(bytes: &[u8]) -> Result<HostedList, String> {
             if model.efforts.iter().any(|e| effort(e).is_none()) {
                 return fail(format!("{}: unknown effort", model.id));
             }
-            if model.default && model.hidden {
+            if model.default && (model.hidden || model.deprecated) {
                 return fail(format!("{}: hidden and default", model.id));
             }
             defaults += usize::from(model.default);
@@ -203,7 +210,7 @@ pub fn apply(
     cli: Option<&str>,
     source: Source,
 ) -> Vec<Model> {
-    if hosted.models.is_empty() || models.is_empty() {
+    if hosted.models.is_empty() {
         return models;
     }
     let cli = cli.and_then(|v| semver::Version::parse(v.trim()).ok());
@@ -230,11 +237,12 @@ pub fn apply(
             .aliases
             .iter()
             .any(|alias| models.iter().any(|m| m.id == *alias));
-        if hosted.hidden
+        if hosted.hidden || hosted.deprecated
             || known_alias
             || models.iter().any(|m| m.id == hosted.id)
-            || hosted.min_cli.is_none()
-            || cli.is_none()
+            // An unversioned row is a fallback, not an entitlement. Only a
+            // curated minCli may add a missing ID to an advertised list.
+            || (source == Source::Cli && (hosted.min_cli.is_none() || cli.is_none()))
             || too_old(hosted.min_cli.as_deref(), cli.as_ref())
         {
             continue;
@@ -258,19 +266,46 @@ pub fn apply(
 
     for model in &mut models {
         if let Some(hosted) = entry(&model.id) {
-            if let Some(label) = &hosted.label {
+            if let Some(label) = &hosted.label
+                && (source == Source::BuiltIn
+                    || model.label.trim().is_empty()
+                    || model.label == model.id)
+            {
                 model.label = label.trim().to_owned();
             }
-            if let Some(description) = &hosted.description {
+            if model.reasoning_levels.is_empty() {
+                model.reasoning_levels = hosted.efforts.iter().filter_map(|e| effort(e)).collect();
+            }
+            if model.options.is_empty() {
+                model.options = hosted.options.iter().filter_map(|o| option(o)).collect();
+            }
+            if let Some(description) = &hosted.description
+                && (source == Source::BuiltIn || model.description.is_none())
+            {
                 model.description = Some(description.trim().to_owned());
             }
         }
     }
 
+    if source == Source::BuiltIn && hosted.complete {
+        let eligible = |model: &Model| {
+            entry(&model.id).is_some_and(|h| {
+                !h.hidden && !h.deprecated && !too_old(h.min_cli.as_deref(), cli.as_ref())
+            })
+        };
+        if models.iter().any(eligible) {
+            // Keep user-defined gateway rows from Claude settings.
+            models.retain(|model| {
+                eligible(model) || (entry(&model.id).is_none() && model.label == model.id)
+            });
+        }
+    }
+
     let hide = |model: &Model| {
         !model.default
-            && entry(&model.id)
-                .is_some_and(|h| h.hidden || too_old(h.min_cli.as_deref(), cli.as_ref()))
+            && entry(&model.id).is_some_and(|h| {
+                h.hidden || h.deprecated || too_old(h.min_cli.as_deref(), cli.as_ref())
+            })
     };
     if models.iter().any(|m| !hide(m)) {
         models.retain(|m| !hide(m));
@@ -328,7 +363,7 @@ struct State {
     fetched_at: u64,
     etag: Option<String>,
     retry_at: u64,
-    fetching: bool,
+    body: Option<String>,
 }
 
 pub struct HostedModels {
@@ -336,6 +371,7 @@ pub struct HostedModels {
     url: Option<String>,
     client: Option<reqwest::Client>,
     state: Mutex<State>,
+    refresh_lock: tokio::sync::Mutex<()>,
 }
 
 impl HostedModels {
@@ -373,15 +409,15 @@ impl HostedModels {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
             .filter(|saved| saved.schema_version == 1 && Some(&saved.url) == url.as_ref());
-        let (list, fetched_at, etag) = match saved {
+        let (list, fetched_at, etag, body) = match saved {
             Some(saved) => match validate(saved.body.as_bytes()) {
-                Ok(list) => (Some(list), saved.fetched_at, saved.etag),
+                Ok(list) => (Some(list), saved.fetched_at, saved.etag, Some(saved.body)),
                 Err(error) => {
                     tracing::warn!(%error, "Saved hosted model list is invalid; ignored");
-                    (None, 0, None)
+                    (None, 0, None, None)
                 }
             },
-            None => (None, 0, None),
+            None => (None, 0, None, None),
         };
         let client = url.as_ref().and_then(|_| {
             reqwest::Client::builder()
@@ -396,12 +432,13 @@ impl HostedModels {
             path,
             url,
             client,
+            refresh_lock: tokio::sync::Mutex::new(()),
             state: Mutex::new(State {
                 list,
                 fetched_at,
                 etag,
                 retry_at: 0,
-                fetching: false,
+                body,
             }),
         })
     }
@@ -416,6 +453,24 @@ impl HostedModels {
             .cloned()
     }
 
+    pub fn apply_cloud(&self, harness: HarnessId, models: Vec<Model>) -> Vec<Model> {
+        let Some(mut block) = self.for_harness(harness) else {
+            return models;
+        };
+        // edge/src/cloud/models.ts supplies a separate curated list for
+        // these two. Preserve its cloud-only IDs and policy defaults. Other
+        // harnesses publish an authoritative per-account runner catalog.
+        if matches!(harness, HarnessId::ClaudeCode | HarnessId::Codex) {
+            block.complete = false;
+            for row in &mut block.models {
+                row.default = false;
+            }
+            apply(models, &block, None, Source::BuiltIn)
+        } else {
+            apply(models, &block, None, Source::Cli)
+        }
+    }
+
     pub fn apply(
         self: &Arc<Self>,
         harness: HarnessId,
@@ -423,42 +478,30 @@ impl HostedModels {
         cli: Option<&str>,
         source: Source,
     ) -> Vec<Model> {
-        self.refresh_if_stale();
         match self.for_harness(harness) {
             Some(hosted) => apply(models, &hosted, cli, source),
             None => models,
         }
     }
 
-    fn refresh_if_stale(self: &Arc<Self>) {
+    // Every picker fan-out shares one conditional GET. Reopens within
+    // a minute and repeated failures don't hammer the worker.
+    pub async fn refresh(&self, force: bool) {
         if self.client.is_none() {
             return;
         }
+        let _guard = self.refresh_lock.lock().await;
         {
-            let mut state = self.state.lock().unwrap();
-            let now = now();
-            if state.fetching
-                || now < state.retry_at
-                || now.saturating_sub(state.fetched_at) < TTL.as_secs()
-            {
+            let state = self.state.lock().unwrap();
+            let age = now().saturating_sub(state.fetched_at);
+            if now() < state.retry_at || age < if force { 60 } else { TTL.as_secs() } {
                 return;
             }
-            state.fetching = true;
         }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            self.state.lock().unwrap().fetching = false;
-            return;
-        };
-        let this = self.clone();
-        runtime.spawn(async move {
-            let result = this.fetch().await;
-            let mut state = this.state.lock().unwrap();
-            state.fetching = false;
-            if let Err(error) = result {
-                tracing::info!(%error, "Hosted model list not refreshed; keeping the last good one");
-                state.retry_at = now() + RETRY.as_secs();
-            }
-        });
+        if let Err(error) = self.fetch().await {
+            tracing::info!(%error, "Hosted model list not refreshed; keeping the last good one");
+            self.state.lock().unwrap().retry_at = now() + RETRY.as_secs();
+        }
     }
 
     pub async fn fetch(&self) -> Result<(), String> {
@@ -476,22 +519,12 @@ impl HostedModels {
             let body = {
                 let mut state = self.state.lock().unwrap();
                 state.fetched_at = now();
-                state
-                    .list
-                    .as_ref()
-                    .and_then(|l| serde_json::to_string(l).ok())
+                // Reserializing adds null/default fields and can exceed 64 KiB.
+                state.body.clone()
             };
             if let Some(body) = body {
                 self.save(etag, body)?;
             }
-            return Ok(());
-        }
-        if status == reqwest::StatusCode::NOT_FOUND {
-            let mut state = self.state.lock().unwrap();
-            state.list = None;
-            state.etag = None;
-            state.fetched_at = now();
-            let _ = std::fs::remove_file(&self.path);
             return Ok(());
         }
         if !status.is_success() {
@@ -511,6 +544,9 @@ impl HostedModels {
             }
         }
         let list = validate(&body)?;
+        if list.harnesses.values().all(|block| block.models.is_empty()) {
+            return Err("empty model list".into());
+        }
         let etag = response
             .headers()
             .get(reqwest::header::ETAG)
@@ -519,6 +555,7 @@ impl HostedModels {
         let text = String::from_utf8(body).map_err(|e| e.to_string())?;
         {
             let mut state = self.state.lock().unwrap();
+            state.body = Some(text.clone());
             state.list = Some(list);
             state.etag = etag.clone();
             state.fetched_at = now();

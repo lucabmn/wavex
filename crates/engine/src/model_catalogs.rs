@@ -1,3 +1,5 @@
+use crate::hosted_models::{HostedModels, Source};
+use crate::model_source::ModelSource;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -7,7 +9,60 @@ use std::{
 use wavex_harness::{
     CatalogFailure, CatalogFailureCode, Harness, HarnessError, ModelCatalog, ModelContext,
 };
-use wavex_proto::Model;
+use wavex_proto::{HarnessId, Model};
+
+pub(crate) trait PickerSource: ModelSource + Send + Sync {
+    fn is_current(&self) -> bool;
+    fn rows(&self) -> &[Model];
+}
+
+async fn provider_rows(sources: &mut [Box<dyn PickerSource>], force: bool) -> Vec<Model> {
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build();
+    if let Ok(client) = client {
+        let ttl = if force { 60_000 } else { 3 * 3600_000 };
+        let now = crate::now_ms();
+        let mut pending = Vec::new();
+        for source in sources.iter_mut() {
+            let age = now.saturating_sub(source.cached().fetched_at);
+            if !(0..ttl).contains(&age) {
+                pending.push(source.refresh(&client));
+            }
+        }
+        futures::future::join_all(pending).await;
+    }
+    sources
+        .iter()
+        .flat_map(|source| source.rows().iter().cloned())
+        .collect()
+}
+
+fn merge(models: &mut Vec<Model>, extra: Vec<Model>, allow_new: bool) {
+    for row in extra {
+        if let Some(existing) = models.iter_mut().find(|m| m.id == row.id) {
+            if existing.label.is_empty()
+                || existing.label == existing.id
+                || existing.provider.as_ref().is_some_and(|p| {
+                    existing
+                        .id
+                        .strip_prefix(&p.id)
+                        .and_then(|s| s.strip_prefix('/'))
+                        == Some(existing.label.as_str())
+                })
+            {
+                existing.label = row.label;
+            }
+        } else if allow_new {
+            models.push(row);
+        }
+    }
+}
 
 const SCHEMA: u32 = 3;
 
@@ -80,10 +135,75 @@ pub(crate) async fn list_with_lease(
     force: bool,
     lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
 ) -> Result<Vec<Model>, HarnessError> {
+    list_with_sources(root, Vec::new(), harness, force, lease).await
+}
+
+pub(crate) async fn list_with_sources(
+    root: &Path,
+    mut sources: Vec<Box<dyn PickerSource>>,
+    harness: Arc<dyn Harness>,
+    force: bool,
+    lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
+) -> Result<Vec<Model>, HarnessError> {
     let root = root.to_path_buf();
     tokio::spawn(async move {
         let _lease = lease.clone();
-        list_inner(&root, harness, force, lease).await
+        let hosted = HostedModels::shared(&root);
+        let id = harness.id();
+        let context = harness.model_context().map_err(|error| {
+            let failure = CatalogFailure::from(error);
+            tracing::warn!(code = %failure.code, error = %failure, "Model discovery context unavailable");
+            HarnessError::from(failure)
+        })?;
+        let refresh = async {
+            if force || hosted.for_harness(id).is_none() {
+                hosted.refresh(force).await;
+            } else {
+                let hosted = hosted.clone();
+                tokio::spawn(async move { hosted.refresh(false).await });
+            }
+        };
+        let providers = provider_rows(&mut sources, force);
+        let (result, _, api) = tokio::join!(
+            list_inner(&root, harness.clone(), context.as_ref(), force, lease),
+            refresh,
+            providers,
+        );
+        let mut catalog = result?;
+        if context
+            .as_ref()
+            .is_some_and(|c| !unchanged(harness.as_ref(), c))
+            || sources.iter().any(|source| !source.is_current())
+        {
+            return Err(HarnessError::Protocol(
+                "model discovery context changed; retry".into(),
+            ));
+        }
+        let mut source = if catalog.source == "static" {
+            Source::BuiltIn
+        } else {
+            Source::Cli
+        };
+        // Pi's set_model requires membership in get_available_models.
+        // Its REST results are useful for missing display names only.
+        if id != HarnessId::Pi && !api.is_empty() && source == Source::BuiltIn {
+            catalog.models.clear();
+            source = Source::Cli;
+        }
+        merge(&mut catalog.models, api, id != HarnessId::Pi);
+        let version = context.as_ref().and_then(|c| c.binary_version.as_deref());
+        let mut models = hosted.apply(id, catalog.models, version, source);
+        if models.is_empty() {
+            return Err(HarnessError::Protocol(
+                "model catalog unavailable; retry".into(),
+            ));
+        }
+        for model in &mut models {
+            if model.label.trim().is_empty() {
+                model.label = model.id.clone();
+            }
+        }
+        Ok(models)
     })
     .await
     .map_err(|error| HarnessError::Protocol(format!("model discovery task failed: {error}")))?
@@ -101,30 +221,15 @@ async fn list(
 async fn list_inner(
     root: &Path,
     harness: Arc<dyn Harness>,
+    context: Option<&ModelContext>,
     force: bool,
     lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
-) -> Result<Vec<Model>, HarnessError> {
-    let hosted = crate::hosted_models::HostedModels::shared(root);
-    let overlay = |catalog: ModelCatalog, cli: Option<&str>| {
-        let source = if catalog.source == "static" {
-            crate::hosted_models::Source::BuiltIn
-        } else {
-            crate::hosted_models::Source::Cli
-        };
-        hosted.apply(harness.id(), catalog.models, cli, source)
+) -> Result<ModelCatalog, HarnessError> {
+    let Some(context) = context else {
+        return harness.model_catalog(force).await;
     };
-    let Some(context) = harness.model_context().map_err(|error| {
-        let failure = CatalogFailure::from(error);
-        tracing::warn!(code = %failure.code, error = %failure, "Model discovery context unavailable");
-        HarnessError::from(failure)
-    })? else {
-        return harness
-            .model_catalog(force)
-            .await
-            .map(|catalog| overlay(catalog, None));
-    };
-    let path = location(root, harness.as_ref(), &context);
-    let disk = read(&path, &context);
+    let path = location(root, harness.as_ref(), context);
+    let disk = read(&path, context);
     let mut refresh = tokio::spawn({
         let harness = harness.clone();
         let context = context.clone();
@@ -165,11 +270,6 @@ async fn list_inner(
     } else {
         Some(refresh.await)
     };
-    if !unchanged(harness.as_ref(), &context) {
-        return Err(HarnessError::Protocol(
-            "model discovery context changed; retry".into(),
-        ));
-    }
     let catalog = match result {
         Some(Ok(Ok(catalog))) if !catalog.models.is_empty() => catalog,
         Some(Ok(Err(error))) if !CatalogFailure::classify(&error).allows_stale() => {
@@ -193,11 +293,6 @@ async fn list_inner(
                 },
                 None => {
                     let models = harness.fallback_models();
-                    if models.is_empty() {
-                        return Err(HarnessError::Protocol(
-                            "model catalog unavailable; retry".into(),
-                        ));
-                    }
                     ModelCatalog {
                         models,
                         source: "static",
@@ -207,7 +302,7 @@ async fn list_inner(
         }
     };
     tracing::info!(harness = ?harness.id(), source = catalog.source, binary_path = %context.binary_path.display(), binary_version = ?context.binary_version, model_count = catalog.models.len(), "Model discovery");
-    Ok(overlay(catalog, context.binary_version.as_deref()))
+    Ok(catalog)
 }
 
 #[cfg(test)]
@@ -310,6 +405,48 @@ mod tests {
             unreachable!()
         }
     }
+    struct Offline(crate::model_source::ModelList, Vec<Model>);
+
+    #[async_trait::async_trait]
+    impl ModelSource for Offline {
+        fn cached(&self) -> &crate::model_source::ModelList {
+            &self.0
+        }
+
+        async fn refresh(&mut self, _: &reqwest::Client) -> Result<(), &'static str> {
+            Err("offline")
+        }
+    }
+
+    impl PickerSource for Offline {
+        fn is_current(&self) -> bool {
+            true
+        }
+
+        fn rows(&self) -> &[Model] {
+            &self.1
+        }
+    }
+
+    #[tokio::test]
+    async fn picker_retains_provider_cache_preserves_cli_precedence_and_accepts_unknown_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = Probe::new();
+        let mut rows = models();
+        rows[0].label = "Provider".into();
+        let mut new = rows[0].clone();
+        new.id = "future-id".into();
+        new.label.clear();
+        rows.push(new);
+        let source = Offline(crate::model_source::ModelList::default(), rows);
+        let actual = list_with_sources(dir.path(), vec![Box::new(source)], probe, true, None)
+            .await
+            .unwrap();
+        assert_eq!(actual.len(), 2);
+        assert_eq!(actual[0].label, "Live");
+        assert_eq!(actual[1].label, "future-id");
+    }
+
     #[tokio::test]
     async fn background_refresh_holds_lease_after_cached_reply() {
         let dir = tempfile::tempdir().unwrap();

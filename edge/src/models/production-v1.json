@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "harnesses": {
+    "claude-code": {
+      "models": [
+        {"id": "claude-fable-5-2", "label": "Fable 5.2", "order": 10, "minCli": "2.1.290", "efforts": ["low", "medium", "high", "xhigh", "max"], "options": ["fastMode"]},
+        {"id": "claude-fable-5-1", "label": "Fable 5.1", "order": 20, "minCli": "2.1.257", "efforts": ["low", "medium", "high", "xhigh", "max"], "options": ["contextWindow1m"]},
+        {"id": "claude-fable-5", "label": "Fable 5", "order": 30, "efforts": ["low", "medium", "high", "xhigh", "max"], "options": ["contextWindow1m"]},
+        {"id": "claude-opus-5-5", "label": "Opus 5.5", "order": 40, "minCli": "2.1.280", "default": true, "efforts": ["low", "medium", "high", "xhigh", "max"], "options": ["contextWindow1m", "fastMode"]},
+        {"id": "claude-opus-4-8", "label": "Opus 4.8", "order": 60, "minCli": "2.1.154", "efforts": ["low", "medium", "high", "xhigh", "max"], "options": ["fastMode"]},
+        {"id": "claude-opus-4-7", "label": "Opus 4.7", "order": 70, "minCli": "2.1.111", "efforts": ["low", "medium", "high", "xhigh", "max"], "options": ["fastMode"]},
+        {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "order": 80, "minCli": "2.1.284", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "claude-sonnet-5", "label": "Sonnet 5", "order": 90, "efforts": ["low", "medium", "high", "xhigh", "max"], "options": ["contextWindow1m"]},
+        {"id": "claude-haiku-5-5", "label": "Haiku 5.5", "order": 100, "minCli": "2.1.293", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "claude-haiku-4-5", "label": "Haiku 4.5", "order": 110, "aliases": ["claude-haiku-4-5-20251001"], "options": ["thinking"]}
+      ],
+      "complete": true
+    },
+    "codex": {
+      "models": [
+        {"id": "gpt-6.1-sol", "label": "GPT-6.1-Sol", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "gpt-6-sol", "label": "GPT-6-Sol", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "gpt-6-luna", "label": "GPT-6-Luna", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "gpt-6-astra", "label": "GPT-6-Astra", "efforts": ["low", "medium", "high", "xhigh", "max"], "default": true},
+        {"id": "gpt-5.6-sol", "label": "GPT-5.6-Sol", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "gpt-5.6-terra", "label": "GPT-5.6-Terra", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "gpt-5.6-luna", "label": "GPT-5.6-Luna", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "gpt-daybreak-blue-latest", "label": "Daybreak Blue", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+        {"id": "gpt-5.5", "label": "GPT-5.5", "efforts": ["low", "medium", "high", "xhigh"]},
+        {"id": "gpt-5.4", "label": "GPT-5.4", "efforts": ["low", "medium", "high", "xhigh"]},
+        {"id": "gpt-5.4-mini", "label": "GPT-5.4-Mini", "efforts": ["low", "medium", "high", "xhigh"]},
+        {"id": "gpt-5.3-codex-spark", "label": "GPT-5.3-Codex-Spark", "efforts": ["low", "medium", "high", "xhigh"]}
+      ],
+      "complete": true
+    },
+    "cursor": {
+      "models": [
+        {"id": "auto", "label": "Auto", "default": true}
+      ],
+      "complete": true
+    },
+    "grok": {
+      "models": [
+        {"id": "grok-4.5", "label": "Grok 4.5", "efforts": ["low", "medium", "high"], "default": true}
+      ],
+      "complete": true
+    },
+    "antigravity": {
+      "models": [
+        {"id": "gemini-3.7-flash", "label": "Gemini 3.7 Flash", "efforts": ["low", "medium", "high"], "default": true},
+        {"id": "gemini-3.1-pro", "label": "Gemini 3.1 Pro", "efforts": ["low", "high"]}
+      ],
+      "complete": true
+    },
+    "hermes": {
+      "models": [
+        {"id": "hermes-4-405b", "label": "Hermes 4 405B", "default": true},
+        {"id": "hermes-4-70b", "label": "Hermes 4 70B"}
+      ],
+      "complete": true
+    },
+    "devin": {
+      "models": [
+        {"id": "swe-1-7-medium", "label": "SWE-1.7 Medium", "default": true},
+        {"id": "claude-fable-5-1-high", "label": "Claude Fable 5.1 High"},
+        {"id": "adaptive", "label": "Adaptive"}
+      ],
+      "complete": true
+    },
+    "muse": {
+      "models": [
+        {"id": "muse-spark-1.2", "label": "Muse Spark 1.2", "efforts": ["low", "medium", "high", "xhigh", "max"], "default": true}
+      ],
+      "complete": true
+    },
+    "pi": {
+      "models": [
+        {"id": "default", "label": "Pi default", "default": true}
+      ],
+      "complete": true
+    },
+    "opencode": {
+      "models": []
+    },
+    "fx": {
+      "models": []
+    },
+    "acp.gemini": {
+      "models": [
+        {"id": "gemini-3.7-flash", "label": "Gemini 3.7 Flash", "efforts": ["low", "medium", "high"], "default": true},
+        {"id": "gemini-3.1-pro", "label": "Gemini 3.1 Pro", "efforts": ["low", "high"]}
+      ],
+      "complete": true
+    }
+  }
+}
