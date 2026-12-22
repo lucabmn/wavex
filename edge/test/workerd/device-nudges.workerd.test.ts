@@ -1,4 +1,4 @@
-import { env, runInDurableObject, runDurableObjectAlarm } from "cloudflare:test";
+import { SELF, env, runInDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import { expect, it } from "vitest";
 import { ensureNudges, enqueueNudge, pendingNudges, acknowledgeNudge, NUDGE_CAP } from "../../src/device-nudges";
 import { decodeDeviceFrame, encodeDeviceFrame } from "../../src/device-room";
@@ -23,9 +23,10 @@ it("migrates legacy receipts, keeps more than 256 wakes, and fences stale acknow
 });
 
 it("replays unacknowledged frames and retires only the matching token", async () => {
-  const room = env.DEVICE_ROOMS.get(env.DEVICE_ROOMS.idFromName(crypto.randomUUID()));
-  const headers = { "x-wavex-auth-user": "owner", upgrade: "websocket" };
-  const response = await room.fetch("https://test/ws?role=host&nudgeAck=1", { headers });
+  const device = crypto.randomUUID();
+  const room = env.DEVICE_ROOMS.get(env.DEVICE_ROOMS.idFromName(`d2/${device}`));
+  const headers = { authorization: "Bearer owner@org", upgrade: "websocket" };
+  const response = await SELF.fetch(`https://edge/device/${device}/ws?role=host&nudgeAck=1`, { headers });
   expect(response.status).toBe(101);
   const ws = response.webSocket!; ws.accept(); ws.binaryType = "arraybuffer";
   const messages: Array<{ chatId: string; token: string }> = [];
@@ -35,6 +36,10 @@ it("replays unacknowledged frames and retires only the matching token", async ()
   expect(posted.status, await posted.text()).toBe(200);
   await expect.poll(() => messages.length).toBe(1);
   const first = messages[0];
+  await runInDurableObject(room, (_i, state) => {
+    expect(pendingNudges(state.storage.sql)[0]?.token).toBe(first.token);
+    state.storage.sql.exec("UPDATE pending_nudges SET retry_at=1");
+  });
   await runDurableObjectAlarm(room);
   await expect.poll(() => messages.length).toBe(2);
   expect(messages[1]).toEqual(first);
@@ -83,7 +88,39 @@ it("keeps legacy hosts usable without acknowledgment support", async () => {
   await expect.poll(() => messages).toEqual(["legacy"]);
   await runInDurableObject(room, async (_i, state) => {
     expect(pendingNudges(state.storage.sql)).toEqual([]);
-    await state.storage.deleteAlarm();
+    expect(await state.storage.getAlarm()).toBeNull();
+  });
+  ws.close();
+});
+
+it("backs off each receipt and retires an unanswered reconcile without a loop", async () => {
+  const device = crypto.randomUUID();
+  const room = env.DEVICE_ROOMS.get(env.DEVICE_ROOMS.idFromName(`d2/${device}`));
+  const headers = { authorization: "Bearer owner@org" };
+  const response = await SELF.fetch(`https://edge/device/${device}/ws?role=host&nudgeAck=1`, {
+    headers: { ...headers, upgrade: "websocket" }
+  });
+  const ws = response.webSocket!;
+  ws.accept();
+  const post = await SELF.fetch(`https://edge/device/${device}/nudge`, {
+    method: "POST", headers, body: JSON.stringify({ chatId: "chat" })
+  });
+  expect(post.status).toBe(200);
+  await post.text();
+  for (const chat of ["chat", "*"]) {
+    for (const delay of [5, 10, 20, 40, 80, 160, 300, 300]) {
+      await runInDurableObject(room, async (_i, state) => {
+        expect(pendingNudges(state.storage.sql).map(row => row.chat_id)).toEqual([chat]);
+        expect(Math.round(((await state.storage.getAlarm())! - Date.now()) / 1000)).toBe(delay);
+        state.storage.sql.exec("UPDATE pending_nudges SET retry_at=1");
+        state.storage.sql.exec("UPDATE nudge_reconcile SET retry_at=1");
+      });
+      await runDurableObjectAlarm(room);
+    }
+  }
+  await runInDurableObject(room, async (_i, state) => {
+    expect(pendingNudges(state.storage.sql)).toEqual([]);
+    expect(await state.storage.getAlarm()).toBeNull();
   });
   ws.close();
 });

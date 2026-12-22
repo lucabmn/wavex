@@ -190,6 +190,14 @@ export class RegistryRoom implements DurableObject {
   private readonly ctx: DurableObjectState;
   private readonly env: Env;
   private readonly presence = new Map<string, number>();
+
+  private freshPresence(): Map<string, number> {
+    const cutoff = Date.now() - 150_000;
+    for (const [device, at] of this.presence) {
+      if (at < cutoff) this.presence.delete(device);
+    }
+    return this.presence;
+  }
   private readonly reopenedRooms = new Map<string, Set<string>>();
   private readonly sql: WriteMeter;
   private readonly unflushedOutcomes = new Map<string, PushOutcome>();
@@ -694,7 +702,7 @@ export class RegistryRoom implements DurableObject {
       full: true,
       gcFloor: this.gcFloor(),
       rows: memberRows(view, all),
-      presence: Object.fromEntries([...this.presence].filter(([device]) => memberHears(view, device)))
+      presence: Object.fromEntries([...this.freshPresence()].filter(([device]) => memberHears(view, device)))
     };
   }
 
@@ -954,7 +962,7 @@ export class RegistryRoom implements DurableObject {
     this.saveRow(row);
     if (this.env.REGISTRY_ROOM_WRITE_THROUGH === "1") this.setMeta("seq", String(row.seq));
     this.markBackupDirty();
-    this.armFlush();
+    this.ctx.waitUntil(this.armFlush());
     this.sendRows([row], row.seq, false);
   }
 
@@ -966,10 +974,11 @@ export class RegistryRoom implements DurableObject {
     this.sql.exec("DELETE FROM runner_rooms WHERE device = ?", device);
   }
 
-  private rowsSince(cursor: number): Row[] {
+  private rowsSince(cursor: number, devicesOnly = false): Row[] {
     const out: Row[] = [];
     for (const raw of this.sql.exec(
-      "SELECT kind, id, seq, deleted, del_hlc, fields, clocks FROM rows WHERE seq > ? ORDER BY seq",
+      "SELECT kind, id, seq, deleted, del_hlc, fields, clocks FROM rows WHERE seq > ?" +
+        (devicesOnly ? " AND kind = 'devices' AND deleted = 0" : "") + " ORDER BY seq",
       cursor
     )) {
       out.push(rowOf(raw));
@@ -1020,7 +1029,7 @@ export class RegistryRoom implements DurableObject {
       if (request.method !== "PUT") return transfer();
       return this.skillWrite(async () => {
         const response = await transfer();
-        if (response.ok && !this.getMeta("skillsDue")) {
+        if (response.ok && this.deadline("skillsDue") === undefined) {
           this.setMeta("skillsOwner", userId);
           this.setMeta("skillsDue", String(Date.now() + DAY_MS));
           await this.scheduleAlarm();
@@ -1127,8 +1136,8 @@ export class RegistryRoom implements DurableObject {
         seq,
         full,
         gcFloor,
-        rows: this.visible(full || cursor === null ? this.rowsSince(0) : this.rowsSince(cursor), runner),
-        presence: runner && isCloudAgentDevice(runner) ? {} : Object.fromEntries(this.presence)
+        rows: this.visible(this.rowsSince(full || cursor === null ? 0 : cursor, !runner && url.searchParams.get("devicesOnly") === "1"), runner),
+        presence: runner && isCloudAgentDevice(runner) ? {} : Object.fromEntries(this.freshPresence())
       });
     }
 
@@ -1262,6 +1271,7 @@ export class RegistryRoom implements DurableObject {
       const outcome = this.applyPushBatch(device, frame, userId, runner, pushing);
       if (!outcome.ok) return json({ error: outcome.code, message: outcome.message, ...refusedBatch(outcome) }, 400);
       // Who took an agent from a member is answered once that member is out.
+      if (outcome.movedChats.size) await this.invalidateHosts(userId, outcome.movedChats);
       if (outcome.reach) await this.dropLapsedMembers(userId);
       return json({
         batch: outcome.batch,
@@ -1280,6 +1290,7 @@ export class RegistryRoom implements DurableObject {
       // both chat rows match the original hosts and parent relationship.
       this.sql.exec("DELETE FROM meta WHERE key NOT GLOB 'runnerEpoch:cloud-*' AND key NOT GLOB 'projectChild:cloud-*'");
       this.unflushedOutcomes.clear();
+      this.presence.clear();
       this.flushAt = undefined;
       for (const ws of this.ctx.getWebSockets()) {
         try {
@@ -1330,7 +1341,7 @@ export class RegistryRoom implements DurableObject {
         this.handleHello(ws, state, frame);
         return;
       case "push":
-        this.handlePush(ws, state, frame);
+        await this.handlePush(ws, state, frame);
         return;
       case "presence":
         this.handlePresence(ws, state, frame);
@@ -1373,11 +1384,11 @@ export class RegistryRoom implements DurableObject {
       full,
       gcFloor,
       rows,
-      presence: state.runner && isCloudAgentDevice(state.runner) ? {} : Object.fromEntries(this.presence)
+      presence: state.runner && isCloudAgentDevice(state.runner) ? {} : Object.fromEntries(this.freshPresence())
     });
   }
 
-  private handlePush(ws: WebSocket, state: SocketState, frame: Record<string, unknown>): void {
+  private async handlePush(ws: WebSocket, state: SocketState, frame: Record<string, unknown>): Promise<void> {
     if (!state.ready) {
       this.recordPush(state.device, false, state.member);
       send(ws, { t: "error", code: "bad_push", message: "hello first / malformed push" });
@@ -1394,6 +1405,7 @@ export class RegistryRoom implements DurableObject {
       send(ws, { t: "error", code: outcome.code, message: outcome.message, ...refusedBatch(outcome) });
       return;
     }
+    if (outcome.movedChats.size) await this.invalidateHosts(state.userId, outcome.movedChats);
     if (outcome.reach) this.ctx.waitUntil(this.dropLapsedMembers(state.userId));
     for (const rejected of outcome.rejected.slice(0, 20)) {
       send(ws, { t: "error", code: "not_owner", message: `${rejected.kind}/${rejected.id}: ${rejected.error}` });
@@ -1413,7 +1425,7 @@ export class RegistryRoom implements DurableObject {
     owner: string,
     runner?: string,
     pushing?: PushingMember
-  ): PushRefusal | { ok: true; batch: string; seq: number; applied: number; rejected: RejectedOp[]; reach: boolean } {
+  ): PushRefusal | { ok: true; batch: string; seq: number; applied: number; rejected: RejectedOp[]; reach: boolean; movedChats: Set<string> } {
     const team = isTeamOwner(owner);
     const batch = typeof frame.batch === "string" ? frame.batch : "";
     const recordPush = (ok: boolean): void => this.recordPush(device, ok, pushing?.member);
@@ -1446,6 +1458,7 @@ export class RegistryRoom implements DurableObject {
     const touched = new Map<string, Row>();
     const previousCloudHosts = new Map<string, string>();
     const movedProjects = new Set<string>();
+    const movedChats = new Set<string>();
     let grants: Map<string, string> | undefined;
     const sessionsBefore = new Map<string, Row | undefined>();
     const requestsBefore = new Map<string, Row | undefined>();
@@ -1537,6 +1550,7 @@ export class RegistryRoom implements DurableObject {
       row.seq = nextSeq;
       const previous = before?.fields.runDeviceId;
       const oldHost = chatHost(before);
+      if (row.kind === "chats" && oldHost && oldHost !== chatHost(row)) movedChats.add(row.id);
       if (row.kind === "chats" && before === undefined) {
         // A creation grant can precede the very first chat row.
         grants ??= this.projectGrants();
@@ -1605,7 +1619,22 @@ export class RegistryRoom implements DurableObject {
       this.ctx.waitUntil(this.dropFromRooms(owner, { device: deviceId, epoch }));
     }
     const deletedThread = team && [...touched.values()].some((row) => row.kind === "chats" && row.deleted);
-    return { ok: true, batch, seq, applied, rejected, reach: moved || deletedThread };
+    return { ok: true, batch, seq, applied, rejected, reach: moved || deletedThread, movedChats };
+  }
+
+  // Invalidate positive entries before acknowledging moves or deletes.
+  // Creation and unrelated updates cost no calls. TTL covers an outage.
+  private async invalidateHosts(owner: string, ids: Set<string>): Promise<void> {
+    const ns = this.env.CHAT_ROOMS;
+    await Promise.all([...ids].map(async id => {
+      try {
+        await ns.get(ns.idFromName(`chat2/${id}`)).fetch("https://room/host-changed", {
+          method: "POST", headers: { [AUTH_USER_HEADER]: owner }
+        });
+      } catch (error) {
+        console.warn("chat host invalidation failed", String(error));
+      }
+    }));
   }
 
   /** Sends rows that changed to every socket, each as far as it may read
@@ -1750,7 +1779,7 @@ export class RegistryRoom implements DurableObject {
   private handlePresence(ws: WebSocket, state: SocketState, frame: Record<string, unknown>): void {
     // A member's device is none of the team's: it has no presence here.
     if (!state.ready || state.device === "" || state.member !== undefined) return;
-    const at = typeof frame.at === "number" ? frame.at : Date.now();
+    const at = typeof frame.at === "number" ? Math.min(frame.at, Date.now()) : Date.now();
     this.presence.set(state.device, at);
     this.sayPresence(state.device, at, ws);
   }
@@ -1773,7 +1802,7 @@ export class RegistryRoom implements DurableObject {
     }
     this.unflushedOutcomes.set(key, entry);
     if (ok) {
-      this.armFlush();
+      this.ctx.waitUntil(this.armFlush());
     } else {
       this.setMeta("pushOutcomes", JSON.stringify(this.mergedOutcomes()));
       this.unflushedOutcomes.clear();
@@ -1792,10 +1821,15 @@ export class RegistryRoom implements DurableObject {
     return capMemberOutcomes(outcomes);
   }
 
-  private armFlush(): void {
+  private async armFlush(): Promise<void> {
     if (this.flushAt !== undefined) return;
     this.flushAt = Date.now() + BOOKKEEPING_FLUSH_MS;
-    void this.scheduleAlarm();
+    try {
+      await this.scheduleAlarm();
+    } catch (error) {
+      this.flushAt = undefined;
+      throw error;
+    }
   }
 
   private flushBookkeeping(): void {
@@ -1808,9 +1842,15 @@ export class RegistryRoom implements DurableObject {
     this.flushAt = undefined;
   }
 
+  private deadline(key: string): number | undefined {
+    const raw = this.getMeta(key);
+    const value = Number(raw);
+    return raw?.trim() && Number.isFinite(value) ? value : undefined;
+  }
+
   private markBackupDirty(): void {
     if (this.getMeta("backupDirty") !== "1") this.setMeta("backupDirty", "1");
-    if (this.getMeta("backupDue") === undefined) this.setMeta("backupDue", String(Date.now() + DAY_MS));
+    if (this.deadline("backupDue") === undefined) this.setMeta("backupDue", String(Date.now() + DAY_MS));
   }
 
   // Serialize quota checks, uploads and sweeps without blocking registry sockets.
@@ -1823,7 +1863,11 @@ export class RegistryRoom implements DurableObject {
 
   private async sweepSkills(): Promise<void> {
     const user = this.getMeta("skillsOwner");
-    if (!user || Number(this.getMeta("skillsDue") ?? Infinity) > Date.now()) return;
+    if ((this.deadline("skillsDue") ?? Infinity) > Date.now()) return;
+    if (!user) {
+      this.sql.exec("DELETE FROM meta WHERE key = 'skillsDue'");
+      return;
+    }
     const now = Date.now();
     const prefix = `skills/${user}/${this.ctx.id}/`;
     const sql = this.sql;
@@ -1841,8 +1885,8 @@ export class RegistryRoom implements DurableObject {
 
   private async scheduleAlarm(): Promise<void> {
     const backup =
-      this.getMeta("backupDirty") === "1" ? Number(this.getMeta("backupDue") ?? Date.now() + DAY_MS) : Infinity;
-    const next = Math.min(Number(this.getMeta("skillsDue") ?? Infinity), backup, this.flushAt ?? Infinity, this.nextMemberAsk());
+      this.getMeta("backupDirty") === "1" ? (this.deadline("backupDue") ?? Date.now() + DAY_MS) : Infinity;
+    const next = Math.min(this.deadline("skillsDue") ?? Infinity, backup, this.flushAt ?? Infinity, this.nextMemberAsk());
     if (!Number.isFinite(next)) return;
     const existing = await this.ctx.storage.getAlarm();
     if (existing !== null && existing <= next) return;
@@ -1853,7 +1897,7 @@ export class RegistryRoom implements DurableObject {
   async alarm(): Promise<void> {
     this.flushBookkeeping();
     this.askMembersAgain();
-    if (Number(this.getMeta("skillsDue") ?? Infinity) <= Date.now()) {
+    if ((this.deadline("skillsDue") ?? Infinity) <= Date.now()) {
       try {
         await this.skillWrite(() => this.sweepSkills());
       } catch (error) {
@@ -1861,8 +1905,14 @@ export class RegistryRoom implements DurableObject {
         this.setMeta("skillsDue", String(Date.now() + 3600_000));
       }
     }
-    const due = Number(this.getMeta("backupDue") ?? "0");
-    if (this.getMeta("backupDirty") === "1" && due <= Date.now()) await this.backup();
+    if (this.getMeta("backupDirty") === "1" && (this.deadline("backupDue") ?? 0) <= Date.now()) {
+      try {
+        await this.backup();
+      } catch (error) {
+        console.error("registry backup failed", error);
+        this.setMeta("backupDue", String(Date.now() + 3600_000));
+      }
+    }
     await this.scheduleAlarm();
   }
 

@@ -27,9 +27,33 @@ use crate::{lock, now_ms};
 
 pub(crate) const JOIN_RETRY_BASE: Duration = Duration::from_millis(500);
 pub(crate) const JOIN_RETRY_CAP: Duration = Duration::from_secs(16);
-const PRESENCE_INTERVAL: Duration = Duration::from_secs(15);
+const PRESENCE_INTERVAL: Duration = Duration::from_secs(60);
 const REGISTRY_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 const OFFLINE_PARK: Duration = Duration::from_secs(30);
+
+fn join_floor<T>(
+    result: &std::result::Result<std::result::Result<T, wavex_sync::SyncError>, tokio::time::error::Elapsed>,
+) -> Duration {
+    match result {
+        Ok(Err(err)) => err.retry_floor(),
+        _ => Duration::ZERO,
+    }
+}
+
+async fn wait_join(cancel: &CancellationToken, retry: &mut wavex_sync::retry::Backoff, wait: Duration) -> bool {
+    let mut wake = wavex_sync::wake::subscribe();
+    let mut online = wavex_sync::wake::subscribe_online();
+    tokio::select! {
+        _ = cancel.cancelled() => return false,
+        _ = tokio::time::sleep(wait) => {}
+        _ = wake.recv() => retry.reset(),
+        _ = online.recv() => retry.reset(),
+    }
+    tokio::select! {
+        _ = cancel.cancelled() => false,
+        _ = wavex_sync::wake::until_awake() => true,
+    }
+}
 
 pub(crate) async fn wait_backoff(cancel: &CancellationToken, wait: Duration) -> bool {
     let mut wake = wavex_sync::wake::subscribe();
@@ -129,10 +153,7 @@ impl RegistryTransport for RegistryHttp {
                 .await
                 .map_err(http_err)?;
             if !response.status().is_success() {
-                return Err(SyncError::Protocol(format!(
-                    "registry pull http {}",
-                    response.status()
-                )));
+                return Err(SyncError::http("registry pull", &response));
             }
             response.text().await.map_err(http_err)
         })
@@ -162,7 +183,7 @@ impl RegistryTransport for RegistryHttp {
                 }));
             }
             if !status.is_success() {
-                return Err(SyncError::Protocol(format!("registry push http {status}")));
+                return Err(SyncError::http("registry push", &response));
             }
             response.text().await.map_err(http_err)
         })
@@ -326,7 +347,7 @@ impl LiveBackend {
                 .await
                 .is_ok_and(|r| r.status().is_success());
             if ok {
-                wavex_sync::wake::notify_online();
+                wavex_sync::wake::set_path_online(true);
             }
         });
     }
@@ -342,7 +363,7 @@ impl LiveBackend {
         let last_probe = self.last_liveness_probe.load(Ordering::Acquire);
         if stats.connected
             && stats.last_pushed_ms > 0
-            && now - stats.last_pushed_ms > 60_000
+            && now - stats.last_pushed_ms > crate::connectivity::PRESENCE_FRESH_MS
             && now - last_probe > 60_000
         {
             self.last_liveness_probe.store(now, Ordering::Release);
@@ -358,7 +379,6 @@ impl LiveBackend {
                 client.redial();
             }
         }
-        wavex_sync::wake::notify_online();
     }
 
     fn flush_registry_now_with(&self, inner: Option<&ClientInner>) {
@@ -440,7 +460,7 @@ impl LiveBackend {
         let device_id = inner.config.device_id.clone();
         let path = inner.path_gate();
         crate::runtime::shared().spawn(async move {
-            let mut backoff = JOIN_RETRY_BASE;
+            let mut retry = wavex_sync::retry::Backoff::default();
             let client = loop {
                 tokio::select! {
                     _ = cancel.cancelled() => return,
@@ -457,6 +477,7 @@ impl LiveBackend {
                     _ = cancel.cancelled() => return,
                     result = tokio::time::timeout(Duration::from_secs(60), attempt) => result,
                 };
+                let backoff = retry.next_delay(join_floor(&result));
                 let failure = match result {
                     Ok(Ok(client)) => break client,
                     Ok(Err(err)) => err.to_string(),
@@ -469,10 +490,9 @@ impl LiveBackend {
                         .store(now_ms() + backoff.as_millis() as i64, Ordering::Release);
                 }
                 drop(inner);
-                if !wait_backoff(&cancel, backoff).await {
+                if !wait_join(&cancel, &mut retry, backoff).await {
                     return;
                 }
-                backoff = (backoff * 2).min(JOIN_RETRY_CAP);
             };
             client.set_presence(now_ms());
             let mut events = client.events();
@@ -590,4 +610,10 @@ pub(crate) mod b64 {
             assert_eq!(super::encode(b"hello"), "aGVsbG8=");
         }
     }
+}
+
+#[test]
+fn foreground_presence_survives_one_missed_beat() {
+    assert_eq!(PRESENCE_INTERVAL.as_secs(), 60);
+    assert_eq!(crate::connectivity::PRESENCE_FRESH_MS, 150_000);
 }

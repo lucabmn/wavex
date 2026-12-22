@@ -3072,9 +3072,7 @@ impl DocHost {
                 .then(|| host.relay_state_for(&weak, &device, sink.clone()))
                 .flatten();
             let relay = relay_state.as_ref().map(|state| state.relay.clone());
-            let mut wake = wavex_sync::wake::subscribe();
-            let mut online = wavex_sync::wake::subscribe_online();
-            let mut backoff = crate::workspace_host::JOIN_RETRY_BASE;
+            let mut retry = wavex_sync::retry::Backoff::default();
             loop {
                 let Some(handle) = weak.upgrade() else {
                     return;
@@ -3112,7 +3110,7 @@ impl DocHost {
                     }
                 })
                 .await;
-                match dial {
+                let floor = match dial {
                     Ok(Ok(client)) => {
                         if matches!(edge.bearer().await, Err(wavex_rpc::TokenError::SignedOut)) {
                             return;
@@ -3250,30 +3248,19 @@ impl DocHost {
                         }
                     }
                     Ok(Err(err)) => {
-                        tracing::warn!(chat = %chat, error = %err,
-                            backoff_ms = backoff.as_millis() as u64,
-                            "chat2 join failed; retrying");
+                        tracing::warn!(chat = %chat, error = %err, "chat2 join failed; retrying");
+                        err.retry_floor()
                     }
                     Err(_) => {
-                        tracing::warn!(chat = %chat,
-                            backoff_ms = backoff.as_millis() as u64,
-                            "chat2 join timed out; retrying");
+                        tracing::warn!(chat = %chat, "chat2 join timed out; retrying");
+                        std::time::Duration::ZERO
                     }
-                }
-                while online.try_recv().is_ok() {}
-                tokio::select! {
-                    _ = tokio::time::sleep(backoff + crate::workspace_host::join_retry_jitter()) => {
-                        backoff = (backoff * 2).min(crate::workspace_host::JOIN_RETRY_CAP);
-                    }
-                    _ = wake.recv() => {
-                        backoff = crate::workspace_host::JOIN_RETRY_BASE;
-                    }
-                    _ = online.recv() => {
-                        backoff = crate::workspace_host::JOIN_RETRY_BASE;
-                    }
-                    _ = crate::workspace_host::token_changed(&mut token_changes) => {
-                        backoff = crate::workspace_host::JOIN_RETRY_BASE;
-                    }
+                };
+                let delay = retry.next_delay(floor);
+                if !crate::workspace_host::wait_join_retry(
+                    &mut retry, delay, &mut token_changes, &Some(edge.token.clone()),
+                ).await {
+                    return;
                 }
             }
         });
@@ -3928,7 +3915,7 @@ impl DocHost {
             if let Ok(res) = res
                 && res.status().is_success()
             {
-                wavex_sync::wake::notify_online();
+                wavex_sync::wake::set_path_online(true);
             }
         });
     }

@@ -28,6 +28,8 @@ import { sandboxProvider } from "./cloud/providers";
 import { FakeProvider } from "./cloud/providers/fake";
 import { skillRoute } from "./skill-blobs";
 import { handleAttachmentBlob, handleToolSidecarBlob } from "./attachment-blobs";
+import { isObjectUnavailable, unavailable } from "./http";
+import { isSandboxDevice } from "./runner-authority";
 import { runnerEnrollmentGate, runnerChatGate, runnerDeviceGate } from "./runner-access";
 import type { RunnerDrop } from "./runner-revocation";
 import { runnerRefusal } from "./runner-policy";
@@ -115,6 +117,10 @@ const routeFetch = async (request: Request, env: Env, ctx: ExecutionContext, url
 
     const refused = runnerRefusal(auth, request.method, url);
     if (refused) return json({ error: "forbidden", message: refused }, 403);
+    // Authenticated sandbox heartbeats are discarded. No reads, writes or
+    // admission follow this acknowledgment, even for an old enrollment.
+    if (auth.kind === "runner" && auth.deviceId && isSandboxDevice(auth.deviceId) &&
+        url.pathname === "/runner/heartbeat" && request.method === "POST") return json({ ok: true });
     const revoked = await runnerEnrollmentGate(env, auth);
     if (revoked) return revoked;
 
@@ -307,8 +313,15 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     try {
-      return await routeFetch(request, env, ctx, url);
+      const response = await routeFetch(request, env, ctx, url);
+      if (response.status === 503 && !response.headers.has("Retry-After")) {
+        const retry = new Response(response.body, response);
+        retry.headers.set("Retry-After", "30");
+        return retry;
+      }
+      return response;
     } catch (err) {
+      if (isObjectUnavailable(err)) return unavailable();
       console.error("edge: unhandled fetch exception", request.method, url.pathname, String(err));
       ctx.waitUntil(
         captureWorkerError(env, err, {

@@ -41,9 +41,6 @@ mod imp {
                 let status = unsafe { nw_path_get_status(path) };
                 let online = status != NW_PATH_STATUS_UNSATISFIED;
                 crate::wake::set_path_online(online);
-                if online {
-                    crate::wake::notify_online();
-                }
             });
             let queue = dispatch_queue_create(c"wavex.net-path".as_ptr(), std::ptr::null_mut());
             nw_path_monitor_set_queue(monitor, queue);

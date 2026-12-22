@@ -56,7 +56,7 @@ export const dialDeviceRoom = async (
     request,
     auth,
     "/ws",
-    `?role=${role}&connId=${encodeURIComponent(connId)}`,
+    `?role=${role}&connId=${encodeURIComponent(connId)}${url.searchParams.get("nudgeAck") === "1" ? "&nudgeAck=1" : ""}`,
     undefined,
     caller,
     runnerEpoch

@@ -2,6 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { decodeFrame, encodeFrame, FRAME, type Frame } from "../../src/chat-frames";
 import { logStats } from "../../src/chat-log";
+import { encodeHlc } from "../../src/registry-core";
 import { pendingChatWake } from "../../src/chat-wakes";
 import { AUTH_ORG_HEADER, AUTH_USER_HEADER } from "../../src/env";
 
@@ -14,6 +15,19 @@ const enableRelay = (name: string) =>
     const target = instance as unknown as { env: Record<string, unknown> };
     target.env = { ...target.env, CHAT_RELAY_LAYER: "1" };
   });
+
+// Keep the receipt in ChatRoom for assertions. An unclaimed device
+// returns 404, a permanent rejection, so it cannot simulate an outage.
+const holdWake = async (name: string) => {
+  await enableRelay(name);
+  await runInDurableObject(room(name), instance => {
+    const target = instance as unknown as { env: Record<string, unknown> };
+    target.env = { ...target.env, DEVICE_ROOMS: {
+      idFromName: (id: string) => id,
+      get: () => ({ fetch: async () => new Response(null, { status: 503 }) })
+    } };
+  });
+};
 
 const connect = async (
   name: string,
@@ -214,7 +228,7 @@ describe("relay frames", () => {
 describe("offline queue", () => {
   it("holds a message with the host offline, durably, and owes the host a wake", async () => {
     const name = crypto.randomUUID();
-    await enableRelay(name);
+    await holdWake(name);
     const phone = await connect(name, "phone", { relay: true, host: "laptop" });
     phone.sendFrame(FRAME.enqueue, { batchId: "m1" }, bytes(5));
     expect((await phone.nextOf(FRAME.queued)).header).toEqual({ batchId: "m1", dup: false });
@@ -443,7 +457,7 @@ describe("nobody is left waiting on a host that isn't there", () => {
 
   it("a reader arriving with the host away wakes it, once", async () => {
     const name = crypto.randomUUID();
-    await enableRelay(name);
+    await holdWake(name);
     const reader = await connect(name, "reader", { relay: true, host: "laptop", gen: 3 });
     await expect.poll(() => wakeFor(name)).toBe("laptop");
     await runInDurableObject(room(name), (_instance, state) => {
@@ -458,7 +472,7 @@ describe("nobody is left waiting on a host that isn't there", () => {
 
   it("a reader asking a host that has left wakes it again", async () => {
     const name = crypto.randomUUID();
-    await enableRelay(name);
+    await holdWake(name);
     const reader = await connect(name, "reader", { relay: true, host: "laptop", gen: 3 });
     await expect.poll(() => wakeFor(name)).toBe("laptop");
     await runInDurableObject(room(name), (instance, state) => {
@@ -475,7 +489,7 @@ describe("nobody is left waiting on a host that isn't there", () => {
 
   it("an old client arriving wakes it too, so it can heal", async () => {
     const name = crypto.randomUUID();
-    await enableRelay(name);
+    await holdWake(name);
     const host = await connect(name, "laptop", { relay: true, relaying: true });
     host.socket.close();
     await host.settled().catch(() => {});
@@ -487,7 +501,7 @@ describe("nobody is left waiting on a host that isn't there", () => {
   it("an old client with no hint wakes the host the registry names", async () => {
     const name = crypto.randomUUID();
     const org = crypto.randomUUID();
-    await enableRelay(name);
+    await holdWake(name);
     const registry = env.REGISTRY_ROOMS.get(env.REGISTRY_ROOMS.idFromName(`reg1/${org}/${user}`));
     await runInDurableObject(registry, (_instance, state) => {
       state.storage.sql.exec(
@@ -535,7 +549,7 @@ describe("nobody is left waiting on a host that isn't there", () => {
 
   it("the edge flag alone wakes nobody: a stored chat's readers need no host", async () => {
     const name = crypto.randomUUID();
-    await enableRelay(name);
+    await holdWake(name);
     const old = await connect(name, "old", { host: "laptop" });
     const reader = await connect(name, "reader", { relay: true, host: "laptop", gen: 2 });
     await reader.settled();
@@ -546,7 +560,7 @@ describe("nobody is left waiting on a host that isn't there", () => {
 
   it("no wake when the host is already here", async () => {
     const name = crypto.randomUUID();
-    await enableRelay(name);
+    await holdWake(name);
     const laptop = await connect(name, "laptop", { relay: true });
     const reader = await connect(name, "reader", { relay: true, host: "laptop" });
     await reader.settled();
@@ -818,15 +832,17 @@ describe("a stored row can't be left depending on ops no checkpoint holds", () =
 
 describe("only the chat's host can retire a queue row", () => {
   const org = "org_1";
+  let clock = 0;
   const hostedBy = async (chat: string, device: string) => {
     const registry = env.REGISTRY_ROOMS.get(env.REGISTRY_ROOMS.idFromName(`reg1/${org}/${user}`));
-    await runInDurableObject(registry, (_instance, state) => {
-      state.storage.sql.exec(
-        "INSERT INTO rows (kind, id, seq, deleted, del_hlc, fields, clocks) VALUES ('chats', ?, 1, 0, NULL, ?, '{}') ON CONFLICT(kind, id) DO UPDATE SET fields = excluded.fields",
-        chat,
-        JSON.stringify({ deviceId: device })
-      );
+    // Exercise the registry's real host-change notification on a move.
+    const response = await registry.fetch("https://registry/push?device=writer", {
+      method: "POST", headers: { [AUTH_USER_HEADER]: user },
+      body: JSON.stringify({ batch: crypto.randomUUID(), ops: [{
+        kind: "chats", id: chat, op: "upsert", set: { deviceId: device }, hlc: encodeHlc(Date.now(), ++clock, "writer")
+      }] })
     });
+    expect(await response.json()).toMatchObject({ applied: 1 });
   };
 
   it("a stale host's confirmation keeps the row for the new host", async () => {

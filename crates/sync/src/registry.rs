@@ -10,20 +10,19 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use wavex_doc::{PendingBatch, RegistryDoc, RegistryRow, StateOutcome};
 
+use crate::retry::{Backoff, STABLE_RESET};
 use crate::types::{RoomStatsSnapshot, StaticUrl, SyncError, UrlProvider};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HELLO_DEADLINE: Duration = Duration::from_secs(15);
 const PROBE_DEADLINE: Duration = Duration::from_secs(10);
-const PRESENCE_TTL: Duration = Duration::from_secs(30);
-const BACKOFF_BASE: Duration = Duration::from_millis(250);
-const BACKOFF_CAP: Duration = Duration::from_secs(16);
-const STABLE_RESET: Duration = Duration::from_secs(30);
+const PRESENCE_TTL: Duration = Duration::from_secs(150);
+const PUSH_DEBOUNCE: Duration = Duration::from_millis(500);
 const OFFLINE_PARK_RECHECK: Duration = Duration::from_secs(30);
 
 const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(900);
 
-const REFUSED_RECHECK_DEFAULT: Duration = Duration::from_secs(300);
+const REFUSED_RECHECK_DEFAULT: Duration = crate::retry::REFUSED;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RegistryTuning {
@@ -39,7 +38,7 @@ impl Default for RegistryTuning {
     fn default() -> Self {
         Self {
             probe_quiet: PROBE_QUIET_DEFAULT,
-            rejoin_beat_window: Duration::from_secs(35),
+            rejoin_beat_window: PRESENCE_TTL,
             refused_recheck: REFUSED_RECHECK_DEFAULT,
         }
     }
@@ -188,7 +187,7 @@ impl TextConnector for WsTextConnector {
             let url = provider.url().await?;
             let ws = crate::dial::connect_ws(&url)
                 .await
-                .map_err(|e| SyncError::WebSocket(e.to_string()))?;
+                .map_err(SyncError::dial)?;
             let (out_tx, out_rx) = mpsc::channel(64);
             let (in_tx, in_rx) = mpsc::channel(64);
             tokio::spawn(crate::socket::pump(
@@ -211,6 +210,7 @@ impl TextConnector for WsTextConnector {
 
 #[derive(Default)]
 struct Stats {
+    urgent_push: std::sync::atomic::AtomicBool,
     connected: std::sync::atomic::AtomicBool,
     synced: std::sync::atomic::AtomicBool,
     last_pushed_ms: std::sync::atomic::AtomicI64,
@@ -227,6 +227,7 @@ struct Stats {
     /// ([`SyncError::JoinRefused`] from the transport), until it lets it in
     /// again ([`RegistryClient::join_refusal`]).
     join_refusal: Mutex<Option<String>>,
+    http: Mutex<crate::types::HttpCooldown>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -459,6 +460,13 @@ impl RegistryClient {
         let _ = self.nudge.try_send(());
     }
 
+    /// Publish a short-lived status transition before another edit can
+    /// replace it. The flag also upgrades an already queued nudge.
+    pub fn nudge_urgent(&self) {
+        self.stats.urgent_push.store(true, std::sync::atomic::Ordering::Release);
+        self.nudge();
+    }
+
     pub fn set_presence(&self, at: i64) {
         *lock(&self.last_asked) = Some(tokio::time::Instant::now());
         let _ = self.presence_out.try_send(at);
@@ -558,7 +566,7 @@ enum Waited {
 impl Actor {
     async fn run(mut self, ready: oneshot::Sender<Result<(), SyncError>>) {
         let mut ready = Some(ready);
-        let mut backoff = BACKOFF_BASE;
+        let mut retry = Backoff::default();
         if self.transport.is_some() {
             if let Some(ready) = ready.take() {
                 let _ = ready.send(Ok(()));
@@ -593,11 +601,8 @@ impl Actor {
                     }
                     tracing::warn!(error = %err, attempt, "registry dial failed; backing off");
                     self.note_failure(format!("dial failed: {err}"));
-                    self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !self.wait_backoff(&mut wake, &mut online, &mut retry, err.retry_floor()).await {
+                        return;
                     }
                     continue;
                 }
@@ -608,20 +613,17 @@ impl Actor {
                     }
                     tracing::warn!(attempt, "registry dial timed out; backing off");
                     self.note_failure("dial timed out".into());
-                    self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !self.wait_backoff(&mut wake, &mut online, &mut retry, Duration::ZERO).await {
+                        return;
                     }
                     continue;
                 }
             };
 
-            let session_started = tokio::time::Instant::now();
+            let mut joined_at = None;
             let end = tokio::select! {
                 _ = crate::wake::until_resting() => SessionEnd::Reconnect,
-                end = self.run_session(pipe, &mut ready) => end,
+                end = self.run_session(pipe, &mut ready, &mut joined_at) => end,
             };
             match end {
                 SessionEnd::Stop => return,
@@ -646,14 +648,11 @@ impl Actor {
                         }
                         return;
                     }
-                    if joined && session_started.elapsed() >= STABLE_RESET {
-                        backoff = BACKOFF_BASE;
+                    if joined && joined_at.is_some_and(|at| at.elapsed() >= STABLE_RESET) {
+                        retry.reset();
                     }
-                    self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !self.wait_backoff(&mut wake, &mut online, &mut retry, Duration::ZERO).await {
+                        return;
                     }
                 }
             }
@@ -668,8 +667,19 @@ impl Actor {
         &mut self,
         wake: &mut tokio::sync::broadcast::Receiver<()>,
         online: &mut tokio::sync::broadcast::Receiver<()>,
-        wait: Duration,
-    ) -> Waited {
+        retry: &mut Backoff,
+        floor: Duration,
+    ) -> bool {
+        // A guest must verify continued access after the team closes its
+        // socket, even with no local edits (revocation clears cached rows).
+        let (guest, pending) = {
+            let doc = lock(&self.doc);
+            (doc.is_guest(), doc.pending_len() > 0)
+        };
+        if (floor.is_zero() && (pending || guest)) || (guest && floor >= crate::retry::REFUSED) {
+            self.spawn_offline_sync();
+        }
+        let wait = retry.next_delay(floor);
         while wake.try_recv().is_ok() {}
         while online.try_recv().is_ok() {}
         use std::sync::atomic::Ordering::Relaxed;
@@ -692,7 +702,7 @@ impl Actor {
             _ = online.recv() => Waited::Woke,
             // Asked to try again now (the person refreshed): also after a
             // refusal, which otherwise waits out `refused_recheck`.
-            Some(()) = self.redial_rx.recv() => Waited::Woke,
+            Some(()) = self.redial_rx.recv() => Waited::Elapsed,
             _ = self.shutdown.changed() => {
                 if *self.shutdown.borrow() {
                     Waited::Shutdown
@@ -702,13 +712,17 @@ impl Actor {
             }
         };
         self.stats.retry_at_ms.store(0, Relaxed);
-        waited
+        if matches!(waited, Waited::Woke) {
+            retry.reset();
+        }
+        !matches!(waited, Waited::Shutdown)
     }
 
     async fn run_session(
         &mut self,
         mut pipe: TextPipe,
         ready: &mut Option<oneshot::Sender<Result<(), SyncError>>>,
+        joined_at: &mut Option<tokio::time::Instant>,
     ) -> SessionEnd {
         use std::sync::atomic::Ordering::Relaxed;
 
@@ -779,6 +793,7 @@ impl Actor {
                 map.insert(device, (at, now));
             }
         }
+        *joined_at = Some(tokio::time::Instant::now());
         self.stats.connected.store(true, Relaxed);
         self.stats.synced.store(true, Relaxed);
         self.stats.last_pushed_ms.store(epoch_ms(), Relaxed);
@@ -807,6 +822,7 @@ impl Actor {
             let _ = self.events.send(RegistryEvent::Presence);
         }
 
+        let mut push_at = None;
         let mut last_frame = tokio::time::Instant::now();
         let mut probe_deadline: Option<tokio::time::Instant> = None;
         loop {
@@ -824,7 +840,17 @@ impl Actor {
                         return SessionEnd::Reconnect;
                     }
                 }
-                _ = self.nudge_rx.recv() => {
+                // A fixed window lets RegistryDoc fold compatible edits while
+                // still bounding latency for continuous writers.
+                Some(()) = self.nudge_rx.recv() => {
+                    if self.stats.urgent_push.swap(false, std::sync::atomic::Ordering::Acquire) {
+                        push_at = Some(tokio::time::Instant::now());
+                    } else {
+                        push_at.get_or_insert_with(|| tokio::time::Instant::now() + PUSH_DEBOUNCE);
+                    }
+                }
+                _ = tokio::time::sleep_until(push_at.unwrap_or(deadline_at)), if push_at.is_some() => {
+                    push_at = None;
                     if !self.push_pending(&mut pipe).await {
                         return SessionEnd::Reconnect;
                     }
@@ -900,7 +926,7 @@ impl Actor {
         let Some(transport) = self.transport.clone() else {
             return;
         };
-        if self.sync_busy.swap(true, Relaxed) {
+        if lock(&self.stats.http).blocked() || self.sync_busy.swap(true, Relaxed) {
             return;
         }
         let doc = self.doc.clone();
@@ -1029,6 +1055,7 @@ impl Actor {
                             break 'cycle;
                         }
                         Err(err) => {
+                            lock(&stats.http).failed(&err, false);
                             tracing::warn!(error = %err, "registry: http push failed; will retry");
                             push_failed = true;
                             break 'cycle;
@@ -1048,6 +1075,10 @@ impl Actor {
                 tracing::debug!("registry: http push left batches for the next cycle");
             }
             let _ = nudge.try_send(());
+            if lock(&stats.http).blocked() {
+                busy.store(false, Relaxed);
+                return;
+            }
             let since = lock(&doc).cursor();
             match transport.fetch(since).await {
                 Ok(body) => {
@@ -1081,6 +1112,7 @@ impl Actor {
                                 map.insert(device, (at, now));
                             }
                             drop(map);
+                            lock(&stats.http).succeeded();
                             stats.synced.store(true, Relaxed);
                             stats.last_pushed_ms.store(epoch_ms(), Relaxed);
                             *lock(&stats.join_refusal) = None;
@@ -1096,6 +1128,7 @@ impl Actor {
                     refused(reason);
                 }
                 Err(err) => {
+                    lock(&stats.http).failed(&err, lock(&doc).is_guest());
                     tracing::warn!(error = %err, "registry: http pull failed; will retry");
                 }
             }
@@ -1158,6 +1191,7 @@ impl Actor {
                 let _ = self.events.send(RegistryEvent::Applied);
             }
             ServerFrame::Presence { device, at } => {
+                self.stats.last_pushed_ms.store(epoch_ms(), Relaxed);
                 lock(&self.presence).insert(device, (at, tokio::time::Instant::now()));
                 let _ = self.events.send(RegistryEvent::Presence);
             }
@@ -1211,3 +1245,41 @@ pub mod guest;
 pub mod mock_server;
 #[cfg(any(test, feature = "mock-server"))]
 pub mod mock_team;
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn burst_of_edits_is_sent_once() {
+        let server = mock_server::MockRegistryServer::start().await;
+        let doc = Arc::new(Mutex::new(RegistryDoc::new("desk")));
+        let client = RegistryClient::connect(&server.url(), doc.clone(), "desk").await.unwrap();
+        let mut device = wavex_proto::Device {
+            id: "desk".into(),
+            name: "test".into(),
+            platform: "linux".into(),
+            last_seen_at: None,
+            created_at: Some(chrono::Utc::now()),
+            version: None,
+            cursor_sdk_version: None,
+            capabilities: Vec::new(),
+            placement: Default::default(),
+        };
+        for name in ["one", "two", "three"] {
+            device.name = name.into();
+            lock(&doc).upsert_device(&device).unwrap();
+            client.nudge();
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(server.pushes("desk"), 0);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while lock(&doc).pending_len() != 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(server.pushes("desk"), 1);
+        client.shutdown().await;
+    }
+}

@@ -56,6 +56,9 @@ pub struct KeyRow {
 
 #[async_trait]
 pub trait KeyDirectory: Send + Sync + 'static {
+    fn retry_after(&self) -> Duration {
+        Duration::ZERO
+    }
     async fn lookup(&self, key: &str) -> Result<Lookup, String>;
     async fn register(&self, key: &str, device_id: &str, proof: &str, step_up: Option<&str>) -> Result<(), RegisterError>;
     async fn revoke(&self, key: &str) -> Result<(), String>;
@@ -66,13 +69,34 @@ pub struct EdgeDirectory {
     url: String,
     token: Arc<dyn wavex_rpc::TokenSource>,
     http: reqwest::Client,
+    hold: std::sync::Mutex<Option<tokio::time::Instant>>,
+}
+
+fn retry_after(value: &str) -> Option<Duration> {
+    let seconds = value.trim().parse::<u64>().ok().or_else(|| {
+        let until = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+        (until.timestamp() - chrono::Utc::now().timestamp()).try_into().ok()
+    })?;
+    Some(Duration::from_secs(seconds.min(86400)))
 }
 
 impl EdgeDirectory {
+    fn observe_limit(&self, response: &reqwest::Response) {
+        if matches!(response.status().as_u16(), 429 | 503)
+            && let Some(delay) = response.headers().get("retry-after")
+                .and_then(|v| v.to_str().ok()).and_then(retry_after)
+        {
+            let until = tokio::time::Instant::now() + delay;
+            let mut hold = self.hold.lock().unwrap_or_else(|e| e.into_inner());
+            *hold = Some(hold.map_or(until, |prev| prev.max(until)));
+        }
+    }
+
     pub fn new(url: &str, token: Arc<dyn wavex_rpc::TokenSource>) -> Self {
         Self {
             url: url.trim_end_matches('/').to_owned(),
             token,
+            hold: Default::default(),
             http: reqwest::Client::builder()
                 .timeout(HTTP_TIMEOUT)
                 .build()
@@ -95,7 +119,16 @@ struct LookupReply {
 
 #[async_trait]
 impl KeyDirectory for EdgeDirectory {
+    fn retry_after(&self) -> Duration {
+        self.hold.lock().unwrap_or_else(|e| e.into_inner())
+            .map(|until| until.saturating_duration_since(tokio::time::Instant::now()))
+            .unwrap_or_default()
+    }
+
     async fn lookup(&self, key: &str) -> Result<Lookup, String> {
+        if !self.retry_after().is_zero() {
+            return Err("plugin-keys lookup: retry later".into());
+        }
         let token = self.token.token().await.map_err(|e| e.to_string())?;
         let response = self
             .http
@@ -104,6 +137,7 @@ impl KeyDirectory for EdgeDirectory {
             .send()
             .await
             .map_err(|e| e.to_string())?;
+        self.observe_limit(&response);
         match response.status().as_u16() {
             404 => Ok(Lookup::Unknown),
             200 => {
@@ -169,6 +203,9 @@ impl KeyDirectory for EdgeDirectory {
     }
 
     async fn keys_since(&self, since: i64) -> Result<(Vec<KeyRow>, i64), String> {
+        if !self.retry_after().is_zero() {
+            return Err("plugin-keys list: retry later".into());
+        }
         #[derive(Deserialize)]
         struct Reply {
             #[serde(default)]
@@ -184,6 +221,7 @@ impl KeyDirectory for EdgeDirectory {
             .send()
             .await
             .map_err(|e| e.to_string())?;
+        self.observe_limit(&response);
         if !response.status().is_success() {
             return Err(format!("plugin-keys list: HTTP {}", response.status().as_u16()));
         }
@@ -499,9 +537,23 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    #[tokio::test(start_paused = true)]
+    async fn directory_respects_retry_after_on_busy_responses() {
+        for status in [429, 503] {
+            let directory = EdgeDirectory::new("", Arc::new(wavex_rpc::StaticToken("test".into())));
+            let response = tokio_tungstenite::tungstenite::http::Response::builder()
+                .status(status).header("Retry-After", "120").body("").unwrap();
+            directory.observe_limit(&response.into());
+            assert_eq!(directory.retry_after(), Duration::from_secs(120));
+            tokio::time::advance(Duration::from_secs(121)).await;
+            assert!(directory.retry_after().is_zero());
+        }
+    }
+
     #[derive(Default)]
     pub struct FakeDirectory {
         pub keys: Mutex<BTreeMap<String, Lookup>>,
+        pub lists: std::sync::atomic::AtomicUsize,
         pub unreachable: std::sync::atomic::AtomicBool,
         pub register_answers: Mutex<Vec<Result<(), RegisterError>>>,
         pub registered: Mutex<Vec<String>>,
@@ -555,6 +607,7 @@ pub(crate) mod tests {
             Ok(())
         }
         async fn keys_since(&self, since: i64) -> Result<(Vec<KeyRow>, i64), String> {
+            self.lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let rows = self.rows.lock().unwrap().iter().filter(|r| r.created_at > since).cloned().collect();
             Ok((rows, self.now.load(std::sync::atomic::Ordering::SeqCst)))
         }

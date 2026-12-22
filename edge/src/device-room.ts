@@ -1,4 +1,4 @@
-import { ensureNudges, enqueueNudge, pendingNudges, acknowledgeNudge, NUDGE_PAGE } from "./device-nudges";
+import { ensureNudges, enqueueNudge, pendingNudges, acknowledgeNudge, requestReconcile, recordSend, NUDGE_PAGE } from "./device-nudges";
 import { BytesReader, BytesWriter } from "loro-protocol";
 import { createBlobStore, getJsonBlob, putJsonBlob, type BlobStore } from "./blobs";
 import { AUTH_USER_HEADER, CALLER_DEVICE_HEADER, MEMBER_HEADER, RUNNER_DEVICE_HEADER, type Env } from "./env";
@@ -56,7 +56,6 @@ interface SocketState {
   runner?: RunnerDrop;
   joinedAt?: number;
   nudgeAck?: boolean;
-  nudgeInflight?: string[];
 }
 
 const HOST_TAG = "host";
@@ -169,10 +168,18 @@ export class DeviceRoom implements DurableObject {
       const connId = url.searchParams.get("connId") ?? crypto.randomUUID();
       const pair = new WebSocketPair();
       if (role === "host") {
-        for (const stale of this.ctx.getWebSockets(HOST_TAG)) {
+        const stales = this.ctx.getWebSockets(HOST_TAG);
+        for (const stale of stales) {
           try {
             stale.close(4409, "superseded by new host connection");
           } catch {
+          }
+        }
+        // The new host knows none of the old one's calls: clients must ask again.
+        if (stales.length) {
+          for (const client of this.ctx.getWebSockets()) {
+            const cs = client.deserializeAttachment() as SocketState | null;
+            if (cs?.role === "client") this.deliver(client, { s: "", k: RELAY_KIND }, encodeRelayError("host_closed"));
           }
         }
         this.ctx.acceptWebSocket(pair[1], [HOST_TAG]);
@@ -190,11 +197,10 @@ export class DeviceRoom implements DurableObject {
         ...(role === "client" && request.headers.has(RUNNER_DEVICE_HEADER) ? { machine: true } : {}),
         ...(runner ? { runner } : {}),
         joinedAt: Date.now(),
-        nudgeAck: url.searchParams.get("nudgeAck") === "1",
-        nudgeInflight: []
+        nudgeAck: url.searchParams.get("nudgeAck") === "1"
       };
       pair[1].serializeAttachment(state);
-      if (role === "host") this.replayNudges(pair[1]);
+      if (role === "host") this.replayNudges(pair[1], true);
       const headers = callerDevice ? { [CALLER_DEVICE_HEADER]: callerDevice } : undefined;
       return new Response(null, { status: 101, webSocket: pair[0], headers });
     }
@@ -340,32 +346,54 @@ export class DeviceRoom implements DurableObject {
     else if (said.done === true) waiting.settle({ kind: "value", value: null });
   }
 
-  private replayNudges(host: WebSocket): void {
-    const state = host.deserializeAttachment() as SocketState;
-    const inflight = new Set(state.nudgeInflight ?? []);
+  private nudgeAlarm?: number;
+
+  private replayNudges(host: WebSocket, reconnect = false): void {
+    const { nudgeAck } = host.deserializeAttachment() as SocketState;
+    const { storage } = this.ctx;
+    const sql = storage.sql;
+    const now = Date.now();
+    let rows = pendingNudges(sql);
+    // Keep retry budgets across hibernation and reconnects. A newer receipt
+    // starts at zero. A failed reconciliation must never create another one.
+    if (nudgeAck) {
+      const expired = rows.filter(row => row.rounds >= 8 && row.retry_at <= now);
+      if (expired.length) {
+        for (const row of expired) acknowledgeNudge(sql, row.chat_id, row.token);
+        if (expired.some(row => row.chat_id !== "*")) requestReconcile(sql);
+        rows = pendingNudges(sql);
+      }
+    }
+    let next = Infinity;
     let sent = 0;
-    for (const row of pendingNudges(this.ctx.storage.sql)) {
-      if (state.nudgeAck && inflight.has(row.token)) continue;
-      if (state.nudgeAck ? inflight.size >= NUDGE_PAGE : sent >= NUDGE_PAGE) break;
-      if (row.chat_id === "*" && !state.nudgeAck) continue;
+    for (const row of rows) {
+      if (row.chat_id === "*" && !nudgeAck) continue;
+      if (nudgeAck && row.retry_at > now && (!reconnect || row.rounds >= 8)) {
+        next = Math.min(next, row.retry_at);
+        sent++;
+        continue;
+      }
+      if (sent >= NUDGE_PAGE) {
+        if (!nudgeAck) next = now + 5000;
+        continue;
+      }
       this.deliver(host, { s: row.chat_id, k: NUDGE_KIND },
         new TextEncoder().encode(JSON.stringify({ chatId: row.chat_id, token: row.token })));
-      if (state.nudgeAck) inflight.add(row.token);
-      else acknowledgeNudge(this.ctx.storage.sql, row.chat_id, row.token);
+      if (nudgeAck) next = Math.min(next, recordSend(sql, row, now));
+      else acknowledgeNudge(sql, row.chat_id, row.token);
       sent++;
     }
-    state.nudgeInflight = [...inflight];
-    host.serializeAttachment(state);
-    if (sent || inflight.size) this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + 5000));
+    // An ACK that frees a slot often leaves the earliest deadline unchanged.
+    if (next === this.nudgeAlarm) return;
+    this.nudgeAlarm = next;
+    if (Number.isFinite(next)) this.ctx.waitUntil(storage.setAlarm(next));
+    else this.ctx.waitUntil(storage.deleteAlarm());
   }
 
   async alarm(): Promise<void> {
+    this.nudgeAlarm = undefined;
     const host = this.liveHost();
-    if (!host) return;
-    const state = host.deserializeAttachment() as SocketState;
-    state.nudgeInflight = [];
-    host.serializeAttachment(state);
-    this.replayNudges(host);
+    if (host) this.replayNudges(host);
   }
 
   webSocketMessage(ws: WebSocket, message: ArrayBuffer | string): void {
@@ -407,8 +435,6 @@ export class DeviceRoom implements DurableObject {
         const ack = JSON.parse(new TextDecoder().decode(frame.payload)) as { chatId?: string; token?: string };
         if (typeof ack.chatId === "string" && typeof ack.token === "string") {
           acknowledgeNudge(this.ctx.storage.sql, ack.chatId, ack.token);
-          state.nudgeInflight = (state.nudgeInflight ?? []).filter((t) => t !== ack.token);
-          ws.serializeAttachment(state);
           this.replayNudges(ws);
         }
       } catch { }

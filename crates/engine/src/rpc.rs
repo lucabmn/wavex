@@ -1870,45 +1870,12 @@ impl EngineRpc {
         target: String,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        const RETRY: std::time::Duration = std::time::Duration::from_millis(500);
-        const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
-        let first = match self.forward(&target, methods::UPDATE_STATUS, params.clone()).await? {
-            RpcReply::Stream(stream) => stream,
-            value @ RpcReply::Value(_) => return Ok(value),
-        };
         let rpc = self.clone();
-        let followed = (Some(first), None::<serde_json::Value>);
-        let stream = futures::stream::unfold(followed, move |(mut current, mut last)| {
+        let stream = follow_status(move || {
             let (rpc, target, params) = (rpc.clone(), target.clone(), params.clone());
-            async move {
-                loop {
-                    if let Some(stream) = current.as_mut() {
-                        match tokio::time::timeout(ASK_AGAIN, stream.next()).await {
-                            Ok(Some(item)) => {
-                                if last.as_ref() == Some(&item) {
-                                    continue;
-                                }
-                                last = Some(item.clone());
-                                return Some((item, (current, last)));
-                            }
-                            Ok(None) => {
-                                current = None;
-                                tokio::time::sleep(RETRY).await;
-                            }
-                            Err(_) => {}
-                        }
-                    } else {
-                        tokio::time::sleep(RETRY).await;
-                    }
-                    if let Ok(RpcReply::Stream(stream)) =
-                        rpc.forward(&target, methods::UPDATE_STATUS, params.clone()).await
-                    {
-                        current = Some(stream);
-                    }
-                }
-            }
+            async move { rpc.forward(&target, methods::UPDATE_STATUS, params).await }
         });
-        Ok(RpcReply::Stream(stream.boxed()))
+        Ok(RpcReply::Stream(stream))
     }
 
     async fn forward_apply_update(
@@ -2895,6 +2862,50 @@ fn forwardable(method: &str) -> bool {
             | methods::WATCH_MCP_SERVERS
             | methods::REFRESH_MCP_SERVERS
     )
+}
+
+/// Add jitter even at the cap, without shortening a server-imposed hold.
+pub(crate) fn retry_delay(base: Duration, cap: Duration, failures: u32) -> Duration {
+    let delay = base.saturating_mul(1 << failures.min(16)).min(cap);
+    let spread = delay / 5;
+    let sample = uuid::Uuid::new_v4().as_u128() % spread.as_millis().max(1);
+    delay.min(cap - spread) + Duration::from_millis(sample as u64)
+}
+
+fn follow_status<F, Fut>(connect: F) -> BoxStream<'static, serde_json::Value>
+where
+    F: Fn() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<RpcReply, RpcError>> + Send + 'static,
+{
+    let state = (connect, None::<BoxStream<'static, serde_json::Value>>, None, 0u32);
+    futures::stream::unfold(state, |(connect, mut current, mut last, mut failures)| async move {
+        loop {
+            if current.is_none() {
+                if failures > 0 {
+                    tokio::time::sleep(retry_delay(
+                        Duration::from_secs(1), Duration::from_secs(300), failures - 1,
+                    )).await;
+                }
+                failures = failures.saturating_add(1);
+                match connect().await {
+                    Ok(RpcReply::Stream(stream)) => current = Some(stream),
+                    Ok(RpcReply::Value(value)) => current = Some(futures::stream::iter([value]).boxed()),
+                    Err(_) => continue,
+                }
+            }
+            // An unchanged status is silent indefinitely. Only EOF needs a new subscription.
+            let Some(item) = current.as_mut()?.next().await else {
+                current = None;
+                continue;
+            };
+            if last.as_ref() == Some(&item) {
+                continue;
+            }
+            failures = 1;
+            last = Some(item.clone());
+            return Some((item, (connect, current, last, failures)));
+        }
+    }).boxed()
 }
 
 fn is_stream_method(method: &str) -> bool {
@@ -6589,6 +6600,31 @@ impl RpcService for EngineRpc {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(start_paused = true)]
+    async fn update_status_retries_failures_but_keeps_a_silent_stream() {
+        use futures::StreamExt;
+        use std::time::Duration;
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        let mut stream = super::follow_status(move || {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n < 3 {
+                    return Err(wavex_rpc::RpcError::Closed);
+                }
+                Ok(wavex_rpc::RpcReply::Stream(futures::stream::iter([serde_json::json!(1)])
+                    .chain(futures::stream::pending()).boxed()))
+            }
+        });
+        let start = tokio::time::Instant::now();
+        assert_eq!(stream.next().await, Some(serde_json::json!(1)));
+        assert!(start.elapsed() >= Duration::from_secs(7));
+        assert!(tokio::time::timeout(Duration::from_secs(3600), stream.next()).await.is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    }
+
     use super::*;
 
     #[test]

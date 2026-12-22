@@ -80,7 +80,8 @@ const LOOKUP_RETRY: Duration = Duration::from_secs(5 * 60);
 const LOOKUP_NOW_TIMEOUT: Duration = Duration::from_secs(5);
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(15);
 const WATCH_FOR: Duration = Duration::from_secs(10 * 60);
-const WATCH_RENEW: Duration = Duration::from_secs(4 * 60);
+// Renew before the remote ten-minute expiry, after the link's five-minute idle sweep.
+const WATCH_RENEW: Duration = Duration::from_secs(7 * 60);
 const LINK_SLACK: Duration = Duration::from_secs(10);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -203,7 +204,7 @@ struct Inner {
     services: Services,
     agents: agents::Agents,
     watchers: Mutex<HashMap<String, HashMap<String, Instant>>>,
-    watching: Mutex<HashSet<(String, String)>>,
+    watching: Mutex<HashMap<(String, String), Instant>>,
     notifier: Mutex<Option<NotifyFn>>,
     folders: Mutex<Option<FoldersFn>>,
     reviews: Mutex<reviews::Reviews>,
@@ -453,7 +454,7 @@ impl Plugins {
                 services: Services::new(&storage, config),
                 agents: agents::Agents::default(),
                 watchers: Mutex::new(HashMap::new()),
-                watching: Mutex::new(HashSet::new()),
+                watching: Mutex::new(HashMap::new()),
                 notifier: Mutex::new(None),
                 folders: Mutex::new(None),
                 step_up: Mutex::new(None),
@@ -554,7 +555,6 @@ impl Plugins {
                 lock(&plugins.inner.lookup_failed).clear();
                 plugins.settle_revokes().await;
                 plugins.register_key().await;
-                plugins.check_keys().await;
                 plugins.kick(Kick::Rescan);
             }
         });
@@ -612,17 +612,17 @@ impl Plugins {
                 if !plugins.inner.channel.is_open() {
                     continue;
                 }
-                let watching: Vec<(String, String)> = lock(&plugins.inner.watching).iter().cloned().collect();
+                let watching = plugins.active_watches(Instant::now());
                 for (plugin, device) in watching {
                     let this = plugins.clone();
                     tokio::spawn(async move {
-                        this.call_service(ServiceParams {
+                        this.call_service_inner(ServiceParams {
                             plugin,
                             method: "@watch".into(),
                             args: serde_json::Value::Null,
                             device: Some(device),
                             timeout: None,
-                        })
+                        }, true)
                         .await;
                     });
                 }
@@ -631,18 +631,42 @@ impl Plugins {
         let weak = Arc::downgrade(&self.inner);
         let can_look_up = self.inner.can_look_up.clone();
         let new_keys = runtime.spawn(async move {
+            let mut failures = 0u32;
+            let mut checked_account = None;
+            let mut next = tokio::time::Instant::now();
             loop {
                 let Some(inner) = weak.upgrade() else { return };
                 let plugins = Plugins { inner };
-                if plugins.directory().is_none() || plugins.account().is_none() {
+                let account = plugins.account();
+                if plugins.directory().is_none() || account.is_none() {
+                    checked_account = None;
                     drop(plugins);
                     can_look_up.notified().await;
                     continue;
                 }
-                let checked = plugins.check_keys().await;
+                // Auth also signals token rotations. Only a different account needs
+                // an immediate check, and there is a single owner of the retry clock.
+                if checked_account != account {
+                    checked_account = account;
+                    failures = 0;
+                } else if next > tokio::time::Instant::now() {
+                    drop(plugins);
+                    tokio::select! {
+                        _ = can_look_up.notified() => {}
+                        _ = tokio::time::sleep_until(next) => {}
+                    }
+                    continue;
+                }
+                let delay = if plugins.check_keys().await {
+                    failures = 0;
+                    NEW_KEYS_EVERY
+                } else {
+                    let delay = crate::rpc::retry_delay(KEYS_RETRY, NEW_KEYS_EVERY, failures);
+                    failures = failures.saturating_add(1);
+                    delay.max(plugins.directory().map_or(Duration::ZERO, |d| d.retry_after()))
+                };
+                next = tokio::time::Instant::now() + delay;
                 plugins.kick(Kick::Rescan);
-                drop(plugins);
-                tokio::time::sleep(if checked { NEW_KEYS_EVERY } else { KEYS_RETRY }).await;
             }
         });
         lock(&self.inner.tasks).extend([worker, setup, renew, new_keys]);
@@ -994,9 +1018,7 @@ impl Plugins {
     }
 
     async fn check_keys(&self) -> bool {
-        let own = self.check_own_key().await;
-        let others = self.look_for_new_keys().await;
-        own && others
+        self.check_own_key().await && self.look_for_new_keys().await
     }
 
     fn scan_blocking(&self) -> (Vec<Entry>, Vec<String>, bool) {
@@ -1830,7 +1852,12 @@ impl Plugins {
                 RpcReply::value(&self.serve_agents(p).await)
             }
             methods::WATCH_PLUGIN_CHANNEL => {
-                Ok(RpcReply::Stream(self.inner.channel.subscribe(|| {})))
+                let weak = Arc::downgrade(&self.inner);
+                Ok(RpcReply::Stream(self.inner.channel.subscribe(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        lock(&inner.watching).clear();
+                    }
+                })))
             }
             methods::WATCH_THEMES => Ok(RpcReply::Stream(self.inner.themes.subscribe(|| {}))),
             method if themes::handles(method) => {
@@ -2694,6 +2721,7 @@ impl Plugins {
             let on = entries.iter().filter(|e| e.item.status == Status::On).map(|e| e.item.id.clone()).collect();
             (entries.iter().filter_map(service_plan).collect(), on)
         };
+        lock(&self.inner.watching).retain(|(plugin, _), _| on.contains(plugin));
         self.inner.agents.retain(&on);
         for id in &on {
             if !plans.iter().any(|p| p.plugin == *id) {
@@ -2752,7 +2780,17 @@ impl Plugins {
         }
     }
 
+    fn active_watches(&self, now: Instant) -> Vec<(String, String)> {
+        let mut watching = lock(&self.inner.watching);
+        watching.retain(|_, until| *until > now);
+        watching.keys().cloned().collect()
+    }
+
     async fn call_service(&self, p: ServiceParams) -> serde_json::Value {
+        self.call_service_inner(p, false).await
+    }
+
+    async fn call_service_inner(&self, p: ServiceParams, renewing: bool) -> serde_json::Value {
         self.ensure_scanned().await;
         let here = self.device_name(&self.inner.device_id);
         let Some(entry) = self.entry(&p.plugin) else {
@@ -2775,8 +2813,18 @@ impl Plugins {
         let Some(target) = target else {
             return self.serve_call(call).await;
         };
-        if p.method == "@watch" {
-            lock(&self.inner.watching).insert((p.plugin.clone(), target.clone()));
+        {
+            // The SDK has no per-listener unsubscribe message. Only actual view
+            // calls extend local interest. A renewal must never renew itself.
+            let mut watching = lock(&self.inner.watching);
+            let key = (p.plugin.clone(), target.clone());
+            if renewing {
+                if !watching.get(&key).is_some_and(|until| *until > Instant::now()) {
+                    return serde_json::Value::Null;
+                }
+            } else if p.method == "@watch" || watching.contains_key(&key) {
+                watching.insert(key, Instant::now() + WATCH_FOR);
+            }
         }
         self.forward_call(&target, call).await
     }

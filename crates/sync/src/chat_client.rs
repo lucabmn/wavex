@@ -7,15 +7,13 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::chat_frames::{self as wire, frame_type};
+use crate::retry::{Backoff, STABLE_RESET};
 use crate::types::{StaticUrl, SyncError, UrlProvider};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HELLO_DEADLINE: Duration = Duration::from_secs(15);
 const BACKFILL_DEADLINE: Duration = Duration::from_secs(120);
 const PROBE_DEADLINE: Duration = Duration::from_secs(10);
-const BACKOFF_BASE: Duration = Duration::from_millis(250);
-const BACKOFF_CAP: Duration = Duration::from_secs(16);
-const STABLE_RESET: Duration = Duration::from_secs(30);
 const OFFLINE_PARK_RECHECK: Duration = Duration::from_secs(30);
 /// How often a room that gives this device no socket is read over HTTPS.
 const UNLISTENED_REPOLL: Duration = Duration::from_secs(20);
@@ -24,7 +22,12 @@ const UNLISTENED_REPOLL: Duration = Duration::from_secs(20);
 const UNLISTENED_NUDGE_RECHECK: Duration = Duration::from_millis(100);
 const PROBE_QUIET_DEFAULT: Duration = Duration::from_secs(900);
 const CHECKPOINT_FETCH_DEADLINE: Duration = Duration::from_secs(300);
-const QUOTA_RETRY: Duration = Duration::from_secs(5);
+const ACK_RETRY: Duration = Duration::from_secs(5);
+const QUOTA_RETRY: Duration = Duration::from_secs(60);
+// Keep the backlog below 300 pushes/minute. Each update keeps its durable
+// batch ID, including across socket/HTTPS handovers.
+const PUSH_BURST: usize = 16;
+const PUSH_WINDOW: Duration = Duration::from_secs(4);
 pub const MAX_PUSH_BYTES: usize = 1024 * 1024 - 4096;
 
 #[derive(Clone, Copy, Debug)]
@@ -185,16 +188,7 @@ impl BinConnector for WsBinConnector {
             tracing::debug!("chat2 dial: connecting");
             let ws = crate::dial::connect_ws(&url).await.map_err(|e| {
                 crate::budget::shared().observe_error(&e);
-                // A room that answers the dial with 403 lets this device in
-                // no further than reading: said apart from a failed dial.
-                match &e {
-                    tokio_tungstenite::tungstenite::Error::Http(response)
-                        if response.status() == tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN =>
-                    {
-                        SyncError::JoinRefused(e.to_string())
-                    }
-                    _ => SyncError::WebSocket(e.to_string()),
-                }
+                SyncError::dial(e)
             })?;
             drop(dial_permit);
             tracing::debug!("chat2 dial: connected");
@@ -222,7 +216,7 @@ struct Unlistened;
 
 impl BinConnector for Unlistened {
     fn connect(&self) -> BoxFuture<'static, Result<BinPipe, SyncError>> {
-        Box::pin(async { Err(SyncError::JoinRefused("this room is read, not listened to".into())) })
+        Box::pin(async { Err(SyncError::Socketless) })
     }
 }
 
@@ -242,7 +236,9 @@ struct Shared {
     pending: VecDeque<PendingPush>,
     server: Option<wire::StateHeader>,
     retry_at: Option<tokio::time::Instant>,
-    quota_blocked: bool,
+    pushes: VecDeque<tokio::time::Instant>,
+    resume_push: Option<tokio::time::Instant>,
+    http: crate::types::HttpCooldown,
     gap_repair: bool,
     rows_req_outstanding: bool,
     replaying_gap: bool,
@@ -257,6 +253,27 @@ struct Shared {
     room_frontier: Vec<u8>,
     park_wait: Option<Duration>,
     checkpoint_deferred: bool,
+}
+
+impl Shared {
+    fn next_pushes(&mut self, in_flight: &HashSet<String>) -> Vec<PendingPush> {
+        let now = tokio::time::Instant::now();
+        if self.retry_at.is_some_and(|at| at > now) {
+            return Vec::new();
+        }
+        self.pushes.retain(|at| now.duration_since(*at) < PUSH_WINDOW);
+        let mut waiting = self.pending.iter().filter(|p| !in_flight.contains(&p.batch_id));
+        let batch: Vec<_> = waiting.by_ref().take(PUSH_BURST - self.pushes.len()).cloned().collect();
+        self.pushes.extend(std::iter::repeat_n(now, batch.len()));
+        self.resume_push = waiting.next().map(|_| self.pushes[0] + PUSH_WINDOW);
+        batch
+    }
+
+    fn pause_pushes(&mut self, delay: Duration) {
+        let at = tokio::time::Instant::now() + delay;
+        self.retry_at = Some(self.retry_at.map_or(at, |old| old.max(at)));
+        self.resume_push = None;
+    }
 }
 
 fn ensure_durable(shared: &Mutex<Shared>, sink: &dyn ChatDocSink, push: &PendingPush) -> bool {
@@ -894,7 +911,7 @@ enum Waited {
 impl Actor {
     async fn run(mut self, ready: oneshot::Sender<Result<(), SyncError>>) {
         let mut ready = Some(ready);
-        let mut backoff = BACKOFF_BASE;
+        let mut retry = Backoff::default();
         if self.transport.is_some() {
             if let Some(ready) = ready.take() {
                 let _ = ready.send(Ok(()));
@@ -930,12 +947,12 @@ impl Actor {
             };
             let pipe = match dial {
                 Ok(Ok(pipe)) => pipe,
-                Ok(Err(SyncError::JoinRefused(reason))) if ready.is_none() => {
+                Ok(Err(SyncError::Socketless)) if ready.is_none() => {
                     // A room that lets this device read and not listen is
                     // read over HTTPS, asked again slowly, and said once.
                     use std::sync::atomic::Ordering::Relaxed;
                     if !self.flags.socketless.swap(true, Relaxed) {
-                        tracing::info!(%reason, "chat2: no socket for this room; reading it over HTTPS");
+                        tracing::info!("chat2: no socket for this room; reading it over HTTPS");
                     }
                     self.spawn_offline_sync();
                     if matches!(self.wait_unlistened(&mut wake).await, Waited::Shutdown) {
@@ -950,11 +967,8 @@ impl Actor {
                     }
                     tracing::warn!(error = %err, attempt, "chat2 dial failed; backing off");
                     self.flags.failed_dials.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !self.wait_backoff(&mut wake, &mut online, &mut retry, err.retry_floor()).await {
+                        return;
                     }
                     continue;
                 }
@@ -965,24 +979,21 @@ impl Actor {
                     }
                     tracing::warn!(attempt, "chat2 dial timed out; backing off");
                     self.flags.failed_dials.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    if !self.wait_backoff(&mut wake, &mut online, &mut retry, Duration::ZERO).await {
+                        return;
                     }
                     continue;
                 }
             };
 
             tracing::info!(attempt, "chat2 dialed; joining");
-            let session_started = tokio::time::Instant::now();
+            let mut joined_at = None;
             let mut shutdown = self.shutdown.clone();
             let end = tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stop| *stop) => SessionEnd::Stop,
                 _ = crate::wake::until_resting() => SessionEnd::Reconnect,
-                end = self.run_session(pipe, &mut ready) => end,
+                end = self.run_session(pipe, &mut ready, &mut joined_at) => end,
             };
             match end {
                 SessionEnd::Stop => {
@@ -1009,15 +1020,12 @@ impl Actor {
                         }
                         return;
                     }
-                    if joined && session_started.elapsed() >= STABLE_RESET {
-                        backoff = BACKOFF_BASE;
+                    if joined && joined_at.is_some_and(|at| at.elapsed() >= STABLE_RESET) {
+                        retry.reset();
                     }
-                    tracing::info!(joined, backoff_ms = backoff.as_millis() as u64, "chat2 session ended; reconnecting");
-                    self.spawn_offline_sync();
-                    match self.wait_backoff(&mut wake, &mut online, backoff).await {
-                        Waited::Shutdown => return,
-                        Waited::Woke => backoff = BACKOFF_BASE,
-                        Waited::Elapsed => backoff = (backoff * 2).min(BACKOFF_CAP),
+                    tracing::info!(joined, "chat2 session ended; reconnecting");
+                    if !self.wait_backoff(&mut wake, &mut online, &mut retry, Duration::ZERO).await {
+                        return;
                     }
                 }
             }
@@ -1065,8 +1073,13 @@ impl Actor {
         &mut self,
         wake: &mut tokio::sync::broadcast::Receiver<()>,
         online: &mut tokio::sync::broadcast::Receiver<()>,
-        wait: Duration,
-    ) -> Waited {
+        retry: &mut Backoff,
+        floor: Duration,
+    ) -> bool {
+        if floor.is_zero() && !lock(&self.shared).pending.is_empty() {
+            self.spawn_offline_sync();
+        }
+        let wait = retry.next_delay(floor);
         while wake.try_recv().is_ok() {}
         while online.try_recv().is_ok() {}
         let offline = crate::wake::path_is_offline();
@@ -1077,9 +1090,9 @@ impl Actor {
         };
         tracing::debug!(wait_ms = wait.as_millis() as u64, offline, "chat2 backing off");
         let waited = tokio::select! {
-            _ = tokio::time::sleep(wait + retry_jitter(wait / 4)) => Waited::Elapsed,
-            _ = wake.recv() => { tokio::time::sleep(retry_jitter(BACKOFF_BASE)).await; Waited::Woke },
-            _ = online.recv() => { tokio::time::sleep(retry_jitter(BACKOFF_BASE)).await; Waited::Woke },
+            _ = tokio::time::sleep(wait) => Waited::Elapsed,
+            _ = wake.recv() => { tokio::time::sleep(retry_jitter(Duration::from_millis(250))).await; Waited::Woke },
+            _ = online.recv() => { tokio::time::sleep(retry_jitter(Duration::from_millis(250))).await; Waited::Woke },
             _ = self.shutdown.changed() => {
                 if *self.shutdown.borrow() {
                     Waited::Shutdown
@@ -1089,13 +1102,17 @@ impl Actor {
             }
         };
         tracing::debug!(woke = matches!(waited, Waited::Woke), stopped = matches!(waited, Waited::Shutdown), "chat2 backoff over");
-        waited
+        if matches!(waited, Waited::Woke) {
+            retry.reset();
+        }
+        !matches!(waited, Waited::Shutdown)
     }
 
     async fn run_session(
         &mut self,
         mut pipe: BinPipe,
         ready: &mut Option<oneshot::Sender<Result<(), SyncError>>>,
+        joined_at: &mut Option<tokio::time::Instant>,
     ) -> SessionEnd {
         use std::sync::atomic::Ordering::Relaxed;
 
@@ -1380,6 +1397,7 @@ impl Actor {
                 seq
             }
         };
+        *joined_at = Some(tokio::time::Instant::now());
         self.resumed = true;
         if let Some(ready) = ready.take() {
             let _ = ready.send(Ok(()));
@@ -1443,9 +1461,10 @@ impl Actor {
             let quiet_probe_at = last_frame + self.tuning.probe_quiet;
             let deadline_at = probe_deadline
                 .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
-            let retry_at = lock(&self.shared)
-                .retry_at
-                .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
+            let push_at = {
+                let shared = lock(&self.shared);
+                shared.retry_at.or(shared.resume_push)
+            };
             tokio::select! {
                 frame = pipe.rx.recv() => {
                     let Some(bytes) = frame else {
@@ -1555,9 +1574,15 @@ impl Actor {
                     tracing::info!("chat2: redial requested");
                     return SessionEnd::Reconnect;
                 }
-                _ = tokio::time::sleep_until(retry_at) => {
-                    lock(&self.shared).retry_at = None;
-                    if !self.push_head(&mut pipe).await {
+                _ = tokio::time::sleep_until(push_at.unwrap_or(deadline_at)), if push_at.is_some() => {
+                    {
+                        let mut shared = lock(&self.shared);
+                        if shared.retry_at.is_some_and(|at| at <= tokio::time::Instant::now()) {
+                            shared.retry_at = None;
+                            in_flight.clear();
+                        }
+                    }
+                    if !self.push_pending(&mut pipe, &mut in_flight).await {
                         return SessionEnd::Reconnect;
                     }
                 }
@@ -1595,23 +1620,6 @@ impl Actor {
         true
     }
 
-    async fn push_head(&self, pipe: &mut BinPipe) -> bool {
-        let push = lock(&self.shared).pending.front().cloned();
-        let Some(push) = push else { return true };
-        if !ensure_durable(&self.shared, self.sink.as_ref(), &push) {
-            return false;
-        }
-        let frame = wire::encode(
-            self.push_kind(),
-            &wire::PushHeader {
-                batch_id: &push.batch_id,
-                message: wire::message_mark(&push.batch_id),
-            },
-            &push.bytes,
-        );
-        pipe.tx.send(frame).await.is_ok()
-    }
-
     fn push_kind(&self) -> u8 {
         use std::sync::atomic::Ordering::Relaxed;
         let queue = self.relay.as_ref().is_some_and(|relay| relay.queue_pushes());
@@ -1630,7 +1638,7 @@ impl Actor {
         let Some(transport) = self.transport.clone() else {
             return;
         };
-        if self.sync_busy.swap(true, Relaxed) {
+        if lock(&self.shared).http.blocked() || self.sync_busy.swap(true, Relaxed) {
             return;
         }
         let shared = self.shared.clone();
@@ -1663,7 +1671,7 @@ impl Actor {
             let batches: Vec<PendingPush> = if hold_for_queue {
                 Vec::new()
             } else {
-                lock(&shared).pending.iter().cloned().collect()
+                lock(&shared).next_pushes(&HashSet::new())
             };
             for push in batches {
                 if !ensure_durable(&shared, sink.as_ref(), &push) {
@@ -1696,6 +1704,16 @@ impl Actor {
                         }
                     }
                     Err(err) => {
+                        let mut state = lock(&shared);
+                        state.http.failed(&err, false);
+                        if matches!(&err, SyncError::Protocol(message) | SyncError::RetryAfter(message, _)
+                            if message.starts_with("chat push http 429")) {
+                            state.pause_pushes(QUOTA_RETRY.max(err.retry_floor()));
+                        }
+                        if state.http.blocked() {
+                            busy.store(false, Relaxed);
+                            return;
+                        }
                         tracing::warn!(error = %err, "chat2: http push failed; will retry");
                         break;
                     }
@@ -1719,12 +1737,14 @@ impl Actor {
             };
             let body = match pull.await {
                 Ok(body) => {
+                    lock(&shared).http.succeeded();
                     if dials_failing && !flags.connected.load(Relaxed) {
                         flags.socketless.store(true, Relaxed);
                     }
                     body
                 }
                 Err(err) => {
+                    lock(&shared).http.failed(&err, socketless);
                     tracing::warn!(error = %err, "chat2: http pull failed; will retry");
                     let mut sh = lock(&shared);
                     sh.http_replay_epoch = sh.http_replay_epoch.wrapping_add(1);
@@ -1922,17 +1942,9 @@ impl Actor {
 
     async fn push_pending(&self, pipe: &mut BinPipe, in_flight: &mut HashSet<String>) -> bool {
         let batches: Vec<PendingPush> = {
-            let shared = lock(&self.shared);
+            let mut shared = lock(&self.shared);
             in_flight.retain(|id| shared.pending.iter().any(|p| &p.batch_id == id));
-            if shared.quota_blocked {
-                return true;
-            }
-            shared
-                .pending
-                .iter()
-                .filter(|p| !in_flight.contains(&p.batch_id))
-                .cloned()
-                .collect()
+            shared.next_pushes(in_flight)
         };
         for push in batches {
             if !ensure_durable(&self.shared, self.sink.as_ref(), &push) {
@@ -1988,7 +2000,7 @@ impl Actor {
                 if self.sink.acknowledge_update(&ack.batch_id).is_ok() {
                     shared.pending.retain(|p| p.batch_id != ack.batch_id);
                 } else {
-                    shared.retry_at = Some(tokio::time::Instant::now() + QUOTA_RETRY);
+                    shared.pause_pushes(ACK_RETRY);
                 }
                 if ack.seq > shared.cursor + 1 && shared.relay_parked {
                 } else if ack.seq > shared.cursor + 1 {
@@ -2003,13 +2015,6 @@ impl Actor {
                     shared.cursor = shared.cursor.max(ack.seq);
                 }
                 let cursor = shared.cursor;
-                if shared.quota_blocked {
-                    if shared.pending.is_empty() {
-                        shared.quota_blocked = false;
-                    } else {
-                        shared.retry_at = Some(tokio::time::Instant::now());
-                    }
-                }
                 drop(shared);
                 self.sink.advance_cursor(cursor);
                 let _ = self.events.send(ChatEvent::Applied);
@@ -2022,14 +2027,7 @@ impl Actor {
                 if self.sink.acknowledge_update(batch_id).is_ok() {
                     shared.pending.retain(|p| p.batch_id != batch_id);
                 } else {
-                    shared.retry_at = Some(tokio::time::Instant::now() + QUOTA_RETRY);
-                }
-                if shared.quota_blocked {
-                    if shared.pending.is_empty() {
-                        shared.quota_blocked = false;
-                    } else {
-                        shared.retry_at = Some(tokio::time::Instant::now());
-                    }
+                    shared.pause_pushes(ACK_RETRY);
                 }
                 drop(shared);
                 let _ = self.events.send(ChatEvent::Applied);
@@ -2095,8 +2093,7 @@ impl Actor {
                     }
                     "quota" => {
                         let mut shared = lock(&self.shared);
-                        shared.quota_blocked = true;
-                        shared.retry_at = Some(tokio::time::Instant::now() + QUOTA_RETRY);
+                        shared.pause_pushes(QUOTA_RETRY);
                     }
                     _ => {}
                 }

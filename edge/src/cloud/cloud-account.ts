@@ -1341,7 +1341,7 @@ export class CloudAccount extends DurableObject<Env> {
     const room = this.env.REGISTRY_ROOMS.get(this.env.REGISTRY_ROOMS.idFromName(`reg1/${orgId}/${userId}`));
     const headers = { [AUTH_USER_HEADER]: userId };
     try {
-      const res = await room.fetch(new Request("https://registry/rows?cursor=0", { headers }));
+      const res = await room.fetch(new Request("https://registry/rows?since=0&devicesOnly=1", { headers }));
       if (!res.ok) throw new Error(`reading the registry: HTTP ${res.status}`);
       const { rows } = (await res.json()) as { rows: { kind: string; id: string; deleted: boolean; fields: Record<string, unknown> }[] };
       const stale = rows

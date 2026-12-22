@@ -382,6 +382,15 @@ describe("error telemetry D1 + FTS5 + admin.wavex.codes", () => {
     expect(oldDetail.events).toHaveLength(0);
   });
 
+  it("deduplicates concurrent failures per path and message, ignoring query strings", async () => {
+    const capture = (path: string, message: string) =>
+      captureWorkerError(env, new Error(message), { handler: "fetch", path });
+    await Promise.all(Array.from({ length: 100 }, (_, i) => capture(`/a?i=${i}`, "failure")));
+    await capture("/a", "different");
+    await capture("/b", "failure");
+    expect(await env.ERRORS_DB.prepare("SELECT count(*) AS n FROM error_events").first("n")).toBe(3);
+  });
+
   it("captures unhandled Worker exceptions via captureWorkerError and defaults native_crash to fatal", async () => {
     const boom = new TypeError("Cannot read properties of undefined (reading 'orgId')");
     await captureWorkerError(

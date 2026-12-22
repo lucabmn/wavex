@@ -1,4 +1,57 @@
 use super::*;
+use std::time::Duration;
+use tokio::time::Instant;
+
+struct WakeRetry {
+    version: i64,
+    started: Instant,
+    delay: Duration,
+    due: Option<Instant>,
+}
+
+impl WakeRetry {
+    fn new(version: i64) -> Self {
+        Self {
+            version,
+            started: Instant::now(),
+            delay: Duration::from_millis(500),
+            due: None,
+        }
+    }
+
+    fn failed(mut self, credits: bool) -> Self {
+        const PARK_AFTER: Duration = Duration::from_secs(60 * 60);
+        if credits {
+            self.delay = self.delay.max(Duration::from_secs(60));
+        }
+        let next = Instant::now() + self.delay;
+        self.due = (next <= self.started + PARK_AFTER).then_some(next);
+        self.delay = (self.delay * 2).min(Duration::from_secs(300));
+        self
+    }
+}
+
+enum Delivery {
+    Done,
+    Retry,
+    Credits,
+}
+
+type WakeResult = (String, Option<WakeRetry>);
+
+fn finished(
+    (chat, retry): WakeResult,
+    active: &mut HashSet<String>,
+    retries: &mut HashMap<String, WakeRetry>,
+) {
+    active.remove(&chat);
+    if let Some(retry) = retry {
+        if retry.due.is_none() {
+            tracing::warn!(%chat, "parking remote wake until new work or engine restart");
+        }
+        retries.insert(chat, retry);
+    }
+}
 
 impl DocHost {
     pub(super) fn spawn_remote_wake_delivery(&self) {
@@ -11,16 +64,25 @@ impl DocHost {
         self.spawn_worker(async move {
             let mut tasks = tokio::task::JoinSet::new();
             let mut active = HashSet::new();
+            let mut retries = HashMap::new();
+            let mut next_retry: Option<Instant> = None;
             let mut after = String::new();
             let mut last_pass: Option<tokio::time::Instant> = None;
             loop {
                 if let Some(last) = last_pass {
                     tokio::select! {
+                        _ = async {
+                            if let Some(due) = next_retry {
+                                tokio::time::sleep_until(due).await;
+                            } else {
+                                std::future::pending::<()>().await;
+                            }
+                        } => {}
                         _ = kick.notified() => {}
                         Ok(()) = jobs.changed() => {}
                         Some(result) = tasks.join_next(), if !tasks.is_empty() => {
-                            if let Ok(chat) = result {
-                                active.remove(&chat);
+                            if let Ok(result) = result {
+                                finished(result, &mut active, &mut retries);
                             }
                         }
                     }
@@ -29,12 +91,13 @@ impl DocHost {
                 last_pass = Some(tokio::time::Instant::now());
                 jobs.borrow_and_update();
                 while let Some(result) = tasks.try_join_next() {
-                    if let Ok(chat) = result {
-                        active.remove(&chat);
+                    if let Ok(result) = result {
+                        finished(result, &mut active, &mut retries);
                     }
                 }
                 let Some(inner) = weak.upgrade() else { return };
                 let host = DocHost { inner };
+                next_retry = None;
                 let mut wrapped = after.is_empty();
                 while host.workspace().is_some()
                     && host.inner.config.edge.is_some()
@@ -57,17 +120,45 @@ impl DocHost {
                                     break;
                                 }
                                 after = chat.clone();
-                                if !active.insert(chat.clone()) {
+                                if active.contains(&chat) {
                                     continue;
                                 }
+                                let version = match host.inner.store.sync_job_version(&chat, "remote-wake") {
+                                    Ok(Some(version)) => version,
+                                    Ok(None) => continue,
+                                    Err(err) => {
+                                        tracing::warn!(%err, %chat, "remote wake version unavailable");
+                                        kick.notify_one();
+                                        continue;
+                                    }
+                                };
+                                // Sleep outside the eight delivery slots. New work has a new
+                                // durable version and can wake even a parked chat immediately.
+                                if let Some(retry) = retries.get(&chat)
+                                    && retry.version == version
+                                {
+                                    let Some(due) = retry.due else { continue };
+                                    if due > Instant::now() {
+                                        next_retry = Some(next_retry.map_or(due, |old| old.min(due)));
+                                        continue;
+                                    }
+                                }
+                                let retry = retries.remove(&chat)
+                                    .filter(|r| r.version == version)
+                                    .unwrap_or_else(|| WakeRetry::new(version));
+                                active.insert(chat.clone());
                                 let weak = weak.clone();
                                 tasks.spawn(async move {
-                                    let _ = tokio::time::timeout(
-                                        std::time::Duration::from_secs(12),
-                                        deliver(weak, &chat),
-                                    )
-                                    .await;
-                                    chat
+                                    let result = tokio::time::timeout(
+                                        Duration::from_secs(12),
+                                        deliver(weak, &chat, version),
+                                    ).await;
+                                    let retry = match result {
+                                        Ok(Delivery::Done) => None,
+                                        Ok(Delivery::Credits) => Some(retry.failed(true)),
+                                        Ok(Delivery::Retry) | Err(_) => Some(retry.failed(false)),
+                                    };
+                                    (chat, retry)
                                 });
                             }
                             if capped {
@@ -111,121 +202,100 @@ impl DocHost {
     }
 }
 
-async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
-    const AWAITING_CREDITS: std::time::Duration = std::time::Duration::from_secs(60);
-    let mut backoff = std::time::Duration::from_millis(500);
-    let mut awaiting_credits = false;
-    loop {
-        let Some(inner) = weak.upgrade() else { return };
-        let host = DocHost { inner };
-        let Ok(Some(version)) = host.inner.store.sync_job_version(chat, "remote-wake") else {
-            return;
-        };
-        let Some(edge) = host.inner.config.edge.clone() else {
-            return;
-        };
-        if host.inner.edge_disconnected.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(target) = host.remote_host_for(chat) else {
-            if host
-                .workspace()
-                .is_some_and(|w| w.sync_status().is_some_and(|s| s.synced))
-            {
-                let _ = host
-                    .inner
-                    .store
-                    .complete_sync_job(chat, "remote-wake", version);
-                return;
-            }
-            drop(host);
-            tokio::time::sleep(backoff).await;
-            continue;
-        };
-        // A Box kept here hears nothing until it runs, and this computer
-        // is what starts it: no need to ask the edge over and over.
-        if host.inner.boxes.get().is_some_and(|boxes| boxes.is_away(&target)) {
-            drop(host);
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            continue;
-        }
-        let rows_flushed = host.inner.store.has_pending_chat_updates(chat).ok() == Some(false);
-        let sent = async {
-            // A stopped Box hears nothing. The computer that keeps it is told
-            // too, and starts it; one that is off is told once it is back.
-            if let Some(keeper) = host.workspace().and_then(|w| w.box_keeper(&target)) {
-                let told = host.nudge(&edge, &keeper, chat).await?;
-                if !told.status().is_success() && !matches!(told.status().as_u16(), 400 | 403) {
-                    return Ok(told);
-                }
-            }
-            host.nudge(&edge, &target, chat).await
-        }
-        .await;
-        let accepted = match sent {
-            Ok(response) if response.status().is_success() => {
-                awaiting_credits = false;
-                true
-            }
-            Ok(response) if matches!(response.status().as_u16(), 400 | 403) => {
-                tracing::warn!(%chat, device = %target, status = response.status().as_u16(), "remote host wake refused; not retrying");
-                true
-            }
-            Ok(response) if response.status().as_u16() == 402 => {
-                if !awaiting_credits {
-                    tracing::warn!(%chat, device = %target, "Cloud wake refused: out of credits; retrying once credits are added");
-                }
-                awaiting_credits = true;
-                false
-            }
-            Ok(response) => {
-                tracing::debug!(%chat, device = %target, status = response.status().as_u16(), "remote host wake retrying");
-                false
-            }
-            Err(err) => {
-                tracing::debug!(%chat, device = %target, %err, "remote host wake retrying");
-                false
-            }
-        };
-        if rows_flushed
-            && accepted
-            && host.inner.store.has_pending_chat_updates(chat).ok() == Some(false)
-        {
-            match host
-                .inner
-                .store
-                .complete_sync_job(chat, "remote-wake", version)
-            {
-                Ok(())
-                    if host.inner.store.sync_job_version(chat, "remote-wake").ok()
-                        == Some(None) =>
-                {
-                    return;
-                }
-                Ok(()) => {}
-                Err(err) => tracing::warn!(%err, %chat, "remote wake completion failed"),
-            }
-        }
-        drop(host);
-        let mut wake = wavex_sync::wake::subscribe();
-        let mut online = wavex_sync::wake::subscribe_online();
-        tokio::select! {
-            _ = tokio::time::sleep(backoff) => {},
-            _ = wake.recv() => {},
-            _ = online.recv() => {},
-        }
-        backoff = if awaiting_credits {
-            AWAITING_CREDITS
-        } else {
-            (backoff * 2).min(std::time::Duration::from_secs(16))
-        };
+async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str, version: i64) -> Delivery {
+    let Some(inner) = weak.upgrade() else { return Delivery::Done };
+    let host = DocHost { inner };
+    let Some(edge) = host.inner.config.edge.clone() else {
+        return Delivery::Done;
+    };
+    if host.inner.edge_disconnected.load(Ordering::Acquire) {
+        return Delivery::Done;
     }
+    let Some(target) = host.remote_host_for(chat) else {
+        if host
+            .workspace()
+            .is_some_and(|w| w.sync_status().is_some_and(|s| s.synced))
+        {
+            if host.inner.store.complete_sync_job(chat, "remote-wake", version).is_ok() {
+                return Delivery::Done;
+            }
+        }
+        return Delivery::Retry;
+    };
+    // A Box kept here hears nothing until it runs, and this computer
+    // is what starts it: no need to ask the edge over and over.
+    if host.inner.boxes.get().is_some_and(|boxes| boxes.is_away(&target)) {
+        return Delivery::Retry;
+    }
+    let rows_flushed = host.inner.store.has_pending_chat_updates(chat).ok() == Some(false);
+    let sent = async {
+        // A stopped Box hears nothing. The computer that keeps it is told
+        // too, and starts it; one that is off is told once it is back.
+        if let Some(keeper) = host.workspace().and_then(|w| w.box_keeper(&target)) {
+            let told = host.nudge(&edge, &keeper, chat).await?;
+            if !told.status().is_success() && !matches!(told.status().as_u16(), 400 | 403) {
+                return Ok(told);
+            }
+        }
+        host.nudge(&edge, &target, chat).await
+    }
+    .await;
+    let accepted = match sent {
+        Ok(response) if response.status().is_success() => {
+            true
+        }
+        Ok(response) if matches!(response.status().as_u16(), 400 | 403) => {
+            tracing::warn!(%chat, device = %target, status = response.status().as_u16(), "remote host wake refused; not retrying");
+            true
+        }
+        Ok(response) if response.status().as_u16() == 402 => {
+            tracing::debug!(%chat, device = %target, "Cloud wake refused: out of credits");
+            return Delivery::Credits;
+        }
+        Ok(response) => {
+            tracing::debug!(%chat, device = %target, status = response.status().as_u16(), "remote host wake retrying");
+            false
+        }
+        Err(err) => {
+            tracing::debug!(%chat, device = %target, %err, "remote host wake retrying");
+            false
+        }
+    };
+    if rows_flushed
+        && accepted
+        && host.inner.store.has_pending_chat_updates(chat).ok() == Some(false)
+    {
+        match host
+            .inner
+            .store
+            .complete_sync_job(chat, "remote-wake", version)
+        {
+            Ok(()) => return Delivery::Done,
+            Err(err) => tracing::warn!(%err, %chat, "remote wake completion failed"),
+        }
+    }
+    Delivery::Retry
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test(start_paused = true)]
+    async fn wake_backoff_survives_timeouts_and_parks_without_deleting_the_job() {
+        let mut retry = WakeRetry::new(1);
+        for millis in [500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 300000] {
+            tokio::time::advance(Duration::from_secs(12)).await;
+            retry = retry.failed(false);
+            let due = retry.due.unwrap();
+            assert_eq!(due - Instant::now(), Duration::from_millis(millis));
+            tokio::time::sleep_until(due).await;
+        }
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        assert!(retry.failed(false).due.is_none());
+        assert_eq!(WakeRetry::new(2).failed(true).due.unwrap() - Instant::now(), Duration::from_secs(60));
+    }
 
     #[tokio::test]
     async fn remote_chat_transports_carry_the_host_on_both_paths() {

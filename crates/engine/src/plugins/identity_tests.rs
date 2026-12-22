@@ -4,6 +4,35 @@ use super::keys::Lookup;
 use super::keys::tests::FakeDirectory;
 use super::*;
 
+#[tokio::test]
+async fn failed_lookup_skips_listing_and_retry_delay_grows() {
+    let f = fixture();
+    let fake = Arc::new(FakeDirectory::default());
+    f.plugins.set_directory(fake.clone());
+    f.plugins.set_account(|| Some("user".into()));
+    signing::load_or_create_key(&f.data).unwrap();
+    fake.unreachable.store(true, Ordering::SeqCst);
+    assert!(!f.plugins.check_keys().await);
+    assert_eq!(fake.lists.load(Ordering::SeqCst), 0);
+    for (n, low, high) in [(0, 30, 36), (1, 60, 72), (10, 720, 900)] {
+        let wait = crate::rpc::retry_delay(KEYS_RETRY, NEW_KEYS_EVERY, n);
+        assert!((low..=high).contains(&wait.as_secs()));
+    }
+}
+
+#[tokio::test]
+async fn watches_expire_and_channel_close_prunes_live_devices() {
+    let f = fixture();
+    let channel = f.plugins.dispatch(methods::WATCH_PLUGIN_CHANNEL, serde_json::json!({})).await.unwrap();
+    let now = Instant::now();
+    for (device, until) in [("expired", now), ("live", now + WATCH_FOR)] {
+        lock(&f.plugins.inner.watching).insert(("plugin".into(), device.into()), until);
+    }
+    assert_eq!(f.plugins.active_watches(now + WATCH_RENEW), vec![("plugin".to_string(), "live".to_string())]);
+    drop(channel);
+    assert!(f.plugins.active_watches(now).is_empty());
+}
+
 mod shim {
     use super::*;
 
