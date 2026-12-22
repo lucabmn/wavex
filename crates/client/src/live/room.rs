@@ -15,7 +15,7 @@ use wavex_sync::{
 };
 
 use super::urls::PullReader;
-use super::{Bearer, JOIN_RETRY_BASE, JOIN_RETRY_CAP, urls};
+use super::{Bearer, urls};
 use crate::lock;
 
 pub(crate) const CHAT2_DOC_EPOCH: u32 = 2;
@@ -569,10 +569,7 @@ impl ChatHttp {
                 .await
                 .map_err(http_err)?;
             if !response.status().is_success() {
-                return Err(SyncError::Protocol(format!(
-                    "chat pull http {}",
-                    response.status()
-                )));
+                return Err(SyncError::http("chat pull", &response));
             }
             Ok(response.bytes().await.map_err(http_err)?.to_vec())
         })
@@ -622,13 +619,14 @@ impl ChatTransport for ChatHttp {
                 // said it: the sync drops a batch refused for good
                 // (`read_only_chat`, `agent_archived`) and sends every other
                 // again.
+                let error = SyncError::http("chat push", &response);
                 if status.as_u16() == 403 {
                     let body = response.text().await.unwrap_or_default();
                     if refused_for_good(&body) {
                         return Err(SyncError::Refused(body));
                     }
                 }
-                return Err(SyncError::Protocol(format!("chat push http {status}")));
+                return Err(error);
             }
             response.text().await.map_err(http_err)
         })
@@ -853,7 +851,7 @@ impl Room {
         let on_applied = deps.on_applied.clone();
         let path = deps.path.clone();
         crate::runtime::shared().spawn(async move {
-            let mut backoff = JOIN_RETRY_BASE;
+            let mut retry = wavex_sync::retry::Backoff::default();
             let client = loop {
                 tokio::select! {
                     _ = cancel.cancelled() => return,
@@ -876,6 +874,7 @@ impl Room {
                     _ = cancel.cancelled() => return,
                     result = tokio::time::timeout(Duration::from_secs(60), attempt) => result,
                 };
+                let backoff = retry.next_delay(super::join_floor(&result));
                 match result {
                     Ok(Ok(client)) => {
                         status.retry_at_ms.store(0, Ordering::Release);
@@ -889,10 +888,9 @@ impl Room {
                     Ordering::Release,
                 );
                 on_status();
-                if !super::wait_backoff(&cancel, backoff).await {
+                if !super::wait_join(&cancel, &mut retry, backoff).await {
                     return;
                 }
-                backoff = (backoff * 2).min(JOIN_RETRY_CAP);
             };
             let mut events = client.events();
             {

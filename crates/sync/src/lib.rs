@@ -7,6 +7,7 @@ pub mod dial;
 mod held_sends;
 pub mod net_path;
 pub mod registry;
+pub mod retry;
 pub mod socket;
 mod store;
 mod store_recovery;

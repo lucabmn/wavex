@@ -40,15 +40,7 @@ use crate::{lock, now_ms, read, write};
 const WRITE_PATIENCE: Duration = Duration::from_secs(12);
 /// How often a team that granted this member nothing is asked again. The
 /// app coming forward, or [`Client::refresh_teams`], asks sooner.
-const EMPTY_TEAM_RECHECK: Duration = Duration::from_secs(300);
-/// How long after a team refused this member it is asked once more: the
-/// edge answers `left_team` for 60 s after a member's place in the team
-/// changed, whether they left or only became something else in it.
-const REFUSED_RECHECK: Duration = Duration::from_secs(65);
-/// How long until a team's registry that couldn't be joined is tried again,
-/// doubling up to the longest.
-const JOIN_RETRY_BASE: Duration = Duration::from_secs(2);
-const JOIN_RETRY_MAX: Duration = Duration::from_secs(60);
+const EMPTY_TEAM_RECHECK: Duration = Duration::from_secs(30 * 60);
 const SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 const CONSENTS_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_PARENTS: usize = 16;
@@ -534,6 +526,10 @@ impl RegistryTransport for TeamRoutes {
             let token = bearer.get().await?;
             let response = crate::auth::http().get(url).bearer_auth(token).send().await.map_err(http_err)?;
             let status = response.status().as_u16();
+            let floor = wavex_sync::retry::http_floor(status, response.headers());
+            if !floor.is_zero() && status != 403 {
+                return Err(SyncError::RetryAfter(format!("team pull HTTP {status}"), floor));
+            }
             let body = response.text().await.map_err(http_err)?;
             if !(200..300).contains(&status) {
                 return Err(team_http_error("registry pull", status, &body));
@@ -1553,13 +1549,11 @@ impl ClientInner {
             // now and then, and holds no socket: most people's organization
             // has no team agents for them.
             let mut wake = wavex_sync::wake::subscribe();
-            let mut backoff = JOIN_RETRY_BASE;
-            // Whether the team's last answer was a refusal already.
-            let mut refused_before = false;
+            let mut online = wavex_sync::wake::subscribe_online();
+            let mut retry = wavex_sync::retry::Backoff::default();
             'session: loop {
                 let registry = 'join: loop {
                     loop {
-                        let kept_any = team.store.mutate(|doc| !doc.read_agents().is_empty() || doc.pending_len() > 0);
                         let answer = routes.fetch(0).await;
                         let granted = match &answer {
                             Ok(body) => {
@@ -1585,14 +1579,7 @@ impl ClientInner {
                             }
                         };
                         let Some(inner) = weak.upgrade() else { return };
-                        // With something granted the sync takes over; and unreached,
-                        // what was kept from before is shown until it is.
-                        let start = match &answer {
-                            Ok(_) => granted,
-                            Err(SyncError::JoinRefused(_)) => false,
-                            Err(_) => kept_any,
-                        };
-                        if start {
+                        if granted {
                             break;
                         }
                         if answer.is_ok() {
@@ -1604,34 +1591,16 @@ impl ClientInner {
                         }
                         inner.team_changed(&team);
                         drop(inner);
-                        // A team that answered is asked again now and then; one
-                        // that wasn't reached, soon.
                         let pause = match &answer {
-                            // Refused: for a minute after a member's place in the
-                            // team changed the edge says so to everyone it asks
-                            // again (`left_team`), so it is asked once more when
-                            // that is over, and from then on as rarely as a team
-                            // that granted nothing.
-                            Err(SyncError::JoinRefused(_)) => {
-                                backoff = JOIN_RETRY_BASE;
-                                if std::mem::replace(&mut refused_before, true) { EMPTY_TEAM_RECHECK } else { REFUSED_RECHECK }
-                            }
-                            Ok(_) => {
-                                refused_before = false;
-                                backoff = JOIN_RETRY_BASE;
-                                EMPTY_TEAM_RECHECK
-                            }
-                            Err(_) => {
-                                let pause = backoff;
-                                backoff = (backoff * 2).min(JOIN_RETRY_MAX);
-                                pause
-                            }
+                            Ok(_) => EMPTY_TEAM_RECHECK,
+                            Err(err) => retry.next_delay(err.retry_floor()),
                         };
                         tokio::select! {
                             _ = cancel.cancelled() => return,
                             _ = tokio::time::sleep(pause) => {}
                             _ = recheck.notified() => {}
-                            _ = wake.recv() => {}
+                            _ = wake.recv() => retry.reset(),
+                            _ = online.recv() => retry.reset(),
                         }
                     }
                     let transport: Arc<dyn RegistryTransport> = routes.clone();
@@ -1642,6 +1611,7 @@ impl ClientInner {
                         _ = cancel.cancelled() => return,
                         joined = joining => joined,
                     };
+                    let backoff = retry.next_delay(joined.as_ref().err().map_or(Duration::ZERO, SyncError::retry_floor));
                     match joined {
                         Ok(registry) => break 'join Arc::new(registry),
                         // Not reached, or turned away meanwhile: asked again, as
@@ -1652,9 +1622,9 @@ impl ClientInner {
                         _ = cancel.cancelled() => return,
                         _ = tokio::time::sleep(backoff) => {}
                         _ = recheck.notified() => {}
-                        _ = wake.recv() => {}
+                        _ = wake.recv() => retry.reset(),
+                        _ = online.recv() => retry.reset(),
                     }
-                    backoff = (backoff * 2).min(JOIN_RETRY_MAX);
                 };
                 let mut events = registry.client().events();
                 *lock(slot) = Some(registry);
@@ -1664,9 +1634,7 @@ impl ClientInner {
                 }
                 // Closed out while joined (the room closed the socket with 4403
                 // and refuses the pull): the socket is let go, and the team is
-                // asked again as above, once when the edge's minute of saying so
-                // is over and then rarely, or when the person asks for it. Never
-                // in a loop, and never left to the sync's own long wait.
+                // asked again by the membership loop.
                 let mut closed = None;
                 loop {
                     let lapse = team.next_lapse();
@@ -1706,10 +1674,16 @@ impl ClientInner {
                 if closed.is_none() {
                     break 'session;
                 }
-                refused_before = false;
                 let Some(inner) = weak.upgrade() else { return };
                 inner.team_changed(&team);
                 drop(inner);
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(retry.next_delay(wavex_sync::retry::REFUSED)) => {}
+                    _ = recheck.notified() => {}
+                    _ = wake.recv() => retry.reset(),
+                    _ = online.recv() => retry.reset(),
+                }
             }
         });
     }

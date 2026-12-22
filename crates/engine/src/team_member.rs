@@ -41,7 +41,7 @@ use wavex_proto::{
 };
 use wavex_sync::registry::guest::{team_base, team_consents_path, team_http_error, team_registry_path};
 use wavex_sync::{
-    GuestAccess, GuestRegistry, GuestWriteError, RegistryEvent, RegistryTransport, RegistryTuning, SyncError,
+    GuestAccess, GuestRegistry, GuestWriteError, RegistryTransport, RegistryTuning, SyncError,
     UrlProvider,
 };
 
@@ -56,9 +56,8 @@ pub(crate) mod tests;
 /// How long a member's write waits for the team's word on it.
 const WRITE_PATIENCE: Duration = Duration::from_secs(12);
 /// How often a team that granted this person nothing is asked again.
-const EMPTY_TEAM_RECHECK: Duration = Duration::from_secs(300);
-const JOIN_RETRY_BASE: Duration = Duration::from_secs(2);
-const JOIN_RETRY_MAX: Duration = Duration::from_secs(60);
+const EMPTY_TEAM_RECHECK: Duration = Duration::from_secs(30 * 60);
+const JOIN_RETRY_BASE: Duration = Duration::from_secs(1);
 const SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long an admin's change waits to show in the view before its caller
@@ -148,6 +147,7 @@ pub type TeamResult<T> = Result<T, TeamError>;
 /// Why a call of the team's routes got no answer at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unreached {
+    RetryAfter(u16, Duration),
     SignedOut,
     Network(String),
 }
@@ -155,6 +155,7 @@ pub enum Unreached {
 impl From<Unreached> for TeamError {
     fn from(error: Unreached) -> Self {
         match error {
+            Unreached::RetryAfter(status, wait) => TeamError::Unreached(format!("HTTP {status}, retry after {wait:?}")),
             Unreached::SignedOut => TeamError::SignedOut,
             Unreached::Network(reason) => TeamError::Unreached(reason),
         }
@@ -218,6 +219,10 @@ impl TeamEdge for LiveEdge {
                 .await
                 .map_err(|error| Unreached::Network(crate::http_error::describe_http_error(error)))?;
             let status = response.status().as_u16();
+            let floor = wavex_sync::retry::http_floor(status, response.headers());
+            if !floor.is_zero() && (status == 429 || status >= 500) {
+                return Err(Unreached::RetryAfter(status, floor));
+            }
             let body = response
                 .text()
                 .await
@@ -277,6 +282,7 @@ impl Routes {
         let what = if leaf == "rows" { "registry pull" } else { "registry push" };
         Box::pin(async move {
             let (status, body) = call.await.map_err(|error| match error {
+                Unreached::RetryAfter(status, wait) => SyncError::RetryAfter(format!("team HTTP {status}"), wait),
                 Unreached::SignedOut => SyncError::Auth("signed out".into()),
                 Unreached::Network(reason) => SyncError::WebSocket(reason),
             })?;
@@ -572,11 +578,16 @@ impl TeamMember {
             return;
         };
         let mut states = auth.watch_state();
+        let mut previous = None;
         let member = self.clone();
         runtime.spawn(async move {
             loop {
-                let org = states.borrow_and_update().org_id().map(str::to_owned);
-                member.signed_in_to(org.as_deref());
+                let state = states.borrow_and_update().clone();
+                member.signed_in_to(state.org_id());
+                if previous.as_ref().is_some_and(|old| old != &state) && !member.inner.cancel.is_cancelled() {
+                    member.spawn_probe();
+                }
+                previous = Some(state);
                 tokio::select! {
                     _ = member.inner.cancel.cancelled() => return,
                     changed = states.changed() => {
@@ -1262,13 +1273,11 @@ async fn sync(member: TeamMember) {
         device_id: inner.device_id.clone(),
     });
     let mut wake = wavex_sync::wake::subscribe();
-    let mut backoff = inner.pace.join_retry;
+    let mut online = wavex_sync::wake::subscribe_online();
+    let mut retry = wavex_sync::retry::Backoff::default();
+    let mut probe_due = true;
     let registry = 'join: loop {
         loop {
-            let kept_any = {
-                let doc = lock(&inner.doc);
-                !doc.read_agents().is_empty() || doc.pending_len() > 0
-            };
             let answer = tokio::select! {
                 _ = cancel.cancelled() => return,
                 answer = routes.fetch(0) => answer,
@@ -1306,21 +1315,30 @@ async fn sync(member: TeamMember) {
                 Err(error) => {
                     tracing::debug!(org = %inner.org_id, %error, "team registry not reached");
                     // Unreached, what was kept from before is shown until it is.
-                    kept_any
+                    false
                 }
             };
             member.refresh_view();
-            if answer.is_ok() {
-                member.probe_role().await;
+            if probe_due && answer.is_ok() {
+                probe_due = false;
+                member.spawn_probe();
             }
             if start {
                 break;
             }
+            let delay = match answer {
+                Ok(_) => inner.pace.empty_recheck,
+                Err(err) => retry.next_from(inner.pace.join_retry, err.retry_floor()),
+            };
             tokio::select! {
                 _ = cancel.cancelled() => return,
-                _ = tokio::time::sleep(inner.pace.empty_recheck) => {}
+                _ = tokio::time::sleep(delay) => {}
                 _ = inner.recheck.notified() => {}
-                _ = wake.recv() => {}
+                _ = wake.recv() => {
+                    retry.reset();
+                    probe_due = true;
+                }
+                _ = online.recv() => retry.reset(),
             }
         }
         let transport: Arc<dyn RegistryTransport> = routes.clone();
@@ -1331,6 +1349,7 @@ async fn sync(member: TeamMember) {
             _ = cancel.cancelled() => return,
             joined = joining => joined,
         };
+        let backoff = retry.next_from(inner.pace.join_retry, joined.as_ref().err().map_or(Duration::ZERO, SyncError::retry_floor));
         match joined {
             Ok(registry) => break 'join Arc::new(registry),
             Err(error) => tracing::debug!(org = %inner.org_id, %error, "team registry not joined"),
@@ -1339,20 +1358,26 @@ async fn sync(member: TeamMember) {
             _ = cancel.cancelled() => return,
             _ = tokio::time::sleep(backoff) => {}
             _ = inner.recheck.notified() => {}
-            _ = wake.recv() => {}
+            _ = wake.recv() => {
+                retry.reset();
+                probe_due = true;
+            }
+            _ = online.recv() => retry.reset(),
         }
-        backoff = (backoff * 2).min(JOIN_RETRY_MAX);
     };
     let mut events = registry.client().events();
     *lock(&inner.registry) = Some(registry);
     member.refresh_view();
-    member.spawn_probe();
     loop {
         // A device that stops beating says nothing: the view is read again
         // when the oldest beat still counted stops counting.
         let lapse = member.next_lapse();
         let event = tokio::select! {
             _ = cancel.cancelled() => break,
+            _ = wake.recv() => {
+                member.spawn_probe();
+                continue;
+            }
             _ = inner.recheck.notified() => {
                 member.refresh_view();
                 continue;
@@ -1364,10 +1389,6 @@ async fn sync(member: TeamMember) {
             event = events.recv() => event,
         };
         match event {
-            Ok(RegistryEvent::Connected) => {
-                member.refresh_view();
-                member.spawn_probe();
-            }
             Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => member.refresh_view(),
             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         }
