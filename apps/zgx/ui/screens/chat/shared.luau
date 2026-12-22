@@ -6,6 +6,7 @@ local sessions = require("@account/sessions")
 local agents = require("@account/agents")
 local cloud = require("@account/cloud")
 local boxes = require("@account/boxes")
+local usage_hubs = require("@account/usage_hubs")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local ChatLinks = require("@app/screens/chat/chat_links")
@@ -1172,7 +1173,19 @@ local function per_provider(harness: string, list: { any }?): boolean
 	return false
 end
 
-function M.model_accounts(device: () -> string?): any
+-- The models of a hub account, as its hub said them last, by `{device}|{harness}|{account}`: `ids` nil until it first answered, `loading` while asked again.
+type HubModels = { ids: { string }?, loading: boolean }
+local hub_models = ui.state("chat_hub_models", {} :: { [string]: HubModels })
+local HUB_AGENTS = { "claude-code", "codex" }
+
+local function put_hub_models(key: string, change: (HubModels) -> HubModels)
+	local all = table.clone(hub_models:peek())
+	all[key] = change(all[key] or { ids = nil, loading = false })
+	hub_models:set(all)
+end
+
+-- `chat`: the chat the picker is for, when there is one; it goes with the ask for a hub's models. The hub asked is the one whose account is in use here: which account a chat is pinned to isn't told to the page.
+function M.model_accounts(device: () -> string?, chat: (() -> string?)?): any
 	ui.effect(function()
 		agents.watch_device(account_key(device()))
 	end)
@@ -1180,7 +1193,76 @@ function M.model_accounts(device: () -> string?): any
 		local on = agents.on_device:get()[account_key(device())]
 		return on and on[harness]
 	end
+	-- The hub account an agent runs on here, if it runs on one.
+	local function hub_account(harness: string): string?
+		for _, a in listed(harness) or {} do
+			if a.active and usage_hubs.is_account(a.id) then
+				return a.id
+			end
+		end
+		return nil
+	end
+	local function hub_key(harness: string): string?
+		local account = hub_account(harness)
+		return if account then `{account_key(device())}|{harness}|{account}` else nil
+	end
+	-- Asks the hub for its models again; a failed ask keeps the list there was.
+	local function load_hub_models()
+		local key = account_key(device())
+		for _, harness in HUB_AGENTS do
+			local account = hub_account(harness)
+			local at = hub_key(harness)
+			if account and at and not (hub_models:peek()[at] or {}).loading then
+				put_hub_models(at, function(was: HubModels): HubModels
+					return { ids = was.ids, loading = true }
+				end)
+				local asked = usage_hubs.models(key, harness, account, if chat then chat() else nil)
+				asked:after(function(ids: { string })
+					put_hub_models(at, function(): HubModels
+						return { ids = ids, loading = false }
+					end)
+				end, function()
+					put_hub_models(at, function(was: HubModels): HubModels
+						return { ids = was.ids, loading = false }
+					end)
+				end)
+			end
+		end
+	end
 	return {
+		-- The models to pick from: an agent on a hub account offers the hub's, by their ids and with no reasoning levels.
+		models = function(base: { any }): { any }
+			local swap: { [string]: { string } } = {}
+			local any = false
+			for _, harness in HUB_AGENTS do
+				local at = hub_key(harness)
+				local said = if at then hub_models:get()[at] else nil
+				if said and said.ids then
+					swap[harness] = said.ids
+					any = true
+				end
+			end
+			if not any then
+				return base
+			end
+			local out = {}
+			for _, m in base do
+				if not swap[m.harness] then
+					table.insert(out, m)
+				end
+			end
+			for _, harness in HUB_AGENTS do
+				for i, id in swap[harness] or {} do
+					table.insert(out, { value = `{harness}/{id}`, label = id, harness = harness, default = i == 1 })
+				end
+			end
+			return out
+		end,
+		refreshing = function(harness: string): boolean
+			local at = hub_key(harness)
+			local said = if at then hub_models:get()[at] else nil
+			return said ~= nil and said.loading
+		end,
 		accounts = function(harness: string, model: string, provider: string?): { any }?
 			local all = listed(harness)
 			if not all then
@@ -1190,7 +1272,7 @@ function M.model_accounts(device: () -> string?): any
 			if provider and per_provider(harness, all) then
 				list = {}
 				for _, a in all do
-					if a.provider == provider then
+					if a.provider == provider or usage_hubs.is_account(a.id) then
 						table.insert(list, a)
 					end
 				end
@@ -1203,6 +1285,7 @@ function M.model_accounts(device: () -> string?): any
 					plan = a.plan,
 					active = a.active,
 					can_switch = a.can_switch,
+					hub = usage_hubs.is_account(a.id),
 					used = account_used(a, harness, model),
 					detail = account_detail(a, harness, model),
 				}
@@ -1254,6 +1337,7 @@ function M.model_accounts(device: () -> string?): any
 		end,
 		on_accounts_open = function()
 			agents.refresh_device(account_key(device()))
+			load_hub_models()
 		end,
 	}
 end

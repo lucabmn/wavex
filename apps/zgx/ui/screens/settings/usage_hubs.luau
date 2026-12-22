@@ -1,5 +1,6 @@
 -- Settings → Providers → Usage hubs: the CLIProxyAPI hubs whose accounts' plan limits the Usage page shows, on the device the page manages. Each with what it said last (its accounts, when it was read, or why it couldn't be); added and changed in a dialog that reads the hub before it keeps it, and removed after asking.
 -- The management key is never shown: a hub that has one says "set", and an empty key when changing it keeps it.
+-- A hub can run Claude Code and Codex chats too ("Use for chats"). The client key those chats use is read from the hub unless one is given under Advanced; it is never shown either.
 
 local ds = require("@ds")
 local locale = require("@ds/locale")
@@ -14,6 +15,9 @@ local form_id = ui.state("settings_hubs_form_id", "")
 local form_name = ui.state("settings_hubs_form_name", "")
 local form_url = ui.state("settings_hubs_form_url", "")
 local form_key = ui.state("settings_hubs_form_key", "")
+local form_chats = ui.state("settings_hubs_form_chats", false)
+local form_client_key = ui.state("settings_hubs_form_client_key", "")
+local form_advanced = ui.state("settings_hubs_form_advanced", false)
 local form_busy = ui.state("settings_hubs_form_busy", false)
 local form_error = ui.state("settings_hubs_form_error", "")
 
@@ -39,6 +43,9 @@ function M.open_add()
 		form_name:set("")
 		form_url:set("")
 		form_key:set("")
+		form_chats:set(false)
+		form_client_key:set("")
+		form_advanced:set(false)
 		form_error:set("")
 		form_busy:set(false)
 		form_open:set(true)
@@ -51,6 +58,9 @@ function M.open_edit(h: usage_hubs.Hub)
 		form_name:set(h.name)
 		form_url:set(h.url)
 		form_key:set("")
+		form_chats:set(h.use_for_chats)
+		form_client_key:set("")
+		form_advanced:set(false)
 		form_error:set("")
 		form_busy:set(false)
 		form_open:set(true)
@@ -87,7 +97,9 @@ local function submit(props: Props)
 	form_error:set("")
 	form_busy:set(true)
 	local device = props.device()
-	local asked = if id == "" then usage_hubs.add(device, name, url, key) else usage_hubs.update(device, id, name, url, key)
+	local client_key = trim(form_client_key:peek())
+	local chats: usage_hubs.Chats = { on = form_chats:peek(), client_key = if client_key ~= "" then client_key else nil }
+	local asked = if id == "" then usage_hubs.add(device, name, url, key, chats) else usage_hubs.update(device, id, name, url, key, chats)
 	asked:after(function(h: usage_hubs.Hub?)
 		form_busy:set(false)
 		form_open:set(false)
@@ -100,6 +112,59 @@ local function submit(props: Props)
 		form_busy:set(false)
 		form_error:set(usage_hubs.words(reason, url))
 	end)
+end
+
+-- "Use for chats", one line on what that means, and, while it is on, the client key folded under Advanced.
+local function chats_fields(): Node
+	return ui.column {
+		id = "settings-hubs-form-chats",
+		w_full = true,
+		gap = "$space.2",
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.3",
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$wavex.space.hair",
+				ds.Text { ui.t("settings.providers.hubs.chats"), style = "body" },
+				ds.Text { ui.t("settings.providers.hubs.chats_hint"), style = "caption", tone = "tertiary", wrap = true },
+			},
+			ds.Switch { value = form_chats, label = ui.t("settings.providers.hubs.chats") },
+		},
+		ui.show(function(): boolean
+			return form_chats:get()
+		end, function(): Node
+			return ui.column {
+				w_full = true,
+				gap = "$space.2",
+				items = "start",
+				ds.Button {
+					id = "settings-hubs-form-advanced",
+					function(): string
+						return ui.t(if form_advanced:get() then "settings.providers.hubs.advanced_hide" else "settings.providers.hubs.advanced"):get()
+					end,
+					size = "sm",
+					tone = "ghost",
+					on_click = function()
+						form_advanced:set(not form_advanced:peek())
+					end,
+				},
+				ui.show(function(): boolean
+					return form_advanced:get()
+				end, function(): Node
+					return ds.TextField {
+						value = form_client_key,
+						label = ui.t("settings.providers.hubs.client_key"),
+						hint = ui.t("settings.providers.hubs.client_key_hint"),
+						password = true,
+						w_full = true,
+					}
+				end),
+			}
+		end),
+	}
 end
 
 local function form_dialog(props: Props): Node
@@ -162,6 +227,7 @@ local function form_dialog(props: Props): Node
 			password = true,
 			w_full = true,
 		},
+		chats_fields(),
 		ui.show(function(): boolean
 			return form_error:get() ~= ""
 		end, function(): Node
@@ -207,20 +273,21 @@ local function remove_dialog(props: Props): Node
 	}
 end
 
--- What a hub's row says under its name: its address, and how many accounts it had when it was read.
+-- What a hub's row says under its name: its address, how many accounts it had when it was read, and whether chats run through it.
 local function description(h: usage_hubs.Hub): string
+	local chats = ui.t(if h.use_for_chats then "settings.providers.hubs.chats_on" else "settings.providers.hubs.chats_off"):get()
 	if h.state == "checking" and not h.fetched then
 		return `{h.url} · {ui.t("settings.providers.hubs.reading"):get()}`
 	elseif h.state == "failed" and not h.fetched then
 		-- Never read: how many accounts it has isn't known.
-		return h.url
+		return `{h.url} · {chats}`
 	end
 	local n = ui.t("usage.limits.accounts", { n = #h.accounts }):get()
 	if h.fetched then
 		local ago = locale.ago(clock:get() - (h.fetched :: number))
-		return `{h.url} · {ui.t("settings.providers.hubs.read", { accounts = n, ago = ago }):get()}`
+		return `{h.url} · {ui.t("settings.providers.hubs.read", { accounts = n, ago = ago }):get()} · {chats}`
 	end
-	return `{h.url} · {n}`
+	return `{h.url} · {n} · {chats}`
 end
 
 local function hub_row(now: State<usage_hubs.Hub>): Node

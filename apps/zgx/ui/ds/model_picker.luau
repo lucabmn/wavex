@@ -37,6 +37,8 @@ export type Account = {
 	detail: string,
 	active: boolean,
 	can_switch: boolean,
+	-- A CLIProxyAPI hub's account: its models come from the hub.
+	hub: boolean?,
 }
 export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
 export type Props = {
@@ -49,6 +51,8 @@ export type Props = {
 	fast: State<boolean>?,
 	options: State<{ [string]: string }>?,
 	loading: (() -> boolean)?,
+	-- Whether an agent's models are being read again (from a hub, on opening): the list stays, and the picker says so lightly.
+	refreshing: ((harness: string) -> boolean)?,
 	model_label: (() -> string?)?,
 	default_model: (() -> string?)?,
 	harnesses: { Harness } | State<{ Harness }> | () -> { Harness },
@@ -204,6 +208,11 @@ return ui.component(function(props: Props): Node
 		end
 		local first = harness_list()[1]
 		return if first then first.id else STARRED
+	end
+	local function refreshing(): boolean
+		local v = viewed()
+		local r = props.refreshing
+		return v ~= STARRED and r ~= nil and r(v)
 	end
 	local function levels(): { EffortSlider.Level }
 		local m = current()
@@ -467,7 +476,8 @@ return ui.component(function(props: Props): Node
 					table.insert(out, {
 						value = a.id,
 						label = a.email,
-						private = true,
+						private = a.hub ~= true,
+						tag = if a.hub then locale.s("ds.model_picker.hub") else nil,
 						disabled = not a.active and not a.can_switch,
 						description = if words[1] ~= "" and words[2] ~= ""
 							then `{words[1]} · {words[2]}`
@@ -713,6 +723,9 @@ return ui.component(function(props: Props): Node
 			if viewed() == STARRED then
 				return locale.s("ds.model_picker.search_starred")
 			end
+			if refreshing() then
+				return locale.s("ds.model_picker.loading_hub")
+			end
 			local agent = agents:get()[viewed()]
 			return if agent then locale.s("ds.model_picker.search_agent", { agent = agent.label }) else locale.s("ds.model_picker.search_all")
 		end,
@@ -727,6 +740,9 @@ return ui.component(function(props: Props): Node
 		empty = function(q: string): Dropdown.Empty
 			local agent = agents:get()[viewed()]
 			if q == "" then
+				if refreshing() then
+					return { title = locale.s("ds.model_picker.loading_hub") }
+				end
 				if viewed() == STARRED then
 					return { title = locale.s("ds.model_picker.no_starred"), hint = locale.s("ds.model_picker.no_starred_hint") }
 				end

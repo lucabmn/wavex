@@ -117,6 +117,14 @@ local function note(what: string)
 	calls:set(table.concat(said, ","))
 end
 
+-- What a change said of chats, beside the call itself: `chats:{on}:{client key}`, the key as `kept` (none sent), `fetch` (read it again) or `key`.
+local function note_chats(p: { [string]: any })
+	if p.use_for_chats ~= nil then
+		local key = if p.client_key == nil then "kept" elseif p.client_key == "" then "fetch" else "key"
+		note(`chats:{p.use_for_chats == true}:{key}`)
+	end
+end
+
 local function answer(value: any): any
 	local refused, hold = refuse_next, hold_next
 	refuse_next, hold_next = nil, false
@@ -160,16 +168,22 @@ usage_hubs.call = function(action: string, p: { [string]: any }): any
 		h.id = `hub-{#list + 1}`
 		h.name = p.name or ""
 		h.url = p.url
+		h.use_for_chats = p.use_for_chats == true
+		note_chats(p)
 		if not refuse_next and not hold_next then
 			table.insert(list, h)
 		end
 		return answer(h)
 	elseif action == "usage_hubs.update" then
 		note(`update:{d}:{p.id}:{p.name or ""}:{p.url or ""}:{if p.key then "key" else "kept"}`)
+		note_chats(p)
 		local h = find(list, p.id)
 		if h and not refuse_next then
 			h.name = p.name or h.name
 			h.url = p.url or h.url
+			if p.use_for_chats ~= nil then
+				h.use_for_chats = p.use_for_chats == true
+			end
 		end
 		return answer(h)
 	elseif action == "usage_hubs.remove" then
@@ -234,6 +248,51 @@ end }
 for _, reason in { "unreachable", "unauthorized", "not_a_hub", "offline" } do
 	ui.command { id = `hubs.refuse_{reason}`, title = `hubs.refuse_{reason}`, run = function()
 		refuse_next = reason
+	end }
+end
+-- The engine's own words for a hub that won't take chats, said as they are.
+ui.command { id = "hubs.refuse_client_key", title = "hubs.refuse_client_key", run = function()
+	refuse_next = "The hub refused the client key."
+end }
+-- A hub that runs chats.
+ui.command { id = "hubs.chats", title = "hubs.chats", run = function()
+	local h = home()
+	h.use_for_chats = true
+	publish { h }
+end }
+-- The hub's account under Claude Code, as the engine lists it while the hub runs chats; `hubs.chat_accounts_on` has it in use.
+for _, on in { false, true } do
+	ui.command { id = if on then "hubs.chat_accounts_on" else "hubs.chat_accounts", title = "hubs.chat_accounts", run = function()
+		local agents = require("@account/agents") :: any
+		local now = agents.now:peek()
+		local list = {}
+		for _, a in now.list do
+			local copy = table.clone(a)
+			if a.id == "claude-code" then
+				local rows = {}
+				for _, row in a.accounts do
+					local r = table.clone(row)
+					if on then
+						r.active = false
+					end
+					table.insert(rows, r)
+				end
+				table.insert(rows, {
+					id = "hub-claude-code-hub-home",
+					email = "CLIProxyAPI · Home hub",
+					plan = "",
+					key = true,
+					active = on,
+					switchable = true,
+					session = 0,
+					week = 0,
+					windows = {},
+				})
+				copy.accounts = rows
+			end
+			table.insert(list, copy)
+		end
+		agents.now:set({ state = now.state, list = list, target = now.target })
 	end }
 end
 ui.command { id = "hubs.hold", title = "hubs.hold", run = function()

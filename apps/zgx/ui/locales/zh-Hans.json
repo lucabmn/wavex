@@ -942,7 +942,9 @@
       "not_found_hint": "{where}中没有与“{q}”匹配的内容",
       "where_starred": "已加星标的模型",
       "where_models": "模型",
-      "add_key": "添加 {name} API 密钥"
+      "add_key": "添加 {name} API 密钥",
+      "hub": "中枢",
+      "loading_hub": "正在读取中枢的模型…"
     },
     "effort_slider": {
       "reasoning": "推理强度"
@@ -1048,7 +1050,8 @@
       "rename": "重命名",
       "rename_title": "重命名 API 密钥",
       "rename_hint": "留空则使用默认名称。",
-      "key_name_optional": "名称（可选）"
+      "key_name_optional": "名称（可选）",
+      "via_hub": "模型和额度由中枢决定"
     },
     "command_palette": {
       "scope": {
@@ -1767,7 +1770,7 @@
       "hubs": {
         "title": "用量中枢",
         "terms": "cliproxyapi 中枢 用量 额度 来源 管理密钥 代理",
-        "description": "显示你已在运行的 CLIProxyAPI 中枢上各账户的套餐额度。Wavex 只读取它们：不会启动中枢、不在中枢登录，也不会通过它发送对话。",
+        "description": "显示你已在运行的 CLIProxyAPI 中枢上各账户的套餐额度，也可以让对话经由它运行。Wavex 不会启动中枢，也不会在中枢登录。",
         "add": "连接中枢",
         "add_description": "通过地址和管理密钥",
         "add_title": "连接用量中枢",
@@ -1788,14 +1791,22 @@
         "added": "已连接 {name}",
         "saved": "已保存 {name}",
         "remove_title": "移除 {name}？",
-        "remove_body": "Wavex 将不再读取其账户的额度。中枢及其账户保持不变。",
+        "remove_body": "Wavex 将不再读取其账户的额度，也不再经由它运行对话。中枢及其账户保持不变。",
         "remove": "移除",
         "remove_named": "移除 {name}",
         "edit": "编辑 {name}",
         "couldnt_remove": "无法移除 {name}",
         "reading": "正在读取…",
         "read": "{accounts} · 读取于{ago}",
-        "cant_read": "无法读取"
+        "cant_read": "无法读取",
+        "chats": "用于对话",
+        "chats_hint": "Claude Code 和 Codex 对话经由此中枢运行。模型和额度由中枢决定。",
+        "advanced": "高级",
+        "advanced_hide": "隐藏高级选项",
+        "client_key": "客户端密钥",
+        "client_key_hint": "可选。留空则从中枢读取密钥。",
+        "chats_on": "对话已开启",
+        "chats_off": "对话已关闭"
       }
     },
     "devices": {

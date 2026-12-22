@@ -394,6 +394,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		local s = session:get()
 		return if s then s.device else nil
+	end, function(): string?
+		return if unsent() then nil else chat
 	end)
 	if lanes.take_keys:peek()[chat] then
 		ui.on_mount(function()
@@ -544,8 +546,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return store.catalog:get().complete ~= true
 		end,
 		models = function(): { any }
-			return store.catalog:get().models
+			return accounts.models(store.catalog:get().models)
 		end,
+		models_refreshing = accounts.refreshing,
 		accounts = accounts.accounts,
 		account_group = accounts.account_group,
 		on_account = accounts.on_account,

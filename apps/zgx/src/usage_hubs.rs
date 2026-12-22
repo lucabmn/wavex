@@ -116,6 +116,31 @@ fn hub(data: &Json) -> Value {
 mod tests {
     use super::*;
 
+    fn suite(prefix: &str, at_least: usize) {
+        let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+        let mut said = Vec::new();
+        let report = zgx_script::test_runner::run(&ui, Some(prefix), |outcome| {
+            if let Some(failure) = &outcome.failure {
+                said.push(format!("{}: {failure}", outcome.name));
+            }
+        })
+        .expect("the suite runs");
+        assert!(report.outcomes.len() >= at_least, "only {} tests matched", report.outcomes.len());
+        assert_eq!(report.failed(), 0, "{}", said.join("\n"));
+    }
+
+    /// `ui/tests/usage_hubs.test.luau`, on `ui/usage_hubs_fixture.luau`'s stand-in for the host actions.
+    #[test]
+    fn the_usage_hubs_luau_suite_passes() {
+        suite("usage hubs:", 24);
+    }
+
+    /// `ui/tests/hub_chats.test.luau`: a hub's account and models in the model picker.
+    #[test]
+    fn the_hub_chats_luau_suite_passes() {
+        suite("hub chats:", 5);
+    }
+
     #[test]
     fn usage_hubs_records_share_the_account_meters_and_reset_list() {
         let value = hub(&json!({

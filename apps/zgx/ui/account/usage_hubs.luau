@@ -1,6 +1,7 @@
--- Usage hubs: CLIProxyAPI hubs a person already runs, connected by URL and management key, whose accounts' plan limits the Usage page shows (as T3 Code does). Wavex only reads them: it starts no hub, signs nothing in at one and sends no chat through one.
+-- Usage hubs: CLIProxyAPI hubs a person already runs, connected by URL and management key, whose accounts' plan limits the Usage page shows (as T3 Code does). Wavex starts no hub and signs nothing in at one.
+-- A hub can also run Claude Code and Codex chats (`use_for_chats`): the engine then lists it as an account of each, `hub-{harness}-{hub id}`, whose models come from the hub.
 -- Hubs belong to a device. What each device's hubs said last stays here, so the Usage page and Settings show it at once and ask again behind it.
--- The host actions are `usage_hubs.*` (target/wavex-tools/hubs/CONTRACT.md). The management key goes out with `add` and `update` and never comes back.
+-- The host actions are `usage_hubs.*` (target/wavex-tools/hubs/CONTRACT.md). The management and client keys go out with `add` and `update` and never come back.
 
 local M = {}
 
@@ -27,6 +28,7 @@ export type Hub = {
 	name: string,
 	url: string,
 	api: string?,
+	use_for_chats: boolean,
 	state: string,
 	error: string?,
 	fetched: number?,
@@ -151,6 +153,7 @@ function M.hub_of(h: any): Hub?
 		name = text(h.name),
 		url = text(h.url),
 		api = if type(h.api) == "string" then h.api else nil,
+		use_for_chats = h.use_for_chats == true,
 		state = if state == "" then "ok" else state,
 		error = if type(err) == "string" and err ~= "" then err else nil,
 		fetched = seconds(h.fetched),
@@ -325,31 +328,80 @@ local function settle(answer: any, then_do: (any) -> any): any
 	}
 end
 
+-- A hub's chat accounts come and go with it: the device's accounts are asked again after every change, for Settings and the model picker alike.
+function M.accounts_changed(device: string)
+	pcall(function()
+		local agents = require("@account/agents")
+		agents.load()
+		agents.refresh_device(device)
+	end)
+end
+
+-- What a hub's chats are set to in a change. `client_key` nil keeps the key the engine has (or has it read the key from the hub when chats turn on); "" has it read the key from the hub again.
+export type Chats = { on: boolean, client_key: string? }
+
 -- Connects a hub. The host reads it once first and keeps it only when that worked.
-function M.add(device: string?, name: string, url: string, key: string): any
+function M.add(device: string?, name: string, url: string, key: string, chats: Chats?): any
 	local d = key_of(device)
-	return settle(M.call("usage_hubs.add", { name = if name ~= "" then name else nil, url = url, key = key, device = device_param(d) }), function(v: any)
+	return settle(M.call("usage_hubs.add", {
+		name = if name ~= "" then name else nil,
+		url = url,
+		key = key,
+		use_for_chats = if chats then chats.on else nil,
+		client_key = if chats and chats.on then chats.client_key else nil,
+		device = device_param(d),
+	}), function(v: any)
+		M.accounts_changed(d)
 		return keep(d, v)
 	end)
 end
 
 -- Changes a hub; an empty key keeps the one it has.
-function M.update(device: string?, id: string, name: string, url: string, key: string?): any
+function M.update(device: string?, id: string, name: string, url: string, key: string?, chats: Chats?): any
 	local d = key_of(device)
 	return settle(M.call("usage_hubs.update", {
 		id = id,
 		name = name,
 		url = url,
 		key = if key and key ~= "" then key else nil,
+		use_for_chats = if chats then chats.on else nil,
+		client_key = if chats and chats.on then chats.client_key else nil,
 		device = device_param(d),
 	}), function(v: any)
+		M.accounts_changed(d)
 		return keep(d, v)
 	end)
+end
+
+-- The models a hub account offers its agent, live from the hub: `{ harness, account?, chat?, device? }`. Answers `:after(ok, failed)`; `ok` gets the model ids.
+function M.models(device: string?, harness: string, account: string?, chat: string?): any
+	local d = key_of(device)
+	return settle(M.call("usage_hubs.models", {
+		harness = harness,
+		account = account,
+		chat = chat,
+		device = device_param(d),
+	}), function(v: any): { string }
+		local out: { string } = {}
+		for _, m in (if type(v) == "table" then v else {}) :: { any } do
+			local name = text(m)
+			if name ~= "" then
+				table.insert(out, name)
+			end
+		end
+		return out
+	end)
+end
+
+-- Whether an agent account is a hub's.
+function M.is_account(id: string?): boolean
+	return type(id) == "string" and string.sub(id, 1, 4) == "hub-"
 end
 
 function M.remove(device: string?, id: string): any
 	local d = key_of(device)
 	return settle(M.call("usage_hubs.remove", { id = id, device = device_param(d) }), function()
+		M.accounts_changed(d)
 		local was = M.by_device:peek()[d]
 		if was then
 			local hubs = {}

@@ -1237,7 +1237,10 @@ local function Composer(): Node
 			end
 		end, function() end)
 	end)
-	local accounts = shared.model_accounts(run_device)
+	local accounts = shared.model_accounts(run_device, function(): string?
+		local s = open()
+		return if s then s.id else nil
+	end)
 	local function branch_fixed(): ds.ComposerFixed?
 		local s = open()
 		if not s then
@@ -1352,8 +1355,9 @@ local function Composer(): Node
 				return m and m.value
 			end,
 			models = function(): { ds.Model }
-				return store.catalog:get().models
+				return accounts.models(store.catalog:get().models)
 			end,
+			models_refreshing = accounts.refreshing,
 			accounts = accounts.accounts,
 			account_group = accounts.account_group,
 			on_account = accounts.on_account,

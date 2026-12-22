@@ -209,6 +209,10 @@ end
 local function word(a: Account): string?
 	return if a.reset then a.reset.state else nil
 end
+-- A CLIProxyAPI hub's account (`hub-{agent}-{hub}`): named, changed and removed with its hub under Usage hubs, so only switched to here.
+function M.is_hub(a: Account): boolean
+	return string.sub(a.id or "", 1, 4) == "hub-"
+end
 
 local Actions = ui.component(function(p: { card: CardProps, account: State<Account>, rename: ((a: Account) -> ())? }): Node
 	local c, account = p.card, p.account
@@ -235,7 +239,7 @@ local Actions = ui.component(function(p: { card: CardProps, account: State<Accou
 				p = "$space.1",
 				gap = "$wavex.list.gap",
 				ui.show(function(): boolean
-					return p.rename ~= nil and account:get().key == true
+					return p.rename ~= nil and account:get().key == true and not M.is_hub(account:get())
 				end, Menu.Row {
 					icon = "pen",
 					label = locale.s("ds.provider_card.rename"),
@@ -272,7 +276,9 @@ local Actions = ui.component(function(p: { card: CardProps, account: State<Accou
 						end
 					end,
 				}),
-				Menu.Row {
+				ui.show(function(): boolean
+					return not M.is_hub(account:get())
+				end, Menu.Row {
 					icon = "trash-bin-minimalistic",
 					label = locale.s("ds.provider_card.remove"),
 					danger = true,
@@ -282,7 +288,7 @@ local Actions = ui.component(function(p: { card: CardProps, account: State<Accou
 							c.on_remove(account:peek())
 						end
 					end,
-				},
+				}),
 			},
 		}),
 	}
@@ -334,11 +340,18 @@ local function account(c: CardProps, row: State<Account>, group: { read_only: bo
 	local function email(): string
 		return row:get().email
 	end
+	local hub = M.is_hub(row:peek())
 	return Settings.Row {
 		label = email,
 		private_label = row:peek().key ~= true,
-		description = detail,
-		lead = if row:peek().key == true
+		description = if hub
+			then function(): string
+				return locale.s("ds.provider_card.via_hub")
+			end
+			else detail,
+		lead = if hub
+			then M.disc(Icon { name = "remote-server", size = 16 })
+			elseif row:peek().key == true
 			then M.disc(
 				if KEY_PROVIDERS[row:peek().provider or ""]
 					then Mark { name = KEY_PROVIDERS[row:peek().provider or ""].mark :: any, size = 16, bare = true }
@@ -373,6 +386,11 @@ local function account(c: CardProps, row: State<Account>, group: { read_only: bo
 			end, meter("ds.provider_card.credit", session)),
 			if group and group.read_only
 				then ui.div { w = ui.raw(24, "the actions button's width"), shrink = 0, aria_hidden = true }
+				elseif hub
+				then ui.show(function(): boolean
+					-- A hub's account in use has nothing left to do here.
+					return row:get().active ~= true and row:get().switchable ~= false
+				end, Actions { card = c, account = row }, ui.div { w = ui.raw(24, "the actions button's width"), shrink = 0, aria_hidden = true })
 				else Actions { card = c, account = row, rename = if group then group.rename else nil },
 		},
 	}
@@ -1305,9 +1323,10 @@ function M.Card(c: CardProps): Node
 			if c.fixed then nil else Switch { value = c.enabled, label = locale.t("ds.provider_card.enabled", { name = provider.name }) :: any },
 		},
 	}
-	local list = ui.each(ui.computed(accounts), function(_a: Account, _i: number, row: State<Account>): Node
+	local list = ui.each(ui.computed(accounts), function(a: Account, _i: number, row: State<Account>): Node
 		return ui.column {
 			w_full = true,
+			id = `account-row-{a.id or key(a)}`,
 			rule(),
 			account(c, row),
 			ui.show(function()

@@ -942,7 +942,9 @@
       "not_found_hint": "Nothing in {where} matches “{q}”",
       "where_starred": "starred models",
       "where_models": "models",
-      "add_key": "Add {name} API key"
+      "add_key": "Add {name} API key",
+      "hub": "Hub",
+      "loading_hub": "Loading the hub's models…"
     },
     "effort_slider": {
       "reasoning": "Reasoning"
@@ -1048,7 +1050,8 @@
       "rename": "Rename",
       "rename_title": "Rename API key",
       "rename_hint": "Leave it blank for its default name.",
-      "key_name_optional": "Name (optional)"
+      "key_name_optional": "Name (optional)",
+      "via_hub": "Models and limits come from the hub"
     },
     "command_palette": {
       "scope": {
@@ -1767,12 +1770,12 @@
       "hubs": {
         "title": "Usage hubs",
         "terms": "cliproxyapi hub usage limits source management key proxy",
-        "description": "Show the plan limits of the accounts on a CLIProxyAPI hub you already run. Wavex only reads them: it doesn't start the hub, sign in there or send chats through it.",
+        "description": "Show the plan limits of the accounts on a CLIProxyAPI hub you already run, and run chats through it if you like. Wavex doesn't start the hub or sign in there.",
         "add": "Connect a hub",
         "add_description": "By its address and management key",
         "add_title": "Connect a usage hub",
         "edit_title": "Edit {name}",
-        "form_body": "Wavex reads the hub's accounts and their limits, from {device}. The key stays on that device.",
+        "form_body": "Wavex reads the hub's accounts and their limits, from {device}. Keys stay on that device.",
         "connect": "Connect",
         "save": "Save",
         "checking": "Checking the hub…",
@@ -1788,14 +1791,22 @@
         "added": "Connected {name}",
         "saved": "Saved {name}",
         "remove_title": "Remove {name}?",
-        "remove_body": "Wavex stops reading the limits of its accounts. The hub and its accounts stay as they are.",
+        "remove_body": "Wavex stops reading the limits of its accounts and runs no more chats through it. The hub and its accounts stay as they are.",
         "remove": "Remove",
         "remove_named": "Remove {name}",
         "edit": "Edit {name}",
         "couldnt_remove": "Couldn't remove {name}",
         "reading": "Reading…",
         "read": "{accounts} · Read {ago}",
-        "cant_read": "Can't read"
+        "cant_read": "Can't read",
+        "chats": "Use for chats",
+        "chats_hint": "Claude Code and Codex chats run through this hub. Models and limits come from the hub.",
+        "advanced": "Advanced",
+        "advanced_hide": "Hide advanced",
+        "client_key": "Client key",
+        "client_key_hint": "Optional. Leave empty to read the key from the hub.",
+        "chats_on": "Chats on",
+        "chats_off": "Chats off"
       }
     },
     "devices": {

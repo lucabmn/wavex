@@ -84,6 +84,33 @@ do
 	stub_agents.sign_in_to = function(id: string, provider: string)
 		note(`sign_in_to:{id}:{provider}`)
 	end
+	-- A hub account's models, as the state `chat_fixture_hub_models` says the hub answers: `{ ids = { … } }`, `{ fail = true }` or `{ hold = true }`.
+	local stub_hubs = require("@account/usage_hubs") :: any
+	local host_call = stub_hubs.call
+	local hub_models = ui.state("chat_fixture_hub_models", { ids = {} } :: any)
+	stub_hubs.call = function(action: string, p: { [string]: any }): any
+		if action ~= "usage_hubs.models" then
+			return host_call(action, p)
+		end
+		note(`hub_models:{p.harness}:{p.account or ""}`)
+		local how = hub_models:peek()
+		return {
+			after = function(_: any, ok: ((any) -> ())?, bad: ((any) -> ())?)
+				if how.hold then
+					return
+				end
+				ui.after(0, function()
+					if how.fail then
+						if bad then
+							bad({ message = "unreachable" })
+						end
+					elseif ok then
+						ok(how.ids)
+					end
+				end)
+			end,
+		}
+	end
 end
 
 local function publish(id: string, patch: { [string]: any }?)
@@ -101,6 +128,35 @@ local function publish(id: string, patch: { [string]: any }?)
 end
 
 local stub = store :: any
+-- Claude Code with its own account and a CLIProxyAPI hub's, the hub's in use (`hub_chats.on`) or not (`hub_chats.off`), and the hub answering with two models: for looking at the model picker.
+for _, on in { true, false } do
+	ui.command {
+		id = if on then "hub_chats.on" else "hub_chats.off",
+		title = if on then "Claude Code on a hub account" else "Claude Code with a hub account",
+		run = function()
+			local effort = { { value = "low", label = "Low" }, { value = "high", label = "High" } }
+			(store.catalog :: any):set {
+				state = "ready",
+				complete = true,
+				harnesses = { { id = "claude-code", label = "Claude", mark = "claude" }, { id = "codex", label = "Codex", mark = "openai" } },
+				models = {
+					{ value = "claude-code/opus", label = "Opus", harness = "claude-code", efforts = effort, effort = "high" },
+					{ value = "codex/gpt", label = "GPT", harness = "codex" },
+				},
+			}
+			require("@account/agents").on_device:set {
+				[""] = {
+					["claude-code"] = {
+						{ id = "own", email = "ada@example.test", plan = "Max", active = not on, can_switch = true, windows = {} },
+						{ id = "hub-claude-code-h1", email = "CLIProxyAPI · Home hub", plan = "", active = on, can_switch = true, windows = {} },
+					},
+				},
+			}
+			ui.state("chat_fixture_hub_models", { ids = {} } :: any):set { ids = { "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5" } }
+			ui.state("chat_model", nil :: string?):set(if on then "claude-code/claude-opus-5-5" else "claude-code/opus")
+		end,
+	}
+end
 ui.command {
 	id = "task_running",
 	title = "A background process runs",
