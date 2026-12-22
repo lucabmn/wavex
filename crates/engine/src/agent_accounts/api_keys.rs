@@ -2,6 +2,8 @@ use wavex_proto::providers::api_key_option;
 
 use super::*;
 
+mod models;
+
 struct KeyCheck {
     vendor: &'static str,
     base: &'static str,

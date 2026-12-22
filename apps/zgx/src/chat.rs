@@ -39,6 +39,8 @@ struct Chats {
     models: RefCell<HashMap<String, Vec<Json>>>,
     catalog: RefCell<Vec<Shared>>,
     catalog_state: Cell<CatalogState>,
+    polling_models: Cell<bool>,
+    last_model_refresh: RefCell<HashMap<String, std::time::Instant>>,
     views: RefCell<Vec<Weak<View>>>,
     listening: RefCell<Vec<engine::lists::Listening>>,
     held_watch: RefCell<Option<Watch>>,
@@ -1220,6 +1222,17 @@ impl Chats {
     fn connected(self: &Rc<Self>, rpc: &Rpc) {
         let me = self.clone();
         engine::get().spawn(async move { me.look_ahead().await });
+        if !self.polling_models.replace(true) {
+            let weak = Rc::downgrade(self);
+            engine::get().spawn(async move {
+                loop {
+                    zgx::timer::sleep(std::time::Duration::from_secs(3 * 3600)).await;
+                    let Some(me) = weak.upgrade() else { break };
+                    me.reload_remote();
+                    me.load_catalog(true).await;
+                }
+            });
+        }
         let mut listening = Vec::new();
         let weak = Rc::downgrade(self);
         listening.push(engine::lists::listen(rpc, "WatchSessions", move |frame| {
@@ -1735,7 +1748,7 @@ impl Chats {
                 let mut tries = 0;
                 let list = loop {
                     let list = engine::get()
-                        .call("ListModels", json!({ "harness": id, "targetDeviceId": device }))
+                        .call("ListModels", json!({ "harness": id, "targetDeviceId": device, "force": true }))
                         .await;
                     if !me.on_remote(&device, turn) {
                         return;
@@ -1939,6 +1952,28 @@ fn fill_missing(row: &mut Json, from: &Json) {
             row.insert(key.clone(), value.clone());
         }
     }
+}
+
+// The picker already asks for the device's accounts on open. Share that
+// signal, coalescing rapid reopens so they don't launch a fleet of CLIs.
+pub(crate) fn refresh_models(device: &str) {
+    CHATS.with(|c| {
+        if c.rpc.borrow().is_none() {
+            return;
+        }
+        let mut last = c.last_model_refresh.borrow_mut();
+        if last.get(device).is_some_and(|at| at.elapsed().as_secs() < 60) {
+            return;
+        }
+        last.insert(device.to_owned(), std::time::Instant::now());
+        drop(last);
+        if device.is_empty() || c.here.borrow().as_deref() == Some(device) {
+            let me = c.clone();
+            engine::get().spawn(async move { me.load_catalog(true).await });
+        } else if c.remote.borrow().as_ref().is_some_and(|r| known_key(&r.device) == device) {
+            c.reload_remote();
+        }
+    });
 }
 
 pub(crate) fn accounts_changed(device: &str, harness: &str) {

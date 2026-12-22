@@ -212,6 +212,7 @@
     }
   ],
   "vars": {
+    "MODEL_LIST": "production",
     "WORKOS_CLIENT_ID": "client_01M98DYBTJS1G1N5WB38JH09V7",
     "AUTH_MODE": "workos",
     "CHAT_RELAY_LAYER": "1",

@@ -8,7 +8,7 @@ import { publicCardGate } from "./card-gate";
 import type { Env } from "./env";
 import { SessionRoom } from "./session-room";
 import { previewRoute } from "./preview-route";
-import { modelListRoute } from "./model-list";
+import { modelListRoute, refreshModelList } from "./model-list";
 import { releaseRoute } from "./releases";
 import { PreviewRoom } from "./preview-room";
 import { DeviceRoom } from "./device-room";
@@ -338,6 +338,9 @@ export default {
   scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
     ctx.waitUntil(
       Promise.all([
+        refreshModelList(env).catch((err) => {
+          return captureWorkerError(env, err, { handler: "scheduled", path: "cron:models" });
+        }),
         runCloudCron(env, controller.scheduledTime).catch((err) => {
           console.error("edge: cloud cron failed", String(err));
           return captureWorkerError(env, err, { handler: "scheduled", path: "cron:cloud" });
