@@ -472,7 +472,9 @@ async fn permanent_rejection_retires_transient_keeps_and_retries() {
             &[],
         )
         .await;
+        let limited = tokio::time::Instant::now();
         let replay = expect_kind(&mut end, frame_type::PUSH).await;
+        assert!(limited.elapsed() >= Duration::from_secs(60));
         assert_eq!(
             replay.header["batchId"].as_str().unwrap(),
             quotad_id,
@@ -1055,23 +1057,11 @@ async fn connect_and_die_sessions_grow_backoff_until_a_stable_session_resets_it(
     server.await.unwrap();
     let times = flaky.dial_times();
     let gap = |i: usize| times[i + 1].duration_since(times[i]);
-    assert!(
-        gap(1) >= Duration::from_millis(400),
-        "second redial backed off: {:?}",
-        gap(1)
-    );
-    assert!(
-        gap(2) > gap(1),
-        "backoff grows across unstable sessions: {:?} vs {:?}",
-        gap(2),
-        gap(1)
-    );
-    assert!(
-        gap(3) > gap(2),
-        "…and keeps growing: {:?} vs {:?}",
-        gap(3),
-        gap(2)
-    );
+    // Full jitter can shorten an individual gap. Check the envelopes here,
+    // and their growth deterministically in retry::tests.
+    for i in 0..4 {
+        assert!(gap(i) <= Duration::from_secs(1 << i) + Duration::from_millis(5));
+    }
     let stable_gap = gap(4);
     assert!(
         stable_gap < STABLE_RESET + Duration::from_secs(3),
@@ -1118,7 +1108,11 @@ async fn os_offline_parks_dials_and_the_online_event_unparks_immediately() {
     );
 
     let restored_at = tokio::time::Instant::now();
+    let mut online = crate::wake::subscribe_online();
     crate::wake::set_path_online(true);
+    online.try_recv().expect("path recovery wakes waiting clients");
+    crate::wake::set_path_online(true);
+    assert!(online.try_recv().is_err(), "a healthy path must not wake unrelated retries");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while flaky.dial_times().len() == dials_before {
         assert!(
@@ -1406,7 +1400,7 @@ async fn http_polling_returns_to_live_after_replay_and_rearms_on_revisit_or_fail
     let sink = Arc::new(RecordingSink::default());
     let (fetch, _) = fetcher(b"");
     let client = ChatClient::connect_with_transport(
-        connector(vec![]),
+        Arc::new(Unlistened),
         sink.clone(),
         fetch,
         "dev-a",
@@ -1489,7 +1483,7 @@ async fn http_catchup_crosses_a_contained_checkpoint_and_repairs_causal_gaps() {
             requests: Mutex::new(Vec::new()),
         });
         let client = ChatClient::connect_with_transport(
-            connector(vec![]),
+            Arc::new(Unlistened),
             sink.clone(),
             fetch,
             "dev-a",
@@ -1499,7 +1493,7 @@ async fn http_catchup_crosses_a_contained_checkpoint_and_repairs_causal_gaps() {
         )
         .await
         .unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         while client.stats().cursor != 6 {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -2120,7 +2114,7 @@ async fn http_wake_confirmation_ignores_a_pull_started_before_the_wake() {
     let (requests, mut pulls) = mpsc::unbounded_channel();
     let (fetch, _) = fetcher(b"");
     let client = ChatClient::connect_with_transport(
-        connector(vec![]),
+        Arc::new(Unlistened),
         Arc::new(RecordingSink::default()),
         fetch,
         "dev-a",
@@ -2260,7 +2254,7 @@ async fn http_repairs_socket_gap_without_clearing_a_newer_gap() {
     let sink = Arc::new(RecordingSink::default());
     let (fetch, _) = fetcher(b"");
     let client = ChatClient::connect_with_transport(
-        connector(vec![]),
+        Arc::new(Unlistened),
         sink.clone(),
         fetch,
         "dev-a",
@@ -2489,6 +2483,7 @@ async fn a_send_for_the_queue_still_goes_over_https_on_a_network_with_no_sockets
     assert!(pushes.lock().unwrap().is_empty(), "a socket may still answer");
     tokio::time::sleep(Duration::from_secs(20)).await;
     assert!(!client.socketless(), "twenty seconds of failed dials isn't a network without sockets");
+    tokio::time::sleep(Duration::from_secs(65)).await;
     assert_eq!(*pushes.lock().unwrap(), vec!["outbox-1".to_string()], "but the send doesn't wait for that");
     assert_eq!(client.stats().pending_pushes, 0);
     assert_eq!(*sink.retired.lock().unwrap(), vec!["outbox-1".to_string()]);
@@ -2662,16 +2657,16 @@ async fn pulls_while_dials_fail(relay_on: bool) -> (u64, u64) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_device_whose_sockets_keep_failing_tells_the_room_it_needs_rows() {
+async fn failed_dials_without_writes_do_not_poll_over_http() {
     let (plain, fallback) = pulls_while_dials_fail(true).await;
-    assert!(plain >= 1, "the bootstrap pull isn't a fallback");
-    assert!(fallback >= 1, "{plain} {fallback}");
+    assert_eq!(plain, 1, "only the bootstrap pull");
+    assert_eq!(fallback, 0);
 }
 
 #[tokio::test(start_paused = true)]
 async fn without_the_relay_layer_a_pull_is_only_ever_a_pull() {
     let (plain, fallback) = pulls_while_dials_fail(false).await;
-    assert!(plain >= 1);
+    assert_eq!(plain, 1);
     assert_eq!(fallback, 0);
 }
 
@@ -3387,4 +3382,29 @@ async fn a_batch_written_to_a_room_without_a_socket_goes_out_at_once() {
     }
     assert!(client.socketless());
     client.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn backlog_is_paced_and_quota_survives_late_ack_retries() {
+    let mut shared = Shared::default();
+    for i in 0..100 {
+        shared.pending.push_back(PendingPush {
+            batch_id: i.to_string(),
+            bytes: vec![i],
+            durable: true,
+        });
+    }
+    let mut sent = HashSet::new();
+    let first = shared.next_pushes(&sent);
+    assert_eq!(first.len(), PUSH_BURST);
+    sent.extend(first.into_iter().map(|p| p.batch_id));
+    assert!(shared.next_pushes(&sent).is_empty());
+    tokio::time::advance(PUSH_WINDOW).await;
+    assert_eq!(shared.next_pushes(&sent)[0].batch_id, PUSH_BURST.to_string());
+    shared.pause_pushes(QUOTA_RETRY);
+    shared.pause_pushes(ACK_RETRY);
+    tokio::time::advance(Duration::from_secs(59)).await;
+    assert!(shared.next_pushes(&sent).is_empty());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(shared.next_pushes(&sent).len(), PUSH_BURST);
 }

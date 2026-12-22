@@ -17,7 +17,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const UPLOAD_SLICE_BYTES: usize = 510_000;
 const UPLOAD_PARALLEL: usize = 3;
 const DARK_AFTER_MS: i64 = 5 * 60_000;
-const LIVENESS_WARMUP_MS: i64 = 60_000;
+const LIVENESS_WARMUP_MS: i64 = crate::connectivity::PRESENCE_FRESH_MS;
 const WATCH_RETRY_MIN: Duration = Duration::from_millis(500);
 
 pub(crate) fn deadline(method: &str) -> Duration {

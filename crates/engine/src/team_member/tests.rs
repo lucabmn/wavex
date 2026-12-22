@@ -486,8 +486,14 @@ async fn being_removed_from_the_team_closes_it_and_says_so() {
     let later = member_with(&edge, Some(dir.path()), quick());
     until("being closed out at the door", || matches!(later.state().access, TeamAccess::ClosedOut { .. })).await;
     assert!(later.knows(&chat), "the chats once shown are remembered across a restart");
-    // Let in again, the team shows again.
+    // The automatic refusal hold outlasts the quick poll interval.
+    let pulls = format!("GET /team/{ORG}/registry/rows");
+    let before = edge.called(&pulls);
+    tokio::time::sleep(quick().empty_recheck * 2).await;
+    assert_eq!(edge.called(&pulls), before);
+    // An explicit refresh after readmission need not wait ten minutes.
     edge.team.readmit_member(ME);
+    later.refresh();
     until("being let in again", || later.state().agents.len() == 2).await;
     assert_eq!(later.state().access, TeamAccess::Member);
     later.shutdown();
@@ -966,5 +972,17 @@ async fn a_chat_left_behind_by_its_agents_move_is_read_by_an_admin_too() {
     // A chat started now is on the agent's new home, and written into.
     let fresh = member.start_chat(RESEARCH, Some("Again")).await.unwrap();
     until("the new chat, written into", || member.state().chat(&fresh).is_some_and(|c| c.writable())).await;
+    member.shutdown();
+}
+
+#[tokio::test]
+async fn empty_team_polls_without_repeated_role_checks() {
+    assert_eq!(Pace::default().empty_recheck, Duration::from_secs(1800));
+    let edge = TestEdge::start(ORG, ME).await;
+    let member = member_with(&edge, None, quick());
+    let pulls = format!("GET /team/{ORG}/registry/rows");
+    let probes = format!("GET /team/{ORG}/devices");
+    until("two pulls and a role check", || edge.called(&pulls) >= 2 && edge.called(&probes) >= 1).await;
+    assert_eq!(edge.called(&probes), 1);
     member.shutdown();
 }

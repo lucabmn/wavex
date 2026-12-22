@@ -20,11 +20,11 @@ pub const WORKSPACE_DOC_ID: &str = "workspace2";
 const LEGACY_WORKSPACE_DOC_ID: &str = "workspace";
 pub const DEFAULT_ORG_ID: &str = "dev-org";
 pub const DEFAULT_USER_ID: &str = "dev-user";
-const PRESENCE_INTERVAL_MS: u64 = 15_000;
-const DIAL_GATE_WARMUP_MS: i64 = 60_000;
+const PRESENCE_INTERVAL_MS: u64 = 60_000;
+const DIAL_GATE_WARMUP_MS: i64 = PRESENCE_FRESH_MS;
 const DIAL_GATE_DARK_MS: i64 = 5 * 60_000;
 
-pub(crate) const PRESENCE_FRESH_MS: i64 = 45_000;
+pub(crate) const PRESENCE_FRESH_MS: i64 = 150_000;
 const RELAY_PROBE_INTERVAL_MS: u64 = 30_000;
 fn relay_probe_every(quiet_ms: i64) -> std::time::Duration {
     const MINUTE: i64 = 60_000;
@@ -41,13 +41,12 @@ const RELAY_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 const SNAPSHOT_DEBOUNCE_MS: u64 = 1_000;
 const REMOTE_SNAPSHOT_DEBOUNCE_MS: u64 = 30_000;
 
-pub(crate) const JOIN_RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(500);
-pub(crate) const JOIN_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(16);
-
 pub(crate) async fn token_changed(changes: &mut Option<tokio::sync::watch::Receiver<u64>>) {
     match changes {
         Some(changes) => {
-            let _ = changes.changed().await;
+            if changes.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
         }
         None => std::future::pending::<()>().await,
     }
@@ -70,12 +69,35 @@ struct PresenceWatch {
     probed: bool,
 }
 
-pub(crate) fn join_retry_jitter() -> std::time::Duration {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    std::time::Duration::from_millis(u64::from(nanos) % 500)
+// A token rotation may reveal sign-out, but it doesn't shorten an outage.
+pub(crate) async fn wait_join_retry(
+    retry: &mut wavex_sync::retry::Backoff,
+    delay: std::time::Duration,
+    changes: &mut Option<tokio::sync::watch::Receiver<u64>>,
+    token: &Option<Arc<dyn wavex_rpc::TokenSource>>,
+) -> bool {
+    let mut wake = wavex_sync::wake::subscribe();
+    let mut online = wavex_sync::wake::subscribe_online();
+    let until = tokio::time::Instant::now() + delay;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(until) => return true,
+            _ = wake.recv() => break,
+            _ = online.recv() => break,
+            _ = token_changed(changes) => {
+                if token_revoked(token).await {
+                    return false;
+                }
+            }
+        }
+    }
+    retry.reset();
+    true
+}
+
+fn became_live(previous: Option<i64>, at: i64, now: i64) -> bool {
+    now.saturating_sub(at) < PRESENCE_FRESH_MS
+        && previous.is_none_or(|old| now.saturating_sub(old) >= PRESENCE_FRESH_MS)
 }
 
 fn new_projectless_cwd(
@@ -388,9 +410,7 @@ impl WorkspaceHost {
         let device_id = self.inner.config.device_id.clone();
         let weak = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
-            let mut wake = wavex_sync::wake::subscribe();
-            let mut online = wavex_sync::wake::subscribe_online();
-            let mut backoff = JOIN_RETRY_BASE;
+            let mut retry = wavex_sync::retry::Backoff::default();
             loop {
                 if weak.upgrade().is_none() {
                     return;
@@ -412,7 +432,7 @@ impl WorkspaceHost {
                     RegistryClient::connect_via_tuned(url.clone(), reg.clone(), &device_id, tuning)
                         .await
                 };
-                match result {
+                let delay = match result {
                     Ok(client) => {
                         let client = Arc::new(client);
                         client.set_presence(now_ms());
@@ -453,27 +473,13 @@ impl WorkspaceHost {
                         return;
                     }
                     Err(err) => {
-                        tracing::warn!(org = %org_id, error = %err, backoff_ms = backoff.as_millis() as u64,
-                            "registry room join failed; retrying");
+                        let delay = retry.next_delay(err.retry_floor());
+                        tracing::warn!(org = %org_id, error = %err, ?delay, "registry room join failed; retrying");
+                        delay
                     }
-                }
-                while online.try_recv().is_ok() {}
-                tokio::select! {
-                    _ = tokio::time::sleep(backoff + join_retry_jitter()) => {
-                        backoff = (backoff * 2).min(JOIN_RETRY_CAP);
-                    }
-                    _ = wake.recv() => {
-                        backoff = JOIN_RETRY_BASE;
-                    }
-                    _ = online.recv() => {
-                        backoff = JOIN_RETRY_BASE;
-                    }
-                    _ = token_changed(&mut token_changes) => {
-                        if token_revoked(&token).await {
-                            return;
-                        }
-                        backoff = JOIN_RETRY_BASE;
-                    }
+                };
+                if !wait_join_retry(&mut retry, delay, &mut token_changes, &token).await {
+                    return;
                 }
             }
         });
@@ -951,8 +957,15 @@ impl WorkspaceHost {
         if self.chat_deleted(&session.chat_id) {
             return;
         }
+        // A short run can finish inside the registry debounce window.
+        // Publish its transitions promptly, while still folding heartbeats.
+        let transition = self.inner.sessions_tx.borrow().iter()
+            .find(|row| row.chat_id == session.chat_id)
+            .is_none_or(|row| row.status != session.status);
         if let Err(err) = self.mutate(|doc| doc.upsert_session(session)) {
             tracing::warn!(chat = %session.chat_id, error = %err, "registry session write failed");
+        } else if transition && let Some(room) = lock(&self.inner.room).as_ref() {
+            room.nudge_urgent();
         }
     }
 
@@ -1597,7 +1610,7 @@ impl WorkspaceHostInner {
                 {
                     device.last_seen_at = Some(at);
                 }
-                if device.id != self.config.device_id && now.saturating_sub(ms) < PRESENCE_FRESH_MS
+                if device.id != self.config.device_id && became_live(cached, ms, now)
                 {
                     alive_peers.push(device.id.clone());
                 }
@@ -1835,7 +1848,13 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
                 == Some(true)
             {
                 let Some(inner) = weak.upgrade() else { return };
-                lock(&inner.presence_seen).insert(device_id.clone(), now_ms());
+                let now = now_ms();
+                let previous = lock(&inner.presence_seen).insert(device_id.clone(), now);
+                let hook = lock(&inner.peer_alive).clone();
+                if became_live(previous, now, now) && let Some(hook) = hook
+                {
+                    hook(&device_id);
+                }
                 tracing::debug!(device = %device_id, "presence: relay-verified alive");
                 refreshed = true;
             }
@@ -1995,10 +2014,7 @@ impl wavex_sync::RegistryTransport for WsDerivedRegistryTransport {
                 .await
                 .map_err(|e| wavex_sync::SyncError::WebSocket(describe_http_error(e)))?;
             if !resp.status().is_success() {
-                return Err(wavex_sync::SyncError::Protocol(format!(
-                    "registry pull http {}",
-                    resp.status()
-                )));
+                return Err(wavex_sync::SyncError::http("registry pull", &resp));
             }
             resp.text()
                 .await
@@ -2036,9 +2052,7 @@ impl wavex_sync::RegistryTransport for WsDerivedRegistryTransport {
                 }));
             }
             if !status.is_success() {
-                return Err(wavex_sync::SyncError::Protocol(format!(
-                    "registry push http {status}"
-                )));
+                return Err(wavex_sync::SyncError::http("registry push", &resp));
             }
             resp.text()
                 .await
@@ -2742,4 +2756,25 @@ mod tests {
         std::fs::write(odd.join(".git"), "gitdir: /somewhere/else\n").unwrap();
         assert_eq!(linked_worktree_root(&odd), None);
     }
+}
+
+#[test]
+fn presence_only_rearms_after_silence() {
+    assert_eq!(PRESENCE_INTERVAL_MS, 60_000);
+    assert_eq!(PRESENCE_FRESH_MS, 150_000);
+    assert!(became_live(None, 0, 0));
+    assert!(!became_live(Some(0), 60_000, 60_000));
+    assert!(!became_live(Some(0), 0, 150_000));
+    assert!(became_live(Some(0), 150_000, 150_000));
+}
+
+#[tokio::test]
+async fn token_rotation_keeps_the_retry_deadline() {
+    let (tx, rx) = tokio::sync::watch::channel(0);
+    tx.send_replace(1);
+    let mut retry = wavex_sync::retry::Backoff::default();
+    let wait = std::time::Duration::from_millis(50);
+    let started = tokio::time::Instant::now();
+    assert!(wait_join_retry(&mut retry, wait, &mut Some(rx), &None).await);
+    assert!(started.elapsed() >= wait);
 }

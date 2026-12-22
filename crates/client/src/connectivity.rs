@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 
 pub const DEGRADE_GRACE_MS: i64 = 4_000;
 pub const UNDELIVERED_GRACE_MS: i64 = 120_000;
-pub const PRESENCE_FRESH_MS: i64 = 45_000;
+pub const PRESENCE_FRESH_MS: i64 = 150_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ConnectivityState {

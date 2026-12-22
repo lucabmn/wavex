@@ -1,3 +1,7 @@
+// Use the same policy without linking the document and SQLite stack into preview.
+#[path = "../../sync/src/retry.rs"]
+mod retry;
+
 use crate::{
     catalog::Catalog,
     peer::{OutgoingSignal, Peers, Signal},
@@ -123,14 +127,16 @@ async fn run_signing_in_unless_resting(
     signing_in: SigningIn,
     mut resting: watch::Receiver<bool>,
 ) {
+    let mut backoff = retry::Backoff::default();
     loop {
         if *resting.borrow() {
             tokio::select! {
                 _ = stop.cancelled() => break,
-                _ = resting_is(&mut resting, false) => {}
+                _ = resting_is(&mut resting, false) => backoff.reset(),
             }
             continue;
         }
+        let mut joined = None;
         let connected = connect(
             &config,
             &catalog,
@@ -138,17 +144,24 @@ async fn run_signing_in_unless_resting(
             &mut outgoing,
             &wake,
             signing_in(),
+            &mut joined,
         );
         let mut rest = resting.clone();
-        let refused = tokio::select! {
+        let (refused, floor) = tokio::select! {
             _ = stop.cancelled() => break,
-            _ = resting_is(&mut rest, true) => false,
+            _ = resting_is(&mut rest, true) => (false, Duration::ZERO),
             result = connected => {
                 let refused = result.as_ref().is_err_and(credentials_refused);
+                let floor = result.as_ref().err()
+                    .and_then(|error| error.downcast_ref())
+                    .map_or(Duration::ZERO, retry::minimum);
                 if let Err(error) = result { tracing::debug!(%error, "preview coordinator disconnected"); }
-                refused
+                (refused, floor)
             }
         };
+        if joined.is_some_and(|at| at.elapsed() >= retry::STABLE_RESET) {
+            backoff.reset();
+        }
         catalog.clear_remote();
         if refused || *resting.borrow() || config.tokens.token().await.is_err() {
             peers.clear().await;
@@ -158,8 +171,8 @@ async fn run_signing_in_unless_resting(
         while outgoing.try_recv().is_ok() {}
         tokio::select! {
             _ = stop.cancelled() => break,
-            _ = tokio::time::sleep(Duration::from_secs(3)) => {}
-            _ = wake.notified() => {}
+            _ = tokio::time::sleep(backoff.next_delay(floor)) => {}
+            _ = wake.notified() => backoff.reset(),
             _ = resting_is(&mut resting, true) => {}
         }
     }
@@ -202,6 +215,7 @@ async fn connect(
     outgoing: &mut mpsc::Receiver<OutgoingSignal>,
     wake: &Notify,
     signing_in: bool,
+    joined: &mut Option<tokio::time::Instant>,
 ) -> anyhow::Result<()> {
     let token = config.tokens.token().await?;
     let url = coordinator_url(config, catalog.device_id(), signing_in)?;
@@ -225,6 +239,7 @@ async fn connect(
             serde_json::json!({"type":"catalog", "services":advertised}).to_string(),
         ))
         .await?;
+    *joined = Some(tokio::time::Instant::now());
     let mut ping = beat_interval(Duration::from_secs(10));
     let mut last_message = tokio::time::Instant::now();
     let mut probe: Option<tokio::time::Instant> = None;

@@ -65,7 +65,6 @@ async fn connect_ws_inner(
     let (ws, response) =
         tokio_tungstenite::client_async_tls_with_config(request, stream, Some(ws_config()), None)
             .await?;
-    crate::wake::notify_online();
     Ok((
         crate::socket::Connection {
             socket: ws,
