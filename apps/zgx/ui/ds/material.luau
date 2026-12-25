@@ -26,7 +26,10 @@ function M.solid_theme(): { [string]: any }?
 		["wavex.island.tint"] = "$wavex.menu.solid",
 		["wavex.island.blur"] = 0,
 	}
-	if ui.theme.get("wavex.solid.secondary") ~= nil then
+	-- A light theme's muted text, opaque: its own (ds/tokens declares them for
+	-- every theme, so it's the theme's kind that decides, not their presence).
+	local kind = ui.theme.kind()
+	if kind == "light" or kind == "high-contrast-light" then
 		out["text.secondary"] = "$wavex.solid.secondary"
 		out["text.tertiary"] = "$wavex.solid.tertiary"
 	end

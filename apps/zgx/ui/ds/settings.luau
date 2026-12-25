@@ -20,11 +20,16 @@ local M = {}
 local MIN_TEXT = 180
 local CHEVRON = 14
 local SEARCH_INK = 1.5
+local ROW_CONTROL = 28
 
-M.TEXT_INSET = 17
+-- What stands outside a card (a page's title, a group's heading, a note under
+-- it) starts on the card's own edge: one left edge for the page. Inside, a
+-- row's words sit ROW_INSET in (its 16, past the card's 1 edge).
+M.TEXT_INSET = 0
+M.ROW_INSET = 17
 
 function M.inset(pad: number?): any
-	return ui.raw(M.TEXT_INSET - (pad or 0), "a row's 16 inset, past the card's 1 edge")
+	return ui.raw(math.max(0, M.TEXT_INSET - (pad or 0)), "the card's own edge")
 end
 
 export type PageProps = {
@@ -333,7 +338,7 @@ function M.Row(props: RowProps): Node
 				then PrivateText {
 					props.label,
 					truncate = props.truncate,
-					grow = if props.truncate then 1 else nil,
+					grow = if props.truncate and not props.badge then 1 else nil,
 					text_size = "$font.size.md",
 					line_height = "$font.line.md",
 					weight = "$font.weight.medium",
@@ -403,14 +408,11 @@ function M.Row(props: RowProps): Node
 	}
 	local lead: Node? = props.lead
 	if not lead and props.icon then
+		-- The glyph alone, in the muted ink: no tile behind it.
 		lead = ui.row {
-			w = 28,
-			h = 28,
 			shrink = 0,
 			items = "center",
 			justify = "center",
-			rounded = "$radius.lg",
-			bg = "$wavex.secondary.bg",
 			color = "$text.secondary",
 			Icon { name = props.icon, size = 16 },
 		}
@@ -481,7 +483,16 @@ function M.Row(props: RowProps): Node
 			text,
 		})
 		if trail then
-			table.insert(row, ui.row { shrink = 0, max_w = ui.theme.get("wavex.settings.control") :: number?, items = "center", justify = "end", trail })
+			-- A row's controls stand one height, a row's (28): a select, a
+			-- button and a segmented control beside each other line up.
+			table.insert(row, ui.row {
+				shrink = 0,
+				max_w = ui.theme.get("wavex.settings.control") :: number?,
+				items = "center",
+				justify = "end",
+				theme = { ["control.height"] = ROW_CONTROL },
+				trail,
+			})
 		end
 	end
 	return ui.row(row)
@@ -506,6 +517,30 @@ export type NavProps = {
 }
 
 function M.Nav(props: NavProps): Node
+	-- The active page's row is rolled into the list's view whenever the
+	-- page changes (search, a command, a link), not only on a click.
+	local offset = ui.use_state(0)
+	local viewport = ui.ref()
+	local placed: { [any]: any } = {}
+	local list: any = nil
+	local function reveal()
+		local el = placed[props.value:peek()]
+		local y, top, height, view = el and el.y, list and list.y, el and el.height, viewport.height
+		if not (y and top and height and view) or view <= 0 then
+			return
+		end
+		-- Clear of the list's 12 px edge fades, so the row reads whole.
+		local at, o, fade = y - top, offset:peek(), 12
+		if at - fade < o then
+			offset:set(math.max(0, at - fade))
+		elseif at + height + fade > o + view then
+			offset:set(math.max(0, at + height + fade - view))
+		end
+	end
+	ui.effect(function()
+		props.value:get()
+		ui.after(0, reveal)
+	end)
 	local function row(item: NavItem, lead_row: boolean): Node
 		if item.heading then
 			return ui.row {
@@ -540,6 +575,11 @@ function M.Nav(props: NavProps): Node
 				end,
 				hover = { color = "$text.primary" },
 				focus = { outline = "$wavex.focus.width", outline_color = "$wavex.focus.ring", outline_offset = -2 },
+				on_mount = if lead_row
+					then nil
+					else function(el: any)
+						placed[item.value] = el
+					end,
 				on_click = function()
 					if props.on_choose then
 						props.on_choose(item.value)
@@ -594,11 +634,17 @@ function M.Nav(props: NavProps): Node
 			role = "tablist",
 			label = locale.t("ds.settings.nav.pages"),
 			focus_group = "vertical",
+			on_mount = function(el: any)
+				list = el
+				ui.after(0, reveal)
+			end,
 			table.unpack(rows),
 		}
 	end
 	local function scrolled(): Node
 		return ui.scroll {
+			ref = viewport,
+			offset = offset,
 			w_full = true,
 			grow = 1,
 			min_h = 0,
@@ -718,7 +764,8 @@ local function trail(props: CatalogProps): Node?
 	return ui.row {
 		gap = "$space.2",
 		items = "center",
-		Button { tone = "ghost", size = "sm", on_click = import.on_click, import.label },
+		-- Alone at the heading's end, the frameless button's words sit on the edge.
+		Button { tone = "ghost", size = "sm", flush = if new == nil then "end" else nil, on_click = import.on_click, import.label },
 		new,
 	}
 end
@@ -789,7 +836,7 @@ function M.Catalog(props: CatalogProps): Node
 			size = "sm",
 			quiet = true,
 			w_full = true,
-			pl = M.TEXT_INSET - 1 - ((ui.theme.get("space.1") :: number?) or 4) - SEARCH_INK,
+			pl = M.ROW_INSET - 1 - ((ui.theme.get("space.1") :: number?) or 4) - SEARCH_INK,
 		},
 	}
 	local function card(): Node
@@ -832,7 +879,7 @@ function M.Catalog(props: CatalogProps): Node
 				value = tab,
 				label = props.tabs.label,
 				rule = true,
-				inset = M.inset(ui.theme.get("space.1") :: number?),
+				inset = M.inset(),
 				options = props.tabs.options,
 				trail = trail(props),
 			},

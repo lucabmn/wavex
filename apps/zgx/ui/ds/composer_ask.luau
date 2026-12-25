@@ -32,23 +32,25 @@ export type Approval = {
 }
 export type ApprovalProps = { approval: Approval }
 
-local function head(kind: string | () -> string, page: string?, on_close: (() -> ())?, close_hint: (() -> string)?): Node
+-- The ask's own words lead: no label over them, the question or the approval's title is the heading.
+local function head(title: string, page: string?, on_close: (() -> ())?, close_hint: (() -> string)?): Node
 	return ui.row {
-		h = 28,
-		items = "center",
+		w_full = true,
+		min_h = 24,
+		items = "start",
 		gap = "$space.2",
 		ui.text {
-			function(): string
-				return string.upper(if type(kind) == "function" then kind() else kind)
-			end,
-			text_size = "$font.size.xs",
-			line_height = "$font.line.xs",
+			title,
+			wrap = true,
+			grow = 1,
+			min_w = 0,
+			py = ui.raw(1, "the heading's line centred on the 24 of the × beside it"),
+			text_size = "$font.size.md",
+			line_height = "$font.line.md",
 			weight = "$font.weight.medium",
-			letter_spacing = 0.6,
-			color = "$text.tertiary",
+			color = "$text.primary",
 		},
 		if page then Badge { page, size = "sm", tabular = true } else nil,
-		ui.div { grow = 1 },
 		if on_close
 			then IconButton {
 				icon = "close",
@@ -73,6 +75,7 @@ local function key(n: number): Node
 		justify = "center",
 		rounded = "$wavex.composer.option.key_radius",
 		bg = "$wavex.secondary.bg",
+		aria_hidden = true,
 		ui.text {
 			tostring(n),
 			text_size = "$font.size.xs",
@@ -96,13 +99,13 @@ M.Question = ui.component(function(props: QuestionProps): Node
 		end
 		table.insert(
 			rows,
+			-- Each option is a row with its own edge, so where a click lands is plain before the pointer is there.
 			ui.row {
-				mx = ui.raw(-8, "the row's wash hangs a step past the text's edge"),
-				pl = "$space.2",
-				pr = "$space.2",
+				w_full = true,
+				px = "$space.2",
 				py = "$wavex.space.tight",
-				gap = "$wavex.space.snug",
-				items = "center",
+				gap = "$space.2",
+				items = if o.detail then "start" else "center",
 				rounded = "$wavex.composer.option.radius",
 				role = if q.multi then "checkbox" else "radio",
 				checked = on,
@@ -113,7 +116,7 @@ M.Question = ui.component(function(props: QuestionProps): Node
 				border = 1,
 				border_over = true,
 				border_color = function()
-					return if on() then "$wavex.composer.option.ring" else "#00000000"
+					return if on() then "$wavex.composer.option.ring" else "$border"
 				end,
 				hover = { bg = "$hover" },
 				active = { bg = "$pressed" },
@@ -142,7 +145,6 @@ M.Question = ui.component(function(props: QuestionProps): Node
 						wrap = true,
 						text_size = "$font.size.md",
 						line_height = "$font.line.md",
-						weight = "$font.weight.medium",
 						color = "$text.primary",
 					},
 					if o.detail
@@ -151,14 +153,16 @@ M.Question = ui.component(function(props: QuestionProps): Node
 							wrap = true,
 							text_size = "$font.size.sm",
 							line_height = "$font.line.sm",
-							color = "$text.tertiary",
+							color = "$text.secondary",
 						}
 						else nil,
 				},
 				ui.div {
 					w = 14,
+					h = "$wavex.composer.option.key",
 					shrink = 0,
 					items = "center",
+					justify = "center",
 					color = "$accent",
 					ui.show(on, Icon { name = "check", size = 14 }),
 				},
@@ -170,31 +174,29 @@ M.Question = ui.component(function(props: QuestionProps): Node
 		hook = false,
 		w_full = true,
 		px = "$space.4",
-		pt = "$space.2",
-		gap = "$space.1",
-		head(q.header or function(): string
-			return locale.s("ds.composer_ask.question")
-		end, page, props.on_close, if props.closes_on_escape
+		pt = "$space.3",
+		gap = "$space.2",
+		head(q.text, page, props.on_close, if props.closes_on_escape
 			then function()
 				return locale.s(if (props.closes_on_escape :: () -> boolean)() then "ds.composer_ask.close_esc" else "ds.composer_ask.close")
 			end
 			else nil),
+		if q.multi
+			then ui.text {
+				locale.t("ds.composer_ask.multi"),
+				mt = ui.raw(-4, "a note to the heading, under it"),
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.secondary",
+			}
+			else nil,
 		ui.column {
-			pb = "$space.2",
-			gap = "$wavex.space.hair",
-			ui.text {
-				q.text,
-				wrap = true,
-				text_size = "$font.size.lg",
-				line_height = "$font.line.lg",
-				weight = "$font.weight.medium",
-				color = "$text.primary",
-			},
-			if q.multi
-				then ui.text { locale.t("ds.composer_ask.multi"), text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" }
-				else nil,
+			w_full = true,
+			gap = "$space.1",
+			role = if q.multi then "group" else "radiogroup",
+			label = q.text,
+			table.unpack(rows),
 		},
-		ui.column { w_full = true, gap = "$wavex.space.hair", role = if q.multi then "group" else "radiogroup", label = q.text, table.unpack(rows) },
 	}
 end)
 
@@ -204,53 +206,61 @@ M.Approval = ui.component(function(props: ApprovalProps): Node
 		hook = false,
 		w_full = true,
 		px = "$space.4",
-		pt = "$space.2",
-		gap = "$space.1",
-		head(function(): string
-			return locale.s("ds.composer_ask.approval")
-		end, nil, nil, nil),
-		ui.column {
-			pb = "$space.2",
-			gap = "$space.2",
-			ui.text {
-				a.title,
-				wrap = true,
-				text_size = "$font.size.lg",
-				line_height = "$font.line.lg",
-				weight = "$font.weight.medium",
-				color = "$text.primary",
-			},
-			if a.command
-				then ui.column {
-					w_full = true,
-					px = "$space.3",
-					py = "$space.2",
-					rounded = "$wavex.composer.chip.radius",
-					bg = "$wavex.code.wash",
-					border = 1,
-					border_color = "$wavex.prose.code.edge",
-					SelectionMenu { w_full = true, ui.text {
-						a.command,
-						literal = true,
-						wrap = true,
-						font = "$font.mono",
-						text_size = "$wavex.prose.code.size",
-						line_height = "$wavex.prose.code.line",
-						color = "$text.primary",
-					} },
-				}
-				else nil,
-			ui.row {
-				gap = "$space.2",
+		pt = "$space.3",
+		gap = "$space.2",
+		head(a.title, nil, nil, nil),
+		if a.command
+			then ui.column {
+				w_full = true,
+				px = "$space.3",
+				py = "$space.2",
+				rounded = "$radius.md",
+				bg = "$wavex.code.wash",
+				border = 1,
+				border_color = "$wavex.prose.code.edge",
+				SelectionMenu { w_full = true, ui.text {
+					a.command,
+					literal = true,
+					wrap = true,
+					font = "$font.mono",
+					text_size = "$wavex.prose.code.size",
+					line_height = "$wavex.prose.code.line",
+					color = "$text.primary",
+				} },
+			}
+			else nil,
+		-- Where it runs, and what Allow does: before the choice, in a line.
+		if a.cwd or a.command
+			then ui.row {
+				w_full = true,
+				gap = "$space.1",
 				items = "center",
+				min_w = 0,
 				if a.cwd
-					then ui.text { a.cwd, literal = true, truncate = true, shrink = 1, min_w = 0, font = "$font.mono", text_size = "$font.size.xs", color = "$text.tertiary" }
+					then ui.row {
+						gap = "$space.1",
+						items = "center",
+						shrink = 1,
+						min_w = 0,
+						color = "$text.secondary",
+						Icon { name = "folder", size = 14 },
+						ui.text { a.cwd, literal = true, truncate = true, shrink = 1, min_w = 0, font = "$font.mono", text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary" },
+					}
 					else nil,
-				if a.detail
-					then ui.text { a.detail, wrap = true, grow = 1, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary" }
+				if a.command
+					then ui.text {
+						locale.t(if a.cwd then "ds.composer_ask.allow_runs_there" else "ds.composer_ask.allow_runs"),
+						shrink = 0,
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$text.secondary",
+					}
 					else nil,
-			},
-		},
+			}
+			else nil,
+		if a.detail
+			then ui.text { a.detail, wrap = true, w_full = true, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary" }
+			else nil,
 	}
 end)
 

@@ -33,9 +33,11 @@ export type ToneValue = Tone | () -> Tone
 
 local function ink(tone: ToneValue?): string
 	local t: Tone? = if type(tone) == "function" then (tone :: any)() else tone :: any
-	if t == nil or t == "accent" then
+	-- At rest progress is the text's own ink: the accent is for the one thing
+	-- chosen, not for every bar under way. Asked for, it still is the accent.
+	if t == "accent" then
 		return "$wavex.switch.on"
-	elseif t == "neutral" then
+	elseif t == nil or t == "neutral" then
 		return "$text.secondary"
 	end
 	return `$wavex.tone.{t}.ink`

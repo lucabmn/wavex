@@ -52,10 +52,25 @@ local function ink_of(props: Props): string
 	return `$wavex.tone.{props.tone or "neutral"}.ink`
 end
 
-function M.Badge(props: Props): Node
+-- The accent is kept for the one thing chosen, not for labels: an "accent"
+-- badge ("In use", "Current") reads as the neutral one in the primary's ink,
+-- firmer than its neighbours, not violet beside a grey one.
+local function quiet_accent(props: Props): Props
+	if props.tone ~= "accent" or props.color then
+		return props
+	end
+	local p = table.clone(props) :: any
+	p.tone = "neutral"
+	p.color = nil
+	p.emphasis = true
+	return p
+end
+
+function M.Badge(given: Props): Node
+	local props = quiet_accent(given)
 	local size = SIZE[props.size or "sm"]
 	local look: Look = props.look or "soft"
-	local ink = ink_of(props)
+	local ink = if (props :: any).emphasis then "$text.primary" else ink_of(props)
 	local radius = if props.shape == "pill" then "$radius.full" else size.radius
 	local text = props[1]
 	local children: { any } = {}

@@ -6,8 +6,11 @@ return function(props: Props): Node
 	local p = table.clone(props) :: any
 	local trail = p.trail
 	p.trail = nil
-	p.style = "label"
-	p.tone = "tertiary"
+	-- A group's heading: a description's size in the medium weight and the
+	-- muted ink, read as a heading by weight, not by a smaller face.
+	p.style = "caption"
+	p.tone = "secondary"
+	p.weight = p.weight or "$font.weight.medium"
 	if not trail then
 		return Text(p)
 	end
@@ -19,7 +22,7 @@ return function(props: Props): Node
 		w_full = true,
 		items = p.items,
 		gap = p.gap,
-		Text { title, style = "label", tone = "tertiary", grow = 1 },
+		Text { title, style = "caption", tone = "secondary", weight = p.weight, grow = 1 },
 		trail,
 	}
 end

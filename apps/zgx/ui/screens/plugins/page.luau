@@ -1,6 +1,7 @@
 --!strict
 
 local ds = require("@ds")
+local Menu = require("@ds/menu")
 local sessions = require("@account/sessions")
 local state = require("@app/screens/plugins/state")
 local words = require("@app/screens/plugins/words")
@@ -213,6 +214,7 @@ local function kind(p: state.Item): string
 end
 
 local SETTLE_MS = 260
+local More: any
 
 local Control = ui.component(function(props: { now: State<any>, on: string? }): Node
 	local now, on_device = props.now, props.on
@@ -294,26 +296,74 @@ local Control = ui.component(function(props: { now: State<any>, on: string? }): 
 				}
 				else ui.div {},
 		}),
-		ds.IconButton {
-			icon = "trash-bin-minimalistic",
-			label = function(): string
-				local name = now:get().name
-				return if now:get().builtin
-					then ui.t("plugins.page.builtin", { name = name }):get()
-					else ui.t("plugins.page.remove_named", { name = name }):get()
-			end,
-			size = "sm",
-			tone = "quiet",
-			hook = false,
-			disabled = function(): boolean
-				return now:get().builtin == true
-			end,
-			on_click = function()
-				if not now:peek().builtin then
-					remove()
-				end
-			end,
-		},
+		More { now = now, on = on_device, remove = remove },
+	}
+end)
+
+-- What else a plugin offers, in a menu at the row's end: its folder (on this computer) and removing it (not Wavex's
+-- own). Removing is a step away from the switch, so a slip on one never does the other.
+More = ui.component(function(props: { now: State<any>, on: string?, remove: () -> () }): Node
+	local now, on_device = props.now, props.on
+	local open = ui.use_state(false)
+	local function folder(): boolean
+		return on_device == nil
+	end
+	local function removable(): boolean
+		return now:get().builtin ~= true
+	end
+	local function pick(run: () -> ()): () -> ()
+		return function()
+			open:set(false)
+			run()
+		end
+	end
+	local more = ds.IconButton {
+		icon = "more-horizontal",
+		label = function(): string
+			return ui.t("plugins.page.more_for", { name = now:get().name }):get()
+		end,
+		size = "sm",
+		tone = "quiet",
+		hook = false,
+		-- Wavex's own on another computer: no folder here to show, nothing to remove.
+		disabled = function(): boolean
+			return not (folder() or removable())
+		end,
+		on_click = function()
+			open:set(not open:peek())
+		end,
+	}
+	-- The panel draws its anchor, the ⋯ button, itself.
+	return ui.div {
+		shrink = 0,
+		ui.menu(Menu.panel {
+			open = open,
+			anchor = more,
+			placement = { side = "bottom", align = "end", offset = 4 },
+			w = 200,
+			ui.show(folder, Menu.Group {
+				Menu.Row {
+					icon = "folder",
+					label = ui.t("plugins.page.show_folder"),
+					role = "menuitem",
+					on_click = pick(function()
+						state.open_folder(now:peek().id)
+					end),
+				},
+			}),
+			ui.show(function(): boolean
+				return folder() and removable()
+			end, Menu.Rule {}),
+			ui.show(removable, Menu.Group {
+				Menu.Row {
+					icon = "trash-bin-minimalistic",
+					label = ui.t("plugins.page.remove"),
+					role = "menuitem",
+					danger = true,
+					on_click = pick(props.remove),
+				},
+			}),
+		}),
 	}
 end)
 
@@ -367,9 +417,34 @@ local function row(p: state.Item, _i: number, now: State<any>): Node
 			end
 			return words.about(it)
 		end,
-		byline = function(): string
-			return words.author(now:get())
-		end,
+		-- Who made it and its version stand on the name's line, quiet: two lines a row, not three.
+		badge = ui.row {
+			gap = "$space.1",
+			items = "center",
+			min_w = 0,
+			shrink = 1,
+			ui.text {
+				function(): string
+					return words.author(now:get())
+				end,
+				truncate = true,
+				min_w = 0,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.tertiary",
+			},
+			ui.text {
+				function(): string
+					local v = now:get().version
+					return if type(v) == "string" and v ~= "" then `· {v}` else ""
+				end,
+				shrink = 0,
+				tabular = true,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.tertiary",
+			},
+		},
 		lead = words.tile(p, 32),
 		detail = function(): string?
 			local it = now:get()
@@ -383,13 +458,6 @@ local function row(p: state.Item, _i: number, now: State<any>): Node
 			ui.show(function(): boolean
 				return words.unverified(now:get())
 			end, ds.Badge { ui.t("plugins.words.unverified"), tone = "warning", class = "plugin-unverified" }),
-			ds.Badge {
-				function(): string
-					return now:get().version
-				end,
-				tone = "neutral",
-				tabular = true,
-			},
 			Control { now = now, on = device_now() },
 		},
 	}

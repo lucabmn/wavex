@@ -106,6 +106,7 @@ local engine: { [string]: any } = {
 	GetWavexMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
 }
+local engine_hold = ui.state("settings_stub_engine_hold", "")
 local banners = { desktop = true, background_only = true, agent_updates = true }
 
 local function find(list: { any }, id: string): number?
@@ -279,6 +280,10 @@ local answers: { [string]: (arg: any) -> any } = {
 	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
+		-- Another device's answer to this one method held on its way (a device switched to, still asked).
+		if m == engine_hold:peek() and arg.params and arg.params.targetDeviceId then
+			return { done = false, after = function() end }
+		end
 		if string.sub(m, 1, 3) == "Set" then
 			local r = change(nil)
 			if r.error then
@@ -411,6 +416,15 @@ end
 apis.check = function(name: string): any
 	log(`account.check_username:{name}`)
 	return settled({ available = true })
+end
+-- Claiming a username: answered at once, or held until never while a test clicks again.
+local hold_claim = ui.state("settings_stub_hold_claim", false)
+apis.claim = function(name: string): any
+	log(`account.claim_username:{name}`)
+	if hold_claim:peek() then
+		return { done = false, after = function() end }
+	end
+	return settled(table.clone(card))
 end
 apis.card = function(name: string): any
 	log(`account.card:{name}`)
@@ -677,6 +691,33 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "settings_stub.update_missed",
+	title = "The last update didn't install and Wavex stayed on its version",
+	run = function()
+		ui.shared("about", {}):set({
+			app_version = "4.2.0",
+			engine_version = "4.2.0",
+			self_updating = true,
+			flow = "idle",
+			available = true,
+			latest = "4.4.0",
+			last_update = {
+				state = "failed",
+				from = "4.2.0",
+				to = "4.4.0",
+				reason = "Wavex couldn't back up its data before updating, so it stayed on 4.2.0.",
+			},
+		})
+	end,
+}
+ui.command {
+	id = "settings_stub.update_missed_quietly",
+	title = "The last update didn't install, and the app said no reason",
+	run = function()
+		ui.shared("about", {}):set({ app_version = "4.2.0", engine_version = "4.2.0", self_updating = true, flow = "idle", available = false, latest = "4.4.0", last_update = { state = "rolledBack", from = "4.2.0", to = "4.4.0" } })
+	end,
+}
+ui.command {
 	id = "settings_stub.refuse_next",
 	title = "Refuse the next change",
 	run = function()
@@ -693,5 +734,37 @@ ui.command {
 
 require("./cloud_stub")
 require("./registry_stub")
+
+-- Host actions a shell fixture doesn't answer: an answer of nothing, so a page shows its empty state instead of a script error.
+-- A fixture that stubs one itself (before or after this) keeps its own: only a call that finds no host action falls through here.
+local function missing(err: any): boolean
+	return string.find(tostring(err), "no host action", 1, true) ~= nil
+end
+local function quiet(before: (...any) -> any, empty: any, on_missing: (() -> ())?): (...any) -> any
+	return function(...: any): any
+		local ok, r = pcall(before, ...)
+		if ok then
+			return r
+		elseif not missing(r) then
+			error(r, 0)
+		end
+		if on_missing then
+			on_missing()
+		end
+		return settled(empty)
+	end
+end
+local hubs_stub = require("@account/usage_hubs") :: any
+hubs_stub.call = quiet(hubs_stub.call, { hubs = {} })
+local skills_stub = require("@account/skill_sync") :: any
+skills_stub.call = quiet(skills_stub.call, { enabled = false, available = true, pending = 0, skills = {}, removed = {} })
+local mcp_stub = require("@account/mcp") :: any
+mcp_stub.refresh = quiet(mcp_stub.refresh, nil, function()
+	mcp_stub.now:patch({ loaded = true })
+end)
+local integrations_stub = require("@account/integrations") :: any
+integrations_stub.load = quiet(integrations_stub.load, nil, function()
+	integrations_stub.now:set({ state = "ready", available = false, apps = {} })
+end)
 
 return M

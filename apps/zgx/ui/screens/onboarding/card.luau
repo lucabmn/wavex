@@ -1,7 +1,6 @@
 local ds = require("@ds")
 local Onboarding = ds.Onboarding
 local CardActions = require("@ds/card_actions")
-local card_scenes = require("@ds/card_scenes")
 local api = require("@account/api")
 local state = require("./state")
 
@@ -12,29 +11,6 @@ export type Props = {
 
 local Z = 0.6
 local CARD_W, CARD_H = 300 * Z, 420 * Z
-
-local GLOW_BLUR = 36
-local GLOW_OUT = 40
-local function glow(sky: string, w: number): Node
-	local h = CARD_H + 2 * GLOW_OUT
-	return ui.div {
-		absolute = true,
-		left = 0,
-		right = 0,
-		top = -GLOW_OUT,
-		h = h,
-		overflow = "hidden",
-		fade_sides = { h / 2, w / 2, h / 2, w / 2 },
-		pointer_events = "none",
-		ui.div {
-			w_full = true,
-			h_full = true,
-			blur = GLOW_BLUR,
-			opacity = "$wavex.card.glow",
-			ui.image { src = sky, w_full = true, h_full = true, fit = "cover" },
-		},
-	}
-end
 
 local function escape(s: string): string
 	return (string.gsub(s, "[^%w%-%._~]", function(ch: string): string
@@ -50,8 +26,9 @@ end
 local function stage(card: api.Card): Node
 	local face = api.member(card)
 	face.arrive = not state.card_dealt:peek()
+	-- It arrives once, then holds still: no drift for as long as the step is open, and no glow behind it.
+	face.still = true
 	state.card_dealt:set(true)
-	local w = ui.theme.get("wavex.form.list") :: number
 	return Onboarding.Form {
 		wide = true,
 		title = ui.t("onboarding.card.title") :: any,
@@ -63,7 +40,6 @@ local function stage(card: api.Card): Node
 			h = CARD_H,
 			relative = true,
 			justify = "center",
-			glow(card_scenes.layers(card.scene)[1].src, w),
 			ui.div { zoom = Z, shrink = 0, ds.MemberCard(face :: any) },
 		},
 	}
@@ -122,7 +98,7 @@ return function(props: Props): Node
 		state = shared,
 		form = "glyphs",
 		w = 156,
-		h = ui.theme.get("control.height") :: number?,
+		h = Onboarding.CONTROL_H,
 		on_share = function()
 			local c = card:peek()
 			if c then
@@ -140,6 +116,10 @@ return function(props: Props): Node
 	return Onboarding.Step {
 		back = if state.welcome then nil else Onboarding.Back { on_click = props.on_back },
 		middle = share,
+		-- A card that won't come is no reason to stay: the person goes on without it (on the welcome way there is no Back either).
+		aside = ui.show(function(): boolean
+			return failed:get() ~= nil
+		end, Onboarding.Quiet { label = ui.t("onboarding.skip_for_now") :: any, on_click = props.on_continue }),
 		continue = {
 			label = function()
 				return if failed:get() then ui.t("onboarding.try_again"):get() else ui.t("common.continue"):get()

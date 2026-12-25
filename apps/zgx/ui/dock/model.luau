@@ -124,7 +124,8 @@ function M.doing(a: roster.Agent): string
 	local words = parts.mood_words(s.mood, s.offline)
 	local c = telling(a)
 	if c == nil then
-		return if s.mood == "idle" and not s.offline and a.role and a.role ~= "" then a.role else words
+		-- Its role stands beside its name already: the line says how it is.
+		return words
 	end
 	local said = model.note(c)
 	if said then
@@ -335,6 +336,17 @@ M.inbox = ui.computed(function(): { model.Card }
 	return out
 end)
 
+-- What of an agent's own tasks waits for the person, each its own chat: listed under its row, so a click there opens that task where it waits, and its row's line needn't name it again.
+function M.waiting_tasks(a: roster.Agent): { model.Card }
+	local out: { model.Card } = {}
+	for _, card in M.inbox:get() do
+		if card.agent.id == a.id and card.chat.id ~= a.mainChatId then
+			table.insert(out, card)
+		end
+	end
+	return out
+end
+
 -- What the agents are at now, newest first: each task at work, not their own conversations.
 M.working = ui.computed(function(): { model.Card }
 	local out: { model.Card } = {}
@@ -377,7 +389,8 @@ function M.row(a: roster.Agent): any
 		chief = a.chief,
 		status = parts.status(a.id),
 		time = latest,
-		line = M.doing(a),
+		-- With its waiting tasks listed under it, the line only says how it is.
+		line = if #M.waiting_tasks(a) > 0 then parts.mood_words(st.mood, st.offline) else M.doing(a),
 		needs = st.needs,
 	}
 end

@@ -5,8 +5,10 @@ local function open(): any
 	return app
 end
 
+-- Each part read on its own as well as the whole: the whole window's dump stops at its budget, and a tooltip shown on focus (the foot's "Activity & usage") pushes the page's last stops past it.
 local function focused(app: any): string
-	for _, dump in { app:tree(), app:tree("#titlebar") } do
+	local edge = if app:has("#panel-edge") then app:tree("#panel-edge") else ""
+	for _, dump in { app:tree(), app:tree("#titlebar"), app:tree("#shell-sidebar"), edge } do
 		for line in dump:gmatch("[^\n]+") do
 			if line:find(" focused", 1, true) then
 				return line

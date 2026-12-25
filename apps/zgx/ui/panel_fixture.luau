@@ -12,9 +12,16 @@ local function term_note(what: string)
 	term_calls:set(table.concat(term_said, ","))
 end
 local busy = ui.state("test_term_busy", false)
+-- Set, the device doesn't answer: a terminal that opens now fails with this word.
+local term_refuse = ui.state("test_term_refuse", "")
 local opened = 0
 local sessions: { [string]: any } = {}
 tapi.start = function(_target: any): any
+	local refuse = term_refuse:peek()
+	if refuse ~= "" then
+		term_note("refused")
+		return settle(nil, refuse)
+	end
 	opened += 1
 	term_note(`open:term-{opened}`)
 	return settle({ command = `bridge term-{opened}`, claim = `claim-{opened}` })

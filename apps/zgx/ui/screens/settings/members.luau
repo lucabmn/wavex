@@ -189,6 +189,7 @@ local function invitation_row(_i: store.Invitation, _n: number, inv: State<store
 			ds.Button {
 				ui.t("settings.members.revoke"),
 				tone = "ghost",
+				flush = "end",
 				size = "sm",
 				on_click = function()
 					store.revoke(id)

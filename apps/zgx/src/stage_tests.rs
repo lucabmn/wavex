@@ -347,7 +347,7 @@ fn sixty_agents_are_listed_as_cards_by_group() {
         let name = format!("Agent {n}");
         assert!(texts.iter().any(|t| *t == name), "{name} has no card");
     }
-    for words in ["CHIEF", "LAB", "FRONT DESK", "ANNEX", "TEAM"] {
+    for words in ["Chief", "Lab", "Front desk", "Annex", "Team"] {
         assert!(texts.iter().any(|t| t == words), "missing {words}: {texts:?}");
     }
     let stage = shown(&mut app, "#agents-stage");
@@ -414,7 +414,7 @@ fn the_studio_shows_a_card_over_each_pod_at_work_and_the_needs_beside_it() {
     }
     assert!(app.find(&chip("Growth: Noor")).is_some(), "{}", app.tree());
     let texts = app.texts();
-    for words in ["ENGINEERING", "SUPPORT"] {
+    for words in ["Engineering", "Support"] {
         assert!(texts.iter().any(|t| t == words), "missing {words}: {texts:?}");
     }
     for words in ["Fix the flaky upload test", "Reply to the refund request", "Backend engineer"] {
@@ -631,7 +631,7 @@ fn two_open_cards_never_lie_over_each_other() {
 
 #[test]
 fn the_tally_says_less_as_the_bar_narrows_and_never_cuts_itself() {
-    let full = "11 agents · 2 working · 1 needs you";
+    let full = "11 agents · 2 working · 2 need you";
     let mut forms = Vec::new();
     // The test's letters run wider than the app's (Hire 106 here, 99 there): the routine due next, at 1680 in the app, needs 1920 here.
     for (w, h) in [(1920., 1080.), (1440., 900.), (1280., 720.), (1100., 720.), (980., 700.), (860., 700.)] {
@@ -709,7 +709,7 @@ fn a_group_counts_everyone_and_those_at_rest_share_one_line_that_rolls_out() {
     let mut app = page(1440., 900., &["agents_page.studio_team"]);
     let sign = chip("Design, 3 agents: Ana, Bo, Cy");
     assert!(app.find(&sign).is_some(), "{}", app.tree());
-    assert!(app.texts().iter().any(|t| t == "DESIGN"), "{:?}", app.texts());
+    assert!(app.texts().iter().any(|t| t == "Design"), "{:?}", app.texts());
     app.hover(&sign);
     app.frames(20);
     for words in ["Ana, Idle", "Bo, Idle", "Cy, Idle"] {

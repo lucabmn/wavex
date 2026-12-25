@@ -8,6 +8,8 @@ M.RIGHT_PANE_MIN, M.RIGHT_PANE_DEFAULT = 360, 520
 M.CHAT_PANEL_MIN = 300
 M.PANE_MIN = 288
 M.PAGE_EDGES = 18
+-- In a narrow window the sidebar keeps to about a third of it (never below its least), so the chat keeps most of the room: at 760 it stands at 243, not 272.
+M.SIDEBAR_SHARE = 0.32
 
 export type Column = { open: boolean, at: number }
 export type Fit = { sidebar: boolean, right: boolean, files: boolean, sidebar_limit: number }
@@ -66,7 +68,8 @@ function M.panels(
 							- chat_floor
 							- (if open[2] then M.RIGHT_PANE_MIN else 0)
 							- (if open[3] then FILES else 0),
-						sidebar_width
+						sidebar_width,
+						math.max(M.SIDEBAR_MIN, math.floor(viewport * M.SIDEBAR_SHARE))
 					)
 					else 0,
 			}

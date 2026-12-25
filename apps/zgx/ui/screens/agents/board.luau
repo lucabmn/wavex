@@ -208,9 +208,18 @@ local function task(on_open: (chat: string) -> (), named: boolean, shown_in: (na
 					end,
 				}
 				else nil,
+			-- Only what its lane doesn't already say: a task put by hand in another lane than its chat's state would give, e.g. one that failed but sits in To do.
 			status = function(): string
-				local status = now:get().chat.status or ""
-				return if DOT[status] then status else ""
+				local chat = now:get().chat
+				local status = chat.status or ""
+				if not DOT[status] then
+					return ""
+				end
+				local lane = model.lane(chat)
+				if (status == "failed" and lane ~= "blocked") or (status == "done" and lane ~= "done") then
+					return status
+				end
+				return ""
 			end,
 			on_open = function()
 				on_open(id)

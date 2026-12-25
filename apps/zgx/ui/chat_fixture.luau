@@ -472,6 +472,27 @@ ui.command {
 		SEND_FAILS:set(true)
 	end,
 }
+-- A send that fails only when told to (`fail_held_send`), so a test can type, or switch chats, while it's on its way.
+local SEND_FAILS_LATER = ui.state("fixture_send_fails_later", false)
+local held_failure: ((any) -> ())? = nil
+ui.command {
+	id = "send_fails_later",
+	title = "The next send doesn't go, once told",
+	run = function()
+		SEND_FAILS_LATER:set(true)
+	end,
+}
+ui.command {
+	id = "fail_held_send",
+	title = "The send held back fails now",
+	run = function()
+		local fail = held_failure
+		held_failure = nil
+		if fail then
+			fail({ message = "failed" })
+		end
+	end,
+}
 stub.warm = function(id: string, req: any, typed: boolean): any
 	local m = META[id]
 	note(`warm:{if m then id else "new"}:{if typed then "typed" else "open"}`)
@@ -491,6 +512,14 @@ stub.send = function(req: any)
 	note(`send:{req.session or "new"}:{req.text}`)
 	if req.at or req.issued_at or req.sent_at or req.expires_at then
 		note(`stamped:{req.text}`)
+	end
+	if SEND_FAILS_LATER:peek() then
+		SEND_FAILS_LATER:set(false)
+		return {
+			after = function(_self: any, _ok: any, err: (any) -> ())
+				held_failure = err
+			end,
+		}
 	end
 	if SEND_FAILS:peek() then
 		SEND_FAILS:set(false)
@@ -719,7 +748,25 @@ stub.queue_edit = function(id: string, item: string): any
 	end
 	return settled({ text = "Queued words" })
 end
+local SAVE_FAILS = ui.state("fixture_queue_save_fails", false)
+ui.command {
+	id = "queue_save_fails",
+	title = "The next edit of a queued message isn't saved",
+	run = function()
+		SAVE_FAILS:set(true)
+	end,
+}
 stub.queue_finish = function(id: string, item: string, action: string, text: string?, attachments: { any }?): any
+	if SAVE_FAILS:peek() then
+		SAVE_FAILS:set(false)
+		note(`queue_unsaved:{id}:{item}`)
+		publish(id, { queue = { { id = item, text = "Queued words" } } })
+		return {
+			after = function(_self: any, _ok: any, err: (any) -> ())
+				err({ message = "failed" })
+			end,
+		}
+	end
 	local files = ""
 	if attachments then
 		local names = {}

@@ -453,6 +453,15 @@ ui.command {
 		publish()
 	end,
 }
+-- The sidebar's "Restart engine", counted and not sent.
+local engine_restarts = ui.state("test_shell_engine_restarts", 0)
+do
+	local Update: any = require("@app/screens/engine/update")
+	Update.call_restart = function(): any
+		engine_restarts:set(engine_restarts:peek() + 1)
+		return { after = function() end }
+	end
+end
 ui.command {
 	id = "fixture.no_sessions",
 	title = "Fixture: an engine that answered, with no chats",
@@ -1495,8 +1504,10 @@ ui.command {
 	end,
 }
 
+-- Through the sidebar, as the app opens it: it mounts the editor's dialog on first use, and the editor alone would open nothing to see.
 local function editor(): any
-	return require("@app/screens/shell/project_editor")
+	local sidebar = require("@app/screens/shell/sidebar")
+	return { open = sidebar.edit_project }
 end
 ui.command { id = "fixture.edit_project", title = "Fixture: edit project", menu = "Fixture", run = function()
 	editor().open("borealis")

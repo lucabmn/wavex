@@ -2087,6 +2087,14 @@ local function Transcript(props: Props): Node
 					return SEAM_GAP
 				end
 			end
+			-- A reply to the prompt just over it belongs to it: the prompt's own strip is the air between them, and
+			-- the turn's gap stays for where the next round begins.
+			if not mine and m.role ~= "switch" and index:get() > 1 then
+				local prev = messages:at(index:get() - 1)
+				if prev and prev.role == "user" then
+					return 0
+				end
+			end
 			return TURN_GAP
 		end
 		local function hovered(): boolean
@@ -2128,7 +2136,7 @@ local function Transcript(props: Props): Node
 			w_full = true,
 			justify = "center",
 			items = "start",
-			px = if props.side then ui.raw(props.side, "a little wider than the composer") else "$space.5",
+			px = if props.side then ui.raw(props.side, "the composer's room from the page's edges") else "$space.5",
 			pt = function(): number
 				return ui.raw(pt(), "Wavex's gaps over a message (transcript.rs top_gap_for)")
 			end,

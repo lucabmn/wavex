@@ -104,6 +104,9 @@ test("/ in a side chat offers the agent's commands, then Wavex's", function()
 	app:frames(30)
 	expect(calls(app)).to_contain("invocations:codex:side-a")
 	expect(app:has('"/review"')).to_be(true)
+	-- Wavex's come after the agent's, past the rows in view: the last is found by its name.
+	app:fill(BOX, "/sto")
+	app:frames(30)
 	expect(app:has('"/stop"')).to_be(true)
 end)
 

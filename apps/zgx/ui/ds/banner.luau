@@ -58,8 +58,11 @@ end
 local function frame(row: { [any]: any }, tone: Tone, edge: boolean): Node
 	row.role = if tone == "danger" or tone == "warning" then "alert" else "status"
 	row.w_full = true
-	row.bg = `$wavex.tone.{tone}.wash`
-	row.border_color = `$wavex.tone.{tone}.edge`
+	-- Only a warning or a failure is washed in its colour; news and a done
+	-- thing sit on the neutral wash, their glyph alone in their hue.
+	local washed = if tone == "danger" or tone == "warning" then tone else "neutral"
+	row.bg = `$wavex.tone.{washed}.wash`
+	row.border_color = `$wavex.tone.{washed}.edge`
 	if edge then
 		row.border_sides = { 0, 0, 1, 0 }
 	else
@@ -113,7 +116,7 @@ function M.Callout(props: Props): Node
 			if has_body
 				then text
 				else ui.row { gap = "$space.3", items = "center", text, table.unpack(acts) },
-			if has_body and #acts > 0 then ui.row { gap = "$space.2", items = "center", ml = ui.raw(-6, "lines a button's label up with the text over it"), table.unpack(acts) } else nil,
+			if has_body and #acts > 0 then ui.row { gap = "$space.2", items = "center", table.unpack(acts) } else nil,
 		},
 		if dismiss
 			then ui.div {

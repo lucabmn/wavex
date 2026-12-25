@@ -67,7 +67,8 @@ local function toggle_in(full: boolean, tracked: boolean?): number
 		elseif side == "left" then
 			return math.max(TOGGLE_IN, buttons.x + buttons.width)
 		end
-		return TOGGLE_IN
+		-- Not told yet where the window's buttons are: Windows keeps them at the right, so the row starts at the edge; elsewhere they may be at the left.
+		return if on_windows() then ROW_PAD else TOGGLE_IN
 	end
 	if full then
 		return FULL_SCREEN_IN

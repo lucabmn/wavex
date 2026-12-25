@@ -114,6 +114,8 @@ local function meter(label: string, fraction: () -> number): Node
 	}
 end
 
+-- A row's sign in the place a mark takes (32 wide, so the words line up with the marks' rows): the sign alone, no disc
+-- behind it; a tone colours the sign itself.
 function M.disc(inside: Node, tone: string?): Node
 	return ui.row {
 		w = 32,
@@ -121,8 +123,6 @@ function M.disc(inside: Node, tone: string?): Node
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.full",
-		bg = if tone then `$wavex.tone.{tone}.wash` else "$wavex.secondary.bg",
 		color = if tone then `$wavex.tone.{tone}.ink` else "$text.secondary",
 		inside,
 	}
@@ -344,6 +344,8 @@ local function account(c: CardProps, row: State<Account>, group: { read_only: bo
 	return Settings.Row {
 		label = email,
 		private_label = row:peek().key ~= true,
+		-- A long address fades before its badge, never under it.
+		truncate = true,
 		description = if hub
 			then function(): string
 				return locale.s("ds.provider_card.via_hub")

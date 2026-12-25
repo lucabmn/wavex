@@ -168,13 +168,14 @@ test("composer place: on the tray the chips keep the pill's inset, lined up with
 	end
 	local plus, send = box('role:button "Attach"'), box('role:button "Send message"')
 	local access, ring = box('role:button "Access"'), box("#composer-context")
-	expect(access[2] - (plus[2] + plus[4])).to_be(18)
+	-- 16 (was 18): at the field's 16 corner the controls stand at the single line's inset (9.5), no longer 11 in from a 26 corner.
+	expect(access[2] - (plus[2] + plus[4])).to_be(16)
 	expect(access[1]).to_be(plus[1])
 	expect(ring[1] + ring[3]).to_be(send[1] + send[3])
 	app:set_state("test_place_art", false)
 	rested(app)
 	access, plus = box('role:button "Access"'), box('role:button "Attach"')
-	expect(access[2] - (plus[2] + plus[4])).to_be(20)
+	expect(access[2] - (plus[2] + plus[4])).to_be(18)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -209,7 +210,8 @@ test("composer footer: short of room the effort goes first, the model's name las
 	app:frames(60)
 	expect(chip_text(app, "Model")).to_contain("High")
 	local effort_gone, access_folded = nil :: number?, nil :: number?
-	for w = 600, 360, -4 do
+	-- Down to 280 (was 360): under a bare field the footer now spans the field's full width, so the folds begin some 30 px narrower.
+	for w = 600, 280, -4 do
 		app:resize(w, 500)
 		app:frames(10)
 		if not effort_gone and not chip_text(app, "Model"):find("High", 1, true) then

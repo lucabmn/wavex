@@ -502,6 +502,10 @@
         "activity_settings": "动态设置…"
       },
       "empty": "暂无会话",
+      "loading": "正在加载聊天…",
+      "loading_slow": "Wavex 引擎还没有响应。",
+      "loading_offline": "无法连接 Wavex 引擎。",
+      "retry": "重启引擎",
       "resize": "调整侧边栏大小",
       "show_less": "显示更少",
       "empty_projects_word": "空项目",
@@ -663,7 +667,7 @@
       "message": "消息",
       "branch": {
         "label": "分支",
-        "no_ref": "无引用",
+        "no_ref": "当前分支",
         "search": "搜索分支…",
         "fixed": "分支 {name}"
       },
@@ -845,7 +849,9 @@
       "approval": "批准",
       "close": "关闭而不回答",
       "close_esc": "关闭而不回答 · Esc",
-      "multi": "选择一个或多个选项。"
+      "multi": "选择一个或多个选项。",
+      "allow_runs": "允许后将运行一次。",
+      "allow_runs_there": "· 允许后将在此运行一次。"
     },
     "composer_cargo": {
       "remove": "移除 {name}",
@@ -1230,6 +1236,7 @@
         "terms": "右侧 面板 标签页 关闭 空"
       },
       "privacy": "隐私",
+      "agents_section": "代理",
       "hide_emails": {
         "label": "隐藏电子邮件地址",
         "description": "在所有位置模糊显示，方便共享屏幕。点按即可查看。",
@@ -2120,6 +2127,9 @@
         "ready_line": "重新启动即可完成。如果不重新启动，退出 Wavex 时会自动安装。",
         "restart": "重新启动以更新",
         "download_failed": "无法下载 Wavex {version}",
+        "didnt_install": "Wavex {version} 没有安装成功",
+        "didnt_install_any": "上次更新没有安装成功",
+        "didnt_install_line": "Wavex 仍停留在 {from}。请重试，或从网站下载安装程序。",
         "held": "暂时无法安装 Wavex {version}",
         "available_stable": "Wavex {version}（稳定版）可用",
         "update": "更新",
@@ -2567,7 +2577,7 @@
         "description": "以动态方式显示侧边栏，而不是按项目或设备分组。也可以在侧边栏的 … 菜单中开启。",
         "terms": "收件箱 视图 侧边栏 模式"
       },
-      "list_section": "动态",
+      "list_section": "进行中与休眠",
       "working": {
         "label": "将进行中的会话收进“进行中”",
         "description": "代理运行时，或在等待会唤醒它的后台任务时，会话移入“进行中”；完成或需要你时，回到列表顶部。",
@@ -2579,6 +2589,7 @@
         "terms": "稍后 提醒 唤醒"
       },
       "archive_section": "归档",
+      "off_hint": "开启动态侧边栏后，这些设置才会生效。",
       "archive_after": {
         "label": "归档闲置会话",
         "description": "在这段时间内没有新动态的会话会移入“已归档”。已置顶、进行中、休眠以及等待你处理的会话不受影响。",
@@ -3406,7 +3417,9 @@
       "installing": "正在安装…",
       "manual": "需要手动更新",
       "not_applied": "Wavex 未更新",
-      "not_applied_body": "它以相同版本重新启动了。你可以通过更新按钮重试。",
+      "not_applied_body": "它重新启动后仍是 {from}。可在“更新”中重试，或下载安装程序。",
+      "missed_line": "{version} 未能安装，仍是 {from}。",
+      "installer": "下载安装程序",
       "offline": "离线",
       "on_that_device": "请在该设备上更新",
       "plan_agents": "智能体会等正在运行的任务完成",
@@ -3528,7 +3541,7 @@
     "skip_for_now": "暂时跳过",
     "not_now": "以后再说",
     "signin": {
-      "title": "欢迎使用\nWavex",
+      "title": "欢迎使用 Wavex",
       "lines": {
         "phone": "在手机上接着聊。",
         "machines": "在你的任意设备上运行智能体。",
@@ -4155,6 +4168,14 @@
       "offline_title": "当前处于离线状态",
       "offline_body": "请检查连接，然后重试。",
       "failed_title": "无法载入此页面",
+      "why": {
+        "this_site": "此网站",
+        "not_found": "找不到 {host}。请检查地址是否有拼写错误。",
+        "refused": "{host} 没有响应。请稍后重试。",
+        "refused_local": "{host} 上没有运行任何服务。请先启动服务，然后重试。",
+        "timeout": "{host} 响应超时。请稍后重试。",
+        "certificate": "{host} 的证书无效，因此未打开此页面。"
+      },
       "note": {
         "label": "标注备注",
         "field": "备注",
@@ -4212,6 +4233,10 @@
     },
     "home": {
       "label": "会话主页",
+      "this_chat": "此对话",
+      "key_device": "设备",
+      "key_project": "项目",
+      "key_branch": "分支",
       "open": "打开",
       "unknown_device": "未知设备",
       "away": "离线：暂时无法连接",
@@ -4595,6 +4620,8 @@
       "show_folder": "显示文件夹",
       "builtin": "{name}是 Wavex 的一部分",
       "remove_named": "移除 {name}",
+      "more_for": "{name} 的更多操作",
+      "remove": "移除",
       "update": "更新",
       "updating": "正在更新…",
       "none_yours": "你还没有插件",
@@ -5009,6 +5036,10 @@
     "new": "New agent",
     "chief": "Chief",
     "offline_title": "Agents aren't available right now",
+    "slow": {
+      "title": "你的智能体尚未载入",
+      "body": "Wavex 仍在等待引擎响应，响应后智能体会立即显示在这里。如果一直如此，请重启 Wavex。"
+    },
     "archive_failed": "Couldn't archive the agent",
     "shortcuts": {
       "together": "在对话上方显示智能体",
@@ -5222,6 +5253,7 @@
       },
       "here": "this computer",
       "where_fixed": "Where an agent runs is set when it's made.",
+      "look": "外观",
       "emoji": "Choose an emoji",
       "emoji_remove": "Remove emoji",
       "model": "Model for new chats",
@@ -5313,6 +5345,7 @@
     "requests": {
       "a_chat": "A chat",
       "nothing": "Nothing",
+      "asks_to_add": "{who} 想添加 {name}",
       "was": "Was: {before}",
       "title": {
         "create": "{who} asks for a new agent: {name}",

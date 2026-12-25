@@ -7,11 +7,11 @@ export type Props = {
 	fill: boolean?,
 	id: string?,
 	label: Label?,
-	-- Its height, where it stands among rows of another (a sidebar's); 26 without.
+	-- Its height, where it stands among rows of another (a sidebar's); 28 without, a row's control height.
 	h: number?,
 }
 
-local H = 26
+local H = 28
 local TRACK_RADIUS = "$radius.md"
 
 local motion = require("@self/motion")

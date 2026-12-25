@@ -45,7 +45,6 @@ function M.view(): Node
 							control = ds.Select {
 								value = prefs.autosave_delay,
 								name = ui.t("settings.files.autosave_delay.label"),
-								w = 128,
 								options = prefs.AUTOSAVE_DELAYS,
 							},
 						}),

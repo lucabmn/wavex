@@ -33,6 +33,10 @@ export type Doc = {
 	absolute: string?,
 	conflict: boolean?,
 	deleted: boolean?,
+	-- Counts saves that failed: the editor counted its words saved as it sent them, and they are not.
+	unsaved: number?,
+	-- The name this file had when it was renamed on disk under the viewer: its unsaved edits come along.
+	moved_from: string?,
 }
 export type Props = {
 	doc: State<Doc?> | () -> Doc?,
@@ -565,6 +569,7 @@ local function component(props: Props): Node
 		end
 	end
 	local opened: string? = nil
+	local unsaved_seen = 0
 	local focus_ref = ui.ref()
 	local bar = ui.ref()
 	local function room(): number
@@ -593,9 +598,11 @@ local function component(props: Props): Node
 		local t = if d and d.state == "ready" then d.text or "" else ""
 		if path ~= opened then
 			if opened and dirty:peek() then
-				keep_draft(opened, { text = text:peek(), base = base:peek() })
+				local to = if path and d and d.moved_from == opened then path else opened
+				keep_draft(to, { text = text:peek(), base = base:peek() })
 			end
 			opened = path
+			unsaved_seen = if d then d.unsaved or 0 else 0
 			local draft = if path then draft_of(path) else nil
 			if path then
 				keep_draft(path, nil)
@@ -609,8 +616,17 @@ local function component(props: Props): Node
 			if base:peek() ~= "" then
 				base:set("")
 			end
+		elseif d and d.state == "ready" and (d.unsaved or 0) ~= unsaved_seen then
+			-- A save failed: what is on disk is still the last saved, so the edits are unsaved again.
+			unsaved_seen = d.unsaved or 0
+			if base:peek() ~= t then
+				base:set(t)
+			end
 		elseif d and d.state == "ready" and t ~= base:peek() then
-			if dirty:peek() or d.conflict then
+			if t == text:peek() then
+				-- The disk caught up with the editor (a retried save, say): nothing to ask.
+				base:set(t)
+			elseif dirty:peek() or d.conflict then
 				stale:set(true)
 			else
 				ui.batch(function()

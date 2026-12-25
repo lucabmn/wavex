@@ -3,6 +3,7 @@
 local Draw = require("@self/office_draw")
 local EmptyState = require("@self/empty_state")
 local Motion = require("@self/motion")
+local prefers = require("@self/prefers")
 local Plan = require("@self/office_plan")
 local Seat = require("@self/agent_seat")
 local Status = require("@self/status")
@@ -201,7 +202,7 @@ local function card_tall(v: PodView, wide: boolean, all: boolean?): number
 	return Plan.CARD_H + Plan.CARD_ROW_H * (math.max(1, full) - 1) + Plan.REST_H
 end
 
--- The tab over a card: the group's name in small capitals on a quiet pill edged in its colour, how many tasks run as a yellow sticky, and how much waits for the person. On a card rolled out of its chip it lies where the chip was, and a press on it does what a press on the chip does.
+-- The tab over a card: the group's name as written on a quiet pill edged in its colour, how many tasks run as a yellow sticky, and how much waits for the person. On a card rolled out of its chip it lies where the chip was, and a press on it does what a press on the chip does.
 local function tab(pod: () -> PodView, props: Props, dark: () -> boolean, open: (() -> ())?): Node
 	return ui.row {
 		absolute = true,
@@ -236,12 +237,11 @@ local function tab(pod: () -> PodView, props: Props, dark: () -> boolean, open: 
 			},
 			ui.text {
 				function(): string
-					return string.upper(pod().name)
+					return pod().name
 				end,
 				literal = true,
-				text_size = R(9.5),
-				weight = "$font.weight.semibold",
-				letter_spacing = 0.8,
+				text_size = R(12),
+				weight = "$font.weight.medium",
 				color = "$text.secondary",
 				max_w = 120,
 				truncate = true,
@@ -253,7 +253,7 @@ local function tab(pod: () -> PodView, props: Props, dark: () -> boolean, open: 
 				end,
 				class = "office-tab-count",
 				literal = true,
-				text_size = R(9.5),
+				text_size = R(11),
 				weight = "$font.weight.semibold",
 				tabular = true,
 				color = "$text.tertiary",
@@ -309,7 +309,7 @@ local function tab(pod: () -> PodView, props: Props, dark: () -> boolean, open: 
 						return if props.needs_words then (props.needs_words :: (number) -> string)(n) else tostring(n)
 					end,
 					literal = true,
-					text_size = R(9.5),
+					text_size = R(11),
 					weight = "$font.weight.semibold",
 					color = "$wavex.tone.warning.ink",
 				},
@@ -595,12 +595,11 @@ local function chip(pod: () -> PodView, props: Props, dark: () -> boolean, hover
 			aria_hidden = true,
 			ui.text {
 				function(): string
-					return string.upper(pod().name)
+					return pod().name
 				end,
 				literal = true,
-				text_size = R(10.5),
-				weight = "$font.weight.semibold",
-				letter_spacing = 0.8,
+				text_size = R(12),
+				weight = "$font.weight.medium",
 				color = "$text.secondary",
 				max_w = 150,
 				truncate = true,
@@ -611,7 +610,7 @@ local function chip(pod: () -> PodView, props: Props, dark: () -> boolean, hover
 				end,
 				class = "office-sign-count",
 				literal = true,
-				text_size = R(10.5),
+				text_size = R(11),
 				weight = "$font.weight.semibold",
 				tabular = true,
 				color = "$text.tertiary",
@@ -707,9 +706,9 @@ local function chip(pod: () -> PodView, props: Props, dark: () -> boolean, hover
 		end, function(): Node
 			return ui.row {
 				h = 16,
-				pl = 5,
-				pr = 7,
-				gap = 4,
+				pl = "$space.1",
+				pr = "$space.2",
+				gap = "$space.1",
 				items = "center",
 				rounded = "$radius.full",
 				bg = "$wavex.tone.warning.wash",
@@ -720,8 +719,8 @@ local function chip(pod: () -> PodView, props: Props, dark: () -> boolean, hover
 						return if props.needs_words then (props.needs_words :: (number) -> string)(n) else tostring(n)
 					end,
 					literal = true,
-					text_size = 9.5,
-					weight = "$font.weight.semibold",
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
 					color = "$wavex.tone.warning.ink",
 				},
 			}
@@ -754,7 +753,8 @@ M.Office = ui.component(function(props: Props): Node
 		if ok and v == false then
 			shown = false
 		end
-		return shown and not Motion.reduced()
+		-- Drawn without a GPU, every frame costs the whole window: there nothing moves on its own.
+		return shown and not Motion.reduced() and not prefers.software
 	end
 	-- The clock on the chief's wall moves on each minute, for as long as the office shows.
 	local alive = true
@@ -1056,9 +1056,24 @@ M.Office = ui.component(function(props: Props): Node
 		end
 		return out
 	end
+	-- Whether anyone is at work: only then do screens scroll, glows breathe and plants sway. An office at rest is drawn once and left alone.
+	local function stirring(): boolean
+		if not moving() then
+			return false
+		end
+		for _, pod in pods:get() do
+			for _, m in pod.members do
+				if Draw.desk_state(m.status) == "working" then
+					return true
+				end
+			end
+		end
+		local c = chief()
+		return c ~= nil and Draw.desk_state(c.status) == "working"
+	end
 	local scene = ui.computed(function(): Draw.Scene
 		local list = pods:get()
-		local scrolls = moving()
+		local scrolls = stirring()
 		local drawn: { Draw.PodDraw } = {}
 		for _, pod in list do
 			local states: { Draw.DeskState } = {}
@@ -1086,7 +1101,7 @@ M.Office = ui.component(function(props: Props): Node
 	end)
 	local screens = ui.computed(function(): { Draw.Screen & { k: string } }
 		local out: { any } = {}
-		if not moving() then
+		if not stirring() then
 			return out
 		end
 		for i, s in Draw.screens(scene:get(), dark()) do
@@ -1523,14 +1538,14 @@ M.Office = ui.component(function(props: Props): Node
 					w = b.w,
 					h = b.h,
 					aria_hidden = true,
-					opacity = if moving() then ui.loop { from = 0.7, to = 1, duration = 1200 } else held(1),
+					opacity = if stirring() then ui.loop { from = 0.7, to = 1, duration = 1200 } else held(1),
 					draw = function(c: any)
 						Draw.draw_glow(c, now:get())
 					end,
 				}
 			end, {
 				key = function(g: any): string
-					return `{g.k}:{if moving() then 1 else 0}`
+					return `{g.k}:{if stirring() then 1 else 0}`
 				end,
 			}),
 			ui.canvas {
@@ -2038,12 +2053,11 @@ M.Office = ui.component(function(props: Props): Node
 						},
 						ui.text {
 							function(): string
-								return string.upper(now:get().name)
+								return now:get().name
 							end,
 							literal = true,
-							text_size = R(11),
-							weight = "$font.weight.semibold",
-							letter_spacing = 0.8,
+							text_size = R(12),
+							weight = "$font.weight.medium",
 							color = "$text.secondary",
 						},
 						ui.text {

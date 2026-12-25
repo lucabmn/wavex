@@ -17,20 +17,14 @@ return function(props: Props): Node
 	local sm = props.size == "sm"
 	local tile = props.art
 	if not tile and props.icon then
-		local box = if sm then 36 else 44
+		-- The glyph alone, muted: no tile or ring round it.
 		tile = ui.row {
-			w = box,
-			h = box,
 			shrink = 0,
 			aria_hidden = true,
 			items = "center",
 			justify = "center",
-			rounded = "$radius.xl",
-			bg = "$wavex.secondary.bg",
-			border = 1,
-			border_color = "$border.subtle",
-			color = "$text.secondary",
-			Icon { name = props.icon, size = if sm then 18 else 20 },
+			color = "$text.tertiary",
+			Icon { name = props.icon, size = if sm then 20 else 24 },
 		}
 	end
 	local actions: { Node } = {}

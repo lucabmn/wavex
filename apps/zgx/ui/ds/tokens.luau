@@ -83,7 +83,7 @@ function M.setup()
 				edge = "{border}",
 				shadow = "{shadow.lg}",
 				rest = "0 0 0 0 #00000000",
-				radius = 26,
+				radius = 16,
 				text = 14,
 				line = 22,
 				caret = "{accent}",
@@ -223,7 +223,7 @@ function M.setup()
 				working = "{info}",
 				connecting = "{info}",
 				waiting = "{text.tertiary}",
-				input = "{accent}",
+				input = "{warning}",
 				approval = "{warning}",
 				plan = "{accent}",
 				done = "{success}",
@@ -233,7 +233,7 @@ function M.setup()
 					working = "{info}",
 					connecting = "{info}",
 					waiting = "{text.tertiary}",
-					input = "{accent}",
+					input = "{warning}",
 					approval = "{warning}",
 					plan = "{accent}",
 					done = "{success}",
@@ -310,6 +310,13 @@ function M.setup()
 				edge = "{border.subtle}",
 				rule = "{border.subtle}",
 			},
+			-- Muted text where nothing shows through, in a light theme
+			-- (ds/material's solid_theme): what holds 4.5:1 on a pale opaque
+			-- window. Declared here so a light theme without its own has them;
+			-- from the primary, never the muted tokens they stand in for.
+			solid = { secondary = "alpha({text.primary}, 0.74)", tertiary = "alpha({text.primary}, 0.66)" },
+			-- A select given no width: as wide as its longest choice, within these.
+			select = { min = 120, max = 240 },
 			hero = { measure = 440 },
 			form = { measure = 360, list = 480 },
 			option = { bg = "{surface.base}", edge = "{border}", ring = "{accent}" },
@@ -458,7 +465,9 @@ function M.setup()
 		end)
 	end
 	ui.effect(function()
-		local chip = control.nest("$wavex.composer.radius", 1, "$wavex.composer.chip.inset")
+		-- A chip stands its inset (16) in from a field whose corner is 16:
+		-- concentric would leave it square, so it takes a control's own corner.
+		local chip = control.nest("$radius.lg")
 		local option = control.nest("$wavex.composer.radius", 1, control.nest("$wavex.composer.chip.inset", 8))
 		local tray_row = control.nest("$wavex.composer.tray.radius", 1, "$space.1")
 		ui.theme.tokens {

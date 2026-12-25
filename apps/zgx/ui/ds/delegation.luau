@@ -43,16 +43,17 @@ local WORDS: { [string]: { key: string, ink: string } } = {
 	stopped = { key = "ds.transcript.delegated.stopped", ink = "$text.tertiary" },
 }
 
+-- The mark's column says one thing, how the work stands; who does it is said in words after the title.
 local function marked(r: Row): string
 	local s = r.state
 	if s == "working" or s == "waiting" or s == "connecting" then
 		return "working"
 	elseif s == "input" or s == "approval" or s == "failed" then
 		return s
-	elseif s == "stopped" then
+	elseif s == "stopped" or s == "gone" then
 		return "stopped"
 	end
-	return `by:{r.agent or ""}`
+	return "done"
 end
 
 local function mark(now: () -> Row): Node
@@ -67,12 +68,6 @@ local function mark(now: () -> Row): Node
 			local inside: Node
 			if kind == "stopped" then
 				inside = ui.div { color = "$text.tertiary", Icon { name = "close-circle", size = GLYPH } }
-			elseif string.sub(kind, 1, 3) == "by:" then
-				local name = string.sub(kind, 4)
-				inside = ui.div {
-					color = "$text.secondary",
-					if name ~= "" then Mark { name = name :: any, size = GLYPH, bare = true } else Icon { name = "side-chat", size = GLYPH },
-				}
 			else
 				inside = status.StatusIcon { kind = kind :: any, size = GLYPH }
 			end
@@ -140,9 +135,9 @@ local function row(now: () -> Row, below: () -> boolean, on_open: ((chat: string
 					return now().detail or ""
 				end,
 				literal = true,
-				grow = 1,
-				basis = 0,
-				min_w = ui.raw(64, "a word or two of it, beside the longest name"),
+				-- Whole, up to a few words: the title gives way first, so who does it never ends mid-word at the edge.
+				shrink = 0,
+				max_w = ui.raw(160, "an agent and its place"),
 				text_size = "$font.size.sm",
 				color = "$text.tertiary",
 			}

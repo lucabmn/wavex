@@ -181,8 +181,20 @@ test("Wavex's own commands end the `/` list, named clear of the agent's, and onl
 	app:type("role:textbox", "/")
 	settle(app)
 	expect(app:has('role:option "/model"')).to_be(true)
+	-- The list shows a window of rows: the last of Wavex's is found by its name.
+	app:fill("role:textbox", "/sto")
+	settle(app)
 	expect(app:has('role:option "/stop"')).to_be(true)
-	expect(app:has('~"Wavex: open settings"')).to_be(true)
+	app:fill("role:textbox", "/")
+	settle(app)
+	-- Under Wavex's own heading, after the agent's commands; its rows needn't say "Wavex:" again (completions.luau).
+	local list = app:tree("#mention-list")
+	local heading = string.find(list, ' text "Wavex"', 1, true)
+	local agents = string.find(list, ' option "/review"', 1, true)
+	expect(heading ~= nil and agents ~= nil and agents < heading).to_be(true)
+	expect(string.find(list, ' option "/settings"', heading or 1, true) ~= nil).to_be(true)
+	expect(app:has('~"Open settings"')).to_be(true)
+	expect(app:has('~"Wavex: open settings"')).to_be(false)
 	expect(app:has('role:option "/new"')).to_be(true)
 	expect(app:has('role:option "/wavex:new"')).to_be(true)
 	app:key("Escape")
@@ -192,8 +204,10 @@ test("Wavex's own commands end the `/` list, named clear of the agent's, and onl
 	app:type("role:textbox", "/")
 	settle(app)
 	expect(app:has('role:option "/model"')).to_be(true)
+	-- Out of a chat the list is short, all of it in view: none of a chat's own is there.
 	expect(app:has('role:option "/stop"')).to_be(false)
 	expect(app:has('role:option "/rename"')).to_be(false)
+	expect(app:has('role:option "/settings"')).to_be(true)
 end)
 
 test("one of Wavex's own picked runs at once, its token gone and the rest kept; a draft of only it runs as it's sent", function()

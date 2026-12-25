@@ -8,10 +8,10 @@ local PrivateText = require("@self/private_text")
 local Avatar = require("@self/avatar")
 local Text = require("@self/text")
 local Tile = require("@self/tile")
-local ascii = require("@self/ascii")
 local Menu = require("@self/menu")
 local Skeleton = require("@self/skeleton")
 local control = require("@self/control")
+local material = require("@self/material")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
 
@@ -46,7 +46,10 @@ export type Menu = {
 }
 export type Action = { label: string | Message | () -> string, icon: Icon.Name, on_click: (() -> ())?, shown: (() -> boolean)? }
 export type Empty = { title: string | Message, hint: (string | Message)? }
-export type Tone = "filled" | "ghost" | "chip"
+-- "field" draws the trigger as ds/select's: a field's well and edge, its
+-- words where a field's start, a chevron at its end. Use it where a
+-- dropdown stands among selects (a settings row, a form).
+export type Tone = "filled" | "ghost" | "chip" | "field"
 export type Props = {
 	value: State<string?>,
 	items: { Item } | State<{ Item }> | () -> { Item },
@@ -166,10 +169,9 @@ local function tile(item: Item): Node
 		justify = "center",
 		ui.text {
 			string.upper(string.sub(label, 1, 1)),
-			font = "$font.mono",
 			text_size = "$font.size.xs",
-			weight = "$font.weight.semibold",
-			color = "$accent",
+			weight = "$font.weight.medium",
+			color = "$text.secondary",
 		},
 	}
 end
@@ -218,6 +220,23 @@ local TRIGGER = {
 		label = nil,
 		detail = "$text.disabled",
 		glyph = 12,
+	},
+	field = {
+		h = "$control.height",
+		px = "$wavex.space.snug",
+		pr = "$space.2",
+		gap = "$space.2",
+		rounded = "$radius.lg",
+		text_size = "$font.size.md",
+		weight = "$font.weight.regular",
+		bg = "$wavex.field.bg",
+		color = "$text.primary",
+		hover = { border_color = "$wavex.field.edge_hover" },
+		active = {},
+		label = "$text.primary",
+		detail = "$text.tertiary",
+		glyph = 16,
+		border = 1,
 	},
 }
 
@@ -641,6 +660,7 @@ return ui.component(function(props: Props): Node
 		end)
 	end
 	local tone = props.tone or "filled"
+	local field = tone == "field"
 	local function chosen_mark(): Mark.Name?
 		local v = value:get()
 		for _, item in items() do
@@ -661,6 +681,9 @@ return ui.component(function(props: Props): Node
 	end
 	local trigger_props = table.clone(TRIGGER[tone]) :: any
 	trigger_props.bg = function()
+		if tone == "field" then
+			return if material.see_through() then "$wavex.field.glass" else "$wavex.field.bg"
+		end
 		return if open:get() then TRIGGER[tone].hover.bg else TRIGGER[tone].bg
 	end
 	local leading: Child = nil
@@ -763,7 +786,7 @@ return ui.component(function(props: Props): Node
 			RollText { chosen, rolls = rolls, ref = text, shrink = 0, color = TRIGGER[tone].label },
 		}
 	else
-		label_node = FadeText { chosen, roll = true, rolls = rolls, color = TRIGGER[tone].label }
+		label_node = FadeText { chosen, roll = true, rolls = rolls, color = TRIGGER[tone].label, grow = if field then 1 else nil }
 	end
 	if props.loading then
 		label_node = ui.show(props.loading, Skeleton.Bar { w = ui.raw(64, "about a model's name"), h = 10 }, label_node)
@@ -933,12 +956,21 @@ return ui.component(function(props: Props): Node
 		label = props.label,
 		h = trigger_props.h,
 		px = trigger_props.px,
+		pr = trigger_props.pr,
 		gap = trigger_props.gap,
 		items = "center",
 		rounded = trigger_props.rounded,
 		text_size = trigger_props.text_size,
-		weight = "$font.weight.medium",
-		min_w = 0,
+		weight = trigger_props.weight or "$font.weight.medium",
+		min_w = if field then ui.theme.get("wavex.select.min") :: number? else 0,
+		max_w = if field then ui.theme.get("wavex.select.max") :: number? else nil,
+		border = trigger_props.border,
+		border_color = if field
+			then function(): string
+				return if open:get() then "$wavex.field.edge_focus" else "$wavex.field.edge"
+			end
+			else nil,
+		focus = if field then control.ring else nil,
 		bg = trigger_props.bg,
 		color = trigger_props.color,
 		hover = trigger_props.hover,
@@ -953,6 +985,16 @@ return ui.component(function(props: Props): Node
 		detail,
 		props.trail,
 		if tone == "filled" then Icon { name = "alt-arrow-down", size = 12 } else nil,
+		if field
+			then ui.div {
+				shrink = 0,
+				color = function(): string
+					return if open:get() then "$text.secondary" else "$text.tertiary"
+				end,
+				rotate = motion.spring(open, { from = 0, to = 180, stiffness = 380, damping = 30 }),
+				Icon { name = "alt-arrow-down", size = 14 },
+			}
+			else nil,
 	}
 
 	local panel = Menu.panel {
@@ -1244,25 +1286,18 @@ return ui.component(function(props: Props): Node
 							gap = "$wavex.space.tight",
 							items = "center",
 							justify = "center",
-							ui.div {
-								absolute = true,
-								left = 0,
-								right = 0,
-								top = 0,
-								bottom = 0,
-								pointer_events = "none",
-								bg_shader = ascii.QUIET,
-								shader_params = ascii.quiet("$text.tertiary", 0.15, { 100, 20 }),
-								on_mount = ascii.drift,
-							},
+							-- Said plainly: a sentence in the list's own type, no
+							-- drifting glyphs behind it (a shader also turns the
+							-- fast software path off).
 							ui.text {
 								function(): string
-									return string.upper(control.text(said().title) or "")
+									return control.text(said().title) or ""
 								end,
-								font = "$font.mono",
-								text_size = "$font.size.xs",
-								letter_spacing = 1,
+								text_size = "$font.size.md",
+								line_height = "$font.line.md",
+								weight = "$font.weight.medium",
 								color = "$text.secondary",
+								align = "center",
 							},
 							ui.show(function(): boolean
 								return said().hint ~= nil

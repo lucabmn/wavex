@@ -1834,6 +1834,7 @@ pub(crate) mod tests {
         assert!(has(&mut app, "May work in"), "{:?}", app.texts());
         // An app that isn't connected can be allowed already; the editor says what is missing.
         assert!(has(&mut app, "Not connected yet: connect it in Settings, under Integrations."), "{:?}", app.texts());
+        reach(&mut app, "role:textbox \"Name\"");
         app.fill("role:textbox \"Name\"", "Mail");
         press(&mut app, "#agent-edit-integrations >> role:switch \"Outlook\"");
         app.frames(10);
@@ -2208,9 +2209,9 @@ pub(crate) mod tests {
             zgx_script::driver::tree_lines_text(&lines, hidden)
         };
         let scout = row("Scout");
-        assert!(scout.contains("\"Awaiting Input\"") && scout.contains("text \"1\""), "what waits for the person is counted on its row: {scout}");
+        assert!(scout.contains("\"Awaiting input\"") && scout.contains("text \"1\""), "what waits for the person is counted on its row: {scout}");
         let otto = row("Otto");
-        assert!(otto.contains("\"Failed\"") && !otto.contains("text \"1\""), "{otto}");
+        assert!(otto.contains("\"Failed\"") && otto.contains("text \"1\""), "what went wrong waits for the person too, as the tab counts it: {otto}");
         assert!(row("Ada").contains("\"Idle\""));
         {
             let asked = asked.borrow();
@@ -2466,6 +2467,7 @@ pub(crate) mod tests {
         more(&mut app);
         assert!(has(&mut app, "May call every MCP server"), "{:?}", app.texts());
         assert!(app.find("#agent-edit-servers >> role:switch \"Linear\"").is_none(), "{}", app.tree());
+        reach(&mut app, "role:textbox \"Name\"");
         app.fill("role:textbox \"Name\"", "Mail");
         app.click("role:button \"Create agent\"");
         app.frames(20);

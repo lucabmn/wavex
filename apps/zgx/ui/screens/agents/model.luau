@@ -14,7 +14,8 @@ local M = {}
 export type Chat = sessions.Chat
 -- How an agent is doing, by the chat of its that most wants attention.
 export type Mood = "needs" | "failed" | "working" | "done" | "idle"
-export type Standing = { mood: Mood, tasks: { Chat }, open: number, needs: number, working: number, offline: boolean }
+-- `asks` counts its chats stopped on the person; `needs` its chats that wait for them, as the Agents tab counts chats (M.needing): those, and what went wrong. Requests are answered in Needs you, not on an agent's row.
+export type Standing = { mood: Mood, tasks: { Chat }, open: number, asks: number, needs: number, working: number, offline: boolean }
 
 M.LANES = { "todo", "doing", "waiting", "blocked", "done" } :: { roster.Lane }
 
@@ -142,9 +143,12 @@ M.standing = ui.computed(function(): { [string]: Standing }
 	for _, a in roster.agents:get() do
 		local chats = by[a.id] or {}
 		local tasks: { Chat } = {}
-		local open, needs, working = 0, 0, 0
+		local open, asks, needs, working = 0, 0, 0, 0
 		for _, c in chats do
 			if M.asks(c) then
+				asks += 1
+				needs += 1
+			elseif c.status == "failed" then
 				needs += 1
 			elseif c.status == "working" or c.status == "waiting" then
 				working += 1
@@ -163,6 +167,7 @@ M.standing = ui.computed(function(): { [string]: Standing }
 			mood = mood_of(chats),
 			tasks = tasks,
 			open = open,
+			asks = asks,
 			needs = needs,
 			working = working,
 			offline = now.state == "ready" and not online(now.devices, a.runDeviceId or a.homeDeviceId),
@@ -171,7 +176,7 @@ M.standing = ui.computed(function(): { [string]: Standing }
 	return out
 end)
 
-local NOTHING: Standing = { mood = "idle", tasks = {}, open = 0, needs = 0, working = 0, offline = false }
+local NOTHING: Standing = { mood = "idle", tasks = {}, open = 0, asks = 0, needs = 0, working = 0, offline = false }
 function M.standing_of(id: string): Standing
 	return M.standing:get()[id] or NOTHING
 end
@@ -449,6 +454,32 @@ local function cast(list: { { id: string, icon: roster.Icon?, createdAt: string?
 	return out
 end
 M.cast = cast
+
+-- The figure a new agent would be cast with now, beside everyone here, in the colour `hue` if one was picked: what the editor shows before it is made.
+local NEW_FIGURE = "~new"
+function M.figure_for_new(hue: string?): Figure
+	local list: { any } = {}
+	for _, a in roster.now:get().agents or {} do
+		table.insert(list, a)
+	end
+	for _, a in team.agents:get() do
+		table.insert(list, a)
+	end
+	table.insert(list, { id = NEW_FIGURE, icon = if hue then { hue = hue } else nil, createdAt = "~" })
+	return cast(list, kept:get())[NEW_FIGURE]
+end
+
+-- Gives the agent just made the figure it was shown with while it was being made, so it looks as it did.
+function M.keep_figure(id: string, f: Figure)
+	if kept:peek()[id] then
+		local was = kept:peek()[id]
+		if was.shape == f.shape and was.hue == f.hue then
+			return
+		end
+	end
+	kept:set_key({ id }, f)
+	ds.AgentCard.figures:set_key({ id }, f.shape)
+end
 
 ui.effect(function()
 	local list: { any } = {}

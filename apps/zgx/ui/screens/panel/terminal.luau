@@ -213,6 +213,16 @@ M.Terminal = ui.component(function(props: Props): Node
 					fill = true,
 					title = ui.t("panel.terminal.failed") :: any,
 					body = (if why and why.key then ui.t(why.key) else (if why then why.text else nil) or "") :: any,
+					-- The device may answer again (it was offline, or busy): asking again needs no new tab.
+					action = if why and why.key == "panel.terminal.no_session"
+						then nil
+						else {
+							label = ui.t("common.retry") :: any,
+							on_click = function()
+								failed:set(nil)
+								open()
+							end,
+						},
 				}
 			elseif which == "opening" then
 				return ui.column { w_full = true, grow = 1 }

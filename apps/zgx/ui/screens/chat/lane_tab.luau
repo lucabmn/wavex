@@ -300,6 +300,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		set_cargo = function(list: { any })
 			Shared.set_cargo_of(chat, list)
 		end,
+		give_back = function(_id: string, d: any)
+			Shared.give_back_into(draft, atoms, nil, d)
+			Shared.restore_cargo_of(chat, d.cargo or {})
+		end,
 	}
 	if not split then
 		ui.effect(function()
@@ -310,13 +314,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			for _, row in s.queue or {} do
 				if row.id == e.item and not row.editing then
-					ui.batch(function()
-						editing:set(nil)
-						ComposerAtoms.apply(draft, atoms, e.aside, e.aside_atoms or {})
-						if e.aside_cargo then
-							Shared.set_cargo_of(chat, e.aside_cargo)
-						end
-					end)
+					edits.lost()
 				end
 			end
 		end)
@@ -778,11 +776,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			req.attachments = pack.attachments
 			req.appshots = Appshots.of_cargo(chips)
 			local function failed(err: any)
-				ui.batch(function()
-					ComposerAtoms.apply(draft, atoms, text, said_atoms)
-					quotes:set(said_quotes)
-				end)
+				-- Back into this chat's own field, after anything typed there since (screens/chat/shared give_back_into).
+				Shared.give_back_into(draft, atoms, quotes, { text = text, atoms = said_atoms, quotes = said_quotes })
 				Shared.restore_cargo_of(chat, chips)
+				-- Its words are back in the composer: it doesn't also wait in the transcript as sending.
+				local at = if req.message_id then view.messages:index_of("id", req.message_id) else nil
+				if at then
+					view.messages:remove(at)
+				end
 				local why = if type(err) == "table" and err.message then tostring(err.message) else nil
 				notice:set({
 					tone = "danger",
@@ -1073,9 +1074,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		return T.Transcript {
 		name = `lane.{slot}`,
 		measure = function(): number
-			return prefs.conversation_width:get() + (if split then 24 else 0)
+			return prefs.conversation_width:get()
 		end,
-		side = if split then 20 else nil,
+		side = Dock.SIDE,
 		fade_lead = if split then 12 else nil,
 		messages = messages,
 		draft = reply,

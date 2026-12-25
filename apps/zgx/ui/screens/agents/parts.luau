@@ -115,7 +115,18 @@ end
 
 -- What went wrong, in words a toast can carry: the engine's own sentence, or why it couldn't be asked.
 function M.why(err: any): string
-	local word = if type(err) == "string" then err elseif type(err) == "table" or type(err) == "userdata" then err.message else nil
+	local word: any = nil
+	if type(err) == "string" then
+		word = err
+	elseif type(err) == "table" then
+		word = err.message
+	elseif err ~= nil then
+		-- A host error carries its message; a script error is no table to read one from, and its trace is nothing to show the person.
+		local ok, said = pcall(function()
+			return (err :: any).message
+		end)
+		word = if ok and type(said) == "string" then said else nil
+	end
 	if word == "offline" or word == "closed" then
 		return ui.t("settings.engine.offline"):get()
 	elseif type(word) == "string" and word ~= "" then

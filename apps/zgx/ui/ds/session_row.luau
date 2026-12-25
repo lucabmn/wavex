@@ -50,17 +50,18 @@ function M.line(text: Node, ...: Node?): Node
 	return ui.row(parts)
 end
 
-function M.label(text: string | () -> string, strong: (() -> boolean)?, weight: string?, class: string?, ink: string?): Node
+-- `strong` lights the ink (a row that runs, waits or is open reads in primary); weight stays regular unless `weight` says otherwise, since medium means chosen, not running (the same in the sidebar, the panel's home and the palette).
+function M.label(text: string | () -> string, strong: (() -> boolean)?, weight: (string | () -> string)?, class: string?, ink: string?): Node
 	return FadeText {
 		text,
 		class = class,
 		grow = 1,
 		text_size = "$font.size.md",
 		weight = function()
-			if weight then
-				return weight
+			if type(weight) == "function" then
+				return weight()
 			end
-			return if strong and strong() then "$font.weight.medium" else "$font.weight.regular"
+			return weight or "$font.weight.regular"
 		end,
 		color = function()
 			return if strong == nil or strong() then "$text.primary" else ink or "$text.secondary"
@@ -705,7 +706,9 @@ function M.Row(props: RowProps): Node
 	end
 	local title: Node = M.label(function(): string
 		return cur().title
-	end, strong, nil, nil, if props.primary then "$text.primary" else nil)
+	end, strong, function(): string
+		return if props.selected ~= nil and props.selected() then "$font.weight.medium" else "$font.weight.regular"
+	end, nil, if props.primary then "$text.primary" else nil)
 	if props.title_lead then
 		title = ui.row {
 			grow = 1,

@@ -98,6 +98,115 @@ test("an approval shows in the composer, allowed once", function()
 	expect(app:wait('~"rm -rf build"', { gone = true, timeout_ms = 2000 })).to_be(true)
 end)
 
+test("words typed under an approval deny it and go as the next message", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	open(app, "s1")
+	app:command("ask_approval")
+	settle(app)
+	app:type('role:textbox "Message"', "Delete only build/cache instead")
+	app:key("Enter")
+	settle(app)
+	local calls = app:state("calls") or ""
+	expect(calls).to_contain("deny:s1:r1")
+	expect(calls).to_contain("send:s1:Delete only build/cache instead")
+end)
+
+test("a message that didn't go leaves the transcript, its words back in the composer, never both", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	open(app, "s2")
+	app:command("send_fails")
+	app:type("role:textbox", "Unsent words")
+	app:key("Enter")
+	settle(app)
+	app:wait("#never-shown", { timeout_ms = 600 })
+	settle(app)
+	expect(app:state("calls")).to_contain("send:s2:Unsent words")
+	expect(app:text("role:textbox")).to_be("Unsent words")
+	expect(app:has('#transcript >> ~"Unsent words"')).to_be(false)
+	expect(app:has('#transcript >> ~"Sending"')).to_be(false)
+	local from, to = app:selection("role:textbox")
+	expect(`{from}..{to}`).to_be("12..12")
+end)
+
+-- Whether the chat open now says its message didn't send: its alerts, opened, say so.
+local function says_unsent(app: any): boolean
+	local pill: string? = nil
+	for line in app:tree():gmatch("[^\n]+") do
+		if line:find('button "Open Alerts"', 1, true) and not line:find(" hidden", 1, true) then
+			pill = line
+		end
+	end
+	if not pill then
+		return false
+	end
+	app:click('role:button "Open Alerts"')
+	app:frames(30)
+	local said = false
+	for line in app:tree():gmatch("[^\n]+") do
+		if line:find("Your message didn't send", 1, true) and not line:find(" hidden", 1, true) then
+			said = true
+		end
+	end
+	return said
+end
+
+local function caret(app: any): string
+	local from, to = app:selection("role:textbox")
+	return `{from}..{to}`
+end
+
+test("a message that didn't go comes back after what was typed since, the caret staying in the new words", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	open(app, "s2")
+	app:command("send_fails_later")
+	app:type("role:textbox", "First words")
+	app:key("Enter")
+	settle(app)
+	expect(app:text("role:textbox")).to_be("")
+	app:type("role:textbox", "Next")
+	settle(app)
+	app:command("fail_held_send")
+	settle(app)
+	expect(app:text("role:textbox")).to_be("Next\n\nFirst words")
+	expect(caret(app)).to_be("4..4")
+	expect(says_unsent(app)).to_be(true)
+end)
+
+test("a message that didn't go goes back to its own chat's draft, and says so there, not in the chat open now", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	open(app, "s2")
+	app:command("send_fails_later")
+	app:type("role:textbox", "Words for s2")
+	app:key("Enter")
+	settle(app)
+	open(app, "s1")
+	app:command("fail_held_send")
+	settle(app)
+	expect(app:text("role:textbox")).to_be("")
+	expect(says_unsent(app)).to_be(false)
+	open(app, "s2")
+	expect(app:text("role:textbox")).to_be("Words for s2")
+	expect(caret(app)).to_be("12..12")
+	expect(says_unsent(app)).to_be(true)
+end)
+
+test("a chat's draft comes back with the caret at its end", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	open(app, "s1")
+	app:type("role:textbox", "Half a thought")
+	settle(app)
+	open(app, "s2")
+	expect(caret(app)).to_be("0..0")
+	open(app, "s1")
+	expect(app:text("role:textbox")).to_be("Half a thought")
+	expect(caret(app)).to_be("14..14")
+end)
+
 local function running_with(app: any): string
 	local s = app:state("chat.session") or {}
 	return `{s.harness or "-"}|{s.model or "-"}`
@@ -284,6 +393,43 @@ test("a queued message edits in the composer and saves, the draft put back", fun
 	settle(app)
 	expect(app:state("calls")).to_contain("queue_finish:s1:q1:commit:Queued word")
 	expect(app:text('role:textbox "Message"')).to_be("My own draft")
+end)
+
+test("a queued message's edit that isn't saved comes back after the draft; one not changed doesn't", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	open(app, "s1")
+	app:type('role:textbox "Message"', "My own draft")
+	app:command("queue_one")
+	settle(app)
+	app:click('role:button "Open Queued"')
+	settle(app)
+	local function edit()
+		app:hover('role:listitem "1. Queued words"')
+		settle(app)
+		app:click('role:button "Edit"')
+		settle(app)
+		expect(app:text('role:textbox "Message"')).to_be("Queued words")
+	end
+	edit()
+	app:command("queue_save_fails")
+	app:click('role:button "Save to queue"')
+	settle(app)
+	expect(app:state("calls")).to_contain("queue_unsaved:s1:q1")
+	expect(app:text('role:textbox "Message"')).to_be("My own draft")
+	app:command("queue_one")
+	settle(app)
+	edit()
+	app:key("Backspace")
+	app:command("queue_save_fails")
+	app:click('role:button "Save to queue"')
+	settle(app)
+	expect(app:text('role:textbox "Message"')).to_be("My own draft\n\nQueued word")
+	-- The tray stands open on the queue: the alert is its other tab.
+	app:click('~"Alerts"')
+	settle(app)
+	expect(app:has("~\"Your edit wasn't saved\"")).to_be(true)
+	expect(app:error()).to_be_nil()
 end)
 
 test("opening a session never hands it the new chat's model", function()

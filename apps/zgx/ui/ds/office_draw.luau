@@ -513,7 +513,7 @@ local function plate(p: Pen, x: number, y: number, word: string, w: number, lati
 		color = ink(p, fam.acc),
 		align = "center",
 		baseline = "middle",
-		letter_spacing = if latin then 0.5 else 0,
+		letter_spacing = 0,
 		transform = { m.a, m.b, m.c, m.d, m.e, m.f },
 	})
 end

@@ -2,7 +2,8 @@
 
 local M = {}
 
-export type Entry = { id: string, at: number, text: string, req: { [string]: any }, refused: boolean? }
+-- `draft`: the words as typed, their mentions, files and quotes, given back as they were when taken back to change.
+export type Entry = { id: string, at: number, text: string, req: { [string]: any }, refused: boolean?, draft: any? }
 
 M.all = ui.persist("cloud_held_sends", {} :: { [string]: { Entry } })
 

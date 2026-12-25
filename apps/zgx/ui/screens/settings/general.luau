@@ -28,8 +28,8 @@ local indexed: { any } = {
 	{ key = "keep_running", title = ui.t("settings.general.keep_running.label"), terms = ui.t("settings.general.keep_running.terms") },
 	{ key = "hide_emails", title = ui.t("settings.general.hide_emails.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.hide_emails.terms") },
 	{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.keep_chats_local.terms") },
-	{ key = "thread_naming", title = ui.t("settings.general.thread_naming.label"), terms = ui.t("settings.general.thread_naming.terms") },
-	{ key = "async_delegation", title = ui.t("settings.general.async_delegation.label"), terms = ui.t("settings.general.async_delegation.terms") },
+	{ key = "thread_naming", title = ui.t("settings.general.thread_naming.label"), section = ui.t("settings.general.agents_section"), terms = ui.t("settings.general.thread_naming.terms") },
+	{ key = "async_delegation", title = ui.t("settings.general.async_delegation.label"), section = ui.t("settings.general.agents_section"), terms = ui.t("settings.general.async_delegation.terms") },
 	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
 	{ key = "commit_credit", title = ui.t("settings.general.commit_credit.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.commit_credit.terms") },
 }
@@ -183,7 +183,6 @@ local function naming(): Node
 		return ds.Select {
 			value = chosen,
 			name = ui.t("settings.general.thread_naming.label"),
-			w = 200,
 			options = options,
 			on_change = function(v: string)
 				if v == AUTO then
@@ -352,6 +351,7 @@ function M.view(): Node
 			},
 		},
 		ds.Settings.Section {
+			title = ui.t("settings.general.agents_section"),
 			ds.Settings.Group {
 				row("thread_naming", {
 					label = ui.t("settings.general.thread_naming.label"),

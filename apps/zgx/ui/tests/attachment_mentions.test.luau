@@ -215,10 +215,7 @@ test("dragged in from the panel, a file and a side chat are mentioned as what's 
 	local function pick(query: string)
 		app:type(field, `@{query}`)
 		app:frames(20)
-		for _ = 1, 3 do
-			app:key("Tab")
-		end
-		app:frames(10)
+		-- What's attached leads the list: Enter takes it (Tab would too; it no longer steps between sections, as it did in V2).
 		expect(app:tree("#mention-launcher")).to_contain(`option "{if query == "notes" then "notes.md" else "Look into the flake"}"`)
 		app:key("Enter")
 		app:frames(20)

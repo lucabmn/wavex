@@ -867,13 +867,15 @@ fn a_long_reply_coming_back_inside_its_row_moves_the_view_by_the_wheel_alone() {
     assert!(slips.is_empty(), "the wheel moved what shows by other than the wheel:\n{}", slips.join("\n"));
 }
 
+/// The paragraph the transcript holds still: the first that starts in view (its find_reading). One under it moves by
+/// the lines the first one gains, so it is no measure.
 fn reading_anchor(app: &mut TestApp) -> String {
     let (list_top, _) = place_of(app, " #transcript ").expect("no transcript");
     for i in 1..=30 {
         for k in 1..=10 {
             let needle = format!("\"Reply {i}, paragraph {k}:");
             if let Some((y, _)) = place_of(app, &needle)
-                && y > list_top + 20
+                && y >= list_top
                 && y < list_top + 400
             {
                 return needle;

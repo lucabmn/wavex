@@ -17,6 +17,8 @@ local M = {}
 M.ROW_H = SessionRow.SLOT
 M.ROW_RADIUS = "$radius.lg"
 M.ICON = 18
+-- A row's glyph stands where a lane's mark does, so every row's words start on one edge.
+M.GLYPH_W = SessionRow.SLOT
 local PAD = "$space.2"
 local PAD_PT = 8
 M.LANE_H = 32
@@ -39,7 +41,11 @@ export type RowProps = {
 	lead: Node?,
 	class: string?,
 	h: number?,
+	-- What the row says, before it: a row of facts reads as "Device  work-laptop", not as a button.
+	key: (string | Message)?,
 }
+
+M.KEY_W = 64
 
 local function glyph(icon: (Icon.Name | Node)?, lead: Node?, muted: boolean): Node
 	local inside: Node? = lead
@@ -47,7 +53,7 @@ local function glyph(icon: (Icon.Name | Node)?, lead: Node?, muted: boolean): No
 		inside = if type(icon) == "string" then Icon { name = icon :: Icon.Name, size = M.ICON } else icon :: Node
 	end
 	return ui.row {
-		w = M.ICON,
+		w = M.GLYPH_W,
 		h = M.ICON,
 		shrink = 0,
 		items = "center",
@@ -66,16 +72,31 @@ function M.Row(props: RowProps): Node
 		w_full = true,
 		h = h,
 		shrink = 0,
-		px = PAD,
-		gap = "$space.3",
+		-- No inset on the left: the glyph's slot is the lanes' mark slot, and a key brings its own.
+		pr = PAD,
 		items = "center",
 		rounded = M.ROW_RADIUS,
 		color = if muted then "$text.secondary" else "$text.primary",
 		theme = { radius = { sm = control.nest(M.ROW_RADIUS, (h - 20) / 2) } },
-		glyph(props.icon, props.lead, muted),
-		ui.text { props.label, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.md" },
-		props.trail,
 	}
+	if props.key then
+		table.insert(box, ui.div {
+			pl = PAD,
+			shrink = 0,
+			ui.text {
+				props.key,
+				w = M.KEY_W,
+				truncate = true,
+				text_size = "$font.size.md",
+				color = "$text.tertiary",
+			},
+		})
+	end
+	table.insert(box, glyph(props.icon, props.lead, muted))
+	table.insert(box, ui.text { props.label, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.md" })
+	if props.trail then
+		table.insert(box, ui.div { pl = "$space.3", shrink = 0, props.trail })
+	end
 	if props.on_click then
 		box.role = "button"
 		box.label = props.name or props.label
@@ -111,14 +132,16 @@ function M.Choice(props: ChoiceProps): Node
 		icon = props.icon,
 		label = props.label,
 		on_click = props.on_click,
-		trail = Kbd { text = props.key, size = "md", tone = "quiet" },
+		-- A hint, quieter than the label it belongs to: a letter, not a key cap.
+		trail = Kbd { text = props.key, look = "plain", size = "sm", tone = "quiet" },
 	}
 end
 
 function M.Heading(props: { label: string | Message | () -> string, trail: Node? }): Node
 	return ui.row {
 		w_full = true,
-		h = 28,
+		-- As tall as the folding sections' titles below, so every group of the page starts the same way.
+		h = SessionRow.TITLE,
 		px = PAD,
 		items = "center",
 		gap = "$space.2",

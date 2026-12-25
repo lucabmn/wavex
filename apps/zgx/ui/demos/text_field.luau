@@ -35,10 +35,10 @@ return {
 								local v = email:get()
 								return if v ~= "" and not string.find(v, "@.+%.") then "That isn't a full address yet." else nil
 							end,
-						}
+						},
+						ds.TextField { value = password, label = "Password", password = true, hint = "At least 12 characters." }
 					),
 					kit.form(
-						ds.TextField { value = password, label = "Password", password = true, hint = "At least 12 characters." },
 						ds.TextField {
 							value = branch,
 							label = "Branch",

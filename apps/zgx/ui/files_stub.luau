@@ -113,6 +113,10 @@ end
 
 local stub = api :: any
 local away = ui.state("test_files_away", false)
+-- Set to a host's words to make every save fail with them, as when the device has gone.
+local write_fail = ui.state("test_files_write_fail", "")
+-- The words the last save sent, for a test to read back.
+local last_write = ui.state("test_files_last_write", "")
 stub.list = function(target: api.Target, dir: string): any
 	note(`list:{dir}`)
 	local base = root_of(target)
@@ -169,6 +173,12 @@ stub.read = function(target: api.Target, path: string): any
 	if string.find(path, "%.png$") then
 		return settle({ checkout = "c1", path = path, hash = hash(text), size = #text, encoding = "binary", truncated = false, here = false })
 	end
+	if string.find(path, "%.bin$") then
+		return settle({ checkout = "c1", path = path, hash = hash(text), size = 3 * 1024 * 1024, encoding = "binary", truncated = false, here = true })
+	end
+	if path == "big.log" then
+		return settle({ checkout = "c1", path = path, text = text, hash = hash(text), size = 40 * 1024 * 1024, encoding = "utf8", line_ending = "lf", readonly = "tooLarge", truncated = true, here = true })
+	end
 	return settle({ checkout = "c1", path = path, text = text, hash = hash(text), size = #text, encoding = "utf8", line_ending = "lf", truncated = false, here = true })
 end
 stub.image = function(_target: api.Target, path: string, checkout: string): any
@@ -180,6 +190,11 @@ stub.image = function(_target: api.Target, path: string, checkout: string): any
 end
 stub.write = function(target: api.Target, request: api.Write): any
 	note(`write:{request.path}`)
+	last_write:set(request.text)
+	local fail = write_fail:peek()
+	if fail ~= "" then
+		return settle(nil, fail)
+	end
 	local full = root_of(target) .. request.path
 	local now = disk[full]
 	if not now then
@@ -327,6 +342,24 @@ ui.command {
 	run = function()
 		disk["long.txt"] = nil
 		tell({ { kind = "removed", path = "long.txt" } })
+	end,
+}
+ui.command {
+	id = "disk_rename",
+	title = "long.txt renamed on disk",
+	run = function()
+		disk["longer.txt"] = disk["long.txt"]
+		disk["long.txt"] = nil
+		tell({ { kind = "renamed", path = "longer.txt", old_path = "long.txt" } })
+	end,
+}
+ui.command {
+	id = "disk_odd",
+	title = "A log too big to edit and a binary file",
+	run = function()
+		disk["big.log"] = "big\n"
+		disk["blob.bin"] = "\0\1"
+		tell({ { kind = "created", path = "big.log" }, { kind = "created", path = "blob.bin" } })
 	end,
 }
 ui.command {

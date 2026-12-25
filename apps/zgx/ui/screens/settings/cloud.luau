@@ -482,6 +482,7 @@ local function github_accounts(): Node
 				control = ds.Button {
 					ui.t("settings.cloud.repos.choose"),
 					tone = "ghost",
+					flush = "end",
 					size = "sm",
 					on_click = github.choose,
 					ds.Icon { name = "arrow-up-right", size = 14 },

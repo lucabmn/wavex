@@ -5,7 +5,6 @@ local ds = require("@ds")
 local toast = require("@ds/toast")
 local Shortcut = require("@ds/shortcut_recorder")
 local prefs = require("@app/screens/settings/prefs")
-local people = require("@ds/people")
 local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
 local keys = require("@app/screens/shell/keys")
@@ -225,97 +224,92 @@ local keep_choices = {
 	{ value = 3600, key = "settings.voice.keep.h1" },
 	{ value = -1, key = "settings.voice.keep.always" },
 }
+-- How long the model stays loaded: the last row of the models' card, since it is about the model in use.
 local function keep_row(): Node
-	return ui.show(installed, ds.Settings.Group {
-		ds.Settings.Row {
-			label = ui.t("settings.voice.keep.label"),
-			description = function(): string
-				return ui.t("settings.voice.keep.description", { name = name(), memory = holds() }):get()
+	return ds.Settings.Later(function(): boolean
+		return installed:get()
+	end, ds.Settings.Row {
+		label = ui.t("settings.voice.keep.label"),
+		description = function(): string
+			return ui.t("settings.voice.keep.description", { name = name(), memory = holds() }):get()
+		end,
+		control = ds.Select {
+			value = prefs.dictation_keep,
+			name = ui.t("settings.voice.keep.label"),
+			options = function(): { any }
+				local list = {}
+				for _, c in keep_choices do
+					table.insert(list, { value = c.value, label = ui.t(c.key):get() })
+				end
+				return list
 			end,
-			control = ds.Select {
-				value = prefs.dictation_keep,
-				name = ui.t("settings.voice.keep.label"),
-				options = function(): { any }
-					local list = {}
-					for _, c in keep_choices do
-						table.insert(list, { value = c.value, label = ui.t(c.key):get() })
-					end
-					return list
-				end,
-				w = 200,
-			},
 		},
 	})
 end
 
 local ROUND = { moondream = true }
-local function marks(list: { string }, size: number): Node
-	local overlap = math.floor(size * 0.3)
-	local cut = { x = size - overlap + size / 2, r = size / 2 + 1.5 }
-	local items: { Node } = {}
-	for i, name in list do
-		local whole = ROUND[name] == true
-		local held: { [any]: any } = {
-			w = size,
-			h = size,
-			shrink = 0,
-			rounded = "$radius.full",
-			overflow = "hidden",
-			items = "center",
-			justify = "center",
-			bg = if whole then nil else "$wavex.mark.bg",
-			border = if whole then nil else 1,
-			border_color = if whole then nil else "$wavex.mark.border",
-			ds.Mark { name = name, size = if whole then size else size * 0.62, bare = true },
-		}
-		if i < #list then
-			people.cut_into(held, size, cut)
-		end
-		table.insert(items, ui.div {
-			shrink = 0,
-			ml = if i == 1 then 0 else ui.raw(-overlap, "marks overlap by a third, as faces do"),
-			ui.column(held),
-		})
-	end
-	return ui.row { shrink = 0, items = "center", table.unpack(items) }
-end
+-- A model's mark: its maker's, the first it names, alone in the place other rows' marks take.
 local function lead(m: () -> any): Node?
-	local list = m().marks or {}
-	if #list == 0 then return nil end
+	local name = (m().marks or {})[1]
+	if not name then return nil end
 	local size = 32
+	local whole = ROUND[name] == true
 	return ui.row {
-		w = ui.raw(2 * size - math.floor(size * 0.3), "two overlapping marks, on every row"),
+		w = size,
+		h = size,
 		shrink = 0,
-		marks(list, size),
+		rounded = "$radius.full",
+		overflow = "hidden",
+		items = "center",
+		justify = "center",
+		bg = if whole then nil else "$wavex.mark.bg",
+		border = if whole then nil else 1,
+		border_color = if whole then nil else "$wavex.mark.border",
+		ds.Mark { name = name, size = if whole then size else size * 0.62, bare = true },
 	}
 end
 
 local function model_rows(): Node
+	local function first(item: any): boolean
+		local top = models:get()[1]
+		return top ~= nil and top.id == item.id
+	end
 	return search.anchor("model", ds.Settings.Section {
 		title = ui.t("settings.voice.model.title"),
-		ds.Settings.Each(models, function(_, _, now: any): Node
+		ui.show(function(): boolean
+			return #models:get() > 0
+		end, ds.Settings.Group { ui.column {
+			w_full = true,
+			ui.each(models, function(item: any, _, now: any): Node
 			local function m(): any return now:get() end
 			local function in_use(): boolean
 				local active = chosen()
 				return active ~= nil and active.id == m().id and m().installed
 			end
-			return ds.Settings.Row {
+			return ui.column { w_full = true, ui.show(function(): boolean
+				return not first(item)
+			end, ds.Settings.Rule), ds.Settings.Row {
 				lead = lead(m),
 				label = function(): string return m().name end,
-				badge = ui.show(in_use, ds.Badge { ui.t("settings.voice.model.in_use"), size = "sm" }),
+				badge = ui.show(in_use, function(): Node
+					return ds.Badge { ui.t("settings.voice.model.in_use"), size = "sm" }
+				end),
 				description = function(): string return progress(m()) or about(m()) end,
 				control = ui.row {
 					gap = "$space.2",
 					items = "center",
-					ui.show(function(): boolean return m().installed and not in_use() end, ds.Button {
-						ui.t("settings.voice.model.use"), tone = "secondary", size = "sm",
-						on_click = function() prefs.dictation_model:set(m().id) end,
-					}),
+					ui.show(function(): boolean return m().installed and not in_use() end, function(): Node
+						return ds.Button {
+							ui.t("settings.voice.model.use"), tone = "secondary", size = "sm",
+							on_click = function() prefs.dictation_model:set(m().id) end,
+						}
+					end),
 					model_action(m),
 				},
-			}
-		end, { key = function(m: any): string return m.id end }),
-		keep_row(),
+			} }
+			end, { key = function(m: any): string return m.id end, w_full = true }),
+			keep_row(),
+		} }),
 	})
 end
 
@@ -352,12 +346,12 @@ local function agent_rows(): Node
 			ds.Settings.Row {
 				label = ui.t("settings.voice.agent.device.label"),
 				description = ui.t("settings.voice.agent.device.description"),
-				control = ds.Select { value = prefs.voice_host, options = voice_devices, name = ui.t("settings.voice.agent.device.label"), w = 200 },
+				control = ds.Select { value = prefs.voice_host, options = voice_devices, name = ui.t("settings.voice.agent.device.label") },
 			},
 			ds.Settings.Row {
 				label = ui.t("settings.voice.agent.style.label"),
 				description = ui.t("settings.voice.agent.style.description"),
-				control = ds.Select { value = prefs.voice_style, options = voice_styles, name = ui.t("settings.voice.agent.style.label"), w = 200 },
+				control = ds.Select { value = prefs.voice_style, options = voice_styles, name = ui.t("settings.voice.agent.style.label") },
 			},
 		},
 	})
@@ -394,7 +388,7 @@ function M.view(): Node
 						end,
 						ds.Settings.Row {
 							label = ui.t("settings.voice.microphone"),
-							control = ds.Select { value = prefs.dictation_input, options = microphones, name = ui.t("settings.voice.microphone"), w = 200 },
+							control = ds.Select { value = prefs.dictation_input, options = microphones, name = ui.t("settings.voice.microphone") },
 						},
 					}
 				),

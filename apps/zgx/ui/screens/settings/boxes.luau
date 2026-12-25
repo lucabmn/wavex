@@ -146,7 +146,6 @@ local function choice_row(h: Held, field: string, list: { number }, say: (n: num
 		control = ds.Select {
 			value = h.chosen[field],
 			name = ui.t(`settings.boxes.{field}.label` :: any),
-			w = 132,
 			options = options(h, list, field, say, most),
 			disabled = function(): boolean
 				return not h.open()

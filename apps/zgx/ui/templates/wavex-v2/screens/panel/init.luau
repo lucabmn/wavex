@@ -785,7 +785,7 @@ M.Panel = ui.component(function(props: Props): Node
 						w = 6,
 						h = 6,
 						rounded = "$radius.full",
-						bg = "$accent",
+						bg = "$text.secondary",
 					}),
 				},
 			},

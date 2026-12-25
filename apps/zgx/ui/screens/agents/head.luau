@@ -13,6 +13,9 @@ local private = require("@app/screens/agents/private_cloud")
 
 local M = {}
 
+-- Below this width the head's row gives Call only its sign.
+local NARROW = 600
+
 local task_open = ui.state("agent_task_open", false)
 local task_agent = ui.state("agent_task_agent", "")
 local task_title = ui.state("agent_task_title", "")
@@ -347,8 +350,8 @@ end
 function M.says(id: string): string
 	local st = model.standing_of(id)
 	local words = parts.mood_words(st.mood, st.offline)
-	if st.needs > 1 then
-		words = ui.t("agents.nav.needs_n", { n = st.needs }):get()
+	if st.asks > 1 then
+		words = ui.t("agents.nav.needs_n", { n = st.asks }):get()
 	end
 	if st.open > 0 then
 		return ui.t("agents.nav.with_open", { words = words, n = st.open }):get()
@@ -381,6 +384,7 @@ function M.Head(props: { agent: () -> string?, tab: () -> string }): Node
 		return route.main_chat_of(props.agent())
 	end
 	local menu_open = ui.use_state(false)
+	local narrow = ui.use_state(false)
 	local more = ds.IconButton {
 		id = "agent-more",
 		icon = "more-horizontal",
@@ -485,6 +489,12 @@ function M.Head(props: { agent: () -> string?, tab: () -> string }): Node
 			w_full = true,
 			items = "center",
 			gap = "$space.3",
+			on_resize = function(size: any)
+				local now = size.w < NARROW
+				if narrow:peek() ~= now then
+					narrow:set(now)
+				end
+			end,
 			parts.Face { size = 40, agent = agent },
 			ui.column {
 				grow = 1,
@@ -546,22 +556,29 @@ function M.Head(props: { agent: () -> string?, tab: () -> string }): Node
 					},
 				},
 			},
-			ds.Button {
-				id = "agent-call",
-				tone = "ghost",
-				size = "md",
-				disabled = function(): boolean
-					return main() == nil or archived()
-				end,
-				on_click = function()
-					local voice: any = require("@app/screens/shell/voice")
-					if main() then
-						voice.call({ agent = id() })
-					end
-				end,
-				ds.Icon { name = "waveform", size = 16 },
-				ui.t("agents.call.label") :: any,
-			},
+			-- Narrow, Call keeps only its sign, so the name, role and how it is doing keep their words.
+			ui.presence(function(): string
+				return if narrow:get() then "sign" else "words"
+			end, function(shown: string): Node
+				return ds.Button {
+					id = "agent-call",
+					tone = "ghost",
+					size = "md",
+					icon = shown == "sign",
+					label = ui.t("agents.call.label"),
+					disabled = function(): boolean
+						return main() == nil or archived()
+					end,
+					on_click = function()
+						local voice: any = require("@app/screens/shell/voice")
+						if main() then
+							voice.call({ agent = id() })
+						end
+					end,
+					ds.Icon { name = "waveform", size = 16 },
+					if shown == "sign" then nil else ui.t("agents.call.label") :: any,
+				}
+			end, { shrink = 0 }),
 			ds.Button {
 				id = "agent-new-task",
 				tone = "secondary",

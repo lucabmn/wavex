@@ -226,6 +226,7 @@ local function device_row(_d: team.Device, _i: number, now: State<team.Device>):
 				return ui.t("agents.devices.servers.remove_named", { name = name_of(now:get()) }):get()
 			end,
 			tone = "ghost",
+			flush = "end",
 			size = "sm",
 			on_click = function()
 				ask_remove(id)

@@ -301,20 +301,17 @@ function M.links(at: number?): { Office.Link }
 	return out
 end
 
--- How the office stands, for the bar: how many sit in it, how many work, how many need the person.
+-- How the office stands, for the bar: how many sit in it, how many work, and how much waits for the person, counted as the tab and the column beside the office count it.
 function M.tally(): { all: number, working: number, needs: number }
-	local all, working, needs = 0, 0, 0
+	local all, working = 0, 0
 	for _, a in model.live:get() do
 		all += 1
 		local s = M.status(a.id)
 		if s == "working" or s == "connecting" or s == "waiting" then
 			working += 1
 		end
-		if s == "input" or s == "approval" or s == "plan" or (model.standing_of(a.id).needs or 0) > 0 then
-			needs += 1
-		end
 	end
-	return { all = all, working = working, needs = needs }
+	return { all = all, working = working, needs = model.needing:get() }
 end
 
 -- The routine due next, of those this device knows: when, whose, and what.

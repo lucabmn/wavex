@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local toast = require("@ds/toast")
 local EmojiPicker = require("@ds/emoji_picker")
+local field_label = require("@ds/field").label
 local auth = require("@account/auth")
 local cloud = require("@account/cloud")
 local private = require("@app/screens/agents/private_cloud")
@@ -58,7 +59,9 @@ local function clipped_units(s: string, most: number): string
 	return s
 end
 local NEW_GROUP = "::new"
-local SWATCH, RING = 18, 26
+local SWATCH, RING = 16, 24
+-- The face shown while it is edited: as large as the colours and the emoji beside it are tall.
+local FACE = 56
 
 local open = ui.state("agent_edit_open", false)
 local editing = ui.state("agent_edit_id", nil :: string?)
@@ -639,7 +642,7 @@ local function templates(): Node
 		buttons,
 		ds.Button {
 			ui.t("agents.templates.from_file") :: any,
-			tone = "ghost",
+			tone = "secondary",
 			size = "sm",
 			on_click = import_template,
 		}
@@ -647,7 +650,7 @@ local function templates(): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.2",
-		ds.Text { ui.t("agents.templates.label"), style = "label", tone = "secondary" },
+		field_label(ui.t("agents.templates.label")),
 		ui.row {
 			role = "group",
 			label = ui.t("agents.templates.label"),
@@ -834,6 +837,8 @@ local function save()
 	local id = editing:peek()
 	local turn = edit_turn
 	local home = if place:peek() == "cloud" then device:peek() else nil
+	-- A new one keeps the face it was shown with here.
+	local figure = if id == nil then model.figure_for_new(hue:peek()) else nil
 	local current: roster.Agent? = nil
 	for _, each in roster.now:peek().agents or {} do
 		if each.id == id then
@@ -939,6 +944,9 @@ local function save()
 			end
 			busy:set(false)
 			open:set(false)
+			if figure and type(agent) == "table" and type(agent.id) == "string" then
+				model.keep_figure(agent.id, figure)
+			end
 			local done = saved
 			if done and type(agent) == "table" and agent.id then
 				done(agent.id)
@@ -989,8 +997,7 @@ local function colours(): Node
 					return if chosen() then "$text.primary" else "#00000000"
 				end,
 				cursor = "pointer",
-				hover = { border_color = "$border" },
-				focus = { outline = 1, outline_offset = 1, outline_color = "$focus.ring" },
+				focus = { outline = 2, outline_offset = 2, outline_color = "$focus.ring" },
 				on_click = function()
 					hue:set(h)
 				end,
@@ -998,59 +1005,99 @@ local function colours(): Node
 			}
 		)
 	end
+	-- Its face as the sidebar and the office will draw it: its own for one that exists, the one it would be given for a new one.
+	local function current(): roster.Agent?
+		return roster.agent(editing:get() or "")
+	end
+	local face = ds.AgentCard.Face {
+		size = FACE,
+		name = function(): string
+			return name:get()
+		end,
+		seed = function(): string?
+			local a = current()
+			return if a then a.id else nil
+		end,
+		shape = nil,
+		hue = shown_hue,
+		emoji = function(): string?
+			return emoji:get()
+		end,
+		image = function(): string?
+			local a = current()
+			return if a and a.icon and not emoji:get() then a.icon.image else nil
+		end,
+	}
 	return ui.column {
+		id = "agent-edit-look",
 		w_full = true,
 		gap = "$space.2",
+		field_label(ui.t("agents.edit.look")),
 		ui.row {
 			w_full = true,
 			items = "center",
 			gap = "$space.3",
-			ds.Tile {
-				size = 36,
-				label = function(): string?
-					return name:get()
-				end,
-				hue = shown_hue,
-				emoji = function(): string?
-					return emoji:get()
-				end,
-			},
-			ui.row {
-				role = "radiogroup",
-				label = ui.t("agents.edit.color"),
-				gap = "$space.1",
-				items = "center",
-				flex_wrap = true,
-				grow = 1,
-				table.unpack(swatches),
-			},
-		},
-		ui.row {
-			w_full = true,
-			items = "center",
-			gap = "$space.2",
-			ds.Button {
-				ui.t("agents.edit.emoji") :: any,
-				tone = "ghost",
-				size = "sm",
-				on_click = function()
-					emoji_open:set(not emoji_open:peek())
-				end,
-			},
-			ui.show(
-				function(): boolean
-					return emoji:get() ~= nil
-				end,
-				ds.Button {
-					ui.t("agents.edit.emoji_remove") :: any,
-					tone = "ghost",
-					size = "sm",
-					on_click = function()
-						emoji:set(nil)
-						emoji_open:set(false)
+			ui.presence(function(): string
+				-- A new agent's figure follows the colour picked, as it would be cast.
+				return if editing:get() then "own" else `new:{model.figure_for_new(hue:get()).shape}`
+			end, function(key: string): Node
+				if key == "own" then
+					return face
+				end
+				local shape = tonumber(string.sub(key, 5))
+				return ds.AgentCard.Face {
+					size = FACE,
+					name = function(): string
+						return name:get()
+					end,
+					shape = shape,
+					hue = shown_hue,
+					emoji = function(): string?
+						return emoji:get()
 					end,
 				}
-			),
+			end, { shrink = 0, aria_hidden = true }),
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$space.2",
+				ui.row {
+					role = "radiogroup",
+					label = ui.t("agents.edit.color"),
+					gap = "$space.1",
+					items = "center",
+					flex_wrap = true,
+					w_full = true,
+					table.unpack(swatches),
+				},
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ds.Button {
+						ui.t("agents.edit.emoji") :: any,
+						tone = "secondary",
+						size = "sm",
+						on_click = function()
+							emoji_open:set(not emoji_open:peek())
+						end,
+					},
+					ui.show(
+						function(): boolean
+							return emoji:get() ~= nil
+						end,
+						ds.Button {
+							ui.t("agents.edit.emoji_remove") :: any,
+							tone = "ghost",
+							size = "sm",
+							on_click = function()
+								emoji:set(nil)
+								emoji_open:set(false)
+							end,
+						}
+					),
+				},
+			},
 		},
 		ui.show(
 			function(): boolean
@@ -1149,7 +1196,7 @@ local function where(): Node
 			ui.column {
 				w_full = true,
 				gap = "$space.1",
-				ds.Text { ui.t("agents.edit.device"), style = "label", tone = "secondary" },
+				field_label(ui.t("agents.edit.device")),
 				ds.Text {
 					function(): string
 						local how = ui.t(`agents.place.{place:get()}`):get()
@@ -1170,7 +1217,7 @@ local function starts_with(): Node
 		id = "agent-edit-model",
 		w_full = true,
 		gap = "$space.2",
-		ds.Text { ui.t("agents.edit.model"), style = "label", tone = "secondary" },
+		field_label(ui.t("agents.edit.model")),
 		ui.row {
 			w_full = true,
 			items = "center",
@@ -1344,7 +1391,7 @@ local function apps(): Node
 		ui.column {
 			w_full = true,
 			gap = "$space.1",
-			ds.Text { ui.t("agents.edit.integrations"), style = "label", tone = "secondary" },
+			field_label(ui.t("agents.edit.integrations")),
 			ds.Text { ui.t("agents.edit.integrations_hint"), style = "caption", tone = "tertiary", wrap = true },
 		},
 		-- In a sandbox the connected accounts don't reach it yet; what is picked here is kept for when they do.
@@ -1444,7 +1491,7 @@ local function servers(): Node
 				grow = 1,
 				min_w = 0,
 				gap = "$space.1",
-				ds.Text { ui.t("agents.edit.servers"), style = "label", tone = "secondary" },
+				field_label(ui.t("agents.edit.servers")),
 				ds.Text { ui.t("agents.edit.servers_hint"), style = "caption", tone = "tertiary", wrap = true },
 			},
 			ds.Switch { value = every_server, label = ui.t("agents.edit.servers") },
@@ -1531,7 +1578,7 @@ local function team_where(): Node
 			ui.column {
 				w_full = true,
 				gap = "$space.1",
-				ds.Text { ui.t("agents.team.edit.device"), style = "label", tone = "secondary" },
+				field_label(ui.t("agents.team.edit.device")),
 				ds.Text {
 					function(): string
 						return team.device_name(device:get()) or device:get()
@@ -1818,7 +1865,7 @@ local function team_reach(): Node
 			ui.column {
 				w_full = true,
 				gap = "$space.1",
-				ds.Text { ui.t("agents.team.edit.apps"), style = "label", tone = "secondary" },
+				field_label(ui.t("agents.team.edit.apps")),
 				ds.Text { ui.t("agents.team.edit.apps_hint"), style = "caption", tone = "tertiary", wrap = true },
 			},
 			ui.show(
@@ -1983,10 +2030,7 @@ function M.Dialog(): Node
 			id = "agent-edit",
 			w_full = true,
 			gap = "$space.4",
-			colours(),
-			ui.show(function(): boolean
-				return editing:get() == nil
-			end, templates()),
+			-- What matters most first: who it is and what it is for, then what it can start from, then how it looks; what is set seldom last, folded away.
 			ds.TextField {
 				value = name,
 				label = ui.t("agents.edit.name"),
@@ -2007,6 +2051,10 @@ function M.Dialog(): Node
 				end,
 				w_full = true,
 			},
+			ui.show(function(): boolean
+				return editing:get() == nil
+			end, templates()),
+			colours(),
 			ds.Select {
 				value = group,
 				label = ui.t("agents.edit.group"),

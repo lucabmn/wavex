@@ -31,9 +31,13 @@
 		"text": {
 			"primary": "#ededef",
 			// Muted text is the primary at less opacity, not a grey: it takes
-			// the colour of whatever is behind it, glass or opaque.
-			"secondary": "alpha({text.primary}, 0.6)",
-			"tertiary": "alpha({text.primary}, 0.42)",
+			// the colour of whatever is behind it, glass or opaque. Both are
+			// read (a row's description, a placeholder), so both hold 4.5:1:
+			// tertiary at least 4.5 opaque (the window 5.7, a selected row
+			// 4.8, a tooltip 4.9) and frosted over a mid-grey desktop (card
+			// 4.8, field 4.7); secondary 8.3 on the window.
+			"secondary": "alpha({text.primary}, 0.7)",
+			"tertiary": "alpha({text.primary}, 0.56)",
 			"disabled": "alpha({text.primary}, 0.28)"
 		},
 		"border": "#ffffff12",
@@ -146,12 +150,12 @@
 			// An agent's status: a palette hue a state, light steps on the dark.
 			"status": {
 				"working": "{text.secondary}", "connecting": "{palette.blue.400}", "waiting": "{palette.gray.400}",
-				"input": "{palette.indigo.400}", "approval": "{palette.amber.400}", "plan": "{palette.violet.400}",
+				"input": "{palette.amber.400}", "approval": "{palette.amber.400}", "plan": "{palette.violet.400}",
 				"done": "{palette.emerald.400}", "failed": "{palette.red.400}", "limited": "{palette.orange.400}",
 				"woke": "{palette.yellow.400}",
 				"dot": {
 					"working": "{text.secondary}", "connecting": "{palette.blue.400}", "waiting": "{palette.gray.400}",
-					"input": "{palette.indigo.400}", "approval": "{palette.amber.400}", "plan": "{palette.violet.400}",
+					"input": "{palette.amber.400}", "approval": "{palette.amber.400}", "plan": "{palette.violet.400}",
 					"done": "{palette.emerald.400}", "failed": "{palette.red.400}", "limited": "{palette.orange.400}",
 					"woke": "{palette.yellow.400}"
 				}

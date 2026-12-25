@@ -43,7 +43,8 @@ local function notes(props: WrapProps): Node?
 		return nil
 	end
 	local function problem(): string?
-		return control.read(err)
+		local said = control.read(err)
+		return if said ~= nil and said ~= "" then said else nil
 	end
 	local count_node = nil
 	if count then
@@ -79,7 +80,7 @@ local function notes(props: WrapProps): Node?
 			color = tone,
 		}
 	end
-	return ui.row {
+	local line = ui.row {
 		gap = "$space.2",
 		items = "start",
 		ui.column {
@@ -106,6 +107,14 @@ local function notes(props: WrapProps): Node?
 		},
 		count_node,
 	}
+	-- An error alone, while there is none, takes no room: its empty line
+	-- kept the field's gap and set fields with one further apart.
+	if err and not hint and not count then
+		return ui.show(function(): boolean
+			return problem() ~= nil
+		end, line)
+	end
+	return line
 end
 
 function M.hint(text: any): Node

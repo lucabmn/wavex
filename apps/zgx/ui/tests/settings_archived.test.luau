@@ -282,13 +282,13 @@ test("a row's height is what the list was told, at every text size, with a line 
 	expect(chats(app)[1].h > at_13[1].h).to_be(true)
 end)
 
-test("the header's words and the groups' names sit on the cards' text edge", function()
+test("the header's words and the groups' names sit on the cards' edge", function()
 	local app = open()
 	local card = box(app, `{PAGE} >> role:group "Today"`)
 	local title = box(app, `{PAGE} >> role:heading "Archived"`)
 	local today = box(app, `{PAGE} >> role:heading "Today"`)
-	expect(math.abs(title.x - (card.x + 17)) < 0.5).to_be(true)
-	expect(math.abs(today.x - (card.x + 17)) < 0.5).to_be(true)
+	expect(math.abs(title.x - card.x) < 0.5).to_be(true)
+	expect(math.abs(today.x - card.x) < 0.5).to_be(true)
 	local wash = box(app, `{PAGE} >> role:group "Today" >> .catalog-row[1]`)
 	local first = box(app, row("Port the sidebar fold"))
 	expect(first.x).to_be(card.x + 1)
@@ -299,7 +299,8 @@ test("the header's words and the groups' names sit on the cards' text edge", fun
 	expect(math.abs(initial.x + initial.w / 2 - (card.x + 17 + 14)) < 1).to_be(true)
 	local delete = box(app, "#archived-delete-all")
 	expect(math.abs((delete.y + delete.h / 2) - (title.y + title.h / 2)) < 2).to_be(true)
-	expect(math.abs((delete.x + delete.w - 10) - (card.x + card.w - 17)) < 0.5).to_be(true)
+	-- Its words, not its box, end on the card's edge (as `flush = "end"` puts them): the ghost reaches 10 past it.
+	expect(math.abs((delete.x + delete.w - 10) - (card.x + card.w)) < 0.5).to_be(true)
 end)
 
 test("narrow, Delete all goes under the title", function()

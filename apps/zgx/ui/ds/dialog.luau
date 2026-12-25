@@ -197,7 +197,10 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 		},
 		if #children > 0
 			then ui.scroll {
-				w_full = true,
+				-- Stretched, not w_full: a full width with the margin given
+				-- back on both sides left the fields 2 × RING short of the
+				-- foot's buttons at the right.
+				self = "stretch",
 				h = content_height,
 				m = ui.raw(-RING, "a focus ring's reach, given back"),
 				fade = { 12, 12 },

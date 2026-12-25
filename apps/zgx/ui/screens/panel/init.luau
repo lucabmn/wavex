@@ -673,7 +673,16 @@ M.Panel = ui.component(function(props: Props): Node
 			if tab.kind == "side_chat" and Lanes then
 				return Lanes.tile(tab)
 			end
-			return ds.Tile { size = SLOT, inside = make_icon() }
+			-- The tab's own mark, bare: a globe or a terminal in a grey box said nothing the mark didn't.
+			return ui.div {
+				w = SLOT,
+				h = SLOT,
+				shrink = 0,
+				color = "$text.secondary",
+				items = "center",
+				justify = "center",
+				make_icon(),
+			}
 		end
 		chip_faces[id] = function(): Node
 			return ui.row {
@@ -873,7 +882,8 @@ M.Panel = ui.component(function(props: Props): Node
 								w = 6,
 								h = 6,
 								rounded = "$radius.full",
-								bg = "$accent",
+								-- Unsaved is a state, not a choice: the text's grey, not the accent.
+								bg = "$text.secondary",
 							}
 						end
 						return ui.div { id = `panel-tab-{id}-state`, SessionRow.state(which :: any) }

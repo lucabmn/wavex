@@ -343,6 +343,7 @@ local function search_files(query: string): any
 						label = paths.base_name(path),
 						section = locale.s(if recent then "shell.palette.recent_files" else "shell.palette.files"),
 						scope = "files",
+						named = true,
 						icon = "document",
 						hint = string.match(path, "^(.*)/[^/]*$"),
 						keywords = path,

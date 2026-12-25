@@ -290,7 +290,7 @@ local function row(e: state.Entry, _i: number, now: State<any>): Node
 				function(): string
 					return badge(now:get()) or ""
 				end,
-				tone = "accent",
+				tone = "neutral",
 				class = "theme-in-use",
 			}),
 			truncate = true,

@@ -66,13 +66,20 @@ test("expanded in a window too narrow for chat and panel, the panel alone shows"
 end)
 
 test("closed columns take no room, and nothing open hides nothing", function()
-	local f = fit.panels(700, 256, col(true, 1), CLOSED, CLOSED, false)
+	local f = fit.panels(900, 256, col(true, 1), CLOSED, CLOSED, false)
 	expect(f.sidebar).to_be(true)
 	expect(f.sidebar_limit).to_be(256)
 	f = fit.panels(500, 256, CLOSED, CLOSED, CLOSED, false)
 	expect(f.sidebar or f.right or f.files).to_be(false)
 	f = fit.panels(500, 256, col(true, 1), CLOSED, CLOSED, false)
 	expect(f.sidebar).to_be(false)
+end)
+
+test("in a narrow window the sidebar keeps to about a third, never below its least", function()
+	expect(fit.panels(760, 272, col(true, 1), CLOSED, CLOSED, false).sidebar_limit).to_be(243)
+	expect(fit.panels(640, 272, col(true, 1), CLOSED, CLOSED, false).sidebar_limit).to_be(fit.SIDEBAR_MIN)
+	expect(fit.panels(900, 272, col(true, 1), CLOSED, CLOSED, false).sidebar_limit).to_be(272)
+	expect(fit.panels(1440, 380, col(true, 1), CLOSED, CLOSED, false).sidebar_limit).to_be(380)
 end)
 
 local GAP = 4

@@ -222,7 +222,7 @@ test("an approval asked shows on its row, in place", function()
 	expect(docs).never.to_be_nil()
 	app:command("ask")
 	app:frames(20)
-	expect(row_text(app, "Write the docs")).to_contain("Pending Approval")
+	expect(row_text(app, "Write the docs")).to_contain("Pending approval")
 	expect(`docs @{node(app, SIDE, "button", "Write the docs")}`).to_be(`docs @{docs}`)
 end)
 

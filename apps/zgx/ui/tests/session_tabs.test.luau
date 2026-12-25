@@ -172,10 +172,9 @@ test("typing a trigger in a split opens one menu, not one for the hidden compose
 	app:frames(30)
 	local open_menus = 0
 	for line in app:tree():gmatch("[^\n]+") do
-		if line:find("#mention-popover", 1, true) or line:find("#mention-panel", 1, true) then
-			if not line:find(" hidden", 1, true) and line:find("#mention-panel", 1, true) then
-				open_menus += 1
-			end
+		-- The menu is the popover at the caret (once `#mention-panel`): one shown, the hidden composer's not.
+		if line:find("#mention-popover", 1, true) and not line:find(" hidden", 1, true) then
+			open_menus += 1
 		end
 	end
 	expect(open_menus).to_be(1)

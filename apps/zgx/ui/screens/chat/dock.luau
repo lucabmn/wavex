@@ -12,7 +12,9 @@ M.LIFT = 48
 function M.hero_offset(): number
 	return M.TITLE_H / 2 - M.LIFT
 end
-M.SIDES = ui.raw(32, "the composer's room from the page's edges")
+-- The composer's room from the page's edges, and the transcript's: the two share one column.
+M.SIDE = 32
+M.SIDES = ui.raw(M.SIDE, "the composer's room from the page's edges")
 
 function M.head(): number
 	return (ui.theme.get("wavex.files.head") :: number?) or 40

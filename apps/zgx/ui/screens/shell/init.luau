@@ -525,6 +525,21 @@ return function(): Node
 								local c = chat()
 								return c ~= nil and boxes.is_box(c.device)
 							end,
+							agent = function(): string?
+								local c = chat()
+								if not c or not c.harness or c.harness == "" then
+									return nil
+								end
+								local ok, agents = pcall(require, "@account/agents")
+								if ok and agents then
+									for _, a in (agents :: any).now:get().list or {} do
+										if a.id == c.harness and a.name ~= "" then
+											return a.name
+										end
+									end
+								end
+								return (c :: any).harness_name or nil
+							end,
 							waiting = function(): string?
 								local c = chat()
 								if not c or c.status ~= "waiting" then

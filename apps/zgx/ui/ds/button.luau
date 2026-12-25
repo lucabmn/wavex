@@ -6,7 +6,10 @@ local recipe = ui.variants {
 		font = "$font.sans",
 		weight = "$font.weight.medium",
 		cursor = "pointer",
-		disabled = { opacity = 0.4 },
+		-- Disabled is drawn back, not greyed out: the secondary's fill under the
+		-- tertiary ink, so a dead primary is quieter than the live ones beside it
+		-- (opacity over a near-white fill left a mid-grey block).
+		disabled = { bg = "$wavex.secondary.bg", color = "$text.tertiary", cursor = "default" },
 	},
 	variants = {
 		tone = {
@@ -27,6 +30,7 @@ local recipe = ui.variants {
 				color = "$text.secondary",
 				hover = { bg = "$wavex.secondary.bg", color = "$text.primary" },
 				active = { bg = "$wavex.secondary.hover", color = "$text.primary" },
+				disabled = { bg = "#00000000", color = "$text.tertiary", cursor = "default" },
 			},
 			accent = {
 				bg = "$accent",
@@ -69,6 +73,11 @@ export type Props = Merge<ContainerProps, {
 	shape: Shape?,
 	icon: boolean?,
 	busy: (State<boolean> | () -> boolean)?,
+	-- `flush = "end"` pulls a frameless button's words onto the row's right
+	-- edge (`"start"` onto its left): a margin of minus the size's padding,
+	-- so the hover fill reaches past the edge and the words line up with
+	-- the text above and below. Meant for ghost buttons at a row's end.
+	flush: ("start" | "end")?,
 	[number]: Child,
 }>
 
@@ -80,13 +89,23 @@ local INK: { [string]: string } = {
 	danger = "$wavex.destructive.text",
 }
 local SPIN: { [string]: number } = { sm = 12, md = 14, lg = 16 }
+-- The size recipe's px, as numbers: a flush button's margin cancels it.
+local PAD: { [string]: number } = { xs = 6, sm = 10, md = 12, lg = 24 }
 
 local status = require("@self/status")
 
 return function(props: Props): Node
 	local p = table.clone(props) :: any
 	p.variants = recipe { tone = props.tone, size = props.size, shape = props.shape, icon = props.icon }
-	p.tone, p.size, p.shape, p.icon, p.busy = nil, nil, nil, nil, nil
+	p.tone, p.size, p.shape, p.icon, p.busy, p.flush = nil, nil, nil, nil, nil, nil
+	if props.flush ~= nil and not props.icon then
+		local pull = ui.raw(-PAD[props.size or "md"], "the words on the row's edge, the hover fill past it")
+		if props.flush == "end" then
+			p.mr = pull
+		else
+			p.ml = pull
+		end
+	end
 	local given = props.busy
 	if given == nil then
 		return ui.button(p)

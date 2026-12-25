@@ -67,7 +67,7 @@ local function publish()
 			}
 			else { { id = "p1", name = "comet-native", device = "d", path = "/Users/me/comet-native", git = true } },
 		chats = {
-			{ id = "chat-1", title = "Parent", project = "p1", device = "d", branch = "wavex/panel-home", cwd = "/proj", status = "idle", updated = NOW, created = NOW - 3600, side_chats = #children },
+			{ id = "chat-1", title = "Parent", project = "p1", device = "d", agent = "claude", branch = "wavex/panel-home", cwd = "/proj", status = "idle", updated = NOW, created = NOW - 3600, side_chats = #children },
 			{ id = "chat-2", title = "On the devbox", device = "box", branch = "main", cwd = "/srv", updated = NOW, created = NOW - 3600 },
 		},
 		archived = {},

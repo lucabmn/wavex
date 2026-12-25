@@ -356,16 +356,6 @@ local function controls(t: state.Template, now: State<any>): Node
 		ui.show(function(): boolean
 			return unverified(now:get())
 		end, ds.Badge { ui.t("plugins.words.unverified"), tone = "warning", class = "template-unverified" }),
-		ui.show(function(): boolean
-			local v = now:get().version
-			return v ~= nil and v ~= ""
-		end, ds.Badge {
-			function(): string
-				return now:get().version or ""
-			end,
-			tone = "neutral",
-			tabular = true,
-		}),
 		ui.switch(function(): string
 			return if now:get().active then "using" else "use"
 		end, {
@@ -396,13 +386,17 @@ local function row(t: state.Template, _i: number, now: State<any>): Node
 			description = function(): string
 				return about(now:get())
 			end,
+			-- Author and version read as one quiet line, as on Plugins: the
+			-- version is a fact about the template, not a control.
 			byline = function(): string
-				return author(now:get())
+				local it: any = now:get()
+				local v = it.version
+				return if type(v) == "string" and v ~= "" then `{author(it)} · {v}` else author(it)
 			end,
 			lead = preview(t),
 			badge = ui.show(function(): boolean
 				return now:get().active == true
-			end, ds.Badge { ui.t("templates.page.in_use"), tone = "accent", class = "template-in-use" }),
+			end, ds.Badge { ui.t("templates.page.in_use"), tone = "neutral", class = "template-in-use" }),
 			detail = function(): string?
 				local it: any = now:get()
 				return if it.builtin then nil else words.update(it)

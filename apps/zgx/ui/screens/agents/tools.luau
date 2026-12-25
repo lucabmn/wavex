@@ -964,6 +964,8 @@ function M.Summary(props: { agent: string, on_manage: (() -> ())? }): Node
 			ui.t("agents.tools.manage") :: any,
 			tone = "ghost",
 			size = "sm",
+			-- Its word ends where the line's edge is; the button's inset hangs past it.
+			mr = ui.raw(-10, "a small button's inset, hung outside the line's edge"),
 			on_click = function()
 				if props.on_manage then
 					props.on_manage()

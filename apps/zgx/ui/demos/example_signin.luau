@@ -14,7 +14,7 @@ local STATES = {
 return {
 	id = "ex_signin",
 	title = "Sign in",
-	about = "Setup's first screen for someone signed out, as the app draws it beside its route: two words in the serif, three lines on what an account gives, a member's card, and in the footer the way to an account or on without one. Then the sign-in waiting on the browser, and one that didn't finish.",
+	about = "Setup's first screen for someone signed out, as the app draws it beside its route: a one-line title, three lines on what an account gives, and in the footer the way to an account or on without one. Then the sign-in waiting on the browser, and one that didn't finish.",
 	demo = function()
 		return kit.stage {
 			states = STATES,

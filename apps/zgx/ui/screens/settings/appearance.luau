@@ -67,6 +67,8 @@ local function font_picker(kind: "interface" | "code", value: State<string>, lab
 	return ds.Dropdown {
 		value = value :: any,
 		label = label,
+		-- Drawn as the selects below it are: one kind of control down the page.
+		tone = "field",
 		width = 280,
 		search = ui.t("settings.appearance.font_search"),
 		on_open = ask_fonts,
@@ -249,7 +251,6 @@ local function theme_row(kind: string): Node
 		control = ds.Select {
 			value = chosen,
 			name = label,
-			w = 220,
 			on_change = function(id: string)
 				themes.use_for(kind, id)
 			end,
@@ -370,7 +371,6 @@ function M.view(): Node
 					control = ds.Select {
 						value = ds.look.text_size,
 						name = ui.t("settings.appearance.text_size.label"),
-						w = 132,
 						options = function(): { any }
 							local out = {}
 							for _, n in ds.look.TEXT_SIZES do
@@ -391,7 +391,6 @@ function M.view(): Node
 					control = ds.Select {
 						value = prefs.code_font_size,
 						name = ui.t("settings.appearance.code_font_size.label"),
-						w = 112,
 						options = function(): { any }
 							local out = {}
 							for _, n in prefs.CODE_FONT_SIZES do
@@ -425,7 +424,6 @@ function M.view(): Node
 					control = ds.Select {
 						value = math_.face,
 						name = ui.t("settings.appearance.math_font.label"),
-						w = 180,
 						disabled = function(): boolean
 							return not math_.render:get()
 						end,
@@ -444,7 +442,6 @@ function M.view(): Node
 					control = ds.Select {
 						value = math_.size,
 						name = ui.t("settings.appearance.math_size.label"),
-						w = 112,
 						disabled = function(): boolean
 							return not math_.render:get()
 						end,
@@ -507,7 +504,6 @@ function M.view(): Node
 										local p = appearance.provider:get()
 										return if p then p.name else ""
 									end,
-									w = 180,
 									on_change = appearance.choose,
 									options = function(): { any }
 										return {

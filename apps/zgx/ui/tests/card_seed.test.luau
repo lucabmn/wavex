@@ -4,7 +4,8 @@ local HOLOS = { "aurora", "reverse", "secret", "starlight", "glyph" }
 local HASHES = {
 	{ input = "", hash = 2872998923 },
 	{ input = "a", hash = 444641715 },
-	{ input = "wavex", hash = 3920131753 },
+	-- As docs/card-vectors.json has it, which the backend's own test reads (edge/test/unit/card.test.ts): 3920131753 was a stale value there, corrected in a089f46.
+	{ input = "wavex", hash = 863706890 },
 	{ input = "user_test_0001:scene", hash = 62640894 },
 	{ input = "user_test_0001:holo", hash = 1378625095 },
 	{ input = "user_test_0001:sky", hash = 1678271501 },
@@ -35,6 +36,11 @@ local CARDS = {
 	{ id = "user_test_0002", scenes = 24, scene = 14, holo = 1, holoName = "reverse", sky = 2564363760 },
 	{ id = "user_test_0003", scenes = 40, scene = 19, holo = 1, holoName = "reverse", sky = 2941292855 },
 	{ id = "user_test_0004", scenes = 1, scene = 0, holo = 1, holoName = "reverse", sky = 2955699900 },
+	-- The backend's 26 scenes (edge/src/card.ts CARD_SCENES).
+	{ id = "user_test_0001", scenes = 26, scene = 4, holo = 0, holoName = "aurora", sky = 1678271501 },
+	{ id = "user_test_0002", scenes = 26, scene = 24, holo = 1, holoName = "reverse", sky = 2564363760 },
+	{ id = "user_scene26_a", scenes = 26, scene = 19, holo = 0, holoName = "aurora", sky = 375430436 },
+	{ id = "user_scene26_b", scenes = 26, scene = 7, holo = 3, holoName = "starlight", sky = 1703600698 },
 }
 
 test("the hash matches the backend's, input by input", function()

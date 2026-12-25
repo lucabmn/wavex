@@ -64,6 +64,10 @@ function M.view(): Node
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.activity.list_section"),
+			-- Off, the rows below stand back: this says why, once, above them.
+			ui.show(function(): boolean
+				return not activity.on:get()
+			end, ds.Hint { ui.t("settings.activity.off_hint"), px = ds.Settings.inset() }),
 			ds.Settings.Group {
 				while_on("working", {
 					label = ui.t("settings.activity.working.label"),
@@ -85,7 +89,6 @@ function M.view(): Node
 					control = ds.Select {
 						value = activity.archive_after,
 						name = ui.t("settings.activity.archive_after.label"),
-						w = 160,
 						options = archive_options,
 					},
 				}),

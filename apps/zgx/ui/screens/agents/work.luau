@@ -145,7 +145,8 @@ local function section(title: any, list: any, inbox: boolean?, footer: (() -> No
 					ds.Text { function() return tostring(#list:get()) end, style = "caption", tone = "tertiary", tabular = true },
 					ds.Icon { name = function() return if closed:get() then "alt-arrow-right" else "alt-arrow-down" end, size = 12, color = "$text.tertiary" },
 				},
-				ui.div { grow = 1, h = 1, bg = "$border" },
+				-- The rule ends on the page's edge, not where the rows' hover does.
+				ui.div { grow = 1, h = 1, bg = "$border", mr = if inbox then nil else "$space.2" },
 				if inbox then ds.IconButton {
 					id = "open-inbox", size = "md", tone = "quiet", icon = "arrow-up-right",
 					label = ui.t("agents.tabs.inbox"),
@@ -196,7 +197,9 @@ local function feed(starters: () -> Node): Node
 		return out
 	end)
 	return ui.column {
-		id = "team-feed", w_full = true, gap = "$space.5",
+		-- Its rows' hover hangs past the page's edge, so their words start where the title does.
+		id = "team-feed", gap = "$space.5",
+		ml = ui.raw(-8, "a row's own inset, hung outside the page's edge"), mr = ui.raw(-8, "a row's own inset, hung outside the page's edge"),
 		section(ui.t("agents.tabs.inbox"), needs.items, true),
 		section(ui.t("agents.board.lane.doing"), filtered("doing")),
 		section(ui.t("agents.work.stalled"), filtered("waiting")),
@@ -433,7 +436,8 @@ function M.Overview(menu: Node): Node
 							return ui.t(if stage.chief() then "agents.work.add" else "agents.office.create_chief"):get()
 						end,
 					},
-					ui.div { menu },
+					-- Its sign ends on the page's edge; the button's own inset hangs past it.
+					ui.div { mr = ui.raw(-8, "an icon button's inset, hung outside the page's edge"), menu },
 				},
 				composer(input),
 				ui.presence(function()

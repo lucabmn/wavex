@@ -542,8 +542,11 @@ local function side_switch(): Node
 				local n = agents.needing:get()
 				return if which == "agents" and n > 0 then ui.t("shell.sidebar.side.agents_needing", { n = n }):get() else ui.t(key):get()
 			end,
-			grow = 1, min_w = 0, basis = 0, h = 40, relative = true, items = "center", justify = "center",
-			cursor = "pointer", rounded = "$radius.md", hover = { bg = "$hover" }, active = { bg = "$pressed" },
+			-- Neutral: the chosen half wears the fill a chosen sidebar row wears, the other is quiet ink. No accent underline.
+			grow = 1, min_w = 0, basis = 0, h = 28, relative = true, items = "center", justify = "center",
+			cursor = "pointer", rounded = "$radius.lg",
+			bg = function() return if selected() then "$wavex.selected.flat.bg" else "#00000000" end,
+			hover = { bg = "$hover", color = "$text.primary" }, active = { bg = "$pressed" },
 			focus = control.ring,
 			on_click = function() activate(which) end,
 			on_key = function(e)
@@ -560,16 +563,11 @@ local function side_switch(): Node
 			end,
 			ui.row {
 				items = "center", justify = "center", gap = "$space.2", min_w = 0, w_full = true, color = ink,
-				ds.Icon { name = icon, size = 17 },
-				ui.text { ui.t(key), text_size = "$font.size.md", weight = "$font.weight.medium", color = ink, truncate = true, min_w = 0 },
+				ds.Icon { name = icon, size = 14 },
+				ui.text { ui.t(key), text_size = "$font.size.sm", weight = function() return if selected() then "$font.weight.medium" else "$font.weight.regular" end, color = ink, truncate = true, min_w = 0 },
 				if which == "agents" then ui.show(function() return agents.needing:get() > 0 end, function()
 					return ds.Count { n = function() return agents.needing:get() end, tone = "warning" }
 				end) else nil,
-			},
-			ui.div {
-				absolute = true, w_full = true, left = 0, bottom = 0,
-				h = 2, rounded = "$radius.full", pointer_events = "none",
-				bg = function() return if selected() then "$accent" else "#00000000" end,
 			},
 		}
 	end
@@ -581,7 +579,6 @@ local function side_switch(): Node
 			tab("chats", "chat-round-line", "shell.sidebar.chats"),
 			tab("agents", "bot", "shell.sidebar.agents"),
 		},
-		ui.div { w_full = true, h = 1, bg = "$border" },
 	}
 end
 -- The rail's: one button for each view, the one showing lit.
@@ -1226,14 +1223,15 @@ local function connection_line(): Node
 			id = "connection-line",
 			w_full = true,
 			shrink = 0,
-			px = "$space.2",
+			pr = "$space.2",
 			pb = "$space.2",
-			gap = "$wavex.space.tight",
 			items = "center",
+			-- Its sign in the rows' glyph slot, its words where every row's start.
 			ui.row {
 				shrink = 0,
-				w = 12,
+				w = ui.raw(30, "a sidebar row's glyph slot (ds/sidebar's SLOT)"),
 				items = "center",
+				justify = "center",
 				ui.presence(function(): string
 					return if connection() == "reconnecting" then "ring" else "dot"
 				end, function(glyph: string): Node
@@ -1300,18 +1298,26 @@ function star(): Node
 			id = "star-banner",
 			role = "link",
 			label = ui.t("shell.sidebar.star"),
+			-- A quiet row like the sidebar's own: glyph in the row's 30 slot, words where every row's start, tertiary ink. No wash.
 			w_full = true,
 			h = ui.raw(30, "a sidebar row's height (ds/sidebar's SLOT)"),
 			shrink = 0,
-			pl = "$space.2",
 			pr = "$space.1",
-			gap = "$wavex.space.tight",
 			items = "center",
 			rounded = "$radius.lg",
-			bg = "$wavex.tone.accent.wash",
-			hover = { bg = "$wavex.tone.accent.edge" },
-			color = "$wavex.tone.accent.ink",
+			hover = { bg = "$hover", color = "$text.secondary" },
+			color = "$text.tertiary",
 			cursor = "pointer",
+			focusable = true,
+			focus = control.ring,
+			on_key = function(e)
+				if e.key == "Enter" or e.key == " " then
+					ui.invoke("open_url", REPO)
+					away()
+					return true
+				end
+				return false
+			end,
 			on_click = function()
 				ui.invoke("open_url", REPO)
 				away()
@@ -1322,10 +1328,10 @@ function star(): Node
 				ui.invoke("open_url", REPO)
 				away()
 			end),
-			ui.div { shrink = 0, y = 0.5, ds.Icon { name = "star-bold", size = 12 } },
-			ui.text { ui.t("shell.sidebar.star"), grow = 1, min_w = 0, text_size = "$font.size.xs", weight = "$font.weight.medium" },
+			ui.row { shrink = 0, w = ui.raw(30, "a sidebar row's glyph slot (ds/sidebar's SLOT)"), h_full = true, items = "center", justify = "center", ds.Icon { name = "star", size = 16 } },
+			ui.text { ui.t("shell.sidebar.star"), grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm" },
 			ui.div {
-				theme = { wavex = { icon_button = { radius = control.nest("$radius.lg", "$space.1") } } },
+				theme = { wavex = { icon_button = { radius = control.nest("$radius.lg", 3) } } },
 				ds.IconButton { icon = "close", label = ui.t("common.dismiss"), tooltip = locale.s("common.dismiss"), size = "md", tone = "quiet", on_click = away },
 			},
 		}
@@ -2138,6 +2144,18 @@ M.Sidebar = ui.component(function(props: Props): Node
 		direct = props.direct,
 		loading = function(): boolean
 			return sessions.state:get() ~= "ready"
+		end,
+		unreachable = function(): boolean
+			return sessions.state:get() == "offline"
+		end,
+		-- The list comes from the engine: when it hasn't answered for long, starting it again is the way to ask again.
+		on_retry = function()
+			local update: any = boundary.load("@app/screens/engine/update")
+			if update then
+				update.call_restart():after(function() end, function(err: any)
+					print(`wavex-zgx: the engine didn't restart: {err}`)
+				end)
+			end
 		end,
 		island = props.island,
 		selected = shared.selected,

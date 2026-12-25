@@ -9,6 +9,7 @@ local locale = require("@self/locale")
 local ReplyPicture = require("@self/reply_picture")
 local FoldButton = require("@self/fold_button")
 local Tooltip = require("@self/tooltip")
+local motion = require("@self/motion")
 
 export type Kind = "exec" | "read" | "edit" | "write" | "search" | "glob" | "web" | "todo" | "agent" | "thought" | "cloud" | "git"
 export type Tool = {
@@ -367,7 +368,7 @@ local function thought_row(
 		ui.div {
 			w_full = true,
 			min_w = 0,
-			pl = ui.raw(GUTTER, "where a tool's words start, past the tree's gutter"),
+			pl = ui.raw(GLYPH_LEFT, "where a tool's glyph starts: a thought has none, so its words start on the edge the header's words and every row's glyph share"),
 			py = ui.raw((ROW - line) / 2, "the first line's middle on the branch, as a tool's line is"),
 			ui.column {
 				relative = true,
@@ -379,10 +380,6 @@ local function thought_row(
 					min_w = 0,
 					overflow = "hidden",
 					max_h = window,
-					layout = "height",
-					layout_clip = true,
-					layout_duration = 260,
-					layout_ease = "outQuart",
 					fade = fade,
 					ui.column {
 						ref = body,
@@ -401,24 +398,29 @@ local function thought_row(
 						},
 					},
 				},
-				ui.div {
+				-- The button sits in the flow after the words, not pinned to this column's bottom: the words' box above
+				-- lays out at its new size at once while only the space it takes eases, and what follows rides that
+				-- space. Pinned, the button sat at the new size's bottom while the text below eased (or was held by the
+				-- transcript's list), and the two parted for the length of the ease.
+				ui.column {
 					w_full = true,
 					shrink = 0,
+					justify = "end",
+					items = "start",
 					h = function(): number
 						return if long:get() then THOUGHT_ROOM else 0
 					end,
+					ui.show(
+						long,
+						FoldButton.FoldButton {
+							label = label,
+							open = is_open,
+							on_click = function()
+								set_open(not is_open())
+							end,
+						}
+					),
 				},
-				ui.show(
-					long,
-					FoldButton.FoldButton {
-						label = label,
-						open = is_open,
-						on_click = function()
-							set_open(not is_open())
-						end,
-						place = { absolute = true, left = 0, bottom = 0 },
-					}
-				),
 			},
 		},
 	}
@@ -806,13 +808,58 @@ return ui.component(function(props: Props): Node
 			return made()
 		end
 
+		-- The group opens and closes by easing its cap from where it stands to its content's height (or to nothing),
+		-- and only while it does: at rest the cap is the node's own, all of it or none. A `layout = "height"` here
+		-- eased every change of the content's size as well, a thought's Show all among them; the content laid out at
+		-- its new size at once while the space after it eased, so a thought's button parted from the text below for
+		-- the length of the ease (and hid under the clip while the transcript held a reply's end in place).
+		local box = ui.ref()
+		local content_h = 0
+		local starts_at: number? = nil
+		local opening_to: number? = nil
+		local run = 0
+		local was_open = opened:peek() and unfolded:peek()
+		local function ease(el: Element, from: number, to: number)
+			run += 1
+			local mine = run
+			opening_to = if to > 0 then to else nil
+			anime.animate(el, {
+				max_h = { from, to },
+				duration = FOLD,
+				ease = "outQuart",
+				onComplete = function()
+					if mine == run then
+						opening_to = nil
+						anime.utils.cleanInlineStyles(el, "max_h")
+					end
+				end,
+			})
+		end
+		ui.effect(function()
+			local want = opened:get() and unfolded:get()
+			if want == was_open then
+				return
+			end
+			was_open = want
+			local el = box:peek()
+			starts_at = nil
+			if not el or motion.reduced_now() then
+				return
+			end
+			local from = (el.height or 0) :: number
+			if want and content_h <= 0 then
+				-- Its rows mount with this change: the ease starts once they are measured.
+				starts_at = from
+				anime.utils.set(el, { max_h = from })
+				return
+			end
+			ease(el, from, if want then content_h else 0)
+		end)
+
 		return ui.column {
+			ref = box,
 			w_full = true,
 			overflow = "hidden",
-			layout = "height",
-			layout_clip = true,
-			layout_duration = FOLD,
-			layout_ease = "outQuart",
 			max_h = function(): number
 				return if opened:get() and unfolded:get() then 1e6 else 0
 			end,
@@ -823,23 +870,38 @@ return ui.component(function(props: Props): Node
 					end)
 				end
 			end,
-			if props.body
-				then ui.presence(function(): string?
-					return if mounted:get() then "body" else nil
-				end, function(): Node
-					return (props.body :: () -> Node)()
-				end, { w_full = true })
-				else ui.show(
-				mounted,
-				ui.list {
-					w_full = true,
-					virtualize = "ancestor",
-					data = tools,
-					key = "id",
-					heights = heights,
-					row = row_view,
-				}
-			),
+			ui.column {
+				w_full = true,
+				shrink = 0,
+				on_resize = function(size: { w: number, h: number })
+					content_h = size.h
+					local from, el = starts_at, box:peek()
+					if from and el and size.h > 0 then
+						starts_at = nil
+						ease(el, from, size.h)
+					elseif el and opening_to and math.abs(size.h - opening_to) >= 0.5 then
+						-- Rows measured on the way (a thought taller than its estimate): ease on to the height they came to.
+						ease(el, (el.height or 0) :: number, size.h)
+					end
+				end,
+				if props.body
+					then ui.presence(function(): string?
+						return if mounted:get() then "body" else nil
+					end, function(): Node
+						return (props.body :: () -> Node)()
+					end, { w_full = true })
+					else ui.show(
+					mounted,
+					ui.list {
+						w_full = true,
+						virtualize = "ancestor",
+						data = tools,
+						key = "id",
+						heights = heights,
+						row = row_view,
+					}
+				),
+			},
 		}
 	end)
 

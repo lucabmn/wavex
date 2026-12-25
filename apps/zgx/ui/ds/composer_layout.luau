@@ -98,7 +98,9 @@ function M.same_target(a: Geometry, b: Geometry): boolean
 end
 
 local function chrome_of(control_corner: number)
-	local inset = control_corner - CONTROL / 2
+	-- A round control sits in a round corner, concentric; a tighter corner than that leaves them no nearer the edge than
+	-- on the single line, so opening the box moves them nothing sideways.
+	local inset = math.max(INSET_LINE, control_corner - CONTROL / 2)
 	return {
 		inset = inset,
 		tray_inset = inset + M.BORDER,
@@ -134,7 +136,8 @@ function M.calculate(p: Input, previous_text_expanded: boolean): Geometry
 	local compact_line = math.clamp(math.max(LINE, line_height), LINE, ONE_LINE)
 	local natural_text = if p.sample then math.max(p.sample.wrapped_height, p.sample.line_height) else LINE
 	local natural_box = natural_text + TEXT_TOP + TEXT_BOTTOM
-	local box = math.clamp(natural_box, TEXT_MIN, TEXT_MAX)
+	-- Under a question or an approval the words are an aside to it: a line, growing as they're typed, not an empty page.
+	local box = math.clamp(natural_box, if p.asking then LINE + TEXT_TOP + TEXT_BOTTOM else TEXT_MIN, TEXT_MAX)
 	local head_adjustment = if head > 0 then head + p.header_gap - TEXT_TOP else 0
 	local height = if expanded then box + head_adjustment + chrome.actions_height + M.BORDER * 2 else ONE_LINE + M.BORDER * 2
 	local natural_height = if expanded then natural_box + head_adjustment + chrome.actions_height + M.BORDER * 2 else height

@@ -170,9 +170,9 @@ function M.refresh()
 	end
 end
 
--- How full a window is, as a level: below 80% plain, from 80% near its limit, from 95% at it.
+-- How full a window is, as a level: below 80% plain (the text's ink: a bar at rest is no accent), from 80% near its limit, from 95% at it.
 local function level(used: number): string
-	return if used >= 0.95 then "danger" elseif used >= 0.8 then "warning" else "accent"
+	return if used >= 0.95 then "danger" elseif used >= 0.8 then "warning" else "neutral"
 end
 
 -- When a window starts over, in words: "Resets in 42 min", "Resets in 3 h · 2:00 pm", "Resets Mon 2:00 pm", "Resets Dec 20".
@@ -204,26 +204,25 @@ local function level_words(used: number): string?
 	return nil
 end
 
--- One window: its name and share on a line, the bar under it, and when it resets under that; past 80% the share takes a warning's ink and a sign, and the line says so in words.
+-- One window. Wide, on one line, in columns every account shares: its name, the bar, the share, and how it stands (near
+-- or at its limit, in words) with when it starts over; so down the page the bars, the shares and the times line up and an
+-- account running short shows at a glance. Narrow, the same stacked: name and share, the bar, then the words.
+local LABEL_W = 128
+local SHARE_W = 56
+local WHEN_W = 248
 local function window_row(w: Window): Node
 	local tone = level(w.used)
-	local warned = tone ~= "accent"
-	return ui.column {
-		class = "usage-window",
-		w_full = true,
-		gap = "$space.1",
-		ui.row {
-			w_full = true,
-			h = 20,
+	local warned = tone ~= "neutral"
+	local ink = if warned then `$wavex.tone.{tone}.ink` else "$text.primary"
+	local function label(): Node
+		return ds.Text { w.label, style = "caption", tone = "secondary", literal = true, truncate = true, min_w = 0, grow = 1 }
+	end
+	local function share(): Node
+		return ui.row {
+			shrink = 0,
+			gap = "$space.1",
 			items = "center",
-			gap = "$space.2",
-			ds.Text { w.label, style = "caption", tone = "secondary", literal = true, truncate = true, grow = 1, min_w = 0 },
-			if warned
-				then ui.div {
-					color = `$wavex.tone.{tone}.ink`,
-					ds.Icon { name = "danger-triangle", size = 12 },
-				}
-				else nil,
+			if warned then ui.div { color = ink, ds.Icon { name = "danger-triangle", size = 12 } } else nil,
 			ui.text {
 				model.percent(w.used),
 				literal = true,
@@ -231,17 +230,21 @@ local function window_row(w: Window): Node
 				shrink = 0,
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
-				color = if warned then `$wavex.tone.{tone}.ink` else "$text.primary",
+				color = ink,
 			},
-		},
-		parts.bar(function(): number
+		}
+	end
+	local function bar(): Node
+		return parts.bar(function(): number
 			return w.used
 		end, function(): string
 			return tone
-		end, ui.t("usage.limits.window_said", { label = w.label, percent = model.percent(w.used) }):get()),
-		ui.row {
+		end, ui.t("usage.limits.window_said", { label = w.label, percent = model.percent(w.used) }):get())
+	end
+	local function when(): Node
+		return ui.row {
 			w_full = true,
-			h = 18,
+			min_w = 0,
 			items = "center",
 			gap = "$space.1",
 			if warned
@@ -249,9 +252,9 @@ local function window_row(w: Window): Node
 					level_words(w.used) or "",
 					literal = true,
 					shrink = 0,
-					text_size = "$font.size.xs",
+					text_size = "$font.size.sm",
 					weight = "$font.weight.medium",
-					color = `$wavex.tone.{tone}.ink`,
+					color = ink,
 				}
 				else nil,
 			ui.text {
@@ -268,8 +271,36 @@ local function window_row(w: Window): Node
 				text_size = "$font.size.xs",
 				color = "$text.tertiary",
 			},
-		},
-	}
+		}
+	end
+	return ui.presence(function(): string
+		return if parts.wide() then "wide" else "narrow"
+	end, function(shape: string): Node
+		if shape == "wide" then
+			return ui.row {
+				class = "usage-window",
+				w_full = true,
+				h = 24,
+				items = "center",
+				gap = "$space.3",
+				ui.row { w = LABEL_W, shrink = 0, min_w = 0, items = "center", label() },
+				ui.column { grow = 1, basis = 0, min_w = 0, bar() },
+				ui.row { w = SHARE_W, shrink = 0, justify = "end", items = "center", share() },
+				ui.row { w = WHEN_W, shrink = 0, min_w = 0, items = "center", when() },
+			}
+		end
+		return ui.column {
+			class = "usage-window",
+			w_full = true,
+			gap = "$space.1",
+			ui.row { w_full = true, h = 20, items = "center", gap = "$space.2", label(), share() },
+			bar(),
+			-- A window that never starts over (a credit) has no line under it.
+			ui.show(function(): boolean
+				return warned or resets_words(w.resets, model.clock:get()) ~= nil
+			end, ui.row { w_full = true, h = 18, items = "center", when() }),
+		}
+	end, { w_full = true })
 end
 
 -- When each account shown was last asked, by its id: a provider asked again moves this, and the line that says so, not the
@@ -299,7 +330,7 @@ local function badge_row(a: Account, key: string): Node
 				weight = "$font.weight.medium",
 			},
 		if a.plan ~= "" then ds.Badge { a.plan, tone = "neutral" } else nil,
-		if a.active then ds.Badge { ui.t("usage.limits.in_use") :: any, tone = "accent" } else nil,
+		if a.active then ds.Badge { ui.t("usage.limits.in_use") :: any, tone = "neutral" } else nil,
 		ui.div { grow = 1 },
 		if a.fetched
 			then ui.text {
@@ -359,7 +390,7 @@ local function error_row(a: Account): Node
 		gap = "$space.2",
 		ui.div { color = "$wavex.tone.warning.ink", ds.Icon { name = "danger-triangle", size = 14 } },
 		ds.Text { a.error or "", style = "caption", tone = "secondary", literal = true, wrap = true, grow = 1, min_w = 0 },
-		ds.Button { ui.t("common.try_again") :: any, tone = "ghost", size = "sm", on_click = M.refresh },
+		ds.Button { ui.t("common.try_again") :: any, tone = "ghost", flush = "end", size = "sm", on_click = M.refresh },
 	}
 end
 
@@ -428,7 +459,6 @@ local function provider_block(p: Provider): Node
 		role = "group",
 		label = p.name,
 		w_full = true,
-		h_full = true,
 		p = "$space.4",
 		ui.column(inner),
 	}
@@ -457,7 +487,6 @@ local function cloud_block(): Node
 		role = "group",
 		label = ui.t("usage.limits.cloud"),
 		w_full = true,
-		h_full = true,
 		p = "$space.4",
 		ui.column {
 			w_full = true,
@@ -516,27 +545,14 @@ local function signature(list: { Provider }): string
 	return table.concat(out, ";")
 end
 
--- Pairs the blocks into rows of two (one in a row when narrow), each row as tall as its taller block, so their edges line up.
+-- The blocks one under another, each as tall as it is: side by side, two of unlike length left a hole beside the shorter,
+-- and the windows' columns line up only in one column.
 local function grid(blocks: { () -> Node }): Node
-	return ui.presence(function(): string
-		return if parts.wide() then "2" else "1"
-	end, function(cols: string): Node
-		local n = tonumber(cols) :: number
-		local rows: { [any]: any } = { w_full = true, gap = "$space.3" }
-		local i = 1
-		while i <= #blocks do
-			local row: { [any]: any } = { w_full = true, gap = "$space.3", items = "stretch" }
-			for j = i, math.min(i + n - 1, #blocks) do
-				table.insert(row, ui.column { grow = 1, basis = 0, min_w = 0, blocks[j]() })
-			end
-			if n == 2 and i + 1 > #blocks then
-				table.insert(row, ui.div { grow = 1, basis = 0, min_w = 0 })
-			end
-			table.insert(rows, ui.row(row))
-			i += n
-		end
-		return ui.column(rows)
-	end, { w_full = true })
+	local rows: { [any]: any } = { w_full = true, gap = "$space.3" }
+	for _, block in blocks do
+		table.insert(rows, block())
+	end
+	return ui.column(rows)
 end
 
 function M.Section(): Node
@@ -568,6 +584,7 @@ function M.Section(): Node
 			id = "usage-manage-providers",
 			ui.t("usage.limits.manage") :: any,
 			tone = "ghost",
+			flush = "end",
 			size = "sm",
 			on_click = function()
 				route.settings("providers")

@@ -218,12 +218,9 @@ function M.show(key: string)
 		all[key] = nil
 		kept:set(all)
 		here:set(key)
-		ComposerAtoms.apply(
-			M.text,
-			M.atoms,
-			if now then now.text else "",
-			if now and type(now.atoms) == "table" then now.atoms else {}
-		)
+		-- The chat's draft comes back with the caret at its end, not where the last chat's stood.
+		local text = if now and type(now.text) == "string" then now.text else ""
+		ComposerAtoms.apply(M.text, M.atoms, text, if now and type(now.atoms) == "table" then now.atoms else {}, nil, #text)
 		M.cargo:set(if now then now.cargo else {})
 		M.quotes:set(if now and now.quotes then now.quotes else {})
 		M.chosen:set(if now and now.chosen then now.chosen else {})
@@ -293,6 +290,77 @@ function M.lay(d: { text: string, atoms: { ComposerAtoms.AtomEntry }?, cargo: { 
 		end
 	end)
 	M.focus:add(1)
+end
+
+export type GivenBack = { text: string, atoms: { ComposerAtoms.AtomEntry }?, cargo: { any }?, quotes: { [string]: string }? }
+
+-- Words handed back (a send that didn't go, a held message taken back) joined to what a field holds: alone they are
+-- the field; after words typed since, they follow those after a blank line, their mentions moved along, so nothing is
+-- lost and nothing typed moves.
+local function joined(here_text: string, here_atoms: { ComposerAtoms.AtomEntry }, d: GivenBack): (string, { ComposerAtoms.AtomEntry })
+	local atoms = if type(d.atoms) == "table" then d.atoms else {}
+	if here_text == "" then
+		return d.text, atoms
+	end
+	local combined = table.clone(here_atoms)
+	for _, a in ComposerAtoms.shift(atoms, ComposerAtoms.char_len(here_text .. "\n\n")) do
+		table.insert(combined, a)
+	end
+	return `{here_text}\n\n{d.text}`, combined
+end
+M.joined = joined
+
+local function with_quotes(was: { [string]: string }?, more: { [string]: string }?): { [string]: string }
+	local out = table.clone(was or {})
+	for line, passage in more or {} do
+		out[line] = passage
+	end
+	return out
+end
+
+-- Into a field of its own (a side chat's): an empty field takes the words with the caret at their end; a field typed
+-- in since keeps its caret where it was.
+function M.give_back_into(
+	text_state: State<string>,
+	atoms_state: State<{ ComposerAtoms.AtomEntry }>,
+	quotes_state: State<{ [string]: string }>?,
+	d: GivenBack
+)
+	if d.text == "" and d.quotes == nil then
+		return
+	end
+	local here_text = text_state:peek()
+	local next_text, next_atoms = joined(here_text, ComposerAtoms.live(atoms_state), d)
+	ui.batch(function()
+		if d.text ~= "" then
+			ComposerAtoms.apply(text_state, atoms_state, next_text, next_atoms, nil, if here_text == "" then #next_text else nil)
+		end
+		if quotes_state and d.quotes then
+			quotes_state:set(with_quotes(quotes_state:peek(), d.quotes))
+		end
+	end)
+end
+
+-- Into the draft of the chat the words came from (`key`, as `M.showing` names it), shown or kept, never into
+-- whichever chat is open now; its files go back with them.
+function M.give_back(key: string, d: GivenBack)
+	if here:peek() == key then
+		M.give_back_into(M.text, M.atoms, M.quotes, d)
+	elseif d.text ~= "" or d.quotes ~= nil then
+		local all = table.clone(kept:peek())
+		local was = table.clone(all[key] or { text = "", cargo = {}, quotes = {} })
+		local was_text = if type(was.text) == "string" then was.text else ""
+		local was_atoms = if type(was.atoms) == "table" then was.atoms else {}
+		if d.text ~= "" then
+			was.text, was.atoms = joined(was_text, was_atoms, d)
+		end
+		was.quotes = with_quotes(was.quotes, d.quotes)
+		all[key] = was
+		kept:set(all)
+	end
+	if d.cargo and #d.cargo > 0 then
+		M.restore_cargo_of(key, d.cargo)
+	end
 end
 
 function M.mention(q: Quote.Quote)

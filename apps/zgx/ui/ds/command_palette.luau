@@ -51,6 +51,8 @@ export type Item = {
 	run: (() -> ())?,
 	verb: string?,
 	alt: Alt?,
+	-- A search found it by its name (a file), not by what is in it: what's typed is weighed against the name as for any other row.
+	named: boolean?,
 }
 export type Note = { title: string, hint: string? }
 export type Page = {
@@ -431,7 +433,7 @@ local function marked(text: string, at: { number }?, style: TextStyle): Node
 				piece,
 				literal = true,
 				color = "$wavex.match.ink",
-				weight = "$font.weight.semibold" :: any,
+				weight = "$font.weight.medium" :: any,
 				bg = "$wavex.match.wash",
 				radius = 3,
 				padding = { 0, 1 },
@@ -678,6 +680,14 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				n_kind[kind] = (n_kind[kind] or 0) + 1
 				if sc == "all" or kind == sc then
 					local fs = 150 - i * 0.01
+					-- What the search found is weighed as the rest are where its name matches what's typed: a file named as typed stands with the commands named so, not under every loose match (and off the list's end).
+					if #terms > 0 and item.named then
+						local got, hits = score(item, terms)
+						if got and got - #item.label * 0.05 > fs then
+							fs = got - #item.label * 0.05 - i * 0.01
+							new_hits[item.id] = hits :: any
+						end
+					end
 					local order = if #terms == 0 then -1e6 + i else 1e6 + i
 					table.insert(found, { item = item, score = fs, order = order, rank = math.floor(fs * 100) * 1e10 })
 				end
@@ -717,7 +727,8 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					end
 					for _, id in used do
 						local h = by[id]
-						if h and not taken[h.item] and #recent_s.hits < RECENT then
+						-- A file stays in its own recent list, which already puts those open in the panel first: one place for it, not two.
+						if h and not taken[h.item] and scope_of(h.item) ~= "files" and #recent_s.hits < RECENT then
 							table.insert(recent_s.hits, h)
 							taken[h.item] = true
 						end

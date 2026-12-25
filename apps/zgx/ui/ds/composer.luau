@@ -223,7 +223,7 @@ local PLACE_CHEVRON = 14
 local CHIP_H, CHIP_RADIUS = 24, "$radius.lg"
 local LIFT = "$wavex.space.hair"
 type Folded = { level: number, access_at: { [string]: number }, where_icon: number?, model_at: { [string]: number }? }
-local FOOTER_SIDES, FOOTER_GAP = 20, 4
+local FOOTER_GAP = 4
 local function head_gap(): number
 	local v = ui.theme.get("wavex.composer.chip.below")
 	return if type(v) == "number" then v else 12
@@ -927,7 +927,7 @@ local function place_line(p: Place): { Child }
 			fade = 16,
 		}),
 		ui.show(function(): boolean
-			return unfolded() and p.in_project()
+			return unfolded() and p.in_project() and p.branch() ~= ""
 		end, ui.row {
 			shrink = 1000,
 			min_w = function(): number
@@ -955,29 +955,6 @@ local function place_line(p: Place): { Child }
 		}),
 	}
 end
-
-local software = require("@self/prefers").software
-local lazy_shader = require("@self/lazy_shader")
-local VOICE = lazy_shader(function()
-	return ui.shader([[
-fn fill(input: FillInput) -> vec4<f32> {
- let ink = input.params[0];
- let n = floor(input.size.x / 4.0);
- let x = input.p.x / input.size.x * n;
- let i = floor(x);
- let fx = fract(x);
- if (fx < 0.2 || fx > 0.8) { return vec4(0.0); }
- let t = input.time;
- let a1 = 0.5 + 0.5 * sin(i * 1.71 + t * 7.3);
- let a2 = 0.5 + 0.5 * sin(i * 0.37 - t * 2.9 + 1.3);
- let env = 0.55 + 0.45 * sin(t * 1.9 + i * 0.11);
- let h = 0.12 + 0.88 * a1 * a2 * env;
- let y = abs(input.p.y / input.size.y - 0.5) * 2.0;
- let a = clamp((h - y) * input.size.y * 0.5 * input.scale, 0.0, 1.0);
- return vec4(ink.rgb, ink.a * a);
-}
-]], { fps = 30 })
-end)
 
 local lightboxes = 0
 
@@ -1123,7 +1100,15 @@ return ui.component(function(props: Props): Node
 			return
 		end
 		local text = value:peek()
-		if asking() then
+		if approval() ~= nil then
+			-- Words typed under an approval say what to do instead: the command is denied and they go as the next message.
+			if not string.find(text, "%S") then
+				return
+			end
+			if props.on_deny then
+				props.on_deny()
+			end
+		elseif asking() then
 			answer()
 			return
 		end
@@ -1279,22 +1264,20 @@ return ui.component(function(props: Props): Node
 	end
 
 	local attach = ui.show(dictating, Button {
-		tone = "secondary",
-		shape = "pill",
+		tone = "ghost",
 		size = "sm",
 		icon = true,
 		label = locale.t("ds.composer.cancel_dictation"),
 		on_click = props.on_cancel_dictation,
 		Icon { name = "close", size = 16 },
 	}, Button {
-		tone = "secondary",
-		shape = "pill",
+		tone = "ghost",
 		size = "sm",
 		icon = true,
 		label = locale.t("ds.composer.attach"),
 		disabled = disabled,
 		on_click = props.on_attach,
-		Icon { name = "plus", size = 18 },
+		Icon { name = "plus", size = 16 },
 	})
 	local function side(): string
 		local below = props.menus_below
@@ -1355,7 +1338,10 @@ return ui.component(function(props: Props): Node
 		end
 		model_at[model_fold(level)] = m
 		local chips = (if props.branch then 1 else 0) + (if props.access then 1 else 0)
-		local room = f - FOOTER_SIDES - FOOTER_GAP * math.max(chips, 1) - (r - m)
+		-- The footer's own padding: the tray's inset on the tray, none under a bare field.
+		local over_art = props.over_art
+		local sides = if over_art and over_art() then view_geometry:get().tray_inset * 2 else 0
+		local room = f - sides - FOOTER_GAP * math.max(chips, 1) - (r - m)
 		local function needs(lv: number): number?
 			local left = left_fold(lv)
 			local access_w = access_at[math.min(left, 2)]
@@ -1456,7 +1442,6 @@ return ui.component(function(props: Props): Node
 	end
 	local mic = ui.show(dictating, Button {
 		tone = "accent",
-		shape = "pill",
 		size = "sm",
 		icon = true,
 		label = locale.t("ds.composer.stop_dictating"),
@@ -1464,13 +1449,12 @@ return ui.component(function(props: Props): Node
 		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$accent.text" },
 	}, Button {
 		tone = "ghost",
-		shape = "pill",
 		size = "sm",
 		icon = true,
 		label = locale.t("ds.composer.dictate"),
 		disabled = disabled,
 		on_click = props.on_dictate,
-		Icon { name = "microphone", size = 18 },
+		Icon { name = "microphone", size = 16 },
 	})
 	local function send_control(): Node
 		return Button {
@@ -1485,7 +1469,7 @@ return ui.component(function(props: Props): Node
 			end,
 			on_press = if spoken then spoken.on_send_press else nil,
 			on_click = send,
-			Icon { name = "arrow-up", size = 14 },
+			Icon { name = "arrow-up", size = 16 },
 		}
 	end
 	local send_button = ui.show(
@@ -1512,6 +1496,16 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_stop,
 		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$wavex.primary.text" },
 	}
+	-- A button's key, said after its word in the button's own ink, a step back.
+	local function key_hint(keys: string): Node
+		return ui.text {
+			ui.shortcut_text(keys),
+			aria_hidden = true,
+			opacity = 0.7,
+			text_size = "$font.size.xs",
+			line_height = "$font.line.xs",
+		}
+	end
 	local function ask_controls(): Node
 		return ui.row {
 			gap = "$space.2",
@@ -1524,7 +1518,6 @@ return ui.component(function(props: Props): Node
 				return question() ~= nil
 			end, Button {
 				size = "sm",
-				shape = "pill",
 				label = function()
 					local q = question()
 					return locale.s(if q and q.pages and (q.page or 1) < q.pages then "ds.composer.next" else "ds.composer.submit")
@@ -1533,11 +1526,16 @@ return ui.component(function(props: Props): Node
 					return not can_answer()
 				end,
 				on_click = answer,
-				ui.text {
-					function()
-						local q = question()
-						return locale.s(if q and q.pages and (q.page or 1) < q.pages then "ds.composer.next" else "ds.composer.submit")
-					end,
+				ui.row {
+					gap = "$space.2",
+					items = "center",
+					ui.text {
+						function()
+							local q = question()
+							return locale.s(if q and q.pages and (q.page or 1) < q.pages then "ds.composer.next" else "ds.composer.submit")
+						end,
+					},
+					key_hint("enter"),
 				},
 			}),
 			ui.show(function()
@@ -1546,7 +1544,26 @@ return ui.component(function(props: Props): Node
 				hook = false,
 				gap = "$space.2",
 				items = "center",
-				Button { locale.t("ds.composer.deny"), size = "sm", tone = "ghost", on_click = props.on_deny },
+				Button {
+					size = "sm",
+					tone = "ghost",
+					label = locale.t("ds.composer.deny"),
+					ui.row {
+						gap = "$space.2",
+						items = "center",
+						ui.text { locale.t("ds.composer.deny") },
+						ui.show(function(): boolean
+							return not has_text()
+						end, key_hint("escape")),
+					},
+					on_click = function()
+						if has_text() then
+							send()
+						elseif props.on_deny then
+							props.on_deny()
+						end
+					end,
+				},
 				ui.show(
 					function(): boolean
 						local always = props.can_always
@@ -1567,9 +1584,16 @@ return ui.component(function(props: Props): Node
 					}
 				),
 				Button {
-					locale.t("ds.composer.allow"),
 					size = "sm",
-					shape = "pill",
+					label = locale.t("ds.composer.allow"),
+					ui.row {
+						gap = "$space.2",
+						items = "center",
+						ui.text { locale.t("ds.composer.allow") },
+						ui.show(function(): boolean
+							return not has_text()
+						end, key_hint("cmd+enter")),
+					},
 					on_click = function()
 						if props.on_approve then
 							props.on_approve("once")
@@ -1639,15 +1663,14 @@ return ui.component(function(props: Props): Node
 						shrink = 0,
 						rounded = "$radius.full",
 						bg = "$wavex.composer.voice.ink",
-						opacity = if software then 1 else ui.loop { from = 0.35, to = 1, duration = 900, fps = 30 },
 					},
+					-- The voice's own levels where the recorder gives them; without them a still line, not a wave that says nothing.
 					if spoken and spoken.levels and spoken.phase then require("@self/voice_wave").VoiceWave { levels = spoken.levels, phase = spoken.phase } else ui.div {
 						grow = 1,
 						h = 16,
 						min_w = 24,
-						bg_shader = VOICE(),
-						shader_clock = not software,
-						shader_params = { ui.theme.get("wavex.composer.voice.ink"), { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+						items = "center",
+						ui.div { w_full = true, h = 1, bg = "$wavex.composer.voice.ink", opacity = 0.5 },
 					},
 					ui.text {
 						clock,
@@ -1982,7 +2005,8 @@ return ui.component(function(props: Props): Node
 				on_drop = if props.atoms then on_chip_drop else nil,
 				label = locale.t("ds.composer.message"),
 				placeholder = placeholder,
-				placeholder_color = "$text.tertiary",
+				-- Said to a reader; drawn by the text beside the caret below.
+				placeholder_color = "#00000000",
 				read_only = disabled,
 				absolute = true,
 				left = 0,
@@ -2063,6 +2087,18 @@ return ui.component(function(props: Props): Node
 					if m.keys(e) then
 						return true
 					end
+					-- An approval's own keys, while nothing is typed under it: ⌘/Ctrl+Enter allows once, Escape denies (shown on its buttons).
+					if approval() ~= nil and not has_text() then
+						if e.key == "Enter" and e.cmd and not e.shift and not e.alt then
+							if props.on_approve then
+								props.on_approve("once")
+							end
+							return true
+						elseif e.key == "Escape" and not e.shift and not e.cmd and not e.alt and props.on_deny then
+							props.on_deny()
+							return true
+						end
+					end
 					local q = question()
 					if q then
 						local d = string.match(e.key, "^(%d)$")
@@ -2142,6 +2178,26 @@ return ui.component(function(props: Props): Node
 					return false
 				end,
 			}, { takes_paste = props.on_paste_image ~= nil or props.on_files ~= nil })),
+			-- The placeholder starts past the caret, so the caret stands before its first letter and not on it.
+			ui.show(function(): boolean
+				return Draft.size(value) == 0
+			end, ui.text {
+				placeholder,
+				id = "composer-placeholder",
+				absolute = true,
+				left = function(): number
+					local w = ui.theme.get("wavex.composer.caret_width")
+					return ui.raw((if type(w) == "number" then w else 2) + 2, "the caret's width and a hair")
+				end,
+				top = 0,
+				right = 0,
+				pointer_events = "none",
+				aria_hidden = true,
+				truncate = true,
+				text_size = "$wavex.composer.text",
+				line_height = "$wavex.composer.line",
+				color = "$text.tertiary",
+			}),
 			-- The mention menu's mark, over the text from its top left, where the mention being typed begins.
 			ui.div {
 				absolute = true,
@@ -2347,7 +2403,8 @@ return ui.component(function(props: Props): Node
 							end,
 							branch = function(): string
 								local f = fixed()
-								return if f and f.name then f.name else locale.s("ds.composer.branch.no_ref")
+								-- A session whose branch isn't known says nothing of it rather than a word that means nothing.
+								return if f and f.name then f.name else ""
 							end,
 							glyph = function(): Icon.Name?
 								local f = fixed()
@@ -2388,7 +2445,11 @@ return ui.component(function(props: Props): Node
 				return if on_tray() then `${TRAY_GAP}` else 0
 			end :: any,
 			px = function(): any
-				return if on_tray() then ui.raw(view_geometry:get().tray_inset, "the pill's controls' inset") else "$wavex.space.snug"
+				return if on_tray() then ui.raw(view_geometry:get().tray_inset, "the pill's controls' inset") else 0
+			end :: any,
+			-- Under the field its chips' words stand on the field's own edges, as the transcript's do above it; their washes hang past.
+			mx = function(): any
+				return if on_tray() then 0 else ui.raw(-6, "a chip's inset ($wavex.space.tight): its glyph on the field's edge")
 			end :: any,
 			items = "center",
 			gap = "$space.1",

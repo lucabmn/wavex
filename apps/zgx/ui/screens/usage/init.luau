@@ -266,7 +266,13 @@ function M.Page(): Node
 							parts.width:set(size.w)
 						end
 					end,
-					ui.column { w_full = true, gap = "$space.6", head(), limits.Section(), hubs.Section() },
+					ui.column {
+						w_full = true,
+						gap = "$space.6",
+						head(),
+						-- Hubs stand under the plan limits, their own gap with them: none, and nothing is left between.
+						ui.column { w_full = true, limits.Section(), hubs.Section() },
+					},
 					report_sections(),
 				},
 			},

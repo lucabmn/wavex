@@ -264,7 +264,6 @@ local function provider_block(hub: usage_hubs.Hub, g: usage_hubs.Group): Node
 		role = "group",
 		label = g.name,
 		w_full = true,
-		h_full = true,
 		p = "$space.4",
 		ui.column(inner),
 	}
@@ -390,7 +389,7 @@ function M.Section(): Node
 			if key == "none" then
 				return ui.div {}
 			end
-			local sections: { [any]: any } = { w_full = true, gap = "$space.6" }
+			local sections: { [any]: any } = { w_full = true, gap = "$space.6", pt = "$space.6" }
 			for _, h in hubs:peek() do
 				table.insert(sections, hub_section(h))
 			end

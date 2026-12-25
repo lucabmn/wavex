@@ -13,6 +13,8 @@ M.RAIL = 212
 local FOOTER = 64
 local ROUTE_ROW = 32
 local BRAND = 20
+-- Setup's controls are a step taller than the app's, and all of a row's are the same.
+M.CONTROL_H = 40
 
 export type Rail = {
 	steps: () -> { string },
@@ -309,7 +311,8 @@ local function heading(props: FormProps): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.2",
-		Text { props.title, style = "serif", wrap = true, heading = 1 },
+		-- The app's own title, as on every page after setup: no face of its own here.
+		Text { props.title, style = "title", wrap = true, heading = 1 },
 		if props.body
 			then ui.text {
 				props.body,
@@ -424,6 +427,8 @@ function M.Forward(props: Forward): Node
 			end,
 			tone = "primary",
 			px = "$space.4",
+			size = "lg",
+			text_size = "$font.size.md",
 			max_w = props.max_w,
 			disabled = props.disabled,
 			on_click = props.on_click,
@@ -434,6 +439,8 @@ function M.Forward(props: Forward): Node
 		props.label,
 		tone = "primary",
 		px = "$space.4",
+		size = "lg",
+		text_size = "$font.size.md",
 		max_w = props.max_w,
 		disabled = props.disabled,
 		on_click = props.on_click,
@@ -451,6 +458,8 @@ function M.Quiet(props: Quiet): Node
 		props.label,
 		tone = "ghost",
 		px = "$space.2",
+		size = "lg",
+		text_size = "$font.size.md",
 		disabled = props.disabled,
 		on_click = props.on_click,
 	}
@@ -462,6 +471,8 @@ function M.Back(props: { on_click: (() -> ())? }): Node
 		locale.t("common.back"),
 		tone = "ghost",
 		pl = "$space.2",
+		size = "lg",
+		text_size = "$font.size.md",
 		pr = "$space.3",
 		on_click = props.on_click,
 	}

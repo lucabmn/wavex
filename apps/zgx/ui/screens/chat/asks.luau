@@ -11,11 +11,13 @@ export type Edits = {
 	id: () -> string?,
 	text: State<string>,
 	atoms: State<{ any }>?,
-	editing: State<{ item: string, aside: string, aside_cargo: { any }?, aside_atoms: { any }? }?>,
+	editing: State<{ item: string, aside: string, aside_cargo: { any }?, aside_atoms: { any }?, queued: string?, queued_files: string? }?>,
 	focus: () -> (),
 	say: (tone: string, key: string) -> (),
 	cargo: (() -> { any })?,
 	set_cargo: (({ any }) -> ())?,
+	-- Hands an edit that wasn't saved back to the draft of the chat it was made in (screens/chat/shared give_back).
+	give_back: ((id: string, d: { text: string, atoms: { any }?, cargo: { any }? }) -> ())?,
 }
 
 local chips = 0
@@ -35,20 +37,22 @@ local function chips_of(attachments: { any }?): { any }
 	return out
 end
 
+-- Which files a list of chips stands for, to tell an edited list from the queued one.
+local function files_key(list: { any }?): string
+	local out = {}
+	for _, c in list or {} do
+		table.insert(out, tostring(c.path or c.name))
+	end
+	return table.concat(out, "\n")
+end
+
 function M.queue_edits(e: Edits): { [string]: any }
-	local function finish(action: string)
-		local now = e.editing:peek()
-		local id = e.id()
-		if not now or not id then
-			return
-		end
-		local raw_words = e.text:peek()
-		local words = if e.atoms then ComposerAtoms.encode(raw_words, ComposerAtoms.live(e.atoms)) else raw_words
-		local files = if e.cargo then Carried.pack(e.cargo(), "", "").attachments else nil
+	-- What the field held before the edit goes back into it.
+	local function put_back(now: any)
 		ui.batch(function()
 			e.editing:set(nil)
 			if e.atoms then
-				ComposerAtoms.apply(e.text, e.atoms, now.aside, now.aside_atoms or {})
+				ComposerAtoms.apply(e.text, e.atoms, now.aside, now.aside_atoms or {}, nil, #now.aside)
 			else
 				e.text:set(now.aside)
 			end
@@ -56,32 +60,85 @@ function M.queue_edits(e: Edits): { [string]: any }
 				e.set_cargo(now.aside_cargo)
 			end
 		end)
+	end
+	-- The edit as it stands, and what hands it back when it isn't saved. The queue still holds the message as it was,
+	-- so only what was changed comes back.
+	local function edited(id: string, now: any): ({ text: string, atoms: { any }, cargo: { any }? }, () -> boolean)
+		local d = {
+			text = e.text:peek(),
+			atoms = if e.atoms then ComposerAtoms.live(e.atoms) else {},
+			cargo = if e.cargo then e.cargo() else nil,
+		}
+		return d, function(): boolean
+			if e.give_back and (d.text ~= now.queued or files_key(d.cargo) ~= now.queued_files) then
+				e.give_back(id, d)
+				return true
+			end
+			return false
+		end
+	end
+	local function finish(action: string)
+		local now = e.editing:peek()
+		local id = e.id()
+		if not now or not id then
+			return
+		end
+		local d, unsaved = edited(id, now)
+		local words = if e.atoms then ComposerAtoms.encode(d.text, d.atoms) else d.text
+		local files = if d.cargo then Carried.pack(d.cargo, "", "").attachments else nil
+		put_back(now)
 		store.queue_finish(id, now.item, action, if action == "commit" then words else nil, if action == "commit" then files else nil):after(function() end, function(err: any)
 			local why = err and err.message
 			e.say("danger", if why == "conflict" then "chat.composer.edit_conflict" else "chat.composer.edit_not_saved")
+			if action == "commit" then
+				unsaved()
+			end
 		end)
+	end
+	-- The queue let go of the message being edited (its hold ran out, or another device took it).
+	local function lost()
+		local now = e.editing:peek()
+		local id = e.id()
+		if not now or not id then
+			return
+		end
+		local _, unsaved = edited(id, now)
+		put_back(now)
+		if unsaved() then
+			e.say("danger", "chat.composer.edit_not_saved")
+		end
 	end
 	return {
 		finish = finish,
+		lost = lost,
 		on_queue_edit = function(item: string)
 			local id = e.id()
 			if not id or e.editing:peek() then
 				return
 			end
 			store.queue_edit(id, item):after(function(got: any)
+				local queued = if got and type(got.text) == "string" then got.text else ""
+				local queued_cargo = chips_of(if got then got.attachments else nil)
 				ui.batch(function()
 					e.editing:set {
 						item = item,
+						queued = queued,
+						queued_files = files_key(queued_cargo),
 						aside = e.text:peek(),
 						aside_cargo = if e.cargo then e.cargo() else nil,
 						aside_atoms = if e.atoms then ComposerAtoms.live(e.atoms) else nil,
 					}
-					e.text:set(if got then got.text else "")
+					-- The queued words to change, the caret at their end.
+					if e.atoms then
+						ComposerAtoms.apply(e.text, e.atoms, queued, {}, nil, #queued)
+					else
+						e.text:set(queued)
+					end
 					if e.atoms then
 						e.atoms:set({})
 					end
 					if e.set_cargo then
-						e.set_cargo(chips_of(if got then got.attachments else nil))
+						e.set_cargo(queued_cargo)
 					end
 				end)
 				e.focus()

@@ -40,6 +40,8 @@ export type Workspace = {
 	info: { [string]: { rev: string?, kind: string } },
 	meta: { [string]: Meta },
 	dirty: { [string]: boolean },
+	-- A file renamed on disk while open, new path to old: its unsaved edits follow it when it is read again.
+	moved: { [string]: string },
 	saving: { [string]: boolean },
 	creating: { [string]: boolean },
 	inflight: { [string]: boolean },
@@ -266,6 +268,7 @@ function M.get(key: string, target: Target, name: string): Workspace
 		info = {},
 		meta = {},
 		dirty = {},
+		moved = {},
 		saving = {},
 		creating = {},
 		inflight = {},
@@ -640,6 +643,11 @@ end
 local function show(v: View, path: string, f: api.File, mine: number, conflict: boolean?)
 	local w = v.w
 	local d = doc_from(w, path, f)
+	local before = v.doc:peek()
+	if before and before.path == path and before.moved_from then
+		-- Read before the viewer saw it loading: the old name still says whose edits these are.
+		d.moved_from = before.moved_from
+	end
 	if conflict then
 		d.conflict = true
 	end
@@ -683,7 +691,10 @@ function M.open(v: View, path: string?)
 	end
 	local id = w.model.by_path[path]
 	local size = if id then w.model.nodes[id].size else nil
-	v.doc:set({ path = path, state = "loading", size = size, absolute = absolute(w, path) })
+	-- Renamed on disk under unsaved edits: the viewer keeps them for the new name.
+	local from = w.moved[path]
+	w.moved[path] = nil
+	v.doc:set({ path = path, state = "loading", size = size, absolute = absolute(w, path), moved_from = from })
 	if w.creating[path] then
 		return
 	end
@@ -794,8 +805,19 @@ function M.save(v: View, path: string, text: string)
 		end
 	end, function(err: any)
 		w.saving[path] = nil
+		-- The editor took its words as saved when it sent them: tell it they are not, so they stay kept.
+		for _, o in w.views do
+			local d = o.doc:peek()
+			if d and d.path == path and d.state == "ready" then
+				local next_doc = table.clone(d)
+				next_doc.unsaved = (d.unsaved or 0) + 1
+				o.doc:set(next_doc)
+			end
+		end
 		w.retry = function()
-			M.save(v, path, text)
+			-- What the editor holds by now, if it was typed on since: the draft it keeps.
+			local kept = w.drafts:peek()[path]
+			M.save(v, path, if kept then kept.text else text)
 		end
 		w.problem:set(trouble("files.workspace.not_saved", path, err, true))
 	end)
@@ -832,7 +854,11 @@ function M.apply(w: Workspace, frame: api.Frame)
 			local d = v.doc:peek()
 			if d then
 				if c.kind == "renamed" and c.old_path and under(d.path, c.old_path) then
-					v.active:set(c.path .. string.sub(d.path, #c.old_path + 1))
+					local to = c.path .. string.sub(d.path, #c.old_path + 1)
+					-- The viewer brings any unsaved edits along (it alone knows if there are any).
+					w.moved[to] = d.path
+					w.dirty[d.path] = nil
+					v.active:set(to)
 				elseif c.kind == "removed" and under(d.path, c.path) then
 					if w.dirty[d.path] and d.state == "ready" then
 						M.mark_deleted(v, d.path)

@@ -192,7 +192,6 @@ M.view = ui.component(function(_: {}): Node
 					control = ds.Select {
 						value = Appshots.destination,
 						name = ui.t("settings.appshots.destination.label"),
-						w = 148,
 						options = function(): { any }
 							return {
 								{ value = "automatic", label = ui.t("settings.appshots.destination.automatic"):get() },

@@ -352,10 +352,20 @@ function M.Section(props: Props): Node
 	local hubs = ui.computed(function(): { usage_hubs.Hub }
 		return usage_hubs.hubs(props.device())
 	end)
+	-- Connecting is the section's own action, at its heading: the card holds only the hubs there are.
 	local section = ds.Settings.Section {
 		title = ui.t("settings.providers.hubs.title"),
 		description = ui.t("settings.providers.hubs.description"),
-		ds.Settings.Group {
+		trail = ds.Button {
+			id = "settings-usage-hubs-add",
+			tone = "secondary",
+			size = "sm",
+			on_click = M.open_add,
+			ui.t("settings.providers.hubs.add"),
+		},
+		ui.show(function(): boolean
+			return #hubs:get() > 0
+		end, ds.Settings.Group {
 			ui.column {
 				w_full = true,
 				ui.each(hubs, function(h: usage_hubs.Hub, _i: number, now: State<usage_hubs.Hub>): Node
@@ -373,17 +383,8 @@ function M.Section(props: Props): Node
 						return `{props.device()}|{h.id}|{h.name}`
 					end,
 				}),
-				ui.show(function(): boolean
-					return #hubs:get() > 0
-				end, ds.Settings.Rule),
-				ds.Settings.Row {
-					label = ui.t("settings.providers.hubs.add"),
-					description = ui.t("settings.providers.hubs.add_description"),
-					lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
-					on_click = M.open_add,
-				},
 			},
-		},
+		}),
 	}
 	-- The dialogs stand beside the section, not in it: closed, they are no part of what it shows.
 	return ui.column {

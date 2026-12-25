@@ -132,7 +132,24 @@ function M.set_beta(on: boolean)
 	host.invoke("about.channel", on)
 end
 
-export type Update = { title: string, line: string, action: string?, accent: boolean? }
+export type Update = { title: string, line: string, action: string?, accent: boolean?, installer: string? }
+
+-- The last update that didn't take, while Wavex still runs the version it started from: the app's record of it
+-- (`last_update`, failed or rolled back, with its reason), else what the shell noted when it came back on the old version.
+function M.missed(a: About): { to: string, reason: string? }?
+	local mine = a.app_version
+	local last: any = (a :: any).last_update
+	if type(last) == "table" and (last.state == "failed" or last.state == "rolledBack") and (last.from == nil or last.from == mine) then
+		local reason = if type(last.reason) == "string" and last.reason ~= "" then last.reason else nil
+		return { to = if type(last.to) == "string" then last.to else (a.latest or ""), reason = reason }
+	end
+	local ok, updates: any = pcall(require, "@app/screens/shell/updates")
+	local m = if ok and updates and updates.missed then updates.missed:get() else nil
+	if type(m) == "table" and m.from == mine and mine ~= "" then
+		return { to = if type(m.to) == "string" then m.to else (a.latest or ""), reason = nil }
+	end
+	return nil
+end
 
 function M.describe(a: About, doing: string): Update
 	local current = a.engine_version
@@ -162,6 +179,18 @@ function M.describe(a: About, doing: string): Update
 			return { title = s("couldnt_check"), line = s("offline_line"), action = retry }
 		elseif doing == "failed" then
 			return { title = s("couldnt_update"), line = s("failed_line"), action = retry }
+		end
+		local missed = M.missed(a)
+		if missed and (a.flow == nil or a.flow == "idle") and doing == "" then
+			-- The last update stopped and Wavex stayed on this version: why, and the way on, until another version runs.
+			return {
+				title = if missed.to ~= "" then s("didnt_install", { version = missed.to }) else s("didnt_install_any"),
+				line = missed.reason or s("didnt_install_line", { from = mine }),
+				action = if a.available then retry else s("check_again"),
+				accent = a.available == true,
+				-- The installer for the version that didn't take, from the website: the way on when updating in place keeps failing.
+				installer = missed.to,
+			}
 		elseif a.available and a.latest then
 			local title = if a.switch then s("available_stable", { version = a.latest }) else s("available", { version = a.latest })
 			return { title = title, line = s("you_have", { version = mine }), action = s("update"), accent = true }
@@ -304,13 +333,29 @@ function M.view(): Node
 						end,
 						control = ui.row {
 							items = "center",
+							gap = "$space.2",
+							ui.show(function(): boolean
+								return now_update().installer ~= nil
+							end, ds.Button {
+								ui.t("shell.updates.installer"),
+								id = "settings-about-installer",
+								tone = "secondary",
+								size = "sm",
+								on_click = function()
+									local to = now_update().installer
+									local ok, updates: any = pcall(require, "@app/screens/shell/updates")
+									if ok and updates and updates.releases then
+										host.invoke("open_url", updates.releases(to))
+									end
+								end,
+							}),
 							ui.show(function(): boolean
 								return now_update().accent == true
 							end, ds.Button {
 								function(): string
 									return now_update().action or ""
 								end,
-								tone = "accent",
+								tone = "primary",
 								size = "sm",
 								on_click = M.update,
 							}),

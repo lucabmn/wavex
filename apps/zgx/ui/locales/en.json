@@ -39,11 +39,11 @@
       "connecting": "Connecting",
       "waiting": "Waiting",
       "input": "Input",
-      "input_long": "Awaiting Input",
+      "input_long": "Awaiting input",
       "approval": "Approval",
-      "approval_long": "Pending Approval",
+      "approval_long": "Pending approval",
       "plan": "Plan ready",
-      "plan_long": "Plan Ready",
+      "plan_long": "Plan ready",
       "done": "Done",
       "done_long": "Completed",
       "failed": "Failed",
@@ -502,6 +502,10 @@
         "activity_settings": "Activity settings…"
       },
       "empty": "No sessions yet",
+      "loading": "Loading chats…",
+      "loading_slow": "Wavex's engine hasn't answered yet.",
+      "loading_offline": "Can't reach Wavex's engine.",
+      "retry": "Restart engine",
       "resize": "Resize sidebar",
       "show_less": "Show less",
       "empty_projects_word": "Empty",
@@ -663,7 +667,7 @@
       "message": "Message",
       "branch": {
         "label": "Branch",
-        "no_ref": "No ref",
+        "no_ref": "Current branch",
         "search": "Search branches…",
         "fixed": "Branch {name}"
       },
@@ -845,7 +849,9 @@
       "approval": "Approval",
       "close": "Close without answering",
       "close_esc": "Close without answering · Esc",
-      "multi": "Select one or more options."
+      "multi": "Select one or more options.",
+      "allow_runs": "Allow runs it once.",
+      "allow_runs_there": "· Allow runs it here once."
     },
     "composer_cargo": {
       "remove": "Remove {name}",
@@ -926,7 +932,7 @@
       "unstar": "Unstar",
       "fast_mode": "Fast mode",
       "default": "Default",
-      "reasoning": "REASONING",
+      "reasoning": "Reasoning",
       "account": "Account",
       "account_of": "{name} account",
       "no_account": "None",
@@ -1230,6 +1236,7 @@
         "terms": "right panel tabs close empty side"
       },
       "privacy": "Privacy",
+      "agents_section": "Agents",
       "hide_emails": {
         "label": "Hide email addresses",
         "description": "Blurred everywhere, for screen sharing. Click one to see it.",
@@ -2120,6 +2127,9 @@
         "ready_line": "Restart to finish. If you don't, it installs when you quit Wavex.",
         "restart": "Restart to update",
         "download_failed": "Couldn't download Wavex {version}",
+        "didnt_install": "Wavex {version} didn't install",
+        "didnt_install_any": "The last update didn't install",
+        "didnt_install_line": "Wavex stayed on {from}. Try again, or download the installer from the website.",
         "held": "Wavex {version} can't be installed yet",
         "available_stable": "Wavex {version} (Stable) is available",
         "update": "Update",
@@ -2567,7 +2577,7 @@
         "description": "Show the sidebar as Activity instead of grouped by project or device. Also in the sidebar's … menu.",
         "terms": "inbox view sidebar mode"
       },
-      "list_section": "Activity",
+      "list_section": "Working and asleep",
       "working": {
         "label": "Fold working chats into Working",
         "description": "A chat moves into Working while its agent runs, or waits on work that will wake it, and comes back to the top when it's done or needs you.",
@@ -2579,6 +2589,7 @@
         "terms": "snooze later remind wake"
       },
       "archive_section": "Archiving",
+      "off_hint": "These apply once the Activity sidebar is on.",
       "archive_after": {
         "label": "Archive idle chats",
         "description": "Chats with nothing new for this long move to Archived. Pinned, working and asleep chats stay, as do chats waiting on you.",
@@ -3406,7 +3417,9 @@
       "installing": "Installing…",
       "manual": "needs doing by hand",
       "not_applied": "Wavex didn't update",
-      "not_applied_body": "It restarted on the same version. You can try again from the update button.",
+      "not_applied_body": "It restarted on {from}. Try again from Updates, or download the installer.",
+      "missed_line": "{version} didn't install. Still on {from}.",
+      "installer": "Download installer",
       "offline": "Offline",
       "on_that_device": "updates from that device",
       "plan_agents": "Agents wait for what's running to finish",
@@ -3528,7 +3541,7 @@
     "skip_for_now": "Skip for now",
     "not_now": "Not now",
     "signin": {
-      "title": "Welcome\nto Wavex",
+      "title": "Welcome to Wavex",
       "lines": {
         "phone": "Pick up any chat on your phone.",
         "machines": "Run agents on any of your machines.",
@@ -4155,6 +4168,14 @@
       "offline_title": "You're offline",
       "offline_body": "Check the connection, then try again.",
       "failed_title": "Couldn't load this page",
+      "why": {
+        "this_site": "This site",
+        "not_found": "{host} wasn't found. Check the address for a typo.",
+        "refused": "{host} didn't answer. Try again in a moment.",
+        "refused_local": "Nothing is running at {host}. Start the server, then try again.",
+        "timeout": "{host} took too long to answer. Try again in a moment.",
+        "certificate": "{host}'s certificate isn't valid, so the page wasn't opened."
+      },
       "note": {
         "label": "Annotation note",
         "field": "Note",
@@ -4212,6 +4233,10 @@
     },
     "home": {
       "label": "Session home",
+      "this_chat": "This chat",
+      "key_device": "Device",
+      "key_project": "Project",
+      "key_branch": "Branch",
       "open": "Open",
       "unknown_device": "Unknown device",
       "away": "Away: it can't be reached now",
@@ -4595,6 +4620,8 @@
       "show_folder": "Show folder",
       "builtin": "{name} is part of Wavex",
       "remove_named": "Remove {name}",
+      "more_for": "More for {name}",
+      "remove": "Remove",
       "update": "Update",
       "updating": "Updating…",
       "none_yours": "None of yours yet",
@@ -5009,6 +5036,10 @@
     "new": "New agent",
     "chief": "Chief",
     "offline_title": "Agents aren't available right now",
+    "slow": {
+      "title": "Your agents haven't loaded",
+      "body": "Wavex is still waiting for its engine. They appear here as soon as it answers. If this lasts, restart Wavex."
+    },
     "archive_failed": "Couldn't archive the agent",
     "shortcuts": {
       "together": "Show agents above chats",
@@ -5222,6 +5253,7 @@
       },
       "here": "this computer",
       "where_fixed": "Where an agent runs is set when it's made.",
+      "look": "Appearance",
       "emoji": "Choose an emoji",
       "emoji_remove": "Remove emoji",
       "model": "Model for new chats",
@@ -5313,6 +5345,7 @@
     "requests": {
       "a_chat": "A chat",
       "nothing": "Nothing",
+      "asks_to_add": "{who} asks to add {name}",
       "was": "Was: {before}",
       "title": {
         "create": "{who} asks for a new agent: {name}",

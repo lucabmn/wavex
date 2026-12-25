@@ -108,6 +108,8 @@ M.items = ui.computed(function(): { Item }
 			agent = agent,
 			who = who,
 			title = request_title(r, who),
+			-- Said shorter where one narrow line holds it (the sidebar), so the name isn't what's cut.
+			brief = if r.kind == "create" then ui.t("agents.requests.asks_to_add", { who = agent_text.shown(who), name = agent_text.shown(r.agentName) }):get() else nil,
 			note = if r.reason and r.reason ~= "" then agent_text.shown(r.reason) else nil,
 			at = r.at,
 			row = r,

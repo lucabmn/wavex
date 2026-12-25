@@ -118,6 +118,7 @@ local function appshot(): Node?
 					ds.Button {
 						ui.t("settings.shortcuts.appshot.change"),
 						tone = "ghost",
+						flush = "end",
 						size = "sm",
 						on_click = function()
 							require("@app/screens/shell/route").settings("appshots")
@@ -198,6 +199,7 @@ local function restore(): Node?
 		return next(s.bound:get()) ~= nil
 	end, ds.Button {
 		tone = "ghost",
+		flush = "end",
 		size = "sm",
 		ds.Icon { name = "restart", size = 14 },
 		ui.t("settings.shortcuts.restore"),

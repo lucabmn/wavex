@@ -259,7 +259,10 @@ test("Profile, too narrow for two columns, centres the card over groups at the p
 	expect(cw > 0 and gw > 0).to_be(true)
 	expect(cy < gy).to_be(true)
 	expect(math.abs((cx + cw / 2) - (gx + gw / 2)) <= 1).to_be(true)
-	expect(tx - gx).to_be(16)
+	-- One left edge (REGELN 1): the page's title starts on the card's own
+	-- edge, and a row sits inside the card's 1 px border, so the title stands
+	-- 1 left of the row. It used to sit at the row's 16 text inset.
+	expect(tx - gx).to_be(-1)
 	expect(gw > 400).to_be(true)
 	app:resize(1200, 900)
 	app:frames(30)

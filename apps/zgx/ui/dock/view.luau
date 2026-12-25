@@ -1,4 +1,4 @@
--- The dock's content: a floating sidebar of the person's agents beside the screen's edge, in the look of the main window's sidebar. At its head what waits for the person, then each agent in a quiet row with how it is doing, then what the agents are at; at its foot the call. A click on a row opens that chat in the sidebar itself (dock/chat), with a way back to the list. The person resizes it by its inner side and its foot, folds it to a rail of faces, or turns it off; the window (src/dock.rs) keeps all of that in dock.json and is told here how large the sidebar is.
+-- The dock's content: a floating sidebar of the person's agents beside the screen's edge, in the look of the main window's sidebar. At its head how much waits for the person, then each agent in a quiet row of its own with how it is doing, what it is at or waits for, and a count of what waits; at its foot the call. A click on a row opens that chat in the sidebar itself (dock/chat), with a way back to the list. The person resizes it by its inner side and its foot, folds it to a rail of faces, or turns it off; the window (src/dock.rs) keeps all of that in dock.json and is told here how large the sidebar is.
 
 local ds = require("@ds")
 local motion = require("@ds/motion")
@@ -6,6 +6,7 @@ local roster = require("@account/roster")
 local model = require("@app/screens/agents/model")
 local parts = require("@app/screens/agents/parts")
 local dock = require("@app/dock/model")
+local Status = require("@ds/status")
 local chat = require("@app/dock/chat")
 
 local M = {}
@@ -207,8 +208,21 @@ local function head(): Node
 			on_pointer_move = drag.on_pointer_move,
 			on_release = drag.on_release,
 			ds.Text { ui.t("dock.title"), style = "body", weight = "$font.weight.semibold", truncate = true },
-			ui.show(needs, ds.Count { n = dock.needing, tone = "warning", solid = true }),
+			-- How much waits, in all: quiet here, since each row that waits carries its own count.
+			ui.show(needs, ds.Count { n = dock.needing, tone = "neutral" }),
 		},
+		-- The inbox, in the main window: everything that waits, also what only it answers.
+		ui.show(needs, head_button {
+			id = "dock-needs",
+			icon = "inbox",
+			tooltip_side = "bottom",
+			label = function(): string
+				return ui.t("dock.needs.label", { n = dock.needing() }):get()
+			end,
+			on_click = function()
+				tell("dock.open", { needs = true })
+			end,
+		}),
 		ui.show(function()
 			return dock.window:get().primary == true
 		end, head_button {
@@ -256,155 +270,70 @@ local function head(): Node
 	}
 end
 
--- A section's title over its rows.
-local function section(id: string, title: () -> string, trail: Node?): Node
-	return ui.row {
-		id = id,
-		w_full = true,
-		h = ui.raw(28, "a section title's line"),
-		shrink = 0,
-		px = "$space.3",
-		pt = "$space.2",
-		items = "center",
-		ds.SectionTitle { title, trail = trail },
-	}
-end
-
--- A quiet row of two lines: what, then whose and what it says. Pressed like the sidebar's own rows.
-local function line_row(props: { id: string?, label: () -> string, icon: Node, title: () -> string, sub: () -> string, on_click: () -> () }): Node
-	return parts.pressable {
-		id = props.id,
-		class = "dock-row",
-		direction = "row",
-		interactive = true,
-		role = "button",
-		label = props.label,
-		w_full = true,
-		h = ui.raw(40, "a two-line row, a step of the buttons"),
-		shrink = 0,
-		px = "$space.3",
-		gap = "$space.3",
-		items = "center",
-		rounded = "$radius.lg",
-		cursor = "pointer",
-		hover = { bg = "$hover" },
-		active = { bg = "$pressed" },
-		on_click = props.on_click,
-		ui.row { w = ui.raw(20, "the status sign's column"), shrink = 0, justify = "center", props.icon },
-		ui.column {
-			grow = 1,
-			min_w = 0,
-			gap = 0,
-			ds.Text { props.title, style = "body", truncate = true, literal = true },
-			ds.Text { props.sub, style = "caption", tone = "tertiary", truncate = true, literal = true },
-		},
-	}
-end
-
-local function card_title(card: model.Card): string
-	if card.main or card.chat.title == "" then
-		return card.agent.name
-	end
-	return card.chat.title
-end
-
-local function inbox(): Node
-	local function shown(): boolean
-		return #dock.inbox:get() > 0 or dock.requests() > 0
-	end
+-- What only the main window answers (requests to change agents, accounts, servers): one line that opens it there.
+local function requests(): Node
 	return ui.show(
-		shown,
-		ui.column {
-			id = "dock-inbox",
+		function(): boolean
+			return dock.requests() > 0
+		end,
+		ui.div { w_full = true, px = "$space.1", parts.pressable {
+			id = "dock-requests",
+			class = "dock-row",
+			direction = "row",
+			interactive = true,
+			role = "button",
+			label = function(): string
+				return ui.t("dock.requests", { n = dock.requests() }):get()
+			end,
 			w_full = true,
+			h = ui.raw(40, "a two-line row, a step of the buttons"),
 			shrink = 0,
-			gap = 0,
-			section(
-				"dock-inbox-title",
-				function(): string
-					return ui.t("dock.sections.needs"):get()
-				end,
-				head_button {
-					id = "dock-needs",
-					icon = "inbox",
-					label = function(): string
-						return ui.t("dock.needs.label", { n = dock.needing() }):get()
+			px = "$space.2",
+			gap = "$space.2",
+			items = "center",
+			rounded = "$radius.lg",
+			cursor = "pointer",
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			on_click = function()
+				tell("dock.open", { needs = true })
+			end,
+			ui.row { w = ui.raw(28, "a face's column, as the agents' rows have it"), shrink = 0, justify = "center", ds.Icon { name = "inbox", size = 16 } },
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = 0,
+				ds.Text {
+					function(): string
+						return ui.t("dock.requests", { n = dock.requests() }):get()
 					end,
-					on_click = function()
-						tell("dock.open", { needs = true })
-					end,
-				}
-			),
-			ui.each(dock.inbox :: any, function(_c: model.Card, _i: number, now: State<model.Card>): Node
-				return line_row {
-					label = function(): string
-						local c = now:get()
-						return `{card_title(c)}, {c.agent.name}`
-					end,
-					icon = ds.StatusIcon {
-						kind = function(): any
-							return if now:get().chat.status == "failed" then "failed" else "input"
-						end,
-						size = 16,
-					},
-					title = function(): string
-						return card_title(now:get())
-					end,
-					sub = function(): string
-						local c = now:get()
-						local said = model.note(c.chat)
-						return if said then `{c.agent.name} · {said}` else c.agent.name
-					end,
-					on_click = function()
-						local c = now:peek()
-						M.go(c.agent, if c.main then nil else c.chat.id)
-					end,
-				}
-			end, {
-				key = function(c: model.Card): string
-					return c.chat.id
-				end,
-			}),
-			-- What only the main window answers: a line that opens it there.
-			ui.show(function(): boolean
-				return dock.requests() > 0
-			end, line_row {
-				id = "dock-requests",
-				label = function(): string
-					return ui.t("dock.requests", { n = dock.requests() }):get()
-				end,
-				icon = ds.Icon { name = "inbox", size = 16 },
-				title = function(): string
-					return ui.t("dock.requests", { n = dock.requests() }):get()
-				end,
-				sub = function(): string
-					return ui.t("dock.open_main"):get()
-				end,
-				on_click = function()
-					tell("dock.open", { needs = true })
-				end,
-			}),
-		}
+					style = "body",
+					truncate = true,
+					literal = true,
+				},
+				ds.Text { ui.t("dock.open_main"), style = "caption", tone = "tertiary", truncate = true },
+			},
+		} }
 	)
 end
 
+-- Each agent in a row of its own, as the main window's sidebar lists them: its face, its role, what it is at or waits for, and a count of what waits. A click opens its own chat; under it each task that waits for the person, which a click opens.
 local function agents(): Node
 	return ui.column {
 		id = "dock-agents",
 		w_full = true,
 		shrink = 0,
 		gap = 0,
-		section("dock-agents-title", function(): string
-			return ui.t("dock.sections.agents"):get()
-		end),
 		ui.each(dock.agents :: any, function(_a: roster.Agent, _i: number, now: State<roster.Agent>): Node
 			local id = now:peek().id
 			return ui.div {
 				id = `dock-agent-{id}`,
 				w_full = true,
 				px = "$space.1",
+				-- Away with its computer it is dimmed, unless something of its waits for the person: that is never put in the shade.
 				opacity = function(): number
-					return if model.standing_of(id).offline then 0.55 else 1
+					local st = model.standing_of(id)
+					return if st.offline and st.needs == 0 then 0.55 else 1
 				end,
 				ds.AgentRow.Row {
 					agent = function(): any
@@ -423,6 +352,32 @@ local function agents(): Node
 						M.go(now:peek())
 					end,
 				},
+				-- Its tasks that wait for the person, under it as the sidebar lists an agent's chats: a click opens that task, not its own chat.
+				ui.each(ui.computed(function(): { any }
+					return dock.waiting_tasks(now:get())
+				end) :: any, function(_c: any, _j: number, card: State<any>): Node
+					return ui.div {
+						id = `dock-task-{card:peek().chat.id}`,
+						w_full = true,
+						ds.AgentRow.TaskRow {
+							task = function(): any
+								local c = card:get().chat
+								local kind = if Status.KINDS[c.status or ""] then c.status elseif model.asks(c) then "input" else nil :: string?
+								return { id = c.id, title = c.title, status = kind, time = c.updated }
+							end,
+							selected = function(): boolean
+								return dock.opened:get() == id and dock.open_chat() == card:get().chat.id
+							end,
+							on_click = function()
+								M.go(now:peek(), card:peek().chat.id)
+							end,
+						},
+					}
+				end, {
+					key = function(c: any): string
+						return c.chat.id
+					end,
+				}),
 			}
 		end, {
 			key = function(a: roster.Agent): string
@@ -430,46 +385,6 @@ local function agents(): Node
 			end,
 		}),
 	}
-end
-
-local function tasks(): Node
-	return ui.show(
-		function(): boolean
-			return #dock.working:get() > 0
-		end,
-		ui.column {
-			id = "dock-tasks",
-			w_full = true,
-			shrink = 0,
-			gap = 0,
-			section("dock-tasks-title", function(): string
-				return ui.t("dock.sections.tasks"):get()
-			end),
-			ui.each(dock.working :: any, function(_c: model.Card, _i: number, now: State<model.Card>): Node
-				return line_row {
-					label = function(): string
-						local c = now:get()
-						return `{card_title(c)}, {c.agent.name}`
-					end,
-					icon = ds.StatusIcon { kind = "working", size = 16 },
-					title = function(): string
-						return card_title(now:get())
-					end,
-					sub = function(): string
-						return now:get().agent.name
-					end,
-					on_click = function()
-						local c = now:peek()
-						M.go(c.agent, c.chat.id)
-					end,
-				}
-			end, {
-				key = function(c: model.Card): string
-					return c.chat.id
-				end,
-			}),
-		}
-	)
 end
 
 -- The call: whoever the dock reaches, and while there is a call how it stands, and a click ends it.
@@ -481,10 +396,9 @@ local function foot(): Node
 			w_full = true,
 			h = dock.FOOT,
 			shrink = 0,
-			px = "$space.2",
+			px = "$space.1",
 			items = "center",
-			border_sides = { 1, 0, 0, 0 },
-			border_color = "$border.subtle",
+			-- Its sign under the faces, its words under the names.
 			parts.pressable {
 				id = "dock-call",
 				class = "dock-call",
@@ -493,8 +407,8 @@ local function foot(): Node
 				role = "button",
 				w_full = true,
 				h = ui.raw(40, "the call's row, a step of the buttons"),
-				px = "$space.3",
-				gap = "$space.3",
+				px = "$space.2",
+				gap = "$space.2",
 				items = "center",
 				rounded = "$radius.lg",
 				cursor = "pointer",
@@ -508,7 +422,7 @@ local function foot(): Node
 					call_said:set("")
 					dock.toggle_call(failed_call)
 				end,
-				ui.show(dock.calling, ds.Icon { name = "phone-down", size = 18 }, ds.Icon { name = "waveform", size = 18 }),
+				ui.row { w = ui.raw(28, "a face's column, as the agents' rows have it"), shrink = 0, justify = "center", ui.show(dock.calling, ds.Icon { name = "phone-down", size = 16 }, ds.Icon { name = "waveform", size = 16 }) },
 				ds.Text {
 					function(): string
 						if call_said:get() ~= "" then
@@ -544,9 +458,8 @@ local function list(): Node
 				w_full = true,
 				pb = "$space.2",
 				gap = "$space.1",
-				inbox(),
+				requests(),
 				agents(),
-				tasks(),
 			},
 		},
 		foot(),
@@ -703,7 +616,7 @@ local function rail(): Node
 					call_said:set("")
 					dock.toggle_call(failed_call)
 				end,
-				ui.show(dock.calling, ds.Icon { name = "phone-down", size = 18 }, ds.Icon { name = "waveform", size = 18 }),
+				ui.show(dock.calling, ds.Icon { name = "phone-down", size = 16 }, ds.Icon { name = "waveform", size = 16 }),
 			}
 		),
 	}

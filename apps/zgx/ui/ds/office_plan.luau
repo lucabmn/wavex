@@ -170,10 +170,10 @@ end
 M.CHAIR_END = 0.53
 M.FRONT_ROW = 0.62
 
--- A group's plate on its pod: its name in capitals where its letters allow, and how wide that is.
+-- A group's plate on its pod: its name as the person wrote it, and how wide that is.
 function M.plate_size(label: string): (string, number, boolean)
 	local latin = string.match(label, "^[%w%s%p]*$") ~= nil
-	local word = if latin then string.upper(label) else label
+	local word = label
 	return word, math.floor(10 + utf8.len(word) :: number * 4.6 + 0.5), latin
 end
 

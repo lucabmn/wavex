@@ -61,10 +61,18 @@ fn composer_headers_grow_and_shrink_without_replacing_or_covering_the_editor() {
             .find(&format!("role:{role} \"{header}\""))
             .unwrap_or_else(|| panic!("{state}: missing {header}\n{}", app.tree()));
         let head_box = app.ui.scene.borrow().transformed_bounds(head);
-        assert!(
-            field_box.height > short.height,
-            "header opens the expanded editor"
-        );
+        if state.ends_with("cargo") {
+            assert!(
+                field_box.height > short.height,
+                "header opens the expanded editor"
+            );
+        } else {
+            // An answer under a question is one line until it needs more.
+            assert!(
+                field_box.height >= short.height,
+                "{state}: the answer is smaller than the plain field: {field_box:?}, {short:?}"
+            );
+        }
         assert!(
             head_box.y + head_box.height <= field_box.y,
             "header overlaps the text: {head_box:?}, {field_box:?}"

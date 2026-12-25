@@ -981,6 +981,7 @@ return function(props: Props): Node
 		return open_w:get() + gap_before:get()
 	end
 	local panel_edge = ui.div {
+			id = "panel-edge",
 			absolute = true,
 			right = function(): number
 				return ui.raw(WINDOW_EDGE + open_w:get() + gap_before:get() / 2 - seam.REACH, "the seam's reach past the gap's middle")

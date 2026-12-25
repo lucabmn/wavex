@@ -7344,7 +7344,7 @@ dependencies = [
 
 [[package]]
 name = "wavex"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -7373,7 +7373,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-audio"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "base64 0.22.1",
  "cpal 0.18.2",
@@ -7385,7 +7385,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-cli"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -7401,7 +7401,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-client"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7432,7 +7432,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-doc"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "chrono",
  "loro",
@@ -7447,7 +7447,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-engine"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -7510,7 +7510,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-harness"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7546,7 +7546,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-launch"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -7555,14 +7555,14 @@ dependencies = [
 
 [[package]]
 name = "wavex-markdown"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "wavex-mcp"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7589,7 +7589,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-mobile"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -7616,14 +7616,14 @@ dependencies = [
 
 [[package]]
 name = "wavex-mobile-bindgen"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "wavex-notify"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "objc",
  "sha2",
@@ -7633,11 +7633,11 @@ dependencies = [
 
 [[package]]
 name = "wavex-orb"
-version = "4.4.0"
+version = "4.5.0"
 
 [[package]]
 name = "wavex-plugin-guard"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -7645,7 +7645,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-preview"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7675,11 +7675,11 @@ dependencies = [
 
 [[package]]
 name = "wavex-preview-label"
-version = "4.4.0"
+version = "4.5.0"
 
 [[package]]
 name = "wavex-proto"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "chrono",
  "pulldown-cmark",
@@ -7690,7 +7690,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-rpc"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7711,7 +7711,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-sync"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -7737,7 +7737,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-syntax"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "thiserror 2.0.20",
  "tree-sitter",
@@ -7772,14 +7772,14 @@ dependencies = [
 
 [[package]]
 name = "wavex-term"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "alacritty_terminal",
 ]
 
 [[package]]
 name = "wavex-term-link"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7796,7 +7796,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-text"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "core-foundation 0.10.1",
  "core-graphics",
@@ -7813,7 +7813,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-theme"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -7828,7 +7828,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-update"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -7845,11 +7845,11 @@ dependencies = [
 
 [[package]]
 name = "wavex-veil"
-version = "4.4.0"
+version = "4.5.0"
 
 [[package]]
 name = "wavex-visual"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -7861,7 +7861,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-visual-gpu"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "image",
  "pollster",
@@ -7872,7 +7872,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-voice"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "anyhow",
  "cpal 0.17.3",
@@ -7890,7 +7890,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-voice-media"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "async-trait",
  "same-file",
@@ -7906,7 +7906,7 @@ dependencies = [
 
 [[package]]
 name = "wavex-voice-session"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -8887,7 +8887,7 @@ dependencies = [
 
 [[package]]
 name = "zatex"
-version = "4.4.0"
+version = "4.5.0"
 dependencies = [
  "tiny-skia",
  "ttf-parser",

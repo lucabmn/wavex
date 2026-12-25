@@ -64,16 +64,43 @@ return ui.component(function(props: Props): Node
 		return if e and e ~= "" then true else false
 	end
 
+	-- No width given: as wide as the words, between the field's least and most.
+	local fit = props.w == nil and not props.w_full
+	local function sizer(): Node
+		return ui.text {
+			function(): string
+				local out = {}
+				for _, o in options() do
+					table.insert(out, control.text(o.label) or "")
+				end
+				table.insert(out, control.text(props.placeholder) or locale.s("ds.select.placeholder"))
+				return table.concat(out, "\n")
+			end,
+			h = 0,
+			overflow = "hidden",
+			opacity = 0,
+			aria_hidden = true,
+			pointer_events = "none",
+			text_size = control.TEXT[size],
+			wrap = false,
+		}
+	end
+
 	local trigger = ui.button {
 		ref = box,
 		label = props.label or props.name,
 		disabled = props.disabled,
 		dim = control.dim(props.disabled),
-		h = control.H[size],
+		-- md follows the control height in force (a settings row sets 28).
+		h = if size == "md" then "$control.height" else control.H[size],
 		px = control.PAD[size],
 		pr = "$space.2",
 		gap = "$space.2",
-		w_full = true,
+		w_full = not fit,
+		-- Fitted, the trigger itself holds the least and most, so the box round
+		-- it is as wide as it is and its end stands on the row's end.
+		min_w = if fit then ui.theme.get("wavex.select.min") :: number? else nil,
+		max_w = if fit then ui.theme.get("wavex.select.max") :: number? else nil,
 		rounded = control.RADIUS[size],
 		border = 1,
 		cursor = function(): any
@@ -115,7 +142,14 @@ return ui.component(function(props: Props): Node
 			end
 			return false
 		end,
-		ui.presence(function(): string
+		-- Shown only with a mark: an empty slot still took the row's gap, and
+		-- pushed the words 8 past the field's inset.
+		ui.show(
+			function(): boolean
+				local o = chosen()
+				return o ~= nil and o.mark ~= nil
+			end,
+			ui.presence(function(): string
 				local o = chosen()
 				return if o and o.mark then o.mark else ""
 			end, function(mark: string): Node
@@ -123,7 +157,8 @@ return ui.component(function(props: Props): Node
 					return ui.div {}
 				end
 				return ui.div { shrink = 0, y = -0.5, color = "$text.secondary", Mark { name = mark, size = control.ICON[size], bare = true } }
-			end),
+			end)
+		),
 		ui.show(function(): boolean
 				local o = chosen()
 				return o ~= nil and o.icon ~= nil
@@ -139,16 +174,24 @@ return ui.component(function(props: Props): Node
 					size = control.ICON[size],
 				},
 			}),
-		FadeText {
-			function()
-				local o = chosen()
-				return if o then (control.text(o.label) or "") else (control.text(props.placeholder) or locale.s("ds.select.placeholder"))
-			end,
+		ui.column {
 			grow = 1,
-			text_size = control.TEXT[size],
-			color = function()
-				return if chosen() then "$text.primary" else "$wavex.field.placeholder"
-			end,
+			min_w = 0,
+			FadeText {
+				function()
+					local o = chosen()
+					return if o then (control.text(o.label) or "") else (control.text(props.placeholder) or locale.s("ds.select.placeholder"))
+				end,
+				w_full = true,
+				text_size = control.TEXT[size],
+				color = function()
+					return if chosen() then "$text.primary" else "$wavex.field.placeholder"
+				end,
+			},
+			-- Sized to its words: every choice's label, one a line, laid out flat
+			-- and unseen under the chosen one, so the trigger is as wide as its
+			-- widest and holds still as the choice changes.
+			if fit then sizer() else nil,
 		},
 		ui.div {
 			shrink = 0,
@@ -302,7 +345,7 @@ return ui.component(function(props: Props): Node
 		size = size,
 		box = menu,
 		disabled = props.disabled,
-		w = if props.w_full then nil else (props.w or 240),
+		w = if fit or props.w_full then nil else props.w,
 		w_full = props.w_full,
 	}
 end)

@@ -226,14 +226,26 @@ function M.Row(): Node
 		w_full = true,
 		shrink = 0,
 		pb = "$space.1",
+		-- Laid out like a sidebar row: the glyph centred in the row's 30 slot, the words where every row's words start.
 		ds.Button {
 			id = "sidebar-voice",
 			tone = "ghost",
 			size = "sm",
+			w_full = true,
+			h = ui.raw(30, "a sidebar row's height (ds/sidebar's SLOT)"),
+			px = 0,
+			gap = 0,
+			justify = "start",
 			on_click = M.toggle,
-			ui.show(M.live, function(): Node
-				return ds.Orb { id = "sidebar-voice-orb", preset = "inline", size = ui.raw(16, "the orb at the row's glyph size") }
-			end, ds.Icon { name = "waveform", size = 16 }),
+			ui.row {
+				shrink = 0,
+				w = ui.raw(30, "a sidebar row's glyph slot (ds/sidebar's SLOT)"),
+				items = "center",
+				justify = "center",
+				ui.show(M.live, function(): Node
+					return ds.Orb { id = "sidebar-voice-orb", preset = "inline", size = ui.raw(16, "the orb at the row's glyph size") }
+				end, ds.Icon { name = "waveform", size = 16 }),
+			},
 			function(): string
 				if M.live() then
 					return M.status()

@@ -3,26 +3,6 @@ local Onboarding = ds.Onboarding
 
 local M = {}
 
-local function scene(slug: string, back: string, ...: string): { ds.CardLayer }
-	local layers: { ds.CardLayer } = { { src = `assets/cards/{slug}/{back}.webp`, depth = 0 } }
-	for i, name in { ... } do
-		table.insert(layers, { src = `assets/cards/{slug}/{name}.webp`, depth = i })
-	end
-	return layers
-end
-
-M.MEMBER = {
-	number = 182,
-	name = "Ada",
-	since = "Mar 3, 2024",
-	layers = scene("aurora", "sky", "far", "near"),
-	holo = "secret",
-	badges = { { label = "Cloud Tester", style = "outline" } },
-} :: ds.CardMember
-
-local CARD_Z = 0.6
-local CARD_TILT = 3
-
 local TITLE = ui.t("onboarding.signin.title")
 local POINTS: { { icon: string, text: Message } } = {
 	{ icon = "smartphone", text = ui.t("onboarding.signin.lines.phone") },
@@ -44,15 +24,10 @@ local function point(icon: string, text: Message): Node
 		w_full = true,
 		gap = "$space.3",
 		items = "center",
+		-- A plain mark in the text's own grey: no tile around it.
 		ui.row {
-			w = 28,
-			h = 28,
 			shrink = 0,
-			items = "center",
-			justify = "center",
-			rounded = "$radius.lg",
-			bg = "$wavex.secondary.bg",
-			color = "$text.secondary",
+			color = "$text.tertiary",
 			aria_hidden = true,
 			ds.Icon { name = icon :: any, size = 16 },
 		},
@@ -120,7 +95,7 @@ function M.screen(props: Props?): Node
 				grow = 1,
 				min_w = 0,
 				gap = "$space.5",
-				ds.Text { TITLE, style = "serif_lg", heading = 1, wrap = true },
+				ds.Text { TITLE, style = "title", heading = 1, wrap = true },
 				ui.column(points),
 				ui.text {
 					said,
@@ -133,12 +108,6 @@ function M.screen(props: Props?): Node
 						return if status:get() == "failed" then "$wavex.tone.danger.ink" else "$text.secondary"
 					end,
 				},
-			},
-			ui.div {
-				id = "card",
-				shrink = 0,
-				rotate = CARD_TILT,
-				ui.div { zoom = CARD_Z, shrink = 0, ds.MemberCard(table.clone(M.MEMBER) :: any) },
 			},
 		},
 	}

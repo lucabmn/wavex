@@ -1635,41 +1635,43 @@ pub(crate) mod tests {
         assert!(!app.tree().contains("Retired"), "{}", app.tree());
         // Each says how it is doing, in the words its seat in the office has, and what it is at.
         assert!(app.find("role:button \"Scout, Research, Needs you\"").is_some(), "{}", app.tree());
-        assert!(app.texts().iter().any(|t| t == "Needs you: Read the Q3 report"), "{:?}", app.texts());
-        // An agent on a computer that is off is dimmed, whatever its task says.
+        assert!(app.find("#dock-agent-scout >> \"Needs you\"").is_some(), "{}", app.tree());
+        assert!(app.texts().iter().any(|t| t == "Working: Write the notes"), "{:?}", app.texts());
+        // An agent on a computer that is off is dimmed, but not while something of its waits for the person.
+        assert!(app.opacity("#dock-agent-otto") > 0.99 && app.opacity("#dock-agent-ada") > 0.99);
+        app.host.run_command("dock_fixture.calm");
+        app.frames(20);
         assert!(app.opacity("#dock-agent-otto") < 0.6 && app.opacity("#dock-agent-ada") > 0.99);
         assert_eq!(warned(&app), Vec::<String>::new());
     }
 
     #[test]
-    fn the_inbox_heads_the_sidebar_and_goes_when_nothing_waits() {
+    fn what_waits_stands_under_its_agent_and_goes_when_nothing_waits() {
         let told = Told::default();
         let mut app = dock_made(&told, true);
-        // One chat stopped on the person, one that went wrong: both in the inbox, over the agents.
+        // One chat stopped on the person, one that went wrong: each under its agent, once, and no list of its own beside them.
         assert!(app.find("role:button \"2 things need you\"").is_some(), "{}", app.tree());
-        let inbox = app.bounds("#dock-inbox");
-        assert!(inbox.y < app.bounds("#agent-row-ada").y, "the inbox stands over the agents");
-        assert!(app.find("#dock-inbox >> role:button \"Read the Q3 report, Scout\"").is_some(), "{}", app.tree());
-        assert!(app.find("#dock-inbox >> role:button \"Cut the release, Otto\"").is_some(), "{}", app.tree());
-        // What the agents are at: Ada's notes, in progress.
-        assert!(app.find("#dock-tasks >> role:button \"Write the notes, Ada\"").is_some(), "{}", app.tree());
-        // Each a single row: its sign beside its two lines, not over them.
-        for (row, title) in [
-            ("#dock-inbox >> role:button \"Read the Q3 report, Scout\"", "#dock-inbox >> \"Read the Q3 report\""),
-            ("#dock-tasks >> role:button \"Write the notes, Ada\"", "#dock-tasks >> \"Write the notes\""),
+        assert!(app.find("#dock-inbox").is_none() && app.find("#dock-tasks").is_none(), "{}", app.tree());
+        for (agent, task, words) in [
+            ("#agent-row-scout", "#dock-task-t-report", "Read the Q3 report"),
+            ("#agent-row-otto", "#dock-task-t-release", "Cut the release"),
         ] {
-            let (row, title) = (app.bounds(row), app.bounds(title));
-            assert_eq!(row.height, 40., "{row:?}");
-            assert!(title.x >= row.x + 30. && title.y >= row.y && title.y + title.height <= row.y + row.height, "{title:?} in {row:?}");
+            assert_eq!(app.texts().iter().filter(|t| t.contains(words)).count(), 1, "{:?}", app.texts());
+            // Its sign and its title in one line, under the agent's name.
+            let (row, title) = (app.bounds(task), app.bounds(&format!("{task} >> role:button >> \"{words}\"")));
+            let over = app.bounds(agent);
+            assert!(row.y >= over.y + over.height && row.y < over.y + over.height + 8., "{row:?} under {over:?}");
+            assert!(title.x >= row.x + 40. && title.y >= row.y && title.y + title.height <= row.y + row.height, "{title:?} in {row:?}");
         }
+        assert!(app.bounds("#dock-task-t-report").y < app.bounds("#agent-row-otto").y, "a task stands with its own agent");
         // Its button opens the inbox in the main window.
         app.click("#dock-needs");
         app.frames(4);
         assert_eq!(target_of(&crate::plugins::json_value(&last(&told, "dock.open"))), Some(Target::NeedsYou));
         app.host.run_command("dock_fixture.calm");
         app.frames(10);
-        assert!(app.find("#dock-inbox").is_none() && app.find("#dock-needs").is_none(), "{}", app.tree());
-        assert!(app.find("#dock-tasks").is_none(), "{}", app.tree());
+        assert!(app.find("#dock-task-t-report").is_none() && app.find("#dock-task-t-release").is_none(), "{}", app.tree());
+        assert!(app.find("#dock-needs").is_none(), "{}", app.tree());
         assert!(app.find("role:button \"Scout, Research, Idle\"").is_some(), "{}", app.tree());
         assert_eq!(warned(&app), Vec::<String>::new());
     }
@@ -1699,8 +1701,8 @@ pub(crate) mod tests {
         assert_eq!(last(&told, "dock.focus"), false);
         assert!(app.find("#dock-list").is_some(), "{}", app.tree());
 
-        // A task in the inbox opens that task's chat, not its agent's own.
-        app.click("#dock-inbox >> role:button \"Cut the release, Otto\"");
+        // A task that waits opens that task's chat, not its agent's own.
+        app.click("#dock-task-t-release");
         app.frames(20);
         assert_eq!(last(&told, "chat.open"), "t-release");
         assert_eq!(app.error(), None);

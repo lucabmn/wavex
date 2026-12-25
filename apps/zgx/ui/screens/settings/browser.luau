@@ -154,6 +154,7 @@ function M.view(): Node
 						trail = ds.Button {
 							id = "settings-browser-reset-zoom",
 							tone = "ghost",
+							flush = "end",
 							size = "sm",
 							on_click = function()
 								data.reset_zooms()

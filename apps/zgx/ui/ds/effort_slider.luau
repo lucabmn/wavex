@@ -1,3 +1,4 @@
+-- How hard a model thinks: a bar that fills with a moving field of glyphs, denser and warmer a level up. Dragged, clicked or stepped with the arrows, Home and End.
 local motion = require("@self/motion")
 local decode = require("@self/decode")
 local RollText = require("@self/roll_text")
@@ -454,7 +455,6 @@ return ui.component(function(props: Props): Node
 		gap = "$space.2",
 		ui.row {
 			w_full = true,
-			px = "$space.2",
 			items = "center",
 			gap = "$space.2",
 			ui.column {
@@ -463,15 +463,14 @@ return ui.component(function(props: Props): Node
 				gap = "$wavex.space.hair",
 				ui.text {
 					props.title,
-					font = "$font.mono",
-					text_size = "$font.size.xs",
-					letter_spacing = 1,
-					color = "$text.tertiary",
+					truncate = true,
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
 				},
 				RollText {
 					function(): string
 						local l = levels()[index()]
-					return if l then l.label else ""
+						return if l then l.label else ""
 					end,
 					text_size = "$font.size.sm",
 					weight = "$font.weight.medium",

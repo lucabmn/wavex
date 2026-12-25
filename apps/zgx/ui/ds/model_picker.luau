@@ -668,6 +668,8 @@ return ui.component(function(props: Props): Node
 			ui.div {
 				w_full = true,
 				py = "$space.1",
+				-- A menu row's own inset (ds/menu's row px), so the title and the track stand on the rows' edge above.
+				px = "$space.2",
 				EffortSlider {
 					value = shown_level,
 					on_change = function(v: string)

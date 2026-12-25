@@ -84,7 +84,9 @@ return ui.component(function(props: Props): Node
 				disabled = o.disabled,
 				cursor = if o.disabled then nil else "pointer",
 				h = H,
-				px = if pill then "$space.3" else "$space.1",
+				-- Underlined, a tab is its words: the first starts on the edge
+				-- the title above starts on, the line under it as wide as they are.
+				px = if pill then "$space.3" else nil,
 				gap = "$wavex.space.tight",
 				items = "center",
 				shrink = 0,
@@ -123,7 +125,7 @@ return ui.component(function(props: Props): Node
 	local function width(i: number): number
 		return refs[i].width or 0
 	end
-	local GAP = if pill then 2 else 16
+	local GAP = if pill then 2 else 24
 	local function measured(): boolean
 		for i in refs do
 			if width(i) <= 0 then
@@ -169,7 +171,7 @@ return ui.component(function(props: Props): Node
 		role = "tablist",
 		label = props.label,
 		relative = true,
-		gap = if pill then "$wavex.space.hair" else "$space.4",
+		gap = if pill then "$wavex.space.hair" else "$space.5",
 		items = "center",
 		shrink = 0,
 		ui.show(measured, indicator),

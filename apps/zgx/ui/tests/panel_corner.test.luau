@@ -51,17 +51,17 @@ local function glyph_in(app: any, scope: string, name: string, button: Box): Box
 	error(`no glyph in {name}`)
 end
 
-local function expect_mirrored(app: any, scope: string, expand: string)
+local function expect_mirrored(app: any, expand: string)
 	local toggle = must(app, "#titlebar", '"Toggle sidebar"')
 	local back = must(app, "#titlebar", '"Back"')
 	local panel = must(app, "#titlebar", '"Panel"')
-	local arrows = must(app, scope, expand)
+	-- By its own id: the complete shell tree can be truncated before the last title-bar icon.
+	local arrows = must(app, "#panel-expand", expand)
 	expect(gap(arrows, panel)).to_be(gap(toggle, back))
 	expect(arrows.y).to_be(panel.y)
 	expect(arrows.y).to_be(toggle.y)
 	expect(arrows.w).to_be(panel.w)
 	expect(arrows.h).to_be(panel.h)
-	-- The complete shell tree can be truncated before the last title-bar icon.
 	local glyph = glyph_in(app, "#panel-expand", expand, arrows)
 	expect(glyph.h * 16 / 24 + HEAVIEST_STROKE < FRAME_INK).to_be(true)
 	expect(glyph.x + glyph.w / 2).to_be(arrows.x + arrows.w / 2)
@@ -102,9 +102,9 @@ end
 
 test("Expand stands off the panel toggle as Back does off the sidebar toggle, level with them", function()
 	local app = open_panel()
-	expect_mirrored(app, "#shell", '"Expand panel"')
+	expect_mirrored(app, '"Expand panel"')
 	open_files(app)
-	expect_mirrored(app, "#shell", '"Expand panel"')
+	expect_mirrored(app, '"Expand panel"')
 	expect(app:error()).to_be_nil()
 end)
 
@@ -113,13 +113,13 @@ test("the corner holds with the panel expanded and with the sidebar collapsed", 
 	open_files(app)
 	app:click("#panel-expand")
 	settled(app)
-	expect_mirrored(app, "#shell", '"Collapse panel"')
+	expect_mirrored(app, '"Collapse panel"')
 	app:click('#titlebar >> role:button "Toggle sidebar"')
 	settled(app)
-	expect_mirrored(app, "#shell", '"Collapse panel"')
+	expect_mirrored(app, '"Collapse panel"')
 	app:click("#panel-expand")
 	settled(app)
-	expect_mirrored(app, "#shell", '"Expand panel"')
+	expect_mirrored(app, '"Expand panel"')
 	expect(app:error()).to_be_nil()
 end)
 

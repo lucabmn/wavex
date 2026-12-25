@@ -176,10 +176,26 @@ local function engine_params(params: { [string]: any }): { [string]: any }
 	return params
 end
 
+-- As code mode and Wavex's MCP only below: what one device said never stands for another, and an answer that comes
+-- after a switch to another device is dropped.
+local subagents_device: string? = nil
 local function load_subagents()
+	local requested = shown_device()
+	if requested ~= subagents_device then
+		subagents:set(nil)
+	end
 	host.call("settings.engine", { method = "GetNativeSubagents", params = engine_params({}) }):after(function(v: any)
+		if shown_device() ~= requested then
+			return
+		end
+		subagents_device = requested
 		subagents:set({ switchable = v.switchable or {}, off = v.off or {} })
-	end, function() end)
+	end, function()
+		if shown_device() == requested then
+			subagents_device = nil
+			subagents:set(nil)
+		end
+	end)
 end
 
 local code_modes = ui.state("settings_code_modes", nil :: { supported: { string }, enabled: { string } }?)
@@ -507,10 +523,26 @@ local function more(): Node
 	end
 	return search.anchor(
 		"more",
+		-- Adding an agent is the section's own action, at its heading: a card holds only the agents ready to install.
 		ds.Settings.Section {
 			title = ui.t("settings.providers.more.label"),
-			description = ui.t("settings.providers.more.description"),
-			ds.Settings.Group {
+			description = function(): string
+				local n = others()
+				local said = ui.t("settings.providers.more.description"):get()
+				return if n > 0 then `{ui.t("settings.providers.add.row_description", { n = n }):get()} {said}` else said
+			end,
+			trail = ds.Button {
+				id = "settings-add-agent",
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					go("add")
+				end,
+				ui.t("settings.providers.add.row_label"),
+			},
+			ui.show(function(): boolean
+				return #list:get() > 0
+			end, ds.Settings.Group {
 				ui.column {
 					w_full = true,
 					ui.each(list, function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
@@ -538,24 +570,8 @@ local function more(): Node
 							end),
 						}
 					end, { key = by_id }),
-					ui.show(function()
-						return #list:get() > 0
-					end, ds.Settings.Rule()),
-					ds.Settings.Row {
-						label = ui.t("settings.providers.add.row_label"),
-						description = function(): string
-							local n = others()
-							return if n > 0
-								then ui.t("settings.providers.add.row_description", { n = n }):get()
-								else ui.t("settings.providers.add.row_description_none"):get()
-						end,
-						lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
-						on_click = function()
-							go("add")
-						end,
-					},
 				},
-			},
+			}),
 		}
 	)
 end
@@ -871,7 +887,6 @@ local function settings_dialog(): Node
 						value = policy,
 						name = ui.t("settings.providers.update_policy.label"),
 						size = "sm",
-						w = 148,
 						options = POLICIES,
 						on_change = function(v: string)
 							local a = agent()

@@ -160,12 +160,33 @@ ui.command { id = "fork_ok", title = "Forks work", run = function()
 end }
 local stub_store = store :: any
 local send_fails = ui.state("test_send_fails", false)
+-- A send that fails only when told to (`fail_held_send`), so a test can type while it's on its way.
+local send_fails_later = ui.state("test_send_fails_later", false)
+local held_failure: ((any) -> ())? = nil
+ui.command { id = "send_fails_later", title = "The next send fails, once told", run = function()
+	send_fails_later:set(true)
+end }
+ui.command { id = "fail_held_send", title = "The send held back fails now", run = function()
+	local fail = held_failure
+	held_failure = nil
+	if fail then
+		fail("failed")
+	end
+end }
 stub_store.send = function(req: any): any
 	note(`send:{req.session}:{req.text}{if req.fresh then ":fresh" else ""}`)
 	note(`pick:{req.session}:{req.model or ""}:{req.harness or ""}:{req.effort or ""}:{req.access or ""}{if req.worktree then ":worktree" else ""}`)
 	note(`mode:{req.session}:{if req.fast then "fast" else ""}:{if req.plan then "plan" else ""}`)
 	for _, a in req.attachments or {} do
 		note(`attach:{req.session}:{a.kind}:{a.name}{if a.on_host then "@" else ""}`)
+	end
+	if send_fails_later:peek() then
+		send_fails_later:set(false)
+		return {
+			after = function(_self: any, _done: any, failed: ((any) -> ())?)
+				held_failure = failed
+			end,
+		}
 	end
 	if send_fails:peek() then
 		return {
@@ -304,7 +325,12 @@ stub_store.queue_edit = function(id: string, item: string): any
 			else nil,
 	})
 end
+local save_fails = ui.state("test_queue_save_fails", false)
 stub_store.queue_finish = function(id: string, item: string, action: string, text: string?, attachments: { any }?): any
+	if save_fails:peek() then
+		save_fails:set(false)
+		return settled(false, { message = "failed" })
+	end
 	local files = ""
 	if attachments then
 		local paths = {}

@@ -173,8 +173,10 @@ local function info(sid: string): Node
 		id = "panel-home-info",
 		w_full = true,
 		gap = "$wavex.list.gap",
+		PanelHome.Heading { label = locale.t("panel.home.this_chat") },
 		PanelHome.Row {
 			id = "panel-home-device",
+			key = locale.t("panel.home.key_device"),
 			lead = ui.presence(function(): string
 				local c = chat()
 				return if c and boxes.is_box(c.device) then "box" else device_icon(device())
@@ -203,11 +205,12 @@ local function info(sid: string): Node
 		end, function(which: string): Node
 			local p = project()
 			if which == "none" or not p then
-				return PanelHome.Row { id = "panel-home-project", icon = "folder", label = locale.t("panel.home.no_project"), tone = "muted" }
+				return PanelHome.Row { id = "panel-home-project", key = locale.t("panel.home.key_project"), icon = "folder", label = locale.t("panel.home.no_project"), tone = "muted" }
 			end
 			local id = p.id
 			return PanelHome.Row {
 				id = "panel-home-project",
+				key = locale.t("panel.home.key_project"),
 				lead = Tile {
 					label = function(): string?
 						local now = project_of(id)
@@ -244,6 +247,7 @@ local function info(sid: string): Node
 			w_full = true,
 			PanelHome.Row {
 				id = "panel-home-branch",
+				key = locale.t("panel.home.key_branch"),
 				icon = "git-branch",
 				label = branch,
 				tooltip = branch,
@@ -444,9 +448,8 @@ local function actions(props: Props, sid: string): Node
 			opacity = function(): number
 				return if can_run() then 1 else 0.5
 			end,
-			px = "$space.2",
+			-- Like PanelHome.Row: the icon stands in the lanes' mark slot, so the name starts on the page's one edge.
 			pr = "$space.1",
-			gap = "$space.3",
 			items = "center",
 			rounded = PanelHome.ROW_RADIUS,
 			color = "$text.primary",
@@ -463,7 +466,7 @@ local function actions(props: Props, sid: string): Node
 				return nil
 			end,
 			ui.row {
-				w = PanelHome.ICON,
+				w = PanelHome.GLYPH_W,
 				h = PanelHome.ICON,
 				shrink = 0,
 				items = "center",
@@ -485,6 +488,7 @@ local function actions(props: Props, sid: string): Node
 				min_w = 0,
 				truncate = true,
 				text_size = "$font.size.md",
+				pr = "$space.3",
 			},
 			ds.IconButton {
 				class = "panel-home-edit-action",
@@ -513,58 +517,23 @@ local function actions(props: Props, sid: string): Node
 		}
 	end
 	local function import_row(_d: any, _i: State<number>, d: State<any>): Node
-		return ui.row {
+		local function take()
+			local now = d:peek()
+			edit({ name = now.name, command = now.command, icon = now.icon, setup = now.setup })
+		end
+		-- Said as what a click does, muted like "Add action" under it: no badge at the far edge to find.
+		return PanelHome.Row {
 			class = "panel-home-import",
-			w_full = true,
-			h = PanelHome.ROW_H,
-			role = "button",
+			lead = ui.presence(function(): string
+				return action_icon(d:get().icon)
+			end, function(n: string): Node
+				return Icon { name = n :: Icon.Name, size = 16 }
+			end),
 			label = function(): string
 				return locale.s("panel.home.import_named", { name = d:get().name })
 			end,
-			focusable = true,
-			cursor = "pointer",
-			px = "$space.2",
-			gap = "$space.3",
-			items = "center",
-			rounded = PanelHome.ROW_RADIUS,
-			color = "$text.primary",
-			hover = { bg = "$hover" },
-			focus = require("@ds/control").ring,
-			on_click = function()
-				edit({ name = d:peek().name, command = d:peek().command, icon = d:peek().icon, setup = d:peek().setup })
-			end,
-			on_key = function(e: any): boolean?
-				if (e.key == "Enter" or e.key == " ") and not (e.cmd or e.ctrl or e.alt) then
-					edit({ name = d:peek().name, command = d:peek().command, icon = d:peek().icon, setup = d:peek().setup })
-					return true
-				end
-				return nil
-			end,
-			ui.row {
-				w = PanelHome.ICON,
-				h = PanelHome.ICON,
-				shrink = 0,
-				items = "center",
-				justify = "center",
-				color = "$text.tertiary",
-				ui.presence(function(): string
-					return action_icon(d:get().icon)
-				end, function(n: string): Node
-					return Icon { name = n :: Icon.Name, size = 16 }
-				end),
-			},
-			ui.text {
-				function(): string
-					return d:get().name
-				end,
-				literal = true,
-				grow = 1,
-				min_w = 0,
-				truncate = true,
-				text_size = "$font.size.md",
-				color = "$text.secondary",
-			},
-			ds.Badge { locale.t("panel.home.import") },
+			tone = "muted",
+			on_click = take,
 		}
 	end
 	local function note(text: () -> string): Node
@@ -1031,8 +1000,11 @@ local function lanes(props: Props, sid: string): Node
 	return ui.column {
 		id = "panel-home-lanes",
 		w_full = true,
-		gap = "$space.3",
-		ui.column {
+		-- The same step as between the groups above: ports, side chats and subagents are groups of the page too.
+		gap = "$space.5",
+		ui.show(function(): boolean
+			return #ports:get() > 0
+		end, ui.column {
 			w_full = true,
 			gap = "$wavex.list.gap",
 			part("panel-home-ports", "panel-home-port-list", "panel.home.ports", "ports", function(): { any }
@@ -1071,7 +1043,7 @@ local function lanes(props: Props, sid: string): Node
 					color = "$wavex.tone.warning.ink",
 				},
 			}),
-		},
+		}),
 		part("panel-home-side", "panel-home-side-list", "panel.home.side_chats", "side", function(): { any }
 			return side:get()
 		end, function(l: any): string

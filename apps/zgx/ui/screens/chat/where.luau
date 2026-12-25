@@ -309,7 +309,10 @@ function M.bind(c: Choices)
 					found = true
 				end
 			end
-			if not found then
+			if not found and sessions.state:get() ~= "ready" and project_row(chosen) == nil then
+				-- The projects aren't heard yet: the place says nothing rather than call the project missing.
+				table.insert(out, { value = chosen, label = "", disabled = true })
+			elseif not found then
 				local p = project_row(chosen)
 				table.insert(out, {
 					value = chosen,

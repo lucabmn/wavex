@@ -14,6 +14,7 @@ local Glass = require("@self/glass")
 local material = require("@self/material")
 local Menu = require("@self/menu")
 local icon_button = require("@self/icon_button")
+local Button = require("@self/button")
 local IconButton = icon_button.IconButton
 local ToggleButton = require("@self/toggle_button")
 local ContextMenu = require("@self/context_menu")
@@ -78,6 +79,10 @@ export type Props = {
 	limit: (() -> number)?,
 	direct: (() -> boolean)?,
 	loading: (() -> boolean)?,
+	-- Asks again for the list that hasn't come (the shell restarts the engine); offered once the wait has gone on.
+	on_retry: (() -> ())?,
+	-- The list can't be reached at all (the engine is offline): the waiting row says so at once, with the retry.
+	unreachable: (() -> boolean)?,
 	island: boolean?,
 	width: State<number>?,
 	default_width: number?,
@@ -151,6 +156,23 @@ local SLIDE = { duration = 260, ease = "out(3)" }
 local FADE = { duration = 160 }
 local DRAG_SLIDE = { duration = 150, ease = "out(3)" }
 local GROUP_FIRST = 5
+-- How long the list may wait for its first word before it says what to do.
+local SLOW_LOAD_MS = 10000
+-- The waiting row once it says what to do: two lines of words and a button under them.
+local LOADING_SLOW_H = 80
+-- Calls `fire` once `left` ms have passed, unless it has gone by then: the waiting row's own clock.
+local SlowAfter = ui.component(function(props: { left: number, fire: () -> () }): Node
+	local alive = true
+	ui.on_cleanup(function()
+		alive = false
+	end)
+	ui.after(props.left, function()
+		if alive then
+			props.fire()
+		end
+	end)
+	return ui.div { hidden = true }
+end)
 
 local URGENCY: { [string]: number } = {
 	approval = 1,
@@ -1037,7 +1059,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			})),
 			label(function(): string
 				return cur().title
-			end, strong, nil)
+			end, strong, function(): string
+				return if is_open() or picked() then "$font.weight.medium" else "$font.weight.regular"
+			end)
 		)
 		local function tiled(): string?
 			if not details.project_icon:get() or SessionRow.groups_by(by_here:get(), "project") then
@@ -1046,25 +1070,33 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local p = project_of(s.id)
 			return if p then p.id else nil
 		end
+		local function project_tile(): Node
+			return ui.presence(tiled, function(_: string): Node
+				local p = project_of(s.id)
+				if not p then
+					return ui.div {}
+				end
+				if p.icon then
+					return Tile { inside = Icon { name = p.icon, size = 10 }, size = 16 }
+				end
+				local hue, src, emoji = look(p)
+				return Tile { label = p.name, hue = hue, src = src, emoji = emoji, size = 16, project = p.id }
+			end, { shrink = 0 })
+		end
+		-- In Activity (one list, by time) the project's tile takes the row's glyph slot, one mark a row and not two side by side; the agent's mark then shows on the row's card.
+		-- Grouped lists keep the agent's glyph there, as the panel's side chats do.
+		local function tile_leads(): boolean
+			return not in_flyout and not railed() and act_now() and tiled() ~= nil
+		end
 		title = ui.row {
 			grow = 1,
 			min_w = 0,
 			gap = "$wavex.space.tight",
 			items = "center",
 			ui.show(function(): boolean
-				return tiled() ~= nil
+				return tiled() ~= nil and not tile_leads()
 			end, function(): Node
-				return ui.presence(tiled, function(_: string): Node
-					local p = project_of(s.id)
-					if not p then
-						return ui.div {}
-					end
-					if p.icon then
-						return Tile { inside = Icon { name = p.icon, size = 10 }, size = 16 }
-					end
-					local hue, src, emoji = look(p)
-					return Tile { label = p.name, hue = hue, src = src, emoji = emoji, size = 16, project = p.id }
-				end, { shrink = 0, y = OPTICAL })
+				return ui.div { shrink = 0, y = OPTICAL, project_tile() }
 			end),
 			title,
 		}
@@ -1105,11 +1137,18 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				end
 				else nil,
 			leads = function(): boolean
-				return details.harness:get()
+				return details.harness:get() or tile_leads()
 			end,
 			wide = in_flyout,
 			hovered = hovered,
-			lead = if in_flyout then agent(s, strong, cur) else session_glyph(s, strong, cur),
+			lead = if in_flyout
+				then agent(s, strong, cur)
+				else ui.div {
+					ui.show(tile_leads, project_tile),
+					ui.show(function(): boolean
+						return not tile_leads()
+					end, session_glyph(s, strong, cur)),
+				},
 			words = ui.column {
 				w_full = true,
 				gap = "$wavex.space.hair",
@@ -1732,7 +1771,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			lead = Icon { name = "plus", size = 16 },
 			words = line(label(function(): string
 				return locale.s("ds.sidebar.new_chat")
-			end, nil, "$font.weight.medium"), hint(ui.shortcut_text("cmd+n"))),
+			end), hint(ui.shortcut_text("cmd+n"))),
 			on_click = function()
 				if props.on_new then
 					props.on_new(nil)
@@ -2160,6 +2199,33 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		gs: { Group }?,
 	}
 	type Shape = { items: { Item }, at: { [string]: number }, counts: { [string]: number } }
+	-- Not heard from yet and nothing to show: the list says so under its title, where its rows will come,
+	-- and when the wait goes on, what is wrong and how to ask again.
+	local load_slow = ui.use_state(false)
+	-- When the wait began: kept while the row is built again, so the words change SLOW_LOAD_MS after the first wait, not the last rebuild.
+	local load_since: number? = nil
+	local function unreachable(): boolean
+		return props.unreachable ~= nil and props.unreachable()
+	end
+	local function waiting(): boolean
+		if is_island or props.loading == nil or not props.loading() then
+			return false
+		end
+		local ix = index:get()
+		return #ix.everything == 0 and #ix.pinned_ids == 0
+	end
+	local function wait_again()
+		load_since = ui.now()
+		load_slow:set(false)
+	end
+	ui.effect(function()
+		if not waiting() then
+			load_since = nil
+			if load_slow:peek() then
+				load_slow:set(false)
+			end
+		end
+	end)
 	local function build_shape(by: Organize, act: boolean?): Shape
 		shape:get()
 		gaps_shape:get()
@@ -2449,6 +2515,12 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		local gf = groups_fold()
 		local count = if by == "none" then #listed(gs[1].sessions) else #gs + #empties
 		add({ kind = "title", key = "title:groups", place = "regular", chain = {}, title = title, n = count, fold = groups_fold, open = groups_open, base = title_h })
+		if waiting() then
+			local slow = load_slow:get() or unreachable()
+			add({ kind = "loading", key = if slow then "loading:slow" else "loading", place = "regular", chain = {}, base = function(): number
+				return (if slow then LOADING_SLOW_H else SLOT) + gap_after
+			end })
+		end
 		if gf.present then
 			local base = { gf }
 			local function emit_group(g: Group, chain: { Fold }, only_peeks: boolean, outer: (() -> number)?)
@@ -3462,6 +3534,62 @@ fn layer(input:LayerInput)->vec4<f32> {
 			}
 		end
 
+		-- Where the rows will come, in their words' column: what the list waits for, and once the wait goes on, why and how to ask again.
+		local function loading_row(slow: boolean): Node
+			local words = ui.text {
+				locale.t(if not slow then "ds.sidebar.loading" elseif unreachable() then "ds.sidebar.loading_offline" else "ds.sidebar.loading_slow"),
+				id = "sidebar-loading",
+				role = "status",
+				w_full = true,
+				wrap = slow,
+				truncate = not slow,
+				text_size = "$font.size.sm",
+				color = "$text.tertiary",
+			}
+			local column: { [any]: any } = {
+				w = function(): number
+					return room() - PAD * 2
+				end,
+				h_full = true,
+				pl = ui.raw(SLOT, "the rows' glyph slot: the words stand where theirs will"),
+				pr = "$space.2",
+				gap = "$space.2",
+				justify = if slow then "start" else "center",
+				pt = if slow then "$space.2" else nil,
+				words,
+			}
+			if not slow then
+				local now = ui.now()
+				local since = load_since or now
+				load_since = since
+				table.insert(column, SlowAfter {
+					left = math.max(0, SLOW_LOAD_MS - (now - since)),
+					fire = function()
+						load_slow:set(true)
+					end,
+				})
+			end
+			if slow and props.on_retry then
+				table.insert(column, ui.row {
+					Button {
+						id = "sidebar-retry",
+						tone = "secondary",
+						size = "sm",
+						on_click = function()
+							wait_again()
+							if props.on_retry then
+								props.on_retry()
+							end
+						end,
+						locale.t("ds.sidebar.retry"),
+					},
+				})
+			end
+			return ui.column(fades(column :: any, function(): boolean
+				return not railed()
+			end))
+		end
+
 		local function build(key: string): Node
 			local it = item_of(key)
 			if not it then
@@ -3558,6 +3686,8 @@ fn layer(input:LayerInput)->vec4<f32> {
 				)
 			elseif it.kind == "empties" then
 				node = empties_row(now)
+			elseif it.kind == "loading" then
+				node = loading_row(key == "loading:slow")
 			elseif it.kind == "lead" and props.lead then
 				node = ui.column {
 					w_full = true,

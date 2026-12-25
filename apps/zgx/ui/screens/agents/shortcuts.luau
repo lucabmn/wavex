@@ -9,6 +9,10 @@ local parts = require("@app/screens/agents/parts")
 local needs = require("@app/screens/agents/needs")
 local roster = require("@account/roster")
 local route = require("@app/screens/shell/route")
+local SessionRow = require("@ds/session_row")
+
+-- The heading's height, as the sidebar's other sections have it, and a row's, as its chats have it.
+local HEAD, ROW = SessionRow.TITLE, 30
 
 local M = {}
 M.together = ui.persist("agent_shortcuts_enabled", true)
@@ -120,38 +124,67 @@ end
 
 function M.height(): number
 	if not visible() then return 0 end
-	return 28 + (if #favorites:get() > 0 then 68 else 0) + (if #needs.items:get() > 0 then 44 else 0)
+	return HEAD + (if #favorites:get() > 0 then 68 else 0) + (if #needs.items:get() > 0 then ROW else 0)
 end
 
 function M.Lead(): Node
 	return ui.show(visible, function()
 		return ui.column {
 			id = "agents-above-chats", w_full = true, shrink = 0,
-			ui.row {
-				w_full = true, h = 28, items = "center", px = "$space.2",
-				ui.button {
-					grow = 1, min_w = 0, h = 28, items = "center", label = ui.t("agents.shortcuts.more"),
-					bg = "#00000000", cursor = "pointer", focus = control.ring,
+			-- Headed as the sidebar's own sections are (Projects, Chats), on their edge; a press goes to the overview.
+			SessionRow.Section {
+				title = ui.t("agents.work.people"),
+				trail = picker(),
+				trail_shown = function(): boolean
+					return true
+				end,
+				frame = {
+					w_full = true,
+					role = "button",
+					focusable = true,
+					label = ui.t("agents.shortcuts.more"),
+					cursor = "pointer",
+					focus = control.ring,
+					rounded = "$radius.md",
+					hover = { color = "$text.secondary" },
 					on_click = route.office,
-					ds.Text { ui.t("agents.work.people"), style = "caption", tone = "secondary", weight = "$font.weight.medium" },
+					on_key = function(e: KeyEvent): boolean?
+						if (e.key == "Enter" or e.key == " " or e.key == "Space") and not (e.cmd or e.ctrl or e.alt) then
+							route.office()
+							return true
+						end
+						return nil
+					end,
 				},
-				picker(),
 			},
 			ui.show(function() return #favorites:get() > 0 end, function()
 				return ui.row { h = 68, w_full = true, items = "center", favorite(1), favorite(2), favorite(3) }
 			end),
 			ui.show(function() return #needs.items:get() > 0 end, function()
-				local function summary(): string
+				local function words(brief: boolean): string
 					local item = needs.items:get()[1]
-					return if item then (if item.kind == "chat" then item.note or item.title else item.title) else ""
+					if not item then
+						return ""
+					end
+					return (if brief then item.brief else nil) or (if item.kind == "chat" then item.note else nil) or item.title
 				end
+				local function summary(): string
+					return words(false)
+				end
+				local function line(): string
+					return words(true)
+				end
+				-- A row like the sidebar's own: its sign in the rows' 30 slot, its words in one line where theirs start.
 				return ui.button {
-					id = "agent-shortcut-question", label = summary, h = 44, w_full = true, items = "center",
-					px = "$space.2", gap = "$space.2", rounded = "$radius.lg", cursor = "pointer",
+					id = "agent-shortcut-question", label = summary, h = ROW, w_full = true, items = "center",
+					pl = 0, pr = "$space.2", gap = 0, rounded = "$radius.lg", cursor = "pointer",
 					bg = "#00000000", hover = { bg = "$hover" }, focus = control.ring, on_click = route.needs_you,
-					ds.Icon { name = "chat-round-line", size = 15, color = "$accent" },
-					ds.Text { summary, grow = 1, min_w = 0, tone = "accent", style = "caption", literal = true, lines = 2, truncate = true, wrap = true },
-					ds.Icon { name = "alt-arrow-right", size = 12, color = "$text.tertiary" },
+					ui.row {
+						shrink = 0, w = ui.raw(30, "a sidebar row's glyph slot (ds/sidebar's SLOT)"), h_full = true, items = "center", justify = "center",
+						ds.Icon { name = "chat-round-line", size = 16, color = "$text.secondary" },
+					},
+					ds.Text { line, grow = 1, min_w = 0, tone = "secondary", literal = true, lines = 1, truncate = true },
+					ds.Icon { name = "alt-arrow-right", size = 14, color = "$text.tertiary" },
 				}
 			end),
 		}

@@ -10,6 +10,9 @@ local parts = require("@app/screens/agents/parts")
 
 local M = {}
 
+-- How long the routines may take to arrive before the page says they couldn't be read.
+M.SLOW_MS = 8000
+
 local MAX_PROMPT = 8000
 -- A routine is a model run each time: the engine takes none more often.
 local MIN_EVERY = 5
@@ -545,13 +548,29 @@ end
 -- The routines of the agent `agent`, kept in step while the section is on the page.
 M.Section = ui.component(function(props: { agent: string, disabled: (() -> boolean)? }): Node
 	local agent = props.agent
-	pcall(ui.invoke, "roster.watch_routines", { agent = agent })
+	-- Asked for, and no answer in time (or nobody to ask): the page says it couldn't read them, rather than waiting in silence. An answer that comes later still shows.
+	local unheard = ui.use_state(false)
+	local alive = true
+	local asked = pcall(ui.invoke, "roster.watch_routines", { agent = agent })
+	if not asked then
+		unheard:set(true)
+	else
+		ui.after(M.SLOW_MS, function()
+			if alive then
+				unheard:set(true)
+			end
+		end)
+	end
 	ui.on_cleanup(function()
+		alive = false
 		pcall(ui.invoke, "roster.watch_routines", { agent = agent, stop = true })
 	end)
 	local function now(): roster.Routines
 		local r = roster.routines:get()
-		return if r.agent == agent then r else { state = "loading", routines = {} }
+		if r.agent == agent and (r.state == "ready" or r.state == "failed") then
+			return r
+		end
+		return { state = if unheard:get() then "failed" else "loading", routines = {} }
 	end
 	local list = ui.computed(function(): { roster.Routine }
 		return now().routines or {}

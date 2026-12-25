@@ -540,13 +540,27 @@ local function Composer(): Node
 		return out
 	end)
 	local notice_for = ui.state("chat_notice_for", "?")
+	-- What a chat has to say while another is open (a send of its that didn't go): said when it's opened again.
+	local notices_kept = ui.state("chat_notices_kept", {} :: { [string]: any })
 	ui.effect(function()
 		local id = session_id:get() or ""
 		if notice_for:peek() ~= id then
 			notice_for:set(id)
-			own_notice:set(nil)
+			local kept = notices_kept:peek()[id]
+			if kept then
+				notices_kept:set_key(id, nil)
+			end
+			own_notice:set(kept)
 		end
 	end)
+	-- A notice for the chat `id` ("" the new chat): shown now if it's open, else kept for it.
+	local function say_for(id: string, notice: any)
+		if (session_id:peek() or "") == id then
+			own_notice:set(notice)
+		else
+			notices_kept:set_key(id, notice)
+		end
+	end
 	local machine = CloudTray.bind {
 		chat = function(): string?
 			return session_id:get()
@@ -852,6 +866,7 @@ local function Composer(): Node
 		set_cargo = function(list: { any })
 			shared.cargo:set(list)
 		end,
+		give_back = shared.give_back,
 	}
 	local end_edit = edits.finish
 	local recall = History.cursor()
@@ -891,6 +906,7 @@ local function Composer(): Node
 
 	-- Words for a team's agent: left in the chat's room for the team's device, where they wait until it takes them. Nothing is attached and nothing of the run is said; what the team refuses is shown in its own words.
 	local function send_team(id: string, text: string)
+		local key, said_quotes = shared.showing(), shared.quotes:peek()
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		History.record(raw_draft, raw_atoms)
 		local pack = Carried.pack(carried, typed, text)
@@ -930,10 +946,8 @@ local function Composer(): Node
 			settle(nil)
 			local why = if type(e) == "string" then e elseif type(e) == "table" or type(e) == "userdata" then e.message else nil
 			local said = type(why) == "string" and string.find(why, " ", 1, true) ~= nil
-			own_notice:set { tone = "danger", text = if said then why else nil, key = if said then nil else "chat.composer.didnt_send", dismissable = true }
-			if session_id:peek() == id and shared.text:peek() == "" then
-				ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
-			end
+			say_for(id, { tone = "danger", text = if said then why else nil, key = if said then nil else "chat.composer.didnt_send", dismissable = true })
+			shared.give_back(key, { text = raw_draft, atoms = raw_atoms, cargo = carried, quotes = said_quotes })
 		end)
 	end
 
@@ -960,8 +974,11 @@ local function Composer(): Node
 			WavexCommands.run(wavex, session_id:peek())
 			return
 		end
+		-- Whose words these are, so a send that doesn't go gives them back to that chat's draft (shared.give_back).
+		local key, said_quotes = shared.showing(), shared.quotes:peek()
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		History.record(raw_draft, raw_atoms)
+		local given = { text = raw_draft, atoms = raw_atoms, cargo = carried, quotes = said_quotes }
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
 		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
@@ -1000,15 +1017,17 @@ local function Composer(): Node
 						end
 					end
 				end, function(e: any)
-					own_notice:set { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
-					if shared.text:peek() == "" then
-						ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
+					say_for(id, { tone = "danger", key = "chat.composer.didnt_send", dismissable = true })
+					-- It didn't go: its words come back to its chat's draft, so it doesn't also wait in the transcript as sending.
+					local at = if message_id then store.messages:index_of("id", message_id) else nil
+					if at then
+						store.messages:remove(at)
 					end
-					shared.restore_cargo_of(id, carried)
+					shared.give_back(key, given)
 				end)
 			end
 			if machine.hold_reason() then
-				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req })
+				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req, draft = given })
 				return
 			end
 			if running:peek() then
@@ -1060,14 +1079,10 @@ local function Composer(): Node
 			end
 		end
 		local plan = where.plan()
+		-- The chat didn't start: its words go back to the new chat's draft, wherever one is now, and it says so there.
 		local failed = function(why: string?)
-			if aside and session_id:peek() ~= nil then
-				return
-			end
-			own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", box = plan.box ~= nil, dismissable = true }
-			if shared.text:peek() == "" then
-				ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
-			end
+			say_for("", { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", box = plan.box ~= nil, dismissable = true })
+			shared.give_back(key, given)
 		end
 		-- Sent aside (⌘↩): the chat starts and shows in the sidebar, and the new chat stays here for the next one. A message that fails waits in that chat.
 		local function aside_unsent(_e: any)
@@ -1118,6 +1133,8 @@ local function Composer(): Node
 						ui.after(0, function()
 							failed(why)
 						end)
+					else
+						failed(why)
 					end
 				end)
 			return
@@ -1471,8 +1488,8 @@ local function Composer(): Node
 				end
 				local e = if chat then Held.remove(chat, held) else nil
 				if e then
-					local words, draft = e.req.text or e.text, shared.text:peek()
-					shared.text:set(if draft == "" then words else `{draft}\n\n{words}`)
+					-- Taken back to be changed: after what's typed there, the caret where it was (or at its end).
+					shared.give_back(chat :: string, e.draft or { text = e.req.text or e.text })
 				end
 			end,
 			on_queue_save = edits.on_queue_save,

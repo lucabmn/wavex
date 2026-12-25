@@ -648,6 +648,7 @@ function M.Devices(props: { on_open: (agent: string) -> () }): Node
 						ui.t("agents.devices.manage") :: any,
 						tone = "ghost",
 						size = "sm",
+						flush = "end",
 						on_click = function()
 							route.settings("devices")
 						end,

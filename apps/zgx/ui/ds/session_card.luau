@@ -10,6 +10,8 @@ export type Props = {
 	here: boolean? | () -> boolean?,
 	box: boolean? | () -> boolean?,
 	project: string? | () -> string?,
+	-- Which agent runs it (Claude Code, Codex): a flat list shows the project's tile in the row and not the agent's mark, so the card names it.
+	agent: string? | () -> string?,
 	waiting: string? | () -> string?,
 	branch: string? | () -> string?,
 	session: string?,
@@ -70,6 +72,11 @@ return function(props: Props): Node
 				local secs = status.since(t)
 				return if secs < 60 then locale.s("time.just_now") else locale.s("ds.session_card.ago", { when = status.ago(secs) })
 			end),
+			ui.show(function(): boolean
+				return read(props.agent) ~= nil
+			end, line("bot", function(): string
+				return read(props.agent) or ""
+			end)),
 			ui.show(function(): boolean
 				return read(props.waiting) ~= nil
 			end, line("side-chat", function(): string

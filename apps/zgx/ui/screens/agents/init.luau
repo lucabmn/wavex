@@ -45,6 +45,54 @@ local function page_kind(): string
 	return if #model.live:get() == 0 then "empty" else "ready"
 end
 
+-- How long the agents may take to arrive before the page says they haven't, rather than waiting in silence.
+local SLOW_MS = 8000
+M.SLOW_MS = SLOW_MS
+
+-- Still waiting: a quiet outline of the rows to come, and once that takes too long a sentence saying so. Either goes the moment the agents arrive.
+-- When the waiting began: kept across the placeholder being built again (the page's state can change while nothing has come), so the sentence comes SLOW_MS after the first wait, not after the last rebuild. The agents arriving clear it.
+local waiting_since: number? = nil
+local Waiting = ui.component(function(_props: {}): Node
+	local now = ui.now()
+	local since = waiting_since or now
+	waiting_since = since
+	local left = math.max(0, SLOW_MS - (now - since))
+	local slow = ui.use_state(left == 0)
+	local alive = true
+	ui.on_cleanup(function()
+		alive = false
+	end)
+	ui.after(left, function()
+		if alive then
+			slow:set(true)
+		end
+	end)
+	return ui.presence(function(): string
+		return if slow:get() then "slow" else "loading"
+	end, function(how: string): Node
+		if how == "slow" then
+			return ui.column {
+				id = "agents-slow",
+				w_full = true,
+				grow = 1,
+				min_h = 0,
+				live = "polite",
+				ds.EmptyState { title = ui.t("agents.slow.title"), body = ui.t("agents.slow.body"), fill = true },
+			}
+		end
+		return ui.column {
+			id = "agents-loading",
+			-- The outlines start and end where the rows to come do.
+			ml = ui.raw(-16, "an outline row's own inset, hung outside the page's edge"), mr = ui.raw(-16, "an outline row's own inset, hung outside the page's edge"),
+			gap = "$space.3",
+			label = ui.t("common.loading"),
+			live = "polite",
+			ds.SkeletonRow { trail = 28 },
+			ds.SkeletonRow { title = 110, line = 180, trail = 28 },
+		}
+	end, { w_full = true, grow = 1, min_h = 0 })
+end)
+
 local function waiting_view(kind: string): Node
 	if kind == "offline" then
 		return ds.Callout {
@@ -53,14 +101,7 @@ local function waiting_view(kind: string): Node
 			body = ui.t("settings.engine.offline") :: any,
 		}
 	end
-	return ui.column {
-		w_full = true,
-		gap = "$space.3",
-		label = ui.t("common.loading"),
-		live = "polite",
-		ds.SkeletonRow { trail = 28 },
-		ds.SkeletonRow { title = 110, line = 180, trail = 28 },
-	}
+	return Waiting {}
 end
 
 local function empty_view(): Node
@@ -137,14 +178,25 @@ local function framed(id: string, top: Node?, body: Node): Node
 	}
 end
 
--- Waits for the roster, shows the invitation while there are no agents, and `ready` once there are.
-local function when_ready(ready: () -> Node, empty: (() -> Node)?): Node
+-- Waits for the roster, shows the invitation while there are no agents, and `ready` once there are. `framed` puts the waiting in the page's own margins, for a page that has none of its own (the office, edge to edge).
+local function when_ready(ready: () -> Node, empty: (() -> Node)?, framed: boolean?): Node
 	return ui.presence(page_kind, function(kind: string): Node
 		if kind == "empty" then
+			waiting_since = nil
 			return (empty or empty_view)()
 		elseif kind ~= "ready" then
+			if kind == "offline" then
+				waiting_since = nil
+			end
+			if framed then
+				return ui.column {
+					w_full = true, grow = 1, min_h = 0, px = "$space.6", pt = "$space.6", pb = "$space.4", items = "center",
+					ui.column { w_full = true, max_w = 740, grow = 1, min_h = 0, waiting_view(kind) },
+				}
+			end
 			return waiting_view(kind)
 		end
+		waiting_since = nil
 		return ready()
 	end, { w_full = true, grow = 1, min_h = 0 })
 end
@@ -250,7 +302,7 @@ local function office(): Node
 				gap = "$space.5",
 				empty_view(),
 			}
-		end),
+		end, true),
 		dialogs(),
 	}
 end

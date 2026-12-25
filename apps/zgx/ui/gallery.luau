@@ -156,7 +156,7 @@ end
 local function block(title: string, ...: Child): Node
 	return ui.column {
 		gap = "$space.3",
-		ds.SectionTitle { title },
+		ds.SectionTitle { require("@demos/kit").sentence(title) },
 		...,
 	}
 end
@@ -308,6 +308,23 @@ local GROUPS: { Group } = {
 							)
 						),
 						block("STATES", row(ds.Button { "Disabled", disabled = true }, ds.Button { icon = true, disabled = true, label = "Add", ds.Icon { name = "plus" } })),
+						-- `flush = "end"`: a ghost button's words on the row's edge, its hover fill past it.
+						block(
+							"AT A ROW'S END",
+							ui.column {
+								id = "button-flush",
+								w = 480,
+								gap = "$space.2",
+								ui.row {
+									w_full = true,
+									items = "center",
+									justify = "between",
+									ui.text { "Providers", text_size = "$font.size.md", weight = "$font.weight.medium" },
+									ds.Button { "Manage", tone = "ghost", size = "sm", flush = "end" },
+								},
+								ui.div { w_full = true, h = 1, bg = "$border.subtle" },
+							}
+						),
 					}
 				end,
 			},
@@ -429,6 +446,24 @@ local GROUPS: { Group } = {
 										end,
 									},
 								},
+							},
+							-- Among selects (a settings row, a form): drawn as one.
+							ds.Dropdown {
+								value = project,
+								label = "Project as a field",
+								tone = "field",
+								placeholder = "No project",
+								search = "Search projects…",
+								items = PROJECTS,
+							},
+							ds.Select {
+								value = project,
+								name = "Project as a select",
+								options = {
+									{ value = "tidepool", label = "tidepool" },
+									{ value = "comet-native", label = "comet-native" },
+									{ value = "zgx", label = "zgx" },
+								},
 							}
 						)
 					)
@@ -457,7 +492,7 @@ local GROUPS: { Group } = {
 							"SLIDER",
 							ui.div {
 								w = 280,
-								ds.EffortSlider { value = demo_effort, levels = CLAUDE_EFFORT, title = "REASONING" },
+								ds.EffortSlider { value = demo_effort, levels = CLAUDE_EFFORT, title = "Reasoning" },
 							}
 						),
 					}

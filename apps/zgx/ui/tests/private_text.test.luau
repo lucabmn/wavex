@@ -82,6 +82,15 @@ test("the toggle never moves the line: its height and baseline are the text's", 
 end)
 
 test("Settings' switch hides every address in the app at once", function()
+	-- The whole shell's tree is cut off past its budget, before the page: each part is read on its own.
+	local function shows(app: any, text: string): boolean
+		for _, part in { "#settings-page", "#settings-nav" } do
+			if app:tree(part):find(text, 1, true) ~= nil then
+				return true
+			end
+		end
+		return false
+	end
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)

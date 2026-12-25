@@ -176,6 +176,7 @@ local function row(_k: Key, _i: number, now: State<Key>): Node
 					ds.Button {
 						ui.t("settings.profile.keys.revoke"),
 						tone = "ghost",
+						flush = "end",
 						size = "sm",
 						on_click = function()
 							asking:set(k().key)

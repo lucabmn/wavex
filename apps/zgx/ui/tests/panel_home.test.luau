@@ -519,6 +519,9 @@ end
 
 test("the home stands a little over the panel's middle as its parts open, close and grow", function()
 	local app = home()
+	-- Room for the whole home and its lift, so the lift is the one asked for and not what is left over.
+	app:resize(1000, 1000)
+	app:frames(20)
 	local py, ph = span_of(app, "#panel-empty")
 	local by, bh = span_of(app, "#panel-home-block")
 	local lift = (py + ph - by - bh) - (by - py)

@@ -337,10 +337,13 @@ function M.Panel(props: Props): Node
 		return M.items(M.messages:get(), M.draft:get(), running())
 	end)
 
+	-- The request just answered, on its way to the agent: it goes from the panel at once, and comes back with why if the answer didn't reach it.
+	local answered = ui.state("dock_panel_answered", "")
 	-- What it asks: a request to approve, or a question to answer.
 	local function asked(): any
 		local s = ready()
-		return if s and s.ask then s.ask else nil
+		local a = if s and s.ask then s.ask else nil
+		return if a and a.request ~= answered:get() then a else nil
 	end
 	local chosen = ui.state("dock_panel_chosen", {} :: { [string]: boolean })
 	local text = ui.state("dock_panel_text", "")
@@ -376,7 +379,23 @@ function M.Panel(props: Props): Node
 		for k, v in extra or {} do
 			args[k] = v
 		end
-		quietly("chat.respond", args)
+		local request = a.request
+		local function failed(err: any)
+			if answered:peek() == request then
+				answered:set("")
+			end
+			said:set(parts.why(err))
+		end
+		ui.batch(function()
+			answered:set(request)
+			said:set("")
+		end)
+		local ok, pending = pcall(ui.call, "chat.respond", args)
+		if ok and pending then
+			pending:after(function() end, failed)
+		else
+			failed(pending)
+		end
 	end
 
 	local function send()

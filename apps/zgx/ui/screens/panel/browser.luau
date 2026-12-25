@@ -360,6 +360,35 @@ local function is_file_error(e: any): boolean
 		or string.find(l, "can’t show", 1, true) ~= nil
 end
 
+-- What a load failure means and what helps, in words, for the failures that have a usual cause; any other keeps the
+-- engine's own sentence, which is better than none. The engines word them their own way (WebKit, WebView2, Chromium).
+local WHY: { { words: { string }, key: string } } = {
+	{ words = { "hostname could not be found", "name_not_resolved", "hostnamenotresolved", "host not found", "dns" }, key = "not_found" },
+	{ words = { "timed out", "timeout" }, key = "timeout" },
+	{ words = { "certificate", "ssl", "secure connection", "cert_" }, key = "certificate" },
+	{ words = { "could not connect", "connection refused", "connection_refused", "connectionrefused", "cannotconnect", "connection was reset", "connection_reset", "connectionaborted" }, key = "refused" },
+}
+
+function M.explain(why: string?, url: string?): string?
+	if type(why) ~= "string" or why == "" then
+		return nil
+	end
+	local l = string.lower(why)
+	local host = if type(url) == "string" then string.match(url, "^%a[%w+.-]*://([^/?#]+)") else nil
+	for _, w in WHY do
+		for _, word in w.words do
+			if string.find(l, word, 1, true) then
+				local key = w.key
+				if key == "refused" and api.local_port(url) then
+					key = "refused_local"
+				end
+				return ui.t(`panel.browser.why.{key}`, { host = host or ui.t("panel.browser.why.this_site"):get() }):get()
+			end
+		end
+	end
+	return why
+end
+
 local Page: (props: any) -> Node
 M.Browser = ui.component(function(props: Props): Node
 	return ui.presence(function(): string?
@@ -1929,7 +1958,7 @@ Page = ui.component(function(props: Props): Node
 				body = if which == "offline"
 					then ui.t("panel.browser.offline_body") :: any
 					else function(): string
-						return web.error or ""
+						return M.explain(web.error, failed_url or web.url) or ""
 					end,
 				action = {
 					label = ui.t("common.retry") :: any,

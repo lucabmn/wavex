@@ -428,6 +428,10 @@ local function check_now()
 	end)
 end
 local function claim()
+	-- One claim at a time: a second click or Enter while the first is on its way asks nothing.
+	if claim_status:peek() == "claiming" then
+		return
+	end
 	local u = api.normalise(wanted:peek())
 	if api.problem(u) then
 		claim_error:set(ui.t("settings.profile.claim.invalid"):get())
@@ -450,7 +454,14 @@ local function claim_dialog(): Node
 		title = ui.t("settings.profile.claim.title"),
 		body = ui.t("settings.profile.claim.body"),
 		size = "md",
-		confirm = { label = ui.t("settings.profile.claim.confirm"), on_click = claim, keep_open = true },
+		confirm = {
+			label = ui.t("settings.profile.claim.confirm"),
+			on_click = claim,
+			keep_open = true,
+			busy = function(): boolean
+				return claim_status:get() == "claiming"
+			end,
+		},
 		ui.column {
 			w_full = true,
 			gap = "$space.2",

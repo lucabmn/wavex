@@ -80,7 +80,10 @@ local function body(k: string): Node
 			},
 		}
 	elseif k == "install" then
-		return ds.Settings.Group {
+		-- No Codex known here, not even one to install: the line above says so, and no empty list sits under it.
+		return ui.show(function(): boolean
+			return #codex_rows() > 0
+		end, ds.Settings.Group {
 			ui.each(ui.computed(codex_rows), function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
 				local a = row:peek()
 				return ds.ProviderCard.InstallRow({ name = a.name, mark = a.mark or "", manual = not a.can_install }, function()
@@ -89,7 +92,7 @@ local function body(k: string): Node
 					agents.install(a.id)
 				end)
 			end, { key = by_id, w_full = true }),
-		}
+		})
 	end
 	return ui.each(ui.computed(codex_rows), function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
 		return card(row)

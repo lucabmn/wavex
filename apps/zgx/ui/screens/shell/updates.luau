@@ -16,7 +16,7 @@ local MARK_SIDE = 11
 local MOST = 3
 local GLYPH = 16
 local INSET_L, INSET_R, GAP = 4, 6, 5
-local WIDTH, MARK, ACTION_H = 340, 28, 26
+local WIDTH, MARK, ACTION_H = 340, 28, 28
 local MOST_LIST_H = 240
 local ROW_H = 52
 local HEAD_H = 44
@@ -30,24 +30,70 @@ local agents = ui.shared("updates", { rows = {} })
 local about = ui.shared("about", { app_version = "", available = false })
 
 local restarted_from = ui.persist("shell_update_restarted_from", nil :: string?)
+local restarted_to = ui.persist("shell_update_restarted_to", nil :: string?)
+-- The restart asked for, from and to which version: for the fixtures, which stand in for a launch.
+M.restarted_from, M.restarted_to = restarted_from, restarted_to
+-- An update that restarted Wavex but didn't take: kept across launches until Wavex runs another version, so it can't slip by in a toast. `about.luau` reads the same key.
+export type Missed = { from: string, to: string?, at: number }
+M.missed = ui.persist("shell_update_missed", nil :: Missed?)
 local asked_this_run = false
+
+-- Why the last update stopped, when the app says (src/about.rs's `last_update`: the update record's state and reason for this device).
+local function missed_reason(have: string): string?
+	local a: any = about:peek()
+	local last = if a then a.last_update else nil
+	if type(last) ~= "table" or (last.state ~= "failed" and last.state ~= "rolledBack") then
+		return nil
+	end
+	if last.from ~= nil and last.from ~= have then
+		return nil
+	end
+	return if type(last.reason) == "string" and last.reason ~= "" then last.reason else nil
+end
+
+function M.releases(version: string?): string
+	local ok, page: any = pcall(require, "@app/screens/settings/about")
+	local base = if ok and page and page.RELEASES then page.RELEASES else "https://github.com/lucabmn/wavex/releases"
+	return if version and version ~= "" then `{base}/tag/v{version}` else base
+end
+
+toast.action("updates.installer", function(version: any)
+	ui.invoke("open_url", M.releases(if type(version) == "string" then version else nil))
+end)
+
 ui.effect(function()
 	local from = restarted_from:get()
 	local a: any = about:get()
 	local have = if a then a.app_version else ""
-	if from == nil or asked_this_run or have == nil or have == "" then
+	if have == nil or have == "" then
 		return
 	end
+	local m = M.missed:get()
+	if m and m.from ~= have then
+		M.missed:set(nil)
+	end
+	if from == nil or asked_this_run then
+		return
+	end
+	local to = restarted_to:peek()
 	restarted_from:set(nil)
+	restarted_to:set(nil)
 	if have == from then
-		toast.show { title = locale.s("shell.updates.not_applied"), body = locale.s("shell.updates.not_applied_body"), tone = "danger" }
+		M.missed:set({ from = have, to = to, at = os.time() })
+		toast.show {
+			title = locale.s("shell.updates.not_applied"),
+			body = missed_reason(have) or locale.s("shell.updates.not_applied_body", { from = have }),
+			tone = "danger",
+			duration = 0,
+			action = { label = locale.s("shell.updates.installer"), run = "updates.installer", value = to or "", keep = true },
+		}
 	end
 end)
 
 local skipped = ui.persist("shell_updates_skipped", {} :: { [string]: string })
 
 local function skip_token(r: any): string?
-	if r.active or (r.phase ~= "available" and r.phase ~= "failed") then
+	if r.active or r.missed or (r.phase ~= "available" and r.phase ~= "failed") then
 		return nil
 	end
 	return r.latest or r.message or r.phase
@@ -106,6 +152,26 @@ local function wavex_here(): any?
 		return nil
 	end
 	local flow = a.flow or "idle"
+	local m = M.missed:get()
+	if m and m.from == a.app_version and flow == "idle" then
+		-- It restarted and stayed: say so until Wavex runs another version, with a way to try again and the installer.
+		return {
+			id = "here:wavex",
+			device = "",
+			device_name = "",
+			here = true,
+			connected = true,
+			kind = "wavex",
+			installed = a.app_version,
+			latest = m.to or a.latest,
+			phase = "failed",
+			active = false,
+			missed = true,
+			message = missed_reason(a.app_version)
+				or locale.s("shell.updates.missed_line", { version = m.to or a.latest or "", from = a.app_version }),
+			action = if a.available == true then "retry" else nil,
+		}
+	end
 	if flow == "installed" or (flow == "idle" and a.available ~= true) then
 		return nil
 	end
@@ -186,6 +252,9 @@ local function state(): string
 	local list = rows:get()
 	local all_done = #list > 0
 	for _, r in list do
+		if r.kind == "wavex" and r.here and r.phase == "failed" then
+			return "failed"
+		end
 		if r.active then
 			return "working"
 		end
@@ -336,10 +405,12 @@ local function act(r: any, close: () -> ())
 			local about_now: any = about:peek()
 			asked_this_run = true
 			restarted_from:set(about_now and about_now.app_version)
+			restarted_to:set(r.latest)
 		end
 		ui.call("about.apply", {}):after(function() end, function(err: any)
 			asked_this_run = false
 			restarted_from:set(nil)
+			restarted_to:set(nil)
 			failed(name, err)
 		end)
 	elseif r.kind == "wavex" then
@@ -365,7 +436,7 @@ local function action_button(r: any, close: () -> ()): Node
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.full",
+		rounded = "$radius.md",
 		bg = if primary then "$text.primary" else "$hover",
 		color = if primary then "$background" else "$text.secondary",
 		opacity = if enabled then 1 else 0.45,
@@ -374,7 +445,7 @@ local function action_button(r: any, close: () -> ()): Node
 		on_click = function()
 			act(r, close)
 		end,
-		ui.text { label_of(r), literal = true, text_size = "$font.size.xs", weight = "$font.weight.medium" },
+		ui.text { label_of(r), literal = true, text_size = "$font.size.sm", weight = "$font.weight.medium" },
 	}
 end
 
@@ -398,11 +469,74 @@ local function skip_button(r: any): Node?
 		on_click = function()
 			skip({ r })
 		end,
-		ui.text { ui.t("shell.updates.skip"), text_size = "$font.size.xs", weight = "$font.weight.medium" },
+		ui.text { ui.t("shell.updates.skip"), text_size = "$font.size.sm", weight = "$font.weight.medium" },
+	}
+end
+
+-- Where Wavex couldn't update itself here, the installer is the way out that doesn't depend on the updater.
+local function installer_button(r: any, close: () -> ()): Node?
+	if not (r.kind == "wavex" and r.here and r.phase == "failed") then
+		return nil
+	end
+	return ui.button {
+		id = `update-installer-{r.id}`,
+		role = "link",
+		label = `{locale.s("shell.updates.installer")} · {name_of(r)}`,
+		h = ACTION_H,
+		px = ui.raw(10, "an action's inset"),
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		rounded = "$radius.md",
+		bg = if r.action then "#00000000" else "$hover",
+		color = "$text.secondary",
+		hover = { color = "$text.primary" },
+		cursor = "pointer",
+		on_click = function()
+			close()
+			ui.invoke("open_url", M.releases(r.latest))
+		end,
+		ui.text { ui.t("shell.updates.installer"), text_size = "$font.size.sm", weight = "$font.weight.medium" },
+	}
+end
+
+-- Wavex here failing to update itself: the reason whole (up to three lines, it says what went wrong), the ways out under it.
+local function failed_here_row(r: any, close: () -> ()): Node
+	return ui.row {
+		id = `update-row-{r.id}`,
+		w_full = true,
+		px = "$space.3",
+		py = "$space.3",
+		gap = "$space.3",
+		items = "start",
+		ui.div { shrink = 0, mark_of(r, MARK) },
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			gap = "$space.2",
+			ui.column {
+				w_full = true,
+				gap = ui.raw(1, "a name and its line, one thing"),
+				ds.FadeText { name_of(r), literal = true, w_full = true, text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary", truncate = true },
+				ui.text { line_of(r), literal = true, w_full = true, wrap = true, lines = 3, text_size = "$font.size.xs", color = "$danger" },
+			},
+			ui.row {
+				w_full = true,
+				gap = "$space.2",
+				items = "center",
+				justify = "end",
+				skip_button(r),
+				installer_button(r, close),
+				if r.action then action_button(r, close) else nil,
+			},
+		},
 	}
 end
 
 local function row(r: any, close: () -> ()): Node
+	if r.kind == "wavex" and r.here and r.phase == "failed" then
+		return failed_here_row(r, close)
+	end
 	return ui.row {
 		id = `update-row-{r.id}`,
 		w_full = true,
@@ -827,7 +961,8 @@ M.Button = ui.component(function(): Node
 			id = "updates-button",
 			role = "button",
 			label = function(): string
-				return locale.s("shell.updates.button", { n = #rows:get() })
+				local n = locale.s("shell.updates.button", { n = #rows:get() })
+				return if state() == "failed" then `{n} · {locale.s("shell.updates.failed")}` else n
 			end,
 			expanded = open,
 			h = BUTTON_H,
@@ -857,6 +992,8 @@ M.Button = ui.component(function(): Node
 			ui.presence(state, function(which: string): Node
 				if which == "working" then
 					return status.StatusIcon { kind = "working", size = GLYPH }
+				elseif which == "failed" then
+					return status.StatusIcon { kind = "failed", size = GLYPH }
 				end
 				return ds.Icon { name = if which == "done" then "check" else "download", size = GLYPH }
 			end, { w = GLYPH, h = GLYPH, shrink = 0 }),

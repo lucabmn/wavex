@@ -116,18 +116,20 @@ test("composer geometry: natural height is distinct from minimum and maximum", f
 end)
 
 test("composer geometry: cargo and questions place text below the measured header", function()
+	-- Under a question the words are one line that grows as typed (ds/composer_layout), so it stands a page's lines (34) shorter than cargo.
 	for _, flag in { "cargo", "asking" } do
+		local less = if flag == "asking" then 34 else 0
 		local p = input({ [flag] = true, header_height = 90 })
 		local g = Layout.calculate(p, false)
 		expect(g.header_height).to_be(90)
 		expect(g.text.top).to_be(102)
-		expect(g.height).to_be(206)
-		expect(g.text.height).to_be(56)
+		expect(g.height).to_be(206 - less)
+		expect(g.text.height).to_be(56 - less)
 		expect(g.controls.leading.bottom).to_be(11)
 		p.header_height = 30
 		local smaller = Layout.calculate(p, false)
 		expect(smaller.text.top).to_be(42)
-		expect(smaller.height).to_be(146)
+		expect(smaller.height).to_be(146 - less)
 		p.header_gap = 20
 		local spaced = Layout.calculate(p, false)
 		expect(spaced.text.top - smaller.text.top).to_be(8)
