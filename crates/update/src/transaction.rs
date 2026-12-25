@@ -515,6 +515,63 @@ fn copy_synced(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).open(to)?.sync_all()
 }
 
+/// The store a file belongs to: itself, or the one its `-wal`, `-shm` or
+/// `-journal` is for.
+fn store_of(file: &Path) -> PathBuf {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let base = ["-wal", "-shm", "-journal"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(&*name);
+    file.with_file_name(base)
+}
+
+/// Copies one store with its journal files and says which it copied. The
+/// `-shm` index stays behind: SQLite rebuilds it from the `-wal`. A process
+/// that closes the store folds the `-wal` into it and deletes both, so a file
+/// gone by its turn means the copies so far don't belong together, and the
+/// store is copied again.
+fn copy_store(
+    data_dir: &Path,
+    into: &Path,
+    store: &Path,
+    mut copy: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let names = ["", "-wal", "-journal"].map(|suffix| {
+        let mut name = store.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    });
+    let mut attempt = 1;
+    'again: loop {
+        let present: Vec<PathBuf> =
+            names.iter().filter(|file| data_dir.join(file).is_file()).cloned().collect();
+        for file in &present {
+            match copy(&data_dir.join(file), &into.join(file)) {
+                Ok(()) => {}
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::NotFound
+                        && attempt < STORE_COPY_ATTEMPTS =>
+                {
+                    for file in &names {
+                        let _ = std::fs::remove_file(into.join(file));
+                    }
+                    attempt += 1;
+                    std::thread::sleep(STORE_COPY_PAUSE);
+                    continue 'again;
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| format!("copying {}", file.display()));
+                }
+            }
+        }
+        return Ok(present);
+    }
+}
+
+const STORE_COPY_ATTEMPTS: u32 = 20;
+const STORE_COPY_PAUSE: Duration = Duration::from_millis(100);
+
 pub(crate) fn take_snapshot(data_dir: &Path, id: &str) -> anyhow::Result<()> {
     let done = snapshot_dir(data_dir, id);
     if done.is_dir() {
@@ -526,10 +583,11 @@ pub(crate) fn take_snapshot(data_dir: &Path, id: &str) -> anyhow::Result<()> {
     let _ = std::fs::remove_dir_all(&staging);
     let copied = (|| -> anyhow::Result<()> {
         std::fs::create_dir_all(&staging)?;
-        let files = store_files(data_dir);
-        for (index, file) in files.iter().enumerate() {
-            copy_synced(&data_dir.join(file), &staging.join("files").join(file))
-                .with_context(|| format!("copying {}", file.display()))?;
+        let stores: std::collections::BTreeSet<PathBuf> =
+            store_files(data_dir).iter().map(|file| store_of(file)).collect();
+        let mut files = Vec::new();
+        for (index, store) in stores.iter().enumerate() {
+            files.extend(copy_store(data_dir, &staging.join("files"), store, copy_synced)?);
             if index == 0 {
                 crash_point("snapshot-partial");
             }
@@ -1538,6 +1596,58 @@ mod tests {
             std::fs::read_to_string(profile.join("docs.sqlite3.before-cleanup")).unwrap(),
             "a backup"
         );
+    }
+
+    #[test]
+    fn a_store_closed_while_it_is_copied_is_copied_again_whole() {
+        let dir = data_dir_with_stores();
+        let profile = dir.path().join("orgs/org_1/user_1");
+        let into = tempfile::tempdir().unwrap();
+        let store = Path::new("orgs/org_1/user_1/docs.sqlite3");
+        let mut closed = false;
+        let copied = copy_store(dir.path(), into.path(), store, |from, to| {
+            copy_synced(from, to)?;
+            if !std::mem::replace(&mut closed, true) {
+                std::fs::write(profile.join("docs.sqlite3"), "docs with the wal").unwrap();
+                std::fs::remove_file(profile.join("docs.sqlite3-wal")).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(copied, [store.to_path_buf()]);
+        assert_eq!(
+            std::fs::read_to_string(into.path().join(store)).unwrap(),
+            "docs with the wal"
+        );
+        assert!(!into.path().join("orgs/org_1/user_1/docs.sqlite3-wal").exists());
+    }
+
+    #[test]
+    fn a_backup_leaves_the_shared_memory_index_behind() {
+        let dir = data_dir_with_stores();
+        let profile = dir.path().join("orgs/org_1/user_1");
+        std::fs::write(profile.join("docs.sqlite3-shm"), "an index").unwrap();
+        take_snapshot(dir.path(), "abc").unwrap();
+        let backup = snapshot_dir(dir.path(), "abc").join("files/orgs/org_1/user_1");
+        assert!(backup.join("docs.sqlite3").is_file());
+        assert!(backup.join("docs.sqlite3-wal").is_file());
+        assert!(!backup.join("docs.sqlite3-shm").exists());
+        restore_snapshot(dir.path(), "abc").unwrap();
+        assert!(!profile.join("docs.sqlite3-shm").exists());
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_read_still_stops_the_backup() {
+        let dir = data_dir_with_stores();
+        let into = tempfile::tempdir().unwrap();
+        let store = Path::new("pull-requests.sqlite3");
+        let mut tries = 0;
+        let refused = copy_store(dir.path(), into.path(), store, |_, _| {
+            tries += 1;
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        });
+        assert!(refused.unwrap_err().to_string().contains("copying pull-requests.sqlite3"));
+        assert_eq!(tries, 1);
     }
 
     #[test]

@@ -6,7 +6,10 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use wavex_update::{Channel, InstallKind, UpdateBlocker, UpdateStatus, Updater};
+use wavex_update::{
+    Channel, InstallKind, UpdateBlocker, UpdateStatus, Updater,
+    transaction::{UpdateReport, UpdateState},
+};
 use zgx_desktop::{WindowContext, WindowFactory};
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -248,7 +251,25 @@ impl Desktop {
         if let Some(e) = error {
             fields.push(("flow_error", Value::from(e.as_str())));
         }
+        if let Some(last) = wavex_update::transaction::report(&self.data_dir).and_then(|last| missed(&last)) {
+            fields.push(("last_update", last));
+        }
     }
+}
+
+/// The last update that didn't take, as the About page tells it: which version, from which, and why. None for one that took or is still at it.
+fn missed(last: &UpdateReport) -> Option<Value> {
+    let state = match last.state {
+        UpdateState::Failed => "failed",
+        UpdateState::RolledBack => "rolledBack",
+        UpdateState::InProgress | UpdateState::Updated | UpdateState::Unknown => return None,
+    };
+    Some(Value::record([
+        ("state", Value::from(state)),
+        ("from", Value::from(last.from_version.as_str())),
+        ("to", Value::from(last.target_version.as_str())),
+        ("reason", Value::from(last.reason.as_deref().unwrap_or_default())),
+    ]))
 }
 
 pub fn install_on_quit() {
@@ -584,6 +605,24 @@ mod tests {
         assert!(!value.field("self_updating").is_some_and(Value::truthy));
         assert!(!value.field("channels").is_some_and(Value::truthy));
         assert_eq!(value.field("app_version").map(|v| v.to_json()).as_deref(), Some(format!("\"{APP_VERSION}\"").as_str()));
+    }
+
+    #[test]
+    fn an_update_that_didn_t_take_is_told_with_its_reason() {
+        let report = |state| UpdateReport {
+            id: "u1".into(),
+            from_version: "4.2.0".into(),
+            target_version: "4.4.0".into(),
+            state,
+            reason: Some("the data couldn't be backed up".into()),
+            finished_at: Some(5),
+        };
+        for (state, word) in [(UpdateState::Failed, "failed"), (UpdateState::RolledBack, "rolledBack")] {
+            let told: Json = serde_json::from_str(&missed(&report(state)).expect("told").to_json()).expect("json");
+            assert_eq!(told, json!({ "state": word, "from": "4.2.0", "to": "4.4.0", "reason": "the data couldn't be backed up" }));
+        }
+        assert!(missed(&report(UpdateState::Updated)).is_none());
+        assert!(missed(&report(UpdateState::InProgress)).is_none());
     }
 
     #[test]

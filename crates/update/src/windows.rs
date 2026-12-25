@@ -511,15 +511,64 @@ pub(super) fn commit_trial(incoming: &Path, directory: &Path, version: &str) -> 
     let installed = directory.join("wavex.exe");
     recover_from_backup(&installed)?;
     let backup = directory.join(BACKUP);
-    std::fs::rename(&installed, &backup).context("moving the old executable aside")?;
-    if let Err(err) = std::fs::rename(incoming, &installed) {
-        std::fs::rename(&backup, &installed)
+    clear_backup(&backup).context("clearing the earlier backup")?;
+    rename_patiently(&installed, &backup).context("moving the old executable aside")?;
+    if let Err(err) = rename_patiently(incoming, &installed) {
+        rename_patiently(&backup, &installed)
             .context("restoring the previous executable after a failed update")?;
         return Err(err).context("installing the updated executable");
     }
     refresh_installer_version(directory, version);
     std::fs::write(directory.join(VERSION_FILE), version).context("recording the installed version")?;
     Ok(())
+}
+
+/// How long a rename waits for whoever holds the file: a virus scanner reading
+/// a new executable, or a process on its way out.
+const HELD_FILE_PATIENCE: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 600 } else { 10_000 });
+
+fn rename_patiently(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
+    let deadline = std::time::Instant::now() + HELD_FILE_PATIENCE;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(err)
+                if matches!(
+                    err.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Makes way for a new backup. The earlier one can still be running, since a
+/// helper started before the last update outlives it: Windows won't delete or
+/// replace a running image, but it can be renamed. [`remove_backups`] sweeps
+/// up what this leaves.
+fn clear_backup(backup: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(backup) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => rename_patiently(
+            backup,
+            &backup.with_file_name(format!("{BACKUP}.{}", super::now_ms())),
+        ),
+    }
+}
+
+fn remove_backups(directory: &Path) {
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(BACKUP) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn recover_from_backup(installed: &Path) -> anyhow::Result<()> {
@@ -555,12 +604,14 @@ fn swap_into_place(staged: &Path, installed: &Path) -> anyhow::Result<()> {
         return Err(err).context("copying the staged update into the installation directory");
     }
 
-    if let Err(err) = std::fs::rename(installed, &backup) {
+    if let Err(err) =
+        clear_backup(&backup).and_then(|()| rename_patiently(installed, &backup))
+    {
         let _ = std::fs::remove_file(&incoming);
         return Err(err).context("moving the running executable aside for replacement");
     }
-    if let Err(err) = std::fs::rename(&incoming, installed) {
-        std::fs::rename(&backup, installed)
+    if let Err(err) = rename_patiently(&incoming, installed) {
+        rename_patiently(&backup, installed)
             .context("restoring the previous executable after a failed update")?;
         return Err(err).context("installing the updated executable");
     }
@@ -713,7 +764,8 @@ fn remove_own_backup() -> std::io::Result<()> {
     let Some(directory) = exe.parent() else {
         return Ok(());
     };
-    std::fs::remove_file(directory.join(BACKUP))
+    remove_backups(directory);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1006,6 +1058,61 @@ mod tests {
         assert_eq!(std::fs::read(&installed).unwrap(), b"new image");
         assert!(!incoming.exists());
         assert!(install.path().join(BACKUP).exists());
+    }
+
+    #[test]
+    fn a_trial_is_saved_while_the_last_backup_still_runs() {
+        let install = tempfile::tempdir().unwrap();
+        let installed = install.path().join("wavex.exe");
+        let backup = install.path().join(BACKUP);
+        let incoming = install.path().join("incoming.exe");
+        let ping = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/PING.EXE");
+        std::fs::copy(ping, &backup).unwrap();
+        let mut still_running = std::process::Command::new(&backup)
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::fs::write(&installed, b"old image").unwrap();
+        std::fs::write(&incoming, b"new image").unwrap();
+        assert!(std::fs::remove_file(&backup).is_err(), "the earlier backup is in use");
+
+        let saved = commit_trial(&incoming, install.path(), "9.9.9");
+        let ran_throughout = still_running.try_wait().unwrap().is_none();
+        still_running.kill().unwrap();
+        still_running.wait().unwrap();
+        saved.unwrap();
+        assert!(ran_throughout);
+        assert_eq!(std::fs::read(&installed).unwrap(), b"new image");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"old image");
+
+        remove_backups(install.path());
+        let left: Vec<_> = std::fs::read_dir(install.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(BACKUP))
+            .collect();
+        assert_eq!(left, [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_trial_waits_for_a_scanner_to_let_go_of_the_executable() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let install = tempfile::tempdir().unwrap();
+        let installed = install.path().join("wavex.exe");
+        let incoming = install.path().join("incoming.exe");
+        std::fs::write(&installed, b"old image").unwrap();
+        std::fs::write(&incoming, b"new image").unwrap();
+        let scanner =
+            std::fs::OpenOptions::new().read(true).share_mode(1).open(&installed).unwrap();
+        assert!(std::fs::rename(&installed, install.path().join("elsewhere")).is_err());
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(scanner);
+        });
+        commit_trial(&incoming, install.path(), "9.9.9").unwrap();
+        release.join().unwrap();
+        assert_eq!(std::fs::read(&installed).unwrap(), b"new image");
     }
 
     #[test]

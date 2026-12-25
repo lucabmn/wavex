@@ -107,7 +107,7 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "Wavex"; ValueDat
 Filename: "{app}\wavex.exe"; Description: "{cm:LaunchProgram,Wavex}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-Type: files; Name: "{app}\wavex.exe.old"
+Type: files; Name: "{app}\wavex.exe.old*"
 Type: files; Name: "{app}\.wavex-update-incoming.exe"
 Type: filesandordirs; Name: "{app}\.wavex-update-*"
 Type: files; Name: "{app}\.wavex-completing.lock"
