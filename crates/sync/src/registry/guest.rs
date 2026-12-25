@@ -14,6 +14,7 @@
 //! for the room's word ([`GuestRegistry::write`]), so that who asked for it
 //! hears a refusal by name instead of watching the write disappear.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -224,9 +225,21 @@ impl GuestRegistry {
         let _one = self.writes.lock().await;
         let mut rejections = self.client.rejections();
         let mut events = self.client.events();
-        let result = self.write_if_open(write)?;
+        // The batches this write queues. The row may have others waiting (how
+        // far a chat was read): a refusal of those is not an answer to it.
+        let mut own = HashSet::new();
+        let result = self.write_if_open(|doc| {
+            let before = doc.batches_writing(kind, id);
+            let result = write(doc)?;
+            own = doc.batches_writing(kind, id);
+            own.retain(|batch| !before.contains(batch));
+            Ok(result)
+        })?;
         self.client.nudge();
         let refusal = |rejection: PushRejection| -> Option<GuestWriteError> {
+            if !own.contains(&rejection.batch) {
+                return None;
+            }
             let whole_batch = rejection.whole_batch;
             let op = rejection.ops.into_iter().find(|op| op.kind == kind && op.id == id)?;
             // A batch refused whole because the room lets the member in no

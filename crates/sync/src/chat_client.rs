@@ -188,7 +188,17 @@ impl BinConnector for WsBinConnector {
             tracing::debug!("chat2 dial: connecting");
             let ws = crate::dial::connect_ws(&url).await.map_err(|e| {
                 crate::budget::shared().observe_error(&e);
-                SyncError::dial(e)
+                // A room that answers the dial with 403 gives this device no
+                // socket, and may still be read and written over HTTPS: said
+                // apart from a dial that failed.
+                match &e {
+                    tokio_tungstenite::tungstenite::Error::Http(response)
+                        if response.status() == tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN =>
+                    {
+                        SyncError::JoinRefused(e.to_string())
+                    }
+                    _ => SyncError::dial(e),
+                }
             })?;
             drop(dial_permit);
             tracing::debug!("chat2 dial: connected");
@@ -947,16 +957,25 @@ impl Actor {
             };
             let pipe = match dial {
                 Ok(Ok(pipe)) => pipe,
-                Ok(Err(SyncError::Socketless)) if ready.is_none() => {
+                Ok(Err(refusal @ (SyncError::Socketless | SyncError::JoinRefused(_)))) if ready.is_none() => {
                     // A room that lets this device read and not listen is
                     // read over HTTPS, asked again slowly, and said once.
                     use std::sync::atomic::Ordering::Relaxed;
                     if !self.flags.socketless.swap(true, Relaxed) {
-                        tracing::info!("chat2: no socket for this room; reading it over HTTPS");
+                        tracing::info!(%refusal, "chat2: no socket for this room; reading it over HTTPS");
                     }
-                    self.spawn_offline_sync();
-                    if matches!(self.wait_unlistened(&mut wake).await, Waited::Shutdown) {
-                        return;
+                    // Dialed again only once the refusal's hold is over, or
+                    // when asked to. A room that refuses the read as well is
+                    // held by its own cooldown (`HttpCooldown`).
+                    let dial_at = tokio::time::Instant::now() + refusal.retry_floor();
+                    loop {
+                        self.spawn_offline_sync();
+                        match self.wait_unlistened(&mut wake).await {
+                            Waited::Shutdown => return,
+                            Waited::Woke => break,
+                            Waited::Elapsed if tokio::time::Instant::now() >= dial_at => break,
+                            Waited::Elapsed => {}
+                        }
                     }
                     continue;
                 }

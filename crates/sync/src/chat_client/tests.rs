@@ -3327,6 +3327,52 @@ impl ChatTransport for SocketlessRoom {
     }
 }
 
+/// A room that refuses every dial with 403, counting them.
+#[derive(Default)]
+struct ForbiddenSocket(std::sync::atomic::AtomicU64);
+
+impl BinConnector for ForbiddenSocket {
+    fn connect(&self) -> BoxFuture<'static, Result<BinPipe, SyncError>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async { Err(SyncError::JoinRefused("HTTP error: 403 Forbidden".into())) })
+    }
+}
+
+/// A room that refuses the socket (a team's chat whose agent was put away)
+/// is read and written over HTTPS meanwhile, not left alone for the ten
+/// minutes until it is dialed again.
+#[tokio::test(start_paused = true)]
+async fn a_room_that_refuses_the_socket_is_used_over_https_until_it_is_dialed_again() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut body = Vec::new();
+    for frame in [
+        encode(frame_type::STATE, &empty_state_json(), &[]),
+        encode(frame_type::ROWS_DONE, &serde_json::json!({"headSeq": 0}), &[]),
+    ] {
+        body.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        body.extend_from_slice(&frame);
+    }
+    let room = Arc::new(SocketlessRoom { body, reads: Default::default(), slow: Default::default(), pushes: Mutex::new(Vec::new()) });
+    let socket = Arc::new(ForbiddenSocket::default());
+    let (fetch, _) = fetcher(b"");
+    let client = ChatClient::connect_full(
+        socket.clone(), Arc::new(RecordingSink::default()), fetch, "dev-a", 0, ChatTuning::default(), Some(room.clone()), None,
+    ).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(client.socketless());
+    client.enqueue_batch("typed".into(), vec![0xd0]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(*lock(&room.pushes), ["typed"], "what was typed waited for the socket");
+
+    let reads = room.reads.load(Relaxed);
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert!(room.reads.load(Relaxed) >= reads + 10, "the room was not read meanwhile");
+    assert_eq!(socket.0.load(Relaxed), 1, "a refused dial is held for ten minutes");
+    tokio::time::sleep(Duration::from_secs(400)).await;
+    assert_eq!(socket.0.load(Relaxed), 2, "and then made again");
+    client.shutdown().await;
+}
+
 /// While a room without a socket waits to be asked again, what is written
 /// goes out at once, also when a read of the room is under way, and not at
 /// the next round twenty seconds on.

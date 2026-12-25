@@ -193,7 +193,9 @@ pub(crate) async fn list_with_sources(
         merge(&mut catalog.models, api, id != HarnessId::Pi);
         let version = context.as_ref().and_then(|c| c.binary_version.as_deref());
         let mut models = hosted.apply(id, catalog.models, version, source);
-        if models.is_empty() {
+        // A harness without a context keeps no catalog: an empty list from it
+        // says that it picks the model itself, and is no failure.
+        if models.is_empty() && context.is_some() {
             return Err(HarnessError::Protocol(
                 "model catalog unavailable; retry".into(),
             ));
@@ -332,6 +334,8 @@ mod tests {
         delay: std::sync::atomic::AtomicBool,
         forced: std::sync::atomic::AtomicBool,
         cached: std::sync::atomic::AtomicBool,
+        empty: std::sync::atomic::AtomicBool,
+        contextless: std::sync::atomic::AtomicBool,
         failure: std::sync::Mutex<String>,
         harness: wavex_proto::HarnessId,
     }
@@ -343,6 +347,8 @@ mod tests {
                 delay: false.into(),
                 forced: false.into(),
                 cached: false.into(),
+                empty: false.into(),
+                contextless: false.into(),
                 failure: std::sync::Mutex::new("offline".into()),
                 harness: wavex_proto::HarnessId::Codex,
             })
@@ -367,9 +373,12 @@ mod tests {
             &[]
         }
         fn model_context(&self) -> Result<Option<ModelContext>, HarnessError> {
-            Ok(Some(context(&self.account.load(SeqCst).to_string())))
+            Ok((!self.contextless.load(SeqCst)).then(|| context(&self.account.load(SeqCst).to_string())))
         }
         fn fallback_models(&self) -> Vec<Model> {
+            if self.empty.load(SeqCst) {
+                return Vec::new();
+            }
             let mut rows = models();
             rows[0].id = "static".into();
             rows
@@ -386,7 +395,7 @@ mod tests {
                 return Err(HarnessError::Protocol(self.failure.lock().unwrap().clone()));
             }
             Ok(ModelCatalog {
-                models: models(),
+                models: if self.empty.load(SeqCst) { Vec::new() } else { models() },
                 source: if self.cached.load(SeqCst) {
                     "cache"
                 } else {
@@ -445,6 +454,17 @@ mod tests {
         assert_eq!(actual.len(), 2);
         assert_eq!(actual[0].label, "Live");
         assert_eq!(actual[1].label, "future-id");
+    }
+
+    #[tokio::test]
+    async fn an_empty_list_is_a_failure_only_where_a_catalog_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = Probe::new();
+        probe.empty.store(true, SeqCst);
+        let error = list(dir.path(), probe.clone(), false).await.unwrap_err();
+        assert!(error.to_string().contains("model catalog unavailable"), "{error}");
+        probe.contextless.store(true, SeqCst);
+        assert_eq!(list(dir.path(), probe, false).await.unwrap(), vec![]);
     }
 
     #[tokio::test]

@@ -309,6 +309,11 @@ fn fits_op_budget(op: &RowOp) -> bool {
     op_budget::surely_fits(op)
 }
 
+fn same_fields(a: &RowOp, b: &RowOp) -> bool {
+    let fields = |op: &'_ RowOp| op.set.iter().flatten().map(|(key, _)| key.clone()).collect::<Vec<_>>();
+    fields(a) == fields(b)
+}
+
 fn session_signal(op: &RowOp) -> (Option<&Value>, Option<&Value>) {
     let field = |name: &str| op.set.as_ref().and_then(|s| s.get(name));
     (field("status"), field("lastCompletedTurn"))
@@ -505,6 +510,15 @@ impl RegistryDoc {
 
     pub fn pending_len(&self) -> usize {
         self.pending.len()
+    }
+
+    /// The queued batches that write the row `kind`/`id`.
+    pub fn batches_writing(&self, kind: &str, id: &str) -> HashSet<String> {
+        self.pending
+            .iter()
+            .filter(|batch| batch.ops.iter().any(|op| op.kind == kind && op.id == id))
+            .map(|batch| batch.batch.clone())
+            .collect()
     }
 
     pub fn pending_ops_len(&self) -> usize {
@@ -1143,6 +1157,10 @@ impl RegistryDoc {
             .collect();
         let mut last: HashMap<(String, String), ((usize, usize), bool)> = HashMap::new();
         let mut gating_chat: HashMap<String, (usize, usize)> = HashMap::new();
+        // The room judges a member's write whole: folded into one, a field it
+        // refuses them (how far they read) would take down the one it takes
+        // (putting the chat away). Only writes of the same fields fold.
+        let guest = self.guest.is_some();
         let mut folded = 0;
         for bi in 0..tail.len() {
             for oi in 0..tail[bi].1.len() {
@@ -1175,7 +1193,7 @@ impl RegistryDoc {
                     } else {
                         true
                     };
-                    (single && may_move)
+                    (single && may_move && (!guest || same_fields(prev_op, op)))
                         .then(|| coalesce_ops(prev_op, op))
                         .flatten()
                         .map(|merged| (at, merged))

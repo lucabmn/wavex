@@ -740,6 +740,24 @@ fn a_members_view_opens_only_as_what_it_was_saved_as() {
     assert!(RegistryDoc::from_bytes(&own, "phone").is_ok());
 }
 
+/// The room judges a member's write whole, so one it may refuse (how far
+/// they read, once the agent is no longer theirs to use) never travels with
+/// one it takes (putting the chat away).
+#[test]
+fn a_members_writes_of_different_fields_are_sent_apart() {
+    let mut doc = bob();
+    doc.set_chat_seen("his", ts(5_000)).unwrap();
+    doc.set_chat_seen("his", ts(6_000)).unwrap();
+    assert_eq!(doc.pending_len(), 1, "the same field folds");
+    let seen = doc.batches_writing(KIND_CHATS, "his");
+    doc.set_chat_archived("his", true).unwrap();
+    assert_eq!(doc.pending_len(), 2);
+    let both = doc.batches_writing(KIND_CHATS, "his");
+    assert!(seen.is_subset(&both) && both.len() == 2);
+    let fields: Vec<Vec<String>> = queued(&doc).iter().map(|op| op.set.iter().flatten().map(|(key, _)| key.clone()).collect()).collect();
+    assert_eq!(fields, [vec!["lastSeenAt".to_owned()], vec!["archived".to_owned()]]);
+}
+
 #[test]
 fn a_members_view_is_never_the_only_copy() {
     let mut doc = bob();
