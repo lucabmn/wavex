@@ -812,6 +812,7 @@ async fn a_row_no_checkpoint_can_fill_never_sets_off_the_download_loop() {
     let _serial = SERIAL.lock().await;
     let chat = "no-loop";
     let edge = MockEdge::start_relay().await;
+    let resume = edge.hold_next_hello(chat);
     let doc = history(&["in the checkpoint"]);
     edge.post_checkpoint(chat, doc.export(ExportMode::Snapshot).unwrap(), doc.oplog_vv().encode());
     SessionDoc::from_doc(doc.clone())
@@ -831,7 +832,11 @@ async fn a_row_no_checkpoint_can_fill_never_sets_off_the_download_loop() {
     let client = phone(&edge, dir.path());
     registered(&client, chat).await;
     let session = client.open_session(chat).unwrap();
+    // Attach between HELLO and STATE. An eager redial here used to remain
+    // queued until after the first successful handshake, then tear it down.
+    eventually("first hello", 10, || !edge.hellos(chat).is_empty()).await;
     session.set_view_attached(true);
+    resume.notify_one();
     eventually("the checkpoint", 15, || shows(&session, "in the checkpoint")).await;
     tokio::time::sleep(Duration::from_secs(12)).await;
     let downloads = edge.checkpoint_downloads(chat);

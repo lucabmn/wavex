@@ -172,7 +172,7 @@ pub fn install(host: &ScriptHost) {
                 let Some(agents) = weak.upgrade() else { return };
                 let keys: Vec<String> = agents.device_accounts.borrow().keys().cloned().collect();
                 for key in keys {
-                    agents.load_device(key, true);
+                    agents.load_device(key, false);
                 }
             }
         });
@@ -183,7 +183,7 @@ pub fn install(host: &ScriptHost) {
             agents.watch_updates(rpc);
             if agents.wanted.get() {
                 let agents = agents.clone();
-                engine::get().spawn(async move { agents.load().await });
+                engine::get().spawn(async move { agents.load(false).await });
             }
         });
     }
@@ -239,7 +239,7 @@ pub fn install(host: &ScriptHost) {
     host.action("agents.load", move |_| {
         a.wanted.set(true);
         let a = a.clone();
-        engine::get().spawn(async move { a.load().await });
+        engine::get().spawn(async move { a.load(true).await });
     });
     let a = agents.clone();
     host.async_action("agents.sign_in", move |args| {
@@ -811,7 +811,7 @@ impl Agents {
             self.watch_updates(&rpc);
         }
         let agents = self.clone();
-        engine::get().spawn(async move { agents.load().await });
+        engine::get().spawn(async move { agents.load(false).await });
     }
 
     fn spawn_call(&self, method: &'static str, params: Json) {
@@ -823,7 +823,7 @@ impl Agents {
         });
     }
 
-    async fn load(self: Rc<Self>) {
+    async fn load(self: Rc<Self>, manual: bool) {
         let run = self.loading.get() + 1;
         self.loading.set(run);
         if self.look.get() != Look::Ready {
@@ -849,8 +849,8 @@ impl Agents {
                 return;
             }
         }
-        self.load_accounts(false).await;
-        self.load_accounts(true).await;
+        self.load_accounts(false, false).await;
+        self.load_accounts(true, manual).await;
         let registry: Vec<String> = self
             .harnesses
             .borrow()
@@ -933,8 +933,8 @@ impl Agents {
         }
     }
 
-    async fn load_accounts(&self, fresh_usage: bool) {
-        let params = self.addressed(json!({ "forceUsage": fresh_usage }));
+    async fn load_accounts(&self, fresh_usage: bool, manual: bool) {
+        let params = self.addressed(json!({ "forceUsage": fresh_usage, "retryRejected": manual }));
         let epoch = self.target_epoch.get();
         match engine::get().call("ListAgentAccounts", params).await {
             Ok(_) if self.target_epoch.get() != epoch => {}
@@ -994,30 +994,28 @@ impl Agents {
             !std::mem::replace(&mut device.asked, true)
         };
         if first {
-            self.load_device(key, true);
+            self.load_device(key, false);
         }
     }
 
-    fn load_device(self: &Rc<Self>, key: String, force: bool) {
+    fn load_device(self: &Rc<Self>, key: String, manual: bool) {
         let paint_first = {
             let mut devices = self.device_accounts.borrow_mut();
             let device = devices.entry(key.clone()).or_default();
-            if force {
-                if device.last_forced.is_some_and(|at| at.elapsed() < DEVICE_USAGE_MIN) {
-                    return;
-                }
-                device.last_forced = Some(Instant::now());
+            if !manual && device.last_forced.is_some_and(|at| at.elapsed() < DEVICE_USAGE_MIN) {
+                return;
             }
-            force && device.accounts.is_empty()
+            device.last_forced = Some(Instant::now());
+            device.accounts.is_empty()
         };
         let me = self.clone();
         engine::get().spawn(async move {
             let target = (!key.is_empty()).then_some(key.as_str());
-            let params = |force: bool| addressed_to(target, json!({ "forceUsage": force }));
+            let params = |force: bool| addressed_to(target, json!({ "forceUsage": force, "retryRejected": force && manual }));
             if paint_first && let Ok(snapshot) = engine::get().call("ListAgentAccounts", params(false)).await {
                 me.keep_device(key.clone(), &snapshot);
             }
-            if let Ok(snapshot) = engine::get().call("ListAgentAccounts", params(force)).await {
+            if let Ok(snapshot) = engine::get().call("ListAgentAccounts", params(true)).await {
                 me.keep_device(key.clone(), &snapshot);
             }
         });
@@ -1103,7 +1101,7 @@ impl Agents {
                 }
                 self.take_accounts(&snapshot);
                 self.settle(&id, generation, false);
-                self.load_accounts(true).await;
+                self.load_accounts(true, false).await;
                 Ok(Value::Nil)
             }
             Err(error) => {
@@ -1227,12 +1225,12 @@ impl Agents {
             }
             match poll["status"].as_str() {
                 Some("done") => {
-                    self.load_accounts(false).await;
+                    self.load_accounts(false, false).await;
                     if id.starts_with("acp.") {
                         self.clone().load_sign_in(id.clone(), true).await;
                     }
                     self.settle(&id, generation, false);
-                    self.load_accounts(true).await;
+                    self.load_accounts(true, false).await;
                     return Ok(Value::Nil);
                 }
                 Some("error") => {
@@ -1358,7 +1356,7 @@ impl Agents {
         let mut params = json!({ "provider": provider.as_str(), "baseUrl": base_url });
         params[if base_url.is_some() { "endpointKey" } else { "key" }] = json!(key);
         engine::get().call("VaultPutApiKey", params).await.map_err(|error| engine::outcome(&error).to_string())?;
-        self.load_accounts(true).await;
+        self.load_accounts(true, false).await;
         Ok(Value::Nil)
     }
 
@@ -1450,7 +1448,7 @@ impl Agents {
             });
         }
         if state != "failed" {
-            self.load_accounts(true).await;
+            self.load_accounts(true, false).await;
         }
         match why {
             Some(why) => Err(why),
@@ -1475,7 +1473,7 @@ impl Agents {
                 remember_icons(&list);
                 *self.harnesses.borrow_mut() = list;
                 self.publish();
-                self.load_accounts(false).await;
+                self.load_accounts(false, false).await;
                 Ok(Value::Nil)
             }
             Ok(_) => {
@@ -2173,7 +2171,7 @@ pub(crate) fn addressed_to_shown(params: Json) -> Json {
 
 pub(crate) fn reload() {
     let agents = AGENTS.with(Rc::clone);
-    engine::get().spawn(async move { agents.load().await });
+    engine::get().spawn(async move { agents.load(false).await });
 }
 
 fn addressed_to(target: Option<&str>, mut params: Json) -> Json {

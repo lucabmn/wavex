@@ -411,6 +411,7 @@ enum ProbeError {
         retry_after_secs: Option<u64>,
     },
     Network { timeout: bool },
+    CredentialUnavailable,
     Schema,
     #[serde(rename_all = "camelCase")]
     NoCredentials { why: NoCredentials },
@@ -435,6 +436,7 @@ impl ProbeError {
             ProbeError::Http { .. } => "http-error",
             ProbeError::Network { timeout: true } => "timeout",
             ProbeError::Network { .. } => "network",
+            ProbeError::CredentialUnavailable => "credential-unavailable",
             ProbeError::Schema => "schema",
             ProbeError::NoCredentials { .. } => "no-credentials",
             ProbeError::UntrustedEndpoint => "untrusted-endpoint",
@@ -462,7 +464,7 @@ impl ProbeError {
                 Duration::from_secs(retry_after_secs.unwrap_or(60).clamp(MIN, 30 * 60))
             }
             ProbeError::Http { .. } | ProbeError::Schema => Duration::from_secs(15 * 60),
-            ProbeError::Network { .. } => Duration::from_secs(MIN),
+            ProbeError::Network { .. } | ProbeError::CredentialUnavailable => Duration::from_secs(MIN),
             ProbeError::Unauthorized { .. }
             | ProbeError::NoCredentials { .. }
             | ProbeError::UntrustedEndpoint => Duration::from_secs(10 * 60),
@@ -498,6 +500,9 @@ struct UsageEntry {
 
 impl UsageEntry {
     fn probe_due(&self, credentials: &str, now: i64) -> bool {
+        if matches!(self.error, Some(ProbeError::Unauthorized { status: 401 | 400 })) {
+            return self.credentials.as_deref() != Some(credentials);
+        }
         if now - self.checked_at < FORCED_MIN_INTERVAL.as_millis() as i64 {
             return false;
         }
@@ -794,6 +799,17 @@ impl AgentAccounts {
         self.published(listed)
     }
 
+    pub(crate) async fn retry_usage(&self) -> Result<AgentAccountsSnapshot, EngineError> {
+        let _ops = self.inner.ops.lock().await;
+        for entry in lock(&self.inner.usage).values_mut() {
+            if matches!(entry.error, Some(ProbeError::Unauthorized { .. })) {
+                entry.credentials = None;
+                entry.checked_at = 0;
+            }
+        }
+        self.published(self.list_locked(true).await)
+    }
+
     fn claude_key(&self) -> Option<Slot> {
         let path = self.inner.config.private_root().ok()?.join("active-claude-key");
         let id = std::fs::read_to_string(path).ok()?;
@@ -819,6 +835,9 @@ impl AgentAccounts {
                 .insert(detected.account_key.clone());
         };
 
+        if force_usage {
+            *lock(&self.inner.claude_credentials) = None;
+        }
         let (claude, claude_warning) = self.detect_claude().await;
         if let Some(message) = claude_warning {
             warnings.push(AgentAccountWarning {
@@ -4118,6 +4137,16 @@ impl AgentAccounts {
                 claimed.push(key.clone());
                 probes.push(async move {
                     let result = self.probe_usage(harness, slot, active).await;
+                    // A retry can itself rotate the saved grant. Park the token actually rejected.
+                    let credentials = if matches!(harness, HarnessId::ClaudeCode | HarnessId::Grok | HarnessId::Antigravity)
+                        && matches!(result, Err(ProbeError::Unauthorized { .. }))
+                    {
+                        self.read_slot(harness, &slot.id)
+                            .map(|saved| credentials_fingerprint(&saved.credentials))
+                            .unwrap_or(credentials)
+                    } else {
+                        credentials
+                    };
                     (key, credentials, result)
                 });
             }
@@ -4241,11 +4270,20 @@ impl AgentAccounts {
             .ok_or(missing.clone())?;
         let access_token = str_field(oauth, "accessToken").ok_or(missing)?;
         match self.claude_usage_request(&access_token).await {
+            Err(ProbeError::Unauthorized { status: 401 })
+                if is_active && self.inner.endpoints.allow_slot_refresh =>
+            {
+                let fresh = self.renew_live_claude(slot, &access_token).await?;
+                self.claude_usage_request(&fresh).await
+            }
             Err(ProbeError::Unauthorized { status })
                 if !is_active
                     && self.inner.endpoints.allow_slot_refresh
                     && self.claude_slot_is_not_live(slot).await =>
             {
+                if str_field(oauth, "refreshToken").is_none() {
+                    return Err(ProbeError::Unauthorized { status });
+                }
                 match self.refresh_claude_slot(slot).await? {
                     Some(fresh) => self.claude_usage_request(&fresh).await,
                     None => Err(ProbeError::Unauthorized { status }),
@@ -4253,6 +4291,43 @@ impl AgentAccounts {
             }
             result => result,
         }
+    }
+
+    async fn renew_live_claude(&self, slot: &Slot, rejected: &str) -> Result<String, ProbeError> {
+        let busy = ProbeError::CredentialUnavailable;
+        let _guard = self.claude_refresh_lock().await.map_err(|_| busy.clone())?;
+        let (Some(mut live), None) = self.read_claude_credentials().await else {
+            return Err(busy);
+        };
+        if self.live_account_key(HarnessId::ClaudeCode, None).await.as_ref() != Some(&slot.account_key)
+            || claude_login_is_older(&live, &slot.credentials)
+        {
+            return Err(busy);
+        }
+        let access = str_field(&live["claudeAiOauth"], "accessToken").ok_or(busy.clone())?;
+        // The CLI may have renewed while we waited. Never spend its old grant twice.
+        if access == rejected {
+            if str_field(&live["claudeAiOauth"], "refreshToken").is_none() {
+                return Err(ProbeError::Unauthorized { status: 401 });
+            }
+            let updated = self.refresh_claude_oauth(&live).await?;
+            let (Some(latest), None) = self.read_claude_credentials().await else {
+                return Err(busy);
+            };
+            if latest["claudeAiOauth"] != live["claudeAiOauth"]
+                || self.live_account_key(HarnessId::ClaudeCode, None).await.as_ref() != Some(&slot.account_key)
+            {
+                return Err(busy);
+            }
+            live = with_claude_ai_oauth(&latest, updated);
+            self.write_claude_credentials(&live).await.map_err(|_| busy.clone())?;
+        }
+        *lock(&self.inner.claude_credentials) = None;
+        let mut saved = slot.clone();
+        saved.credentials = live;
+        saved.saved_at = now_ms();
+        self.write_slot(&saved).map_err(|_| busy.clone())?;
+        str_field(&saved.credentials["claudeAiOauth"], "accessToken").ok_or(busy)
     }
 
     async fn claude_usage_request(&self, access_token: &str) -> Result<UsageSnapshot, ProbeError> {
@@ -5585,7 +5660,12 @@ fn usage_key(harness: HarnessId, account_key: &str) -> String {
 }
 
 fn credentials_fingerprint(credentials: &serde_json::Value) -> String {
-    crate::repos::hex(&Sha256::digest(credentials.to_string().as_bytes()))[..16].to_string()
+    // The CLI stores unrelated MCP secrets and metadata in the same file.
+    // Changes there do not renew the rejected account.
+    let grant = credentials.get("claudeAiOauth")
+        .or_else(|| credentials.get("tokens"))
+        .unwrap_or(credentials);
+    crate::repos::hex(&Sha256::digest(grant.to_string().as_bytes()))[..16].to_string()
 }
 
 async fn probe_json(
@@ -5701,6 +5781,9 @@ fn usage_error_message(
         .unwrap_or_default();
     Some(match error {
         ProbeError::RateLimited { .. } => format!("Rate limited by {provider}{retry}"),
+        ProbeError::Unauthorized { status: 400 | 401 } => {
+            "Signed out — sign in again".to_string()
+        }
         ProbeError::Unauthorized { .. } if harness == HarnessId::Devin => {
             "Signed out — sign in again".to_string()
         }
@@ -5728,6 +5811,7 @@ fn usage_error_message(
         ProbeError::Http { status, .. } => format!("Usage check failed ({status})"),
         ProbeError::Network { timeout: true } => format!("{provider} didn't respond{retry}"),
         ProbeError::Network { .. } => format!("Couldn't reach {provider}{retry}"),
+        ProbeError::CredentialUnavailable => format!("Couldn’t update the saved login{retry}"),
         ProbeError::Schema => "Usage format changed — update wavex".to_string(),
         ProbeError::NoCredentials {
             why: NoCredentials::ApiKey,
@@ -9355,6 +9439,8 @@ mod probe_tests {
         let soon = 1_000 + FORCED_MIN_INTERVAL.as_millis() as i64 + 1;
         assert!(!entry.probe_due("old", soon));
         assert!(entry.probe_due("refreshed", soon));
+        assert!(!entry.probe_due("old", 86_400_000));
+        assert!(entry.probe_due("refreshed", 1_001));
     }
 
     #[test]
@@ -9884,6 +9970,84 @@ mod login_tests {
         let live = read_json(&config(tmp.path()).claude_creds_file()).unwrap();
         assert_eq!(live["claudeAiOauth"]["refreshToken"], "rt-b");
         assert_eq!(live["mcpOAuth"]["server"], "keep");
+    }
+
+    #[tokio::test]
+    async fn active_claude_without_a_refresh_grant_stays_signed_out_until_login_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude_usage, hits) = fixed_server("401 Unauthorized", "{}").await;
+        let (claude_token, refreshes) = fixed_server("400 Bad Request", "{}").await;
+        let accounts = AgentAccounts::with_endpoints(config(tmp.path()), ProbeEndpoints {
+            claude_usage, claude_token, ..Default::default()
+        }, Default::default());
+        write_live_claude(tmp.path(), "acct", "a@example.com", "old");
+        write(&config(tmp.path()).claude_creds_file(), r#"{"claudeAiOauth":{"accessToken":"old"}}"#);
+        let listed = accounts.list(true).await.unwrap();
+        assert!(listed.accounts[0].usage_error.as_ref().unwrap().contains("sign in again"));
+        accounts.list(true).await.unwrap();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn active_claude_uses_the_cli_rotation_and_keeps_mcp_changes_out_of_backoff() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude_usage, _) = fixed_server("200 OK", r#"{"five_hour":{"utilization":42}}"#).await;
+        let (claude_token, refreshes) = fixed_server("400 Bad Request", "{}").await;
+        let accounts = AgentAccounts::with_endpoints(config(tmp.path()), ProbeEndpoints {
+            claude_usage, claude_token, ..Default::default()
+        }, Default::default());
+        write_live_claude(tmp.path(), "acct", "a@example.com", "old");
+        accounts.list(false).await.unwrap();
+        let slot = accounts.read_slots(HarnessId::ClaudeCode).pop().unwrap();
+        write_live_claude(tmp.path(), "acct", "a@example.com", "rotated");
+        let fresh = accounts.renew_live_claude(&slot, "old").await.unwrap();
+        assert_eq!(fresh, "rotated");
+        assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let mut live = read_json(&config(tmp.path()).claude_creds_file()).unwrap();
+        let key = credentials_fingerprint(&live);
+        live["mcpOAuth"] = serde_json::json!({"service":"unrelated"});
+        assert_eq!(key, credentials_fingerprint(&live));
+        assert_ne!(key, credentials_fingerprint(&slot.credentials));
+        assert_eq!(accounts.list(true).await.unwrap().accounts[0].usage_windows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn active_claude_rotates_once_and_parks_the_rejected_replacement() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude_usage, hits) = fixed_server("401 Unauthorized", "{}").await;
+        let (claude_token, refreshes) = fixed_server(
+            "200 OK", r#"{"access_token":"new","refresh_token":"rotated"}"#,
+        ).await;
+        let accounts = AgentAccounts::with_endpoints(config(tmp.path()), ProbeEndpoints {
+            claude_usage, claude_token, ..Default::default()
+        }, Default::default());
+        write_live_claude(tmp.path(), "acct", "a@example.com", "old");
+        let listed = accounts.list(true).await.unwrap();
+        assert_eq!(hits.load(SeqCst), 2);
+        assert_eq!(refreshes.load(SeqCst), 1);
+        assert!(listed.accounts[0].usage_error.as_ref().unwrap().contains("sign in again"));
+        let live = read_json(&config(tmp.path()).claude_creds_file()).unwrap();
+        assert_eq!(live["claudeAiOauth"]["refreshToken"], "rotated");
+        accounts.list(true).await.unwrap();
+        assert_eq!(hits.load(SeqCst), 2);
+        accounts.retry_usage().await.unwrap();
+        assert_eq!(hits.load(SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn antigravity_without_a_tier_has_no_plan_limits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (antigravity_api, hits) = fixed_server(
+            "200 OK", r#"{"allowedTiers":[],"ineligibleTiers":[],"isWorkspaceUser":false}"#,
+        ).await;
+        let accounts = AgentAccounts::with_endpoints(config(tmp.path()), ProbeEndpoints {
+            antigravity_api, ..Default::default()
+        }, Default::default());
+        let usage = accounts.antigravity_usage_with_token(&serde_json::json!({}), "test").await.unwrap();
+        assert!(usage.windows.is_empty());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
