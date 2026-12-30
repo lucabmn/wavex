@@ -367,6 +367,48 @@ fn sidecar_tombstone_body(part_id: &str, content_type: &str) -> Vec<u8> {
     }
 }
 
+// Subagent output is a JSON transcript. Keep whole entries and, for a long
+// reply, a UTF-8 prefix. Never slice the encoded JSON or a tool call.
+fn truncated_transcript(body: &[u8]) -> Option<Vec<u8>> {
+    use wavex_doc::{MessagePart, SessionMessageEntry};
+    let entries: Vec<SessionMessageEntry> = serde_json::from_slice(body).ok()?;
+    let mut kept = Vec::new();
+    let mut remaining = MAX_TOOL_SIDECAR_BYTES - 1024;
+    for mut entry in entries {
+        let size = serde_json::to_vec(&entry).ok()?.len() + 1;
+        if size <= remaining {
+            kept.push(entry);
+            remaining -= size;
+            continue;
+        }
+        if let Some(MessagePart::Text { text, .. }) = entry.parts.first_mut() {
+            // Escaping a byte in JSON can take up to six bytes.
+            text.truncate(text.floor_char_boundary(remaining / 6));
+            text.push_str("\n[Transcript truncated to fit the sync limit]");
+            entry.parts.truncate(1);
+            if serde_json::to_vec(&entry).ok()?.len() <= remaining + 512 {
+                kept.push(entry);
+                return serde_json::to_vec(&kept).ok();
+            }
+        }
+        break;
+    }
+    kept.push(SessionMessageEntry {
+        id: "truncation-note".into(),
+        role: wavex_doc::MessageRole::Assistant,
+        parts: vec![MessagePart::Text {
+            id: "note".into(),
+            text: "[Transcript truncated to fit the sync limit]".into(),
+        }],
+        created_at: 0,
+        device_id: String::new(),
+        status: Some(wavex_doc::MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    });
+    serde_json::to_vec(&kept).ok()
+}
+
 fn bound_sidecar_body(
     part_id: &str,
     content_type: &str,
@@ -375,6 +417,12 @@ fn bound_sidecar_body(
 ) -> Option<(Vec<u8>, bool)> {
     if body.len() <= MAX_TOOL_SIDECAR_BYTES {
         return Some((body, false));
+    }
+    if !durable && part_id.contains("--sub--") && !part_id.ends_with(".diff")
+        && let Some(prefix) = truncated_transcript(&body)
+        && prefix.len() <= MAX_TOOL_SIDECAR_BYTES
+    {
+        return Some((prefix, false));
     }
     if durable {
         tracing::warn!(
@@ -8368,6 +8416,24 @@ mod publication_eviction_tests {
         );
         restarted.shutdown_workers().await;
         srv_task.abort();
+    }
+
+    #[test]
+    fn oversized_subagent_keeps_readable_text_and_a_note() {
+        let mut entries: Vec<wavex_doc::SessionMessageEntry> = serde_json::from_slice(
+            &sidecar_tombstone_body("chat--sub--one", "text/plain")
+        ).unwrap();
+        entries[0].parts = vec![wavex_doc::MessagePart::Text {
+            id: "p".into(), text: "hello 🌍".repeat(MAX_TOOL_SIDECAR_BYTES / 8),
+        }];
+        let (body, tombstone) = bound_sidecar_body(
+            "chat--sub--one", "text/plain", serde_json::to_vec(&entries).unwrap(), false,
+        ).unwrap();
+        assert!(!tombstone);
+        assert!(body.len() <= MAX_TOOL_SIDECAR_BYTES);
+        let entries: Vec<wavex_doc::SessionMessageEntry> = serde_json::from_slice(&body).unwrap();
+        let wavex_doc::MessagePart::Text { text, .. } = &entries[0].parts[0] else { panic!() };
+        assert!(text.starts_with("hello 🌍") && text.contains("truncated"));
     }
 
     #[tokio::test]

@@ -453,6 +453,8 @@ impl EntryChanges {
 struct ChangeLock {
     owner: std::sync::Mutex<(Option<std::thread::ThreadId>, usize)>,
     free: std::sync::Condvar,
+    #[cfg(test)]
+    waiting: std::sync::OnceLock<std::sync::mpsc::Sender<()>>,
 }
 
 struct ChangeGuard<'a>(&'a ChangeLock);
@@ -497,7 +499,13 @@ impl ChangeLock {
                     owner.0 = Some(me);
                     break;
                 }
-                Some(_) => owner = self.free.wait(owner).unwrap_or_else(|e| e.into_inner()),
+                Some(_) => {
+                    #[cfg(test)]
+                    if let Some(waiting) = self.waiting.get() {
+                        let _ = waiting.send(());
+                    }
+                    owner = self.free.wait(owner).unwrap_or_else(|e| e.into_inner());
+                }
             }
         }
         owner.1 += 1;
@@ -1029,6 +1037,7 @@ impl SessionDoc {
     }
 
     pub fn read_commands(&self) -> Result<Vec<SessionCommandEntry>, DocError> {
+        let _change = self.change.lock();
         let mut cache = self.command_cache.lock().unwrap_or_else(|e| e.into_inner());
         let read = self.read_list_cached("commands", &mut cache, &self.command_changes, true, |value| {
             match serde_json::from_value(value) {
@@ -1044,6 +1053,7 @@ impl SessionDoc {
     }
 
     pub fn read_commands_whole(&self) -> Result<Vec<SessionCommandEntry>, DocError> {
+        let _change = self.change.lock();
         let commands = self
             .doc
             .get_list("commands")
@@ -1063,8 +1073,9 @@ impl SessionDoc {
     }
 
     pub fn queue_command(&self, entry: &SessionCommandEntry) -> Result<(), DocError> {
-        let commands = self.doc.get_list("commands");
-        let map = commands.push_container(LoroMap::new())?;
+        // Build off-list so a concurrent commit/export cannot publish a
+        // half-filled command and a serialization error leaves no empty row.
+        let map = LoroMap::new();
         map.insert("id", entry.id.as_str())?;
         map.insert(
             "kind",
@@ -1093,6 +1104,11 @@ impl SessionDoc {
                 .as_str()
                 .ok_or_else(|| DocError::Schema("status not a string".into()))?,
         )?;
+        if let Some(resolution) = &entry.resolution {
+            map.insert("resolution", resolution.as_str())?;
+        }
+        let _change = self.change.lock();
+        self.doc.get_list("commands").push_container(map)?;
         self.commit();
         Ok(())
     }
@@ -1103,6 +1119,7 @@ impl SessionDoc {
         status: SessionCommandStatus,
         resolution: Option<&str>,
     ) -> Result<(), DocError> {
+        let _change = self.change.lock();
         let commands = self.doc.get_list("commands");
         for i in 0..commands.len() {
             if let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
@@ -3510,6 +3527,45 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_command_recovers_when_its_payload_arrives() {
+        let doc = SessionDoc::init("commands").unwrap();
+        let row = doc.doc().get_list("commands").push_container(LoroMap::new()).unwrap();
+        row.insert("id", "pending").unwrap();
+        row.insert("kind", "interrupt").unwrap();
+        row.insert("issuedBy", "peer").unwrap();
+        row.insert("issuedAt", 20_i64).unwrap();
+        row.insert("status", "pending").unwrap();
+        doc.commit();
+        assert!(doc.read_commands().unwrap().is_empty());
+        let payload = crate::commands::SessionCommandPayload::Interrupt {};
+        row.insert("payload", loro_value_from_json(&serde_json::to_value(&payload).unwrap())).unwrap();
+        doc.commit();
+        let recovered = doc.read_commands().unwrap();
+        assert_eq!(recovered, doc.read_commands_whole().unwrap());
+        assert_eq!(recovered[0].payload, payload);
+    }
+
+    #[test]
+    fn copied_command_keeps_its_resolution_and_payload() {
+        let doc = SessionDoc::init("commands").unwrap();
+        let entry = SessionCommandEntry {
+            id: "resolved".into(),
+            payload: crate::commands::SessionCommandPayload::Interrupt {},
+            issued_by: "peer".into(),
+            issued_at: 20,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Applied,
+            resolution: Some("interrupted".into()),
+        };
+        doc.queue_command(&entry).unwrap();
+        let replica = SessionDoc::from_doc(LoroDoc::new());
+        replica.import(&doc.export_snapshot().unwrap()).unwrap();
+        assert_eq!(replica.read_commands().unwrap(), vec![entry.clone()]);
+        assert_eq!(replica.read_commands_whole().unwrap(), vec![entry]);
+    }
+
+    #[test]
     fn command_queue_and_outcome_round_trip() {
         use crate::commands::{SessionCommandPayload, SessionCommandStatus};
         let doc = SessionDoc::init("chat-1").unwrap();
@@ -3526,12 +3582,26 @@ mod tests {
             status: SessionCommandStatus::Pending,
             resolution: None,
         };
-        doc.queue_command(&entry).unwrap();
-        doc.set_command_status("c1", SessionCommandStatus::Applied, None)
-            .unwrap();
+        // Stop the writer at its first change lock. Before the fix a
+        // concurrent export could already see writes awaiting commit.
+        let (tx, waiting) = std::sync::mpsc::channel();
+        doc.change.waiting.set(tx).unwrap();
+        std::thread::scope(|scope| {
+            let _export = doc.change.lock();
+            scope.spawn(|| doc.queue_command(&entry).unwrap());
+            waiting.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert!(doc.read_commands_whole().unwrap().is_empty());
+        });
+        std::thread::scope(|scope| {
+            let _export = doc.change.lock();
+            scope.spawn(|| doc.set_command_status("c1", SessionCommandStatus::Applied, Some("done")).unwrap());
+            waiting.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert_eq!(doc.read_commands_whole().unwrap(), vec![entry.clone()]);
+        });
         let commands = doc.read_commands().unwrap();
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].status, SessionCommandStatus::Applied);
+        assert_eq!(commands[0].resolution.as_deref(), Some("done"));
         assert_eq!(commands[0].payload, entry.payload);
     }
 

@@ -30,6 +30,7 @@ struct Room {
     queue: Vec<Row>,
     checkpoint: Option<Checkpoint>,
     hellos: Vec<serde_json::Value>,
+    hold_hello: Option<Arc<tokio::sync::Notify>>,
     wakes: usize,
 }
 
@@ -411,6 +412,12 @@ impl MockEdge {
             .unwrap()
             .get(chat)
             .map_or(0, |r| r.queue.len())
+    }
+
+    pub fn hold_next_hello(&self, chat: &str) -> Arc<tokio::sync::Notify> {
+        let resume = Arc::new(tokio::sync::Notify::new());
+        self.shared.rooms.lock().unwrap().entry(chat.into()).or_default().hold_hello = Some(resume.clone());
+        resume
     }
 
     pub fn hellos(&self, chat: &str) -> Vec<serde_json::Value> {
@@ -1048,15 +1055,18 @@ async fn serve_chat(ws: Ws, chat: String, shared: Arc<Shared>, read_only: bool) 
                         device = frame.header["device"].as_str().unwrap_or_default().to_owned();
                         relay = *shared.relay_layer.lock().unwrap() && frame.header["relay"] == 1;
                         let head_seq = head(&shared);
-                        let state = {
+                        let (state, hold) = {
                             let mut rooms = shared.rooms.lock().unwrap();
                             let room = rooms.entry(chat.clone()).or_default();
                             room.hellos.push(frame.header.clone());
                             if frame.header["gen"] == 3 {
                                 room.wakes += 1;
                             }
-                            state_frame(Some(room), head_seq, relay)
+                            (state_frame(Some(room), head_seq, relay), room.hold_hello.take())
                         };
+                        if let Some(resume) = hold {
+                            resume.notified().await;
+                        }
                         if tx.send(Message::Binary(state)).await.is_err() {
                             break;
                         }
