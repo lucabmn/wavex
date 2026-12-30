@@ -24,7 +24,7 @@ Each of these needs the next release on the computer the chat or project runs on
 
 **Worktree environment.** In a project's panel, **Worktree environment** sets what each new worktree gets before its agent starts. Copy files git ignores, such as `.env`, and start commands like a dev server. The agent can wait until they're ready. The files stay on that computer and are never shown, sent or synced.
 
-**Edit a sent message.** Edit your own message where it stands, with the pencil, its menu or Shift+↑, and the chat goes back to that point. You choose whether files go back too. Only files nothing else has changed since go back. The chat as it was before is kept as an archived chat, and **Undo** works until you send the next message. Commits and pushes are not taken back.
+**Edit a sent message.** Edit your own message where it stands, with the pencil, its menu or Shift+↑, and the chat goes back to that point. You choose whether files go back too. Only files nothing else has changed since go back. The chat as it was before is kept as an archived chat, and **Undo** works until you send the next message. It only touches files the edit itself put back and nobody has changed since, and names those it leaves. Commits and pushes are not taken back.
 
 ## 4.2.0
 
