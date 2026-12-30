@@ -117,7 +117,7 @@ fn escape_gives_focus_back_without_a_ring() {
                 app.click("role:menuitem \"Rename\"");
             }
         },
-        "role:textbox \"Session name\"",
+        "role:textbox \"Chat name\"",
         row,
         &mut f,
     );

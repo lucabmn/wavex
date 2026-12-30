@@ -163,6 +163,8 @@ export type Props = {
 
 	queue: State<{ dock.Queued }>?,
 	can_steer: (boolean | () -> boolean)?,
+	-- True while `placeholder` must stay as given: a team's chat names whom the words go to, and the field doesn't trade that for the line that Enter queues.
+	own_placeholder: (() -> boolean)?,
 	turn_running: (() -> boolean)?,
 	on_queue_send: ((id: string) -> ())?,
 	on_queue_edit: ((id: string) -> ())?,
@@ -2187,6 +2189,7 @@ return ui.component(function(props: Props): Node
 			and props.can_steer ~= nil
 			and not can_steer()
 			and (if props.send_default then props.send_default() else "queue") == "steer"
+			and not (props.own_placeholder and props.own_placeholder())
 		then
 			-- Enter steers, but this agent only reads after the turn: the field says Enter queues instead.
 			return locale.s("ds.composer.placeholder.queues")

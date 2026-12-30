@@ -3416,8 +3416,8 @@
       "title": {
         "shell_new_chat": "新建对话",
         "shell_new_project": "新建项目",
-        "shell_archive": "归档会话",
-        "shell_pin": "置顶或取消置顶此会话",
+        "shell_archive": "归档对话",
+        "shell_pin": "置顶或取消置顶此对话",
         "shell_model_picker": "选择模型",
         "shell_toggle_sidebar": "切换侧边栏",
         "shell_toggle_files": "切换面板",
@@ -3427,9 +3427,9 @@
         "panel_new_browser_tab": "新建浏览器标签页",
         "panel_focus_address": "打开位置",
         "panel_reload_page": "重新载入页面",
-        "shell_next_session": "下一个会话",
-        "shell_previous_session": "上一个会话",
-        "session_n": "会话 {i}",
+        "shell_next_session": "下一个对话",
+        "shell_previous_session": "上一个对话",
+        "session_n": "对话 {i}",
         "shell_palette": "搜索",
         "shell_check_updates": "检查更新…",
         "shell_settings": "设置",
@@ -3447,7 +3447,7 @@
         "chat_send_interrupt": "工作时发送：中断"
       },
       "group": {
-        "sessions": "会话",
+        "sessions": "对话",
         "panels": "面板",
         "go": "前往",
         "app": "应用"
@@ -4514,7 +4514,9 @@
       "undo": "撤销",
       "undo_refused": "已无法撤销。",
       "taken_back": "已撤回。",
-      "open_taken": "打开那个版本"
+      "open_taken": "打开那个版本",
+      "undo_kept": "{n} 个文件保持现在的样子",
+      "undone": "已撤销。"
     }
   },
   "panel": {

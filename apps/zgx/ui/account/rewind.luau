@@ -19,12 +19,27 @@ export type Plan = {
 	blockers: { string },
 }
 export type Done = { earlier: string?, restored: number, kept: number }
-export type Undone = { taken_back: string? }
+-- An undo's answer: where the edit's reply went, if it had one; how many files went back; the files it left as they are now, and why.
+export type Undone = { taken_back: string?, restored: number?, kept: { Kept }? }
 
 -- The chat an undo answer names, if any.
 function M.taken_back(answer: any): string?
 	local id = if type(answer) == "table" then answer.taken_back else nil
 	return if type(id) == "string" and id ~= "" then id else nil
+end
+-- The files an undo left as they are now (changed since, another chat's, ...), each with why: none where it left none, or the host says nothing of them.
+function M.undo_kept(answer: any): { Kept }
+	local out: { Kept } = {}
+	local list = if type(answer) == "table" then answer.kept else nil
+	if type(list) ~= "table" then
+		return out
+	end
+	for _, k in list do
+		if type(k) == "table" and type(k.path) == "string" and k.path ~= "" then
+			table.insert(out, { path = k.path, reason = if type(k.reason) == "string" then k.reason else "notRecorded" } :: any)
+		end
+	end
+	return out
 end
 -- A file the edited message sends: one the chat's device has (`on_host`), or one of this computer, sent there first.
 export type File = { kind: "image" | "file", name: string, path: string, on_host: boolean? }
@@ -85,7 +100,7 @@ function M.start(chat: string, message: string, device: string?, text: string, f
 	})
 end
 
--- Its answer: `true`, or `{ taken_back = <chat> }` where the edit had a reply by then, kept there as an archived chat.
+-- Its answer: `true` (an older host), or `Undone`: `taken_back` where the edit had a reply by then, kept there as an archived chat, and `kept`, the files it left as they are now.
 function M.undo(chat: string, earlier: string, device: string?): any
 	return M.call("rewind.undo", { chat = chat, earlier = earlier, device = device_param(device) })
 end

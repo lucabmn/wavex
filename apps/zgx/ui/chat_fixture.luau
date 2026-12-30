@@ -1473,6 +1473,8 @@ ui.command {
 local rewind_stub = require("@account/rewind") :: any
 local REWIND_CASE = ui.state("chat_fixture_rewind", "off")
 local rewind_before: { [string]: { any } } = {}
+local UNDO_KEPT = { { path = "src/render/loop.rs", reason = "changedSince" }, { path = "docs/render-notes.md", reason = "otherChat" } }
+local undo_kept = ui.state("rewind_undo_kept", 0)
 rewind_stub.devices = function(): { any }
 	local off = REWIND_CASE:get() == "off"
 	local out = {}
@@ -1595,13 +1597,15 @@ rewind_stub.call = function(action: string, params: { [string]: any }): any
 			replied = replied or (m.role == "assistant" and string.sub(m.id, 1, 7) == "edited-")
 		end
 		store.messages:set(before)
+		-- `rewind_undo_kept` (two) and `rewind_undo_kept_one`: files the undo left as they are now, changed since it or by another chat.
+		local kept = table.move(UNDO_KEPT, 1, undo_kept:peek(), 1, {})
 		if not replied then
-			return settled(true)
+			return settled(if #kept > 0 then { restored = 0, kept = kept } else true)
 		end
 		local taken = `{chat}-taken-back`
 		META[taken] = { title = `{(META[chat] or {}).title or "Chat"}, the edit taken back`, project = "atlas", model = "opus", archived = true }
 		TRANSCRIPTS[taken] = edited
-		return settled({ taken_back = taken })
+		return settled({ taken_back = taken, restored = 1, kept = kept })
 	end
 	return nil
 end
@@ -1643,8 +1647,13 @@ end
 ;(require("@app/screens/panel") :: any).open_plugin_tab = function(chat: any, tab: any)
 	note(`pr_tab:{if type(chat) == "table" then chat.id else chat}:{tab.data.url}`)
 end
-;(require("@ds/links") :: any).open = function(url: string)
-	note(`browser:{url}`)
+local ds_links = require("@ds/links") :: any
+local open_link = ds_links.open
+ds_links.open = function(url: string)
+	if not ds_links.taken() then
+		note(`browser:{url}`)
+	end
+	open_link(url)
 end
 ui.command { id = "palette_atlas", title = "The palette, opened on “atlas”", run = function()
 	local view = require("@app/screens/shell/view") :: any
@@ -1684,6 +1693,8 @@ for _, case in { "files", "kept", "many", "unavailable", "blocked", "running", "
 		end,
 	}
 end
+ui.command { id = "rewind_undo_kept", title = "The next undo leaves two files as they are now", run = function() undo_kept:set(2) end }
+ui.command { id = "rewind_undo_kept_one", title = "The next undo leaves one file as it is now", run = function() undo_kept:set(1) end }
 ui.command {
 	id = "rewind_with_file",
 	title = "A message of yours with a file, and its reply",

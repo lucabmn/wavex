@@ -307,7 +307,7 @@ fn a_session_is_renamed_in_its_row() {
                 _ => String::new(),
             })
     };
-    let field = "#sidebar >> role:textbox \"Session name\"";
+    let field = "#sidebar >> role:textbox \"Chat name\"";
     app.double_click("#sidebar >> role:button \"Write the docs\"");
     app.wait_until(|app| app.find(field).is_some());
     assert!(app.find(field).is_some(), "a double click opens the field");
@@ -433,7 +433,7 @@ fn shift_clicked_sessions_are_acted_on_together() {
     assert_eq!(marks(&app), ["a3", "b1", "b2"]);
     menu_on(&mut app, TESTS, "role:menuitem \"Delete…\"");
     app.click("role:menuitem \"Delete…\"");
-    let dialog = "role:dialog \"Delete 3 sessions?\"";
+    let dialog = "role:dialog \"Delete 3 chats?\"";
     assert!(app.wait_until(|app| app.find(dialog).is_some()), "{}", app.tree());
     app.frames(30);
     app.click(&format!("{dialog} >> role:button \"Delete\""));
@@ -631,7 +631,7 @@ fn removing_a_project_asks_first() {
     app.frames(60);
     app.ui.prepare_frame();
     assert!(
-        app.find("\"Removing “Borealis” permanently deletes its 2 sessions on devbox. This can’t be undone.\"").is_some(),
+        app.find("\"Removing “Borealis” permanently deletes its 2 chats on devbox. This can’t be undone.\"").is_some(),
         "what goes with it:\n{}",
         app.tree()
     );

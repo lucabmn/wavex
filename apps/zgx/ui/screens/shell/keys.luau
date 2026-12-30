@@ -16,8 +16,8 @@ local M = {}
 M.LIST = {
 	{ id = "shell.new_chat", title = "New chat", key = "cmd+n", group = "Sessions", menu = "File", reserved = true },
 	{ id = "shell.new_project", title = "New project", key = "cmd+shift+n", group = "Sessions", menu = "File", reserved = true },
-	{ id = "shell.archive", title = "Archive session", key = "cmd+shift+a", group = "Sessions", menu = "File", reserved = true },
-	{ id = "shell.pin", title = "Pin or unpin this session", key = "cmd+shift+p", group = "Sessions", menu = "File", reserved = true },
+	{ id = "shell.archive", title = "Archive chat", key = "cmd+shift+a", group = "Sessions", menu = "File", reserved = true },
+	{ id = "shell.pin", title = "Pin or unpin this chat", key = "cmd+shift+p", group = "Sessions", menu = "File", reserved = true },
 	{ id = "shell.model_picker", title = "Choose model", key = "cmd+/", group = "Sessions", menu = "View", reserved = true },
 	{ id = "shell.toggle_sidebar", title = "Toggle sidebar", key = "cmd+b", group = "Panels", menu = "View", reserved = true },
 	{ id = "shell.toggle_files", title = "Toggle panel", key = "cmd+r", group = "Panels", menu = "View", reserved = true },
@@ -27,11 +27,11 @@ M.LIST = {
 	{ id = "panel.new_browser_tab", title = "New Browser Tab", key = "cmd+t", group = "Panels", menu = "File", elsewhere = true },
 	{ id = "panel.focus_address", title = "Open Location", key = "cmd+l", group = "Panels", menu = "View", elsewhere = true },
 	{ id = "panel.reload_page", title = "Reload Page", key = "cmd+shift+r", group = "Panels", menu = "View", elsewhere = true },
-	{ id = "shell.next_session", title = "Next session", key = "ctrl+tab", group = "Go", menu = "Go", reserved = true },
-	{ id = "shell.previous_session", title = "Previous session", key = "ctrl+shift+tab", group = "Go", menu = "Go", reserved = true },
+	{ id = "shell.next_session", title = "Next chat", key = "ctrl+tab", group = "Go", menu = "Go", reserved = true },
+	{ id = "shell.previous_session", title = "Previous chat", key = "ctrl+shift+tab", group = "Go", menu = "Go", reserved = true },
 } :: { Key }
 for i = 1, 9 do
-	table.insert(M.LIST, { id = `shell.session_{i}`, title = `Session {i}`, key = `cmd+{i}`, group = "Go", menu = "Go", reserved = true })
+	table.insert(M.LIST, { id = `shell.session_{i}`, title = `Chat {i}`, key = `cmd+{i}`, group = "Go", menu = "Go", reserved = true })
 end
 -- What a message does when it's sent while the agent works (the composer makes them, screens/chat/composer): queued for after the turn, steered into it at its next step, or sent at once in its place. Enter queues, as it always did.
 table.insert(M.LIST, { id = "chat.send_queue", title = "Send while working: queue", key = "alt+enter", group = "Sessions", menu = "Edit", elsewhere = true })

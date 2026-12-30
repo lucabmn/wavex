@@ -1376,8 +1376,9 @@ local function Composer(): Node
 
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
 	-- The dock is measured whole: what stands over the composer (the limit card, a plugin's line placed before it) counts in the room the transcript keeps at its foot.
-	local frame_h = ui.state("chat_composer_frame_h", 0)
-	local box_h = ui.state("chat_composer_box_h", 0)
+	-- Only the frame calls back as it resizes, and the composer's height is read beside it: a slide of the composer costs no second call per frame, and what stands over it holds still meanwhile.
+	local over_h = ui.state("chat_composer_over_h", 0)
+	local box = ui.ref()
 	-- What stands over the composer, one box at a time (target/polish/WUENSCHE.md): a move, else a worktree being prepared, else a plan limit.
 	-- A goal's line and a plugin's line aren't boxes: they stay, the goal's one row while a box stands.
 	local function chat_device(): string?
@@ -1417,7 +1418,7 @@ local function Composer(): Node
 		if not sizes then
 			return
 		end
-		local over = math.max(0, frame_h:peek() - box_h:peek())
+		local over = over_h:peek()
 		local h, goal = sizes.presented + over, sizes.target + over
 		if math.abs(shared.dock_h:peek() - h) > 0.01 then
 			shared.dock_h:set(h)
@@ -1426,12 +1427,12 @@ local function Composer(): Node
 			shared.dock_target:set(goal)
 		end
 	end
-	local function measured(s: State<number>): (size: { w: number, h: number }) -> ()
-		return function(size: { w: number, h: number })
-			if math.abs(s:peek() - size.h) >= 0.5 then
-				s:set(size.h)
-				tell_dock()
-			end
+	local function measured(size: { w: number, h: number })
+		local shown = not route.needs_project:peek() and not route.on_page() and team_note:peek() == nil
+		local over = math.max(0, size.h - (if shown then box.height or 0 else 0))
+		if math.abs(over_h:peek() - over) >= 0.5 then
+			over_h:set(over)
+			tell_dock()
 		end
 	end
 	local function composer(): Node
@@ -1643,6 +1644,7 @@ local function Composer(): Node
 				local s = open()
 				return running:get() and s ~= nil and s.steers == true and not team_chat()
 			end,
+			own_placeholder = team_chat,
 			turn_running = function(): boolean
 				return running:get()
 			end,
@@ -1990,7 +1992,7 @@ local function Composer(): Node
 					end),
 					DOCK
 				),
-				on_resize = measured(frame_h),
+				on_resize = measured,
 				ui.div {
 					id = "chat-composer-stack",
 					provide = { session = session_id },
@@ -2046,14 +2048,13 @@ local function Composer(): Node
 							crowded = crowded,
 						}
 					end),
-					-- The composer alone is measured: what stands over it (here, and a plugin's line placed before it) is the frame's height past it.
-					-- The composer itself, measured alone: what stands over it (the rows above, and a plugin's line placed before it, which lands right here) is the frame's height past it.
+					-- The composer itself: what stands over it (the rows above, and a plugin's line placed before it, which lands right here) is the frame's height past its sizes.
 					ui.div {
 						id = "chat-composer",
 						hook = "chat.composer",
 						provide = { session = session_id },
 						w_full = true,
-						on_resize = measured(box_h),
+						ref = box,
 						ui.show(function(): boolean
 							return not route.needs_project:get() and not route.on_page() and team_note:get() == nil
 						end, composer()),

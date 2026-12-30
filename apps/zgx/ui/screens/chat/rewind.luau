@@ -50,9 +50,11 @@ local failure = ui.state("chat_rewind_failure", "")
 local sending = ui.state("chat_rewind_sending", false)
 local send_when_planned = false
 -- Edits done, by chat: over which message the line stands (the one after `after`, not `was`), and the chat as it was.
--- Undone, `taken` names where the edit's reply went (an archived chat), said in the same place until the person sends again.
-type Done = { after: string?, was: string, earlier: string, undoing: boolean?, refused: string?, taken: string? }
+-- Undone, `taken` names where the edit's reply went (an archived chat) and `kept` the files the undo left as they are now, said in the same place until the person sends again.
+type Done = { after: string?, was: string, earlier: string, undoing: boolean?, refused: string?, taken: string?, kept: { rewind.Kept }? }
 local done = ui.persist("chat_rewind_done", {} :: { [string]: Done })
+-- Whether the line after an undo shows the files it left, each with why.
+local kept_open = ui.state("chat_rewind_kept_open", false)
 
 local asked = 0
 
@@ -316,6 +318,8 @@ end
 
 -- How many of the files the fold shows before it scrolls, and a row's height with its gap (the small line, 20, and 4).
 local FILES_SHOWN, FILE_ROW = 6, 24
+-- How wide the files an undo left stand under its line: a path and its reason, and no wider.
+local KEPT_W = 360
 
 -- What the fold holds: the files that go back, those that stay and why, commits, side chats, and how the agent picks up.
 local function details(p: Plan): Node
@@ -696,8 +700,11 @@ local function Line(p: Props, chat: string, d: Done, m: Message): Node
 				end
 				answer:after(function(got: any)
 					local again = table.clone(done:peek())
-					local taken = rewind.taken_back(got)
-					again[chat] = if taken then { after = now.after, was = now.was, earlier = now.earlier, taken = taken } else nil
+					local taken, kept = rewind.taken_back(got), rewind.undo_kept(got)
+					again[chat] = if taken or #kept > 0
+						then { after = now.after, was = now.was, earlier = now.earlier, taken = taken, kept = if #kept > 0 then kept else nil }
+						else nil
+					kept_open:set(false)
 					done:set(again)
 				end, failed)
 			end,
@@ -715,29 +722,86 @@ local function Line(p: Props, chat: string, d: Done, m: Message): Node
 	}
 end
 
--- After an undo where the edit had a reply by then: where that went, quietly, in the same place.
+-- After an undo: where the edit's reply went, if it had one by then, and the files the undo left as they are now (each with why, folded under), quietly, in the same place.
 local function TakenLine(p: Props, d: Done): Node
-	return ui.row {
+	local kept = d.kept or {}
+	local rows: { Node } = {}
+	for _, k in kept do
+		table.insert(rows, path_row(k.path, function(): string
+			return REASON[k.reason] or REASON.notRecorded
+		end))
+	end
+	local stayed = ui.t("chat.rewind.undo_kept", { n = #kept })
+	return ui.column {
 		id = "chat-rewind-taken",
 		w_full = true,
-		justify = "end",
-		items = "center",
-		gap = "$space.2",
+		items = "end",
+		gap = "$space.1",
 		pb = "$space.1",
-		color = "$text.tertiary",
-		ds.Icon { name = "restart", size = 14 },
-		ui.text { ui.t("chat.rewind.taken_back"), text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
-		ds.Button {
-			ui.t("chat.rewind.open_taken"),
-			id = "chat-rewind-open-taken",
-			size = "sm",
-			tone = "ghost",
-			on_click = function()
-				if d.taken then
-					p.open_chat(d.taken)
-				end
-			end,
+		ui.row {
+			justify = "end",
+			items = "center",
+			gap = "$space.2",
+			flex_wrap = true,
+			color = "$text.tertiary",
+			ds.Icon { name = "restart", size = 14 },
+			ui.text {
+				ui.t(if d.taken then "chat.rewind.taken_back" else "chat.rewind.undone"),
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.tertiary",
+			},
+			if d.taken
+				then ds.Button {
+					ui.t("chat.rewind.open_taken"),
+					id = "chat-rewind-open-taken",
+					size = "sm",
+					tone = "ghost",
+					on_click = function()
+						if d.taken then
+							p.open_chat(d.taken)
+						end
+					end,
+				}
+				else nil,
+			if #kept > 0
+				then ds.Button {
+					ui.text { stayed },
+					git.chevron(function(): number
+						return git.fold_angle(kept_open:get())
+					end, 12),
+					id = "chat-rewind-kept-toggle",
+					label = stayed,
+					expanded = function(): boolean
+						return kept_open:get()
+					end,
+					size = "sm",
+					tone = "ghost",
+					gap = "$space.1",
+					on_click = function()
+						kept_open:set(not kept_open:peek())
+					end,
+				}
+				else nil,
 		},
+		if #kept > 0
+			then ui.show(function(): boolean
+				return kept_open:get()
+			end, function(): Node
+				-- A long list scrolls in its own box, as in the edit's own fold.
+				return if #rows > FILES_SHOWN
+					then ui.scroll {
+						id = "chat-rewind-kept",
+						w_full = true,
+						max_w = KEPT_W,
+						h = ui.raw(FILES_SHOWN * FILE_ROW, "six files' rows, the rest scrolled to"),
+						fade = { 8, 8 },
+						fade_overflow = true,
+						ui.column { w_full = true, gap = "$space.1", table.unpack(rows) },
+					}
+					else ui.column { id = "chat-rewind-kept", w_full = true, max_w = KEPT_W, gap = "$space.1", table.unpack(rows) }
+			end)
+			else nil,
 	}
 end
 
@@ -793,7 +857,7 @@ function M.edit(p: Props): T.Edit
 					return nil
 				end
 				-- Undone: over the message back in its place, until the person sends again.
-				if d.taken then
+				if d.taken or (d.kept and #d.kept > 0) then
 					return if sent_since(p, m) then nil else `{chat}\0taken`
 				end
 				return if m.id == d.was then nil else chat

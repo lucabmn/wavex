@@ -2276,10 +2276,11 @@ local function Transcript(props: Props): Node
 			end,
 			relative = true,
 			min_h = need,
+			-- Kept as a value: the row's other props move each frame while the dock slides, and this changes only as an edit starts or ends.
 			opacity = if edit
-				then function(): number
+				then ui.computed(function(): number
 					return if after_edited() then ui.raw(0.4, "what an edit replaces, stepped back while it is written") else 1
-				end
+				end)
 				else nil,
 			ui.column {
 				ref = inner,

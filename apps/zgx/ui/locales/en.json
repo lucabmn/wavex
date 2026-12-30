@@ -3416,8 +3416,8 @@
       "title": {
         "shell_new_chat": "New chat",
         "shell_new_project": "New project",
-        "shell_archive": "Archive session",
-        "shell_pin": "Pin or unpin this session",
+        "shell_archive": "Archive chat",
+        "shell_pin": "Pin or unpin this chat",
         "shell_model_picker": "Choose model",
         "shell_toggle_sidebar": "Toggle sidebar",
         "shell_toggle_files": "Toggle panel",
@@ -3427,9 +3427,9 @@
         "panel_new_browser_tab": "New Browser Tab",
         "panel_focus_address": "Open Location",
         "panel_reload_page": "Reload Page",
-        "shell_next_session": "Next session",
-        "shell_previous_session": "Previous session",
-        "session_n": "Session {i}",
+        "shell_next_session": "Next chat",
+        "shell_previous_session": "Previous chat",
+        "session_n": "Chat {i}",
         "shell_palette": "Search",
         "shell_check_updates": "Check for Updates…",
         "shell_settings": "Settings",
@@ -3447,7 +3447,7 @@
         "chat_send_interrupt": "Send while working: interrupt"
       },
       "group": {
-        "sessions": "Sessions",
+        "sessions": "Chats",
         "panels": "Panels",
         "go": "Go",
         "app": "App"
@@ -4514,7 +4514,9 @@
       "undo": "Undo",
       "undo_refused": "Can't undo any more.",
       "taken_back": "Taken back.",
-      "open_taken": "Open that version"
+      "open_taken": "Open that version",
+      "undo_kept": "{n, plural, one {# file stays as it is now} other {# files stay as they are now}}",
+      "undone": "Undone."
     }
   },
   "panel": {

@@ -147,8 +147,14 @@ end
 		end,
 	}
 end
+-- Kept, and still sent: a host that answers runs it (the page tests count on that), and with none it is simply done.
+local run_routine = roster.run_routine
 ;(roster :: any).run_routine = function(agent: string, id: string): any
 	routine_calls:push(`run:{agent}:{id}`)
+	local sent, call = pcall(run_routine, agent, id)
+	if sent then
+		return call
+	end
 	return { after = function(_self: any, done: ((any) -> ())?) if done then done(nil) end end }
 end
 ui.command {

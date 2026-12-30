@@ -220,12 +220,12 @@ function M.delete_routine(agent: string, id: string): any
 	return ui.call("roster.delete_routine", { agent = agent, id = id })
 end
 
--- Fires it now, whatever its schedule says.
 -- One agent's routines, once (the overview of everyone's); `routines` above follows only the agent a page has open.
 function M.list_routines(agent: string): any
 	return ui.call("roster.list_routines", { agent = agent })
 end
 
+-- Fires it now, whatever its schedule says.
 function M.run_routine(agent: string, id: string): any
 	return ui.call("roster.run_routine", { agent = agent, id = id })
 end

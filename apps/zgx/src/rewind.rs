@@ -146,12 +146,18 @@ fn rewound(data: &Json) -> Value {
     Value::from_json(&out.to_string()).unwrap_or(Value::Nil)
 }
 
-/// What an undo left: the archived chat with the reply to the edit, where there was one by then.
+/// What an undo left: the archived chat with the reply to the edit, where there was one by then; how
+/// many files went back; and the files it left as they are now, each with why (as in the plan).
 fn undone(data: &Json) -> Value {
-    match data["takenBackChatId"].as_str().filter(|id| !id.is_empty()) {
-        Some(id) => Value::record([("taken_back", Value::from(id))]),
-        None => Value::Bool(true),
+    let restored = data["restored"].as_array().map(|a| a.len() as f64).unwrap_or_else(|| number(&data["restored"]));
+    let mut out = json!({
+        "restored": restored,
+        "kept": paths(&data["kept"], "reason", &KEPT, "notRecorded"),
+    });
+    if let Some(id) = data["takenBackChatId"].as_str().filter(|id| !id.is_empty()) {
+        out["taken_back"] = json!(id);
     }
+    Value::from_json(&out.to_string()).unwrap_or(Value::Nil)
 }
 
 #[cfg(test)]
@@ -246,9 +252,23 @@ mod tests {
     fn an_undo_names_where_the_reply_to_the_edit_went_only_when_there_was_one() {
         let taken = undone(&json!({ "takenBackChatId": "c-taken" }));
         assert_eq!(taken.field("taken_back").map(text).as_deref(), Some("c-taken"));
-        assert!(matches!(undone(&json!({})), Value::Bool(true)));
-        assert!(matches!(undone(&json!({ "takenBackChatId": "" })), Value::Bool(true)));
-        assert!(matches!(undone(&Json::Null), Value::Bool(true)));
+        for none in [json!({}), json!({ "takenBackChatId": "" }), Json::Null] {
+            let left = undone(&none);
+            assert!(left.field("taken_back").is_none(), "{none}");
+            assert_eq!(left.field("kept").map_or(0, |k| k.list().len()), 0, "{none}");
+        }
+    }
+
+    #[test]
+    fn an_undo_names_the_files_it_left_as_they_are_now_and_why() {
+        let left = undone(&json!({ "restored": ["a"], "kept": [
+            { "path": "src/loop.rs", "reason": "changedSince" }, { "path": "", "reason": "tooBig" }, { "path": "x", "reason": "lost" } ] }));
+        assert_eq!(left.field("restored").and_then(Value::as_f64), Some(1.));
+        let kept = left.field("kept").unwrap().list();
+        assert_eq!(kept.len(), 2, "a file without a path is left out");
+        assert_eq!(kept[0].field("path").map(text).as_deref(), Some("src/loop.rs"));
+        assert_eq!(kept[0].field("reason").map(text).as_deref(), Some("changedSince"));
+        assert_eq!(kept[1].field("reason").map(text).as_deref(), Some("notRecorded"));
     }
 
     #[test]
