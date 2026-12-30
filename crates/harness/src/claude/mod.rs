@@ -1571,7 +1571,8 @@ async fn run_session(session: Session) {
                         continue;
                     }
                     wire::observe_limit(&mut plan_limit, &frame, hub);
-                    if matches!(frame, Frame::Result(_)) {
+                    if let Frame::Result(result) = &frame {
+                        if let Some(usd) = result.total_cost_usd { turn.set_cost_usd(usd); }
                         turn.set_plan_limit(plan_limit.take());
                     }
                     let listed = shells.observe(&frame);

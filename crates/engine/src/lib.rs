@@ -72,6 +72,7 @@ pub mod remote_terminals;
 pub mod repos;
 pub mod request_rows;
 mod pr_care;
+mod goals;
 pub mod routines;
 pub mod rpc;
 pub mod run_journal;
@@ -413,6 +414,12 @@ impl EngineCore {
         sessions.set_mcp_servers(mcp_servers.clone());
         sessions.set_doc_host(doc_host.clone());
         if workspace.team_device().is_none() && !box_project {
+            if !wavex_proto::team::is_team_owner(workspace.owner()) {
+                match goals::Goals::open(profile.store_root()) {
+                    Ok(goals) => sessions.set_goals(goals),
+                    Err(error) => tracing::warn!(%error, "chat goals unavailable, leaving their file untouched"),
+                }
+            }
             pr_care::start(profile.store_root(), &sessions, &doc_host, &workspace);
         }
         if let Some(jobs) = after_core {
@@ -582,6 +589,12 @@ impl EngineCore {
                 let agents = agents.clone();
                 Box::pin(async move { agents.preparing(harness, &chat).await })
             }));
+        }
+        if let Some(goals) = sessions.goals() {
+            goals::Service {
+                goals: goals.clone(), sessions: sessions.clone(), docs: doc_host.clone(),
+                workspace: workspace.clone(), repos: repos.clone(), commands: commands.clone(),
+            }.start();
         }
         plugins.agents().set_host(Arc::new(plugin_agents::EngineAgentHost {
             accounts: agent_accounts.clone(),

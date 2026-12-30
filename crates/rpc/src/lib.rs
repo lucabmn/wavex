@@ -326,6 +326,15 @@ pub mod methods {
     pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
     pub const GET_CHECKOUT_FILE_DIFF_TEXT: &str = "GetCheckoutFileDiffText";
     pub const GET_ACCOUNT_POLICIES: &str = "GetAccountPolicies";
+    pub const SET_CHAT_GOAL: &str = "SetChatGoal";
+    pub const CONTROL_CHAT_GOAL: &str = "ControlChatGoal";
+    pub const WATCH_CHAT_GOAL: &str = "WatchChatGoal";
+    pub const START_COMPARISON: &str = "StartComparison";
+    pub const LIST_COMPARISONS: &str = "ListComparisons";
+    pub const WATCH_COMPARISON: &str = "WatchComparison";
+    pub const GET_COMPARISON_DIFF: &str = "GetComparisonDiff";
+    pub const JUDGE_COMPARISON: &str = "JudgeComparison";
+    pub const PICK_COMPARISON: &str = "PickComparison";
     pub const SET_ACCOUNT_POLICY: &str = "SetAccountPolicy";
     pub const WATCH_CHAT_LIMIT: &str = "WatchChatLimit";
     pub const RESOLVE_CHAT_LIMIT: &str = "ResolveChatLimit";

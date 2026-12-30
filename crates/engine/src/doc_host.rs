@@ -971,6 +971,10 @@ impl ChatDocHandle {
         }
     }
 
+    pub(crate) fn human_pending(&self) -> bool {
+        self.next_queued().is_some() || self.continues_with_sent_message()
+    }
+
     fn next_queued(&self) -> Option<QueuedMessage> {
         let queue = self.doc.read_queue().ok()?;
         let stopped = lock(&self.stopped_rows);
@@ -5091,6 +5095,48 @@ impl DocHost {
         }
     }
 
+    pub(crate) fn queue_candidate(
+        &self,
+        chat: &str,
+        prompt: &str,
+        attachments: &[String],
+        spec: wavex_proto::WorktreeSpec,
+    ) -> Result<(), EngineError> {
+        let prompt = queued_message_prompt(prompt, attachments);
+        let mut request = self.request_from_chat_row(chat, &prompt)
+            .ok_or_else(|| EngineError::Other("Missing comparison chat.".into()))?;
+        request.attachments = attachments.to_vec();
+        request.worktree = Some(spec);
+        self.queue_command(chat, SessionCommandPayload::Run {
+            request, message_id: format!("comparison-{chat}"),
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn candidate_command(&self, chat: &str) -> Result<Option<String>, String> {
+        let handle = self.open(chat).map_err(|e| e.to_string())?;
+        let message = format!("comparison-{chat}");
+        let command = handle.doc.read_commands().map_err(|e| e.to_string())?.into_iter()
+            .find(|c| matches!(&c.payload, SessionCommandPayload::Run { message_id, .. } if message_id == &message))
+            .ok_or("Comparison interrupted before the first command was saved.")?;
+        match command.status {
+            SessionCommandStatus::Pending => {
+                // A crash between the processed ledger and the command outcome
+                // leaves a command that the host must never execute again.
+                if self.inner.store.is_processed(&command.id).unwrap_or(false)
+                    && !lock(&self.inner.executing).contains(&command.id)
+                    && handle.doc.read_commands().is_ok_and(|commands| commands.iter()
+                        .any(|c| c.id == command.id && c.status == SessionCommandStatus::Pending))
+                {
+                    return Err("Worktree creation was interrupted.".into());
+                }
+                Ok(None)
+            }
+            SessionCommandStatus::Applied => Ok(Some(command.id)),
+            _ => Err(command.resolution.unwrap_or_else(|| "The candidate could not start.".into())),
+        }
+    }
+
     pub(crate) async fn deliver_wake(
         &self,
         chat_id: &str,
@@ -5109,7 +5155,19 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        if self.preparing(chat_id) || sessions.turn_in_flight(chat_id) {
+        if self.preparing(chat_id) || sessions.turn_in_flight(chat_id) { return Ok(false) }
+        let priority = crate::goals::next(
+            handle.human_pending(), sessions.pending_limit(chat_id),
+            sessions.settling(chat_id), sessions.care().is_some_and(|c| c.wants_wake(chat_id)),
+        );
+        match priority {
+            crate::goals::Next::Goal => {}
+            crate::goals::Next::Care if message_id.starts_with("pr-care-") => {}
+            _ => return Ok(false),
+        }
+        if let Some(revision) = message_id.strip_prefix("goal-")
+            && !sessions.goals().is_some_and(|g| g.ready(chat_id, revision))
+        {
             return Ok(false);
         }
         let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
@@ -5290,7 +5348,9 @@ impl DocHost {
                         if !crate::pr_care::automatic(&prompt) {
                             current.auto_approve = previous.auto_approve;
                         }
-                        current.worktree = previous.worktree.clone();
+                        if !message_id.starts_with("goal-") {
+                            current.worktree = previous.worktree.clone();
+                        }
                     }
                     current
                 })
