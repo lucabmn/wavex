@@ -1,6 +1,7 @@
 //! The Loro commit is the decision point. A durable intent describes the
 //! file changes and the archive before any file in the checkout is touched.
 mod files;
+mod recording;
 #[cfg(test)]
 mod tests;
 
@@ -8,7 +9,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -74,7 +74,7 @@ fn trim_undos(dir: &Path) {
 
 pub(crate) struct Store {
     dir: PathBuf,
-    ledger: Mutex<files::Ledger>,
+    recording: recording::Recording,
     edits: tokio::sync::Mutex<()>,
     cutting: Mutex<HashSet<String>>,
     generations: Mutex<HashMap<String, u64>>,
@@ -91,7 +91,7 @@ impl Store {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
-            ledger: Mutex::default(),
+            recording: recording::Recording::default(),
             edits: tokio::sync::Mutex::new(()),
             cutting: Mutex::default(),
             generations: Mutex::default(),
@@ -109,30 +109,6 @@ impl Store {
     pub fn generation(&self, chat: &str) -> u64 {
         lock(&self.generations).get(chat).copied().unwrap_or_default()
     }
-
-    pub async fn start(self: &Arc<Self>, chat: &str, cwd: &str, message: &str) {
-        let (store, chat, path, message) =
-            (self.clone(), chat.to_owned(), PathBuf::from(cwd), message.to_owned());
-        let started = std::time::Instant::now();
-        let capture = tokio::task::spawn_blocking(move || {
-            let mut ledger = lock(&store.ledger);
-            if started.elapsed() < Duration::from_millis(500) {
-                ledger.start(&store.dir.join("turns"), &chat, &path, message, started);
-            }
-        });
-        // A slow or unreachable repository loses snapshot coverage, never
-        // the prompt. A late capture cannot be used as a pre-turn image.
-        let _ = tokio::time::timeout(Duration::from_millis(600), capture).await;
-    }
-
-    pub fn finish(self: &Arc<Self>, chat: &str) {
-        let (store, chat, at) = (self.clone(), chat.to_owned(), now());
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn_blocking(move || {
-                lock(&store.ledger).finish_until(&store.dir.join("turns"), &chat, at);
-            });
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -146,20 +122,31 @@ struct Intent {
     changes: Vec<files::Change>,
     children: Vec<String>,
     queued: Vec<String>,
+    #[serde(default)]
+    removed: Vec<String>,
+    #[serde(default)]
+    frontier: Vec<u8>,
+    #[serde(default)]
+    taken_back: Option<String>,
+    #[serde(default)]
+    at: i64,
 }
 
 pub(crate) fn handles(method: &str) -> bool {
     matches!(method, methods::PLAN_CHAT_REWIND | methods::REWIND_CHAT | methods::UNDO_CHAT_REWIND)
 }
 
+fn automatic_id(id: &str) -> bool {
+    ["goal-", "delegated-", "pr-care-", "review-wake-"].iter().any(|prefix| id.starts_with(prefix))
+}
+
 fn user(e: &Entry) -> bool {
     e.role == MessageRole::User
-        && !e.id.starts_with("delegated-")
-        && !e.id.starts_with("pr-care-")
+        && !automatic_id(&e.id)
         && !e
             .parts
             .iter()
-            .any(|p| matches!(p, MessagePart::Text { text,.. } if crate::pr_care::automatic(text)))
+            .any(|p| matches!(p, MessagePart::Text { text,.. } if crate::pr_care::automatic(text) || wavex_proto::delegation::wake_notice(text).is_some()))
 }
 
 fn target(entries: &[Entry], message: &str) -> Option<usize> {
@@ -249,27 +236,22 @@ impl Service {
         (chats.len(), tasks)
     }
 
-    async fn files(&self, chat: &str, suffix: &[Entry], stopped: bool) -> Result<files::Plan> {
-        let ids: Vec<_> =
-            suffix.iter().filter(|e| e.role == MessageRole::User).map(|e| e.id.clone()).collect();
-        let store = self.docs.rewinds().clone();
-        let chat = chat.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let mut ledger = lock(&store.ledger);
-            let dir = store.dir.join("turns");
-            if stopped {
-                ledger.finish(&dir, &chat);
-            }
-            ledger.plan(&dir, &chat, &ids.iter().map(String::as_str).collect::<Vec<_>>())
-        })
-        .await
-        .map_err(error)
+    async fn files(
+        &self,
+        chat: &str,
+        suffix: &[Entry],
+        stopped: bool,
+        undo: Option<Intent>,
+    ) -> Result<files::Plan> {
+        let ids = suffix.iter().filter(|e| e.role == MessageRole::User).map(|e| e.id.clone()).collect();
+        self.docs.rewinds().plan(chat, ids, stopped, undo.map(|i| (i.at, i.changes))).await
     }
 
-    fn archive(&self, mut row: Chat, archive: &str, entries: &[Entry]) -> Result<()> {
+    fn archive(&self, mut row: Chat, archive: &str, entries: &[Entry], undo: bool) -> Result<()> {
         row.id = archive.into();
         row.archived = true;
-        row.title = Some(format!("{}, before the edit", row.title.as_deref().unwrap_or("Chat")));
+        let label = if undo { "the edit taken back" } else { "before the edit" };
+        row.title = Some(format!("{}, {label}", row.title.as_deref().unwrap_or("Chat")));
         row.created_at = chrono::Utc::now();
         row.parent_chat_id = None;
         row.child_kind = None;
@@ -370,7 +352,7 @@ impl Service {
             }
             let suffix = &entries[index.unwrap_or(entries.len())..];
             let running = self.sessions.turn_in_flight(chat);
-            let plan = self.files(chat, suffix, !running && host).await?;
+            let plan = self.files(chat, suffix, !running && host, None).await?;
             return Ok(json!({
                 "messages":suffix.len(),"turns":suffix.iter().filter(|e| e.role == MessageRole::User).count(),
                 "running":running,"session":"text","files":plan.view(),"commits":plan.commits,
@@ -394,7 +376,7 @@ impl Service {
         let _queue = handle.drain_lock.lock().await;
         let pending = store.path(chat, "pending");
         if pending.exists() {
-            return Err("An earlier edit needs recovery".into());
+            self.recover_one(&pending)?;
         }
         let before = read(&handle)?;
         let mut previous = None;
@@ -409,8 +391,23 @@ impl Service {
                 return Err("Wrong conversation".into());
             }
             check_undo(&last, &before, earlier, handle.doc().rewind_id())?;
-            let old = self.docs.open(earlier).map_err(error)?;
-            let entries = read(&old)?;
+            // Use the immutable prefix of the original Loro history, not
+            // messages added by a person who reopened the archive.
+            let entries = if last.frontier.is_empty() {
+                read(self.docs.open(earlier).map_err(error)?.as_ref())?
+            } else {
+                let at = loro::Frontiers::decode(&last.frontier).map_err(error)?;
+                let snapshot = handle.doc().doc().fork_at(&at).map_err(error)?;
+                let frozen = wavex_doc::SessionDoc::from_doc(snapshot);
+                let mut entries = frozen.read_entries_whole().map_err(error)?;
+                if entries.len() != frozen.doc().get_list("messages").len() {
+                    return Err("Incomplete earlier chat".into());
+                }
+                if let Some(suffix) = entries.get_mut(last.start..) {
+                    settle(suffix);
+                }
+                entries
+            };
             if entries.len() <= last.start || before[..last.start] != entries[..last.start] {
                 return Err("The archive has changed".into());
             }
@@ -432,8 +429,10 @@ impl Service {
         {
             return Err("The previous turn has not stopped yet".into());
         }
+        let frontier = handle.doc().doc().state_frontiers();
         let entries = read(&handle)?;
-        if !self.docs.hosts(chat)
+        if frontier != handle.doc().doc().state_frontiers()
+            || !self.docs.hosts(chat)
             || entries.get(..start) != before.get(..start)
             || entries[start..]
                 .iter()
@@ -443,19 +442,9 @@ impl Service {
         {
             return Err("Another message arrived. Preview the edit again.".into());
         }
-        let mut plan = self.files(chat, &entries[start..], true).await?;
-        if let Some(last) = previous {
-            plan.changes.clear();
-            plan.kept.clear();
-            for mut c in last.changes {
-                c.reverse();
-                if c.current() {
-                    plan.changes.push(c);
-                } else {
-                    plan.kept.push(c.kept());
-                }
-            }
-        } else if params["files"] == "keep" {
+        let taken_back = (undo && entries[start..].iter().any(|e| e.role == MessageRole::Assistant)).then(id);
+        let mut plan = self.files(chat, &entries[start..], true, previous).await?;
+        if !undo && params["files"] == "keep" {
             plan.changes.clear();
         }
         let intent = Intent {
@@ -465,6 +454,14 @@ impl Service {
             start,
             edited,
             undo,
+            at: now(),
+            removed: entries[start..]
+                .iter()
+                .filter(|e| e.role == MessageRole::User)
+                .map(|e| e.id.clone())
+                .collect(),
+            taken_back: taken_back.clone(),
+            frontier: frontier.encode(),
             changes: plan.changes,
             children: self.children(chat, &entries[start..]).1,
             queued: handle.doc().read_queue().map_err(error)?.into_iter().map(|q| q.id).collect(),
@@ -478,7 +475,9 @@ impl Service {
             save(&pending, &intent)?;
             let attempt = (|| -> Result<()> {
                 if !undo {
-                    service.archive(row, &intent.archive, &entries)?;
+                    service.archive(row, &intent.archive, &entries, false)?;
+                } else if let Some(taken) = &intent.taken_back {
+                    service.archive(row, taken, &entries, true)?;
                 }
                 service.apply(&intent)?;
                 if !service.docs.hosts(&intent.chat) {
@@ -492,7 +491,11 @@ impl Service {
                 service.rollback(&intent)?;
                 return Err(why);
             }
-            service.complete(&doc, &intent)?;
+            // No rollback is possible after the Loro commit. The intent
+            // survives any failure here and is retried on the next edit.
+            if let Err(why) = service.complete(&doc, &intent) {
+                tracing::warn!(%why,"Rewind committed with cleanup pending");
+            }
             doc.publish_messages();
             Ok(())
         })
@@ -503,7 +506,11 @@ impl Service {
         self.docs.spawn_worker(async move {
             docs.drain_commands(&run).await;
         });
-        Ok(json!({"earlierChatId":archive,"restored":restored,"kept":plan.kept}))
+        let mut reply = json!({"earlierChatId":archive,"restored":restored,"kept":plan.kept});
+        if let Some(id) = taken_back {
+            reply["takenBackChatId"] = json!(id);
+        }
+        Ok(reply)
     }
 
     fn apply(&self, intent: &Intent) -> Result<()> {
@@ -514,15 +521,33 @@ impl Service {
     fn complete(&self, handle: &ChatDocHandle, intent: &Intent) -> Result<()> {
         let chat = &intent.chat;
         let store = self.docs.rewinds();
-        self.docs.persist_fork(handle).map_err(error)?;
-        self.docs.hold_rewind_queue(handle, &intent.queued).map_err(error)?;
         *lock(&store.generations).entry(chat.clone()).or_default() += 1;
-        self.sessions.forget_rewound_turn(chat, &intent.children)?;
+        // Invalidate queued continuations even when a disk write fails.
+        let goal = self.sessions.goals().map_or(Ok(()), |g| g.rewind(chat, &intent.removed));
+        let forgotten = self.sessions.forget_rewound_turn(chat, &intent.children);
+        let held = self.docs.hold_rewind_queue(handle, &intent.queued).map_err(error);
+        self.docs.persist_fork(handle).map_err(error)?;
+        goal?;
+        forgotten?;
+        held?;
         self.workspace.set_chat_harness_session(chat, "", "", None);
         if !intent.undo {
             self.workspace.person_wrote(chat);
         }
         if intent.undo {
+            if let Some(row) = self.workspace.chat(&intent.archive).map_err(error)?.filter(|c| c.archived)
+                && !self.sessions.has_run(&row.id)
+            {
+                let old = self.docs.open(&row.id).map_err(error)?;
+                if old.doc().rewind_id().as_deref() == Some(row.id.as_str())
+                    && old.doc().read_queue().map_err(error)?.is_empty()
+                    && read(&old)? == read(handle)?
+                    && self.workspace.chat(&row.id).map_err(error)?.is_some_and(|c| c.archived)
+                {
+                    self.workspace.delete_chat(&row.id).map_err(error)?;
+                }
+            }
+            self.workspace.persist_registry().map_err(error)?;
             let _ = fs::remove_file(store.path(chat, "undo"));
         } else {
             save(&store.path(chat, "undo"), intent)?;
@@ -544,11 +569,27 @@ impl Service {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(error(e)),
         }
-        if !intent.undo && self.workspace.chat(&intent.archive).map_err(error)?.is_some() {
-            self.workspace.delete_chat(&intent.archive).map_err(error)?;
+        let created = if intent.undo { intent.taken_back.as_ref() } else { Some(&intent.archive) };
+        if let Some(archive) = created
+            && self.workspace.chat(archive).map_err(error)?.is_some()
+        {
+            self.workspace.delete_chat(archive).map_err(error)?;
             self.workspace.persist_registry().map_err(error)?;
         }
         fs::remove_file(self.docs.rewinds().path(&intent.chat, "pending")).map_err(error)
+    }
+
+    fn recover_one(&self, path: &Path) -> Result<()> {
+        let intent: Intent = serde_json::from_slice(&fs::read(path).map_err(error)?).map_err(error)?;
+        if self.docs.rewinds().path(&intent.chat, "pending") != path {
+            return Err("Invalid edit record".into());
+        }
+        let handle = self.docs.open(&intent.chat).map_err(error)?;
+        if handle.doc().rewind_id().as_deref() == Some(&intent.token) {
+            self.complete(&handle, &intent)
+        } else {
+            self.rollback(&intent)
+        }
     }
 
     pub fn recover(&self) {
@@ -559,20 +600,7 @@ impl Service {
             if path.extension().is_none_or(|s| s != "pending") {
                 continue;
             }
-            let recover = || -> Result<()> {
-                let intent: Intent =
-                    serde_json::from_slice(&fs::read(&path).map_err(error)?).map_err(error)?;
-                if store.path(&intent.chat, "pending") != path {
-                    return Err("Invalid edit record".into());
-                }
-                let handle = self.docs.open(&intent.chat).map_err(error)?;
-                if handle.doc().rewind_id().as_deref() == Some(&intent.token) {
-                    self.complete(&handle, &intent)
-                } else {
-                    self.rollback(&intent)
-                }
-            };
-            if recover().is_err() {
+            if self.recover_one(&path).is_err() {
                 tracing::warn!("Could not recover a pending message edit");
             }
         }

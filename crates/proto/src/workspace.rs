@@ -29,6 +29,10 @@ pub mod capabilities {
     /// Routines (`crate::routines`): a device that keeps and fires the
     /// routines of the agents that run on it.
     pub const ROUTINES_V1: &str = crate::routines::ROUTINES_CAPABILITY;
+    pub const ROUTINES_V2: &str = "routines-v2";
+
+    /// The project device prepares fresh worktrees before the chat starts.
+    pub const WORKTREE_ENVIRONMENT_V1: &str = "worktree-environment-v1";
 
     /// Requests to change agents (`crate::agent_requests`): a device that
     /// takes them from its agents and applies the ones the person approves.
@@ -57,6 +61,8 @@ pub mod capabilities {
     /// Opens its loopback ports to the person's other devices
     /// (`WatchDevicePort`).
     pub const DEVICE_PORTS_V1: &str = "device-ports-v1";
+    pub const CHAT_GOALS_V1: &str = "chat-goals-v1";
+    pub const CHAT_COMPARE_V1: &str = "chat-compare-v1";
     pub const CHAT_LIMITS_V1: &str = "chat-limits-v1";
     pub const USAGE_HUBS_SHARE_V1: &str = "usage-hubs-share-v1";
 
@@ -87,12 +93,16 @@ pub mod capabilities {
         crate::voice::remote::CAPABILITY,
         AGENTS_V1,
         ROUTINES_V1,
+        ROUTINES_V2,
+        WORKTREE_ENVIRONMENT_V1,
         PR_CARE_V1,
         CHAT_REWIND_V1,
         AGENT_REQUESTS_V1,
         INTEGRATIONS_V1,
         VOICE_TARGET_V1,
         DEVICE_PORTS_V1,
+        CHAT_GOALS_V1,
+        CHAT_COMPARE_V1,
         CHAT_LIMITS_V1,
         USAGE_HUBS_SHARE_V1,
     ];
@@ -200,12 +210,16 @@ mod tests {
                     "voice-client-media-v1",
                     "agents-v1",
                     "routines-v1",
+                    "routines-v2",
+                    "worktree-environment-v1",
                     "pr-care-v1",
                     "chat-rewind-v1",
                     "agent-requests-v1",
                     "integrations-v1",
                     "voice-target-v1",
                     "device-ports-v1",
+                    "chat-goals-v1",
+                    "chat-compare-v1",
                     "chat-limits-v1",
                     "usage-hubs-share-v1"
                 ],

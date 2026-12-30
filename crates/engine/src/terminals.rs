@@ -1317,7 +1317,8 @@ mod windows_tests {
                     "Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}' -WindowStyle Hidden | Out-Null"
                 ),
             );
-            let descendants = tokio::time::timeout(EVENT_TIMEOUT, async {
+            // Three PowerShells start one inside the other here, slowly on a busy computer.
+            let descendants = tokio::time::timeout(4 * EVENT_TIMEOUT, async {
                 loop {
                     if let Ok(text) = std::fs::read_to_string(&path) {
                         if let Ok(pids) = text

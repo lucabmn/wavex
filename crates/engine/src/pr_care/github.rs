@@ -25,8 +25,7 @@ enum Selector {
 }
 
 async fn batch(gh: &GitHubCli, repo: &str, queries: &[Selector]) -> std::result::Result<Value,ChangeRequestError> {
-    let (owner,name) = repo.split_once('/').ok_or(ChangeRequestError::UnsupportedRepository)?;
-    let mut vars = json!({"owner":owner,"name":name});
+    let mut vars = json!({});
     let mut types = String::new();
     let mut fields = String::new();
     for (i,key) in queries.iter().enumerate() {
@@ -39,38 +38,55 @@ async fn batch(gh: &GitHubCli, repo: &str, queries: &[Selector]) -> std::result:
             }
         }
     }
-    let query = format!("query($owner:String!,$name:String!{types}) {{ repository(owner:$owner,name:$name) {{ {fields} }} }} fragment pr on PullRequest {{ {FIELDS} }} {COMMENT}");
+    query_repository(gh, repo, &fields, &format!("fragment pr on PullRequest {{ {FIELDS} }}"), &types, vars).await
+}
+
+pub(crate) async fn query_repository(gh: &GitHubCli, repo: &str, fields: &str, fragments: &str, types: &str, mut vars: Value)
+    -> std::result::Result<Value,ChangeRequestError>
+{
+    let (owner,name) = repo.split_once('/').ok_or(ChangeRequestError::UnsupportedRepository)?;
+    vars["owner"] = json!(owner);
+    vars["name"] = json!(name);
+    let query = format!("query($owner:String!,$name:String!{types}) {{ repository(owner:$owner,name:$name) {{ {fields} }} }} {fragments} {COMMENT}");
     gh.graphql_request(&query,vars).await.map(|v| v["data"]["repository"].clone())
 }
 
-fn nodes(v: &Value) -> impl Iterator<Item=&Value> {
+pub(crate) fn nodes(v: &Value) -> impl Iterator<Item=&Value> {
     v["nodes"].as_array().into_iter().flatten()
 }
 
-fn timestamp(v: &Value) -> i64 {
+pub(crate) fn timestamp(v: &Value) -> i64 {
     v.as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map_or(0, |d| d.timestamp_millis())
 }
 
-fn trusted(v: &Value) -> bool {
+pub(crate) fn trusted(v: &Value) -> bool {
     matches!(string(v,"authorAssociation"),"OWNER"|"MEMBER"|"COLLABORATOR")
 }
 
 fn human(v: &Value) -> bool {
-    let login = string(&v["author"],"login").to_ascii_lowercase();
-    trusted(v) && v["viewerDidAuthor"] == false && v["author"]["__typename"] == "User"
+    trusted(v) && v["viewerDidAuthor"] == false && person(&v["author"])
+}
+
+pub(crate) fn backoff(previous: i64, error: bool) -> i64 {
+    (previous * 2).clamp(30_000, if error { 900_000 } else { 300_000 })
+}
+
+pub(crate) fn person(v: &Value) -> bool {
+    let login = string(v,"login").to_ascii_lowercase();
+    v["__typename"] == "User"
         && !login.is_empty() && !login.ends_with("[bot]") && !login.starts_with("wavex")
 }
 
-fn failed(c: &Value) -> bool {
+pub(crate) fn failed(c: &Value) -> bool {
     (c["status"] == "COMPLETED" && matches!(string(c,"conclusion"),"FAILURE"|"TIMED_OUT"|"ACTION_REQUIRED"|"STARTUP_FAILURE"))
         || matches!(string(c,"state"),"FAILURE"|"ERROR")
 }
 
-fn name(c: &Value) -> &str {
+pub(crate) fn name(c: &Value) -> &str {
     c["name"].as_str().unwrap_or_else(|| string(c,"context"))
 }
 
-fn rollup(pr: &Value) -> &Value {
+pub(crate) fn rollup(pr: &Value) -> &Value {
     &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
 }
 
@@ -244,7 +260,7 @@ impl Service {
         let _ = self.care.update(|data| {
             let l = data.links.entry(id.into()).or_default();
             l.paused = why.map(str::to_owned);
-            l.interval = (l.interval*2).clamp(30_000,if why.is_some() { 900_000 } else { 300_000 });
+            l.interval = backoff(l.interval, why.is_some());
             l.due = now()+l.interval;
             Ok(())
         });
@@ -394,6 +410,7 @@ impl Service {
         };
         let (Some(body),reason) = candidate else { return };
         // Claim the batch durably before dispatch. Restore it only on a definite refusal.
+        self.care.lock().waking.insert(id.into());
         let Ok((events,last)) = self.care.update(|data| {
             let link = data.links.get_mut(id).ok_or("No link")?;
             if link.mode(&data.defaults) != "on" || link.reason(&data.defaults).is_some() { return Err("Paused".into()) }
@@ -403,7 +420,10 @@ impl Service {
             let (events,rest) = std::mem::take(&mut link.pending).into_iter().partition::<Vec<_>,_>(|e| !e.context);
             link.pending = rest;
             Ok((events,last))
-        }) else { return };
+        }) else {
+            self.care.lock().waking.remove(id);
+            return;
+        };
         let message = format!("pr-care-{}",uuid::Uuid::new_v4());
         if matches!(self.docs.deliver_wake(id,&message,&body,generation).await,Ok(false)) {
             let _ = self.care.update(|data| {
@@ -414,5 +434,6 @@ impl Service {
                 Ok(())
             });
         }
+        self.care.lock().waking.remove(id);
     }
 }

@@ -13,6 +13,9 @@ pub(super) fn handles(method: &str) -> bool {
     matches!(
         method,
         methods::WATCH_ROUTINES
+            | methods::LIST_ROUTINE_RUNS
+            | methods::WATCH_ROUTINE_RUNS
+            | methods::CHECK_ROUTINE_TRIGGER
             | methods::LIST_ROUTINES
             | methods::SAVE_ROUTINE
             | methods::DELETE_ROUTINE
@@ -58,6 +61,9 @@ struct Draft {
     title: String,
     prompt: String,
     schedule: Schedule,
+    trigger: Option<wavex_proto::GithubTrigger>,
+    max_runs_per_day: Option<u16>,
+    overlap: Option<String>,
     #[serde(default)]
     target: RoutineTarget,
     #[serde(default = "on")]
@@ -91,12 +97,27 @@ impl EngineRpc {
         params
     }
 
-    pub(super) fn routines(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+    pub(super) async fn routines(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
         let Some(routines) = self.routines.clone() else {
             return Err(RpcError::Failed("This device keeps no routines".into()));
         };
         let here = self.doc_host.device_id();
         match method {
+            methods::CHECK_ROUTINE_TRIGGER => {
+                let trigger = parse_params(params["trigger"].clone())?;
+                RpcReply::value(&crate::routines::github::check(trigger).await)
+            }
+            methods::WATCH_ROUTINE_RUNS | methods::LIST_ROUTINE_RUNS => {
+                let id = params["routineId"].as_str().ok_or_else(|| RpcError::Failed("Missing routineId".into()))?.to_owned();
+                if method == methods::WATCH_ROUTINE_RUNS {
+                    let stream = watch_stream(routines.watch_runs()).map(move |_| json!(routines.runs(&id, None, 50)));
+                    return Ok(RpcReply::Stream(stream.boxed()));
+                }
+                let before = params["before"].as_i64().and_then(chrono::DateTime::from_timestamp_millis)
+                    .or_else(|| serde_json::from_value(params["before"].clone()).ok());
+                let limit = params["limit"].as_u64().unwrap_or(50).min(50) as usize;
+                RpcReply::value(&routines.runs(&id, before, limit))
+            }
             methods::WATCH_ROUTINES => {
                 let p: About = parse_params(params)?;
                 let all = watch_stream(routines.watch());
@@ -141,6 +162,9 @@ impl EngineRpc {
                     title: draft.title,
                     prompt: draft.prompt,
                     schedule: draft.schedule,
+                    trigger: draft.trigger,
+                    max_runs_per_day: draft.max_runs_per_day,
+                    overlap: draft.overlap,
                     target: draft.target,
                     enabled: draft.enabled,
                     next_run_at: None,
@@ -161,8 +185,9 @@ impl EngineRpc {
                 if known.is_none() {
                     return Err(RpcError::Failed("No such routine".into()));
                 }
-                routines
-                    .fire_now(&p.id, |routine| crate::routines::deliver(&self.workspace, &self.doc_host, here, routine))
+                routines.fire_manual(&p.id, |routine| {
+                    crate::routines::deliver(&self.workspace, &self.doc_host, here, routine).map(Some)
+                })
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&json!({ "ok": true }))
             }

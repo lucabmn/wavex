@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -19,13 +20,42 @@ pub(super) const TOTAL: usize = 192 * 1024 * 1024;
 pub(super) const AGE: i64 = 14 * 86_400_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Stamp {
+    size: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    unix: (i64, i64, u64),
+}
+
+impl Stamp {
+    fn read(m: &fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            size: m.len(),
+            modified: m.modified().ok()?,
+            #[cfg(unix)]
+            unix: (m.ctime(), m.ctime_nsec(), m.ino()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum Image {
     Missing,
     File { data: String, mode: u32 },
     Unknown(String),
+    Skipped { reason: String, stamp: Stamp },
 }
 
 impl Image {
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Unknown(why) | Self::Skipped { reason: why, .. } => Some(why),
+            _ => None,
+        }
+    }
+
     fn new(raw: &[u8], mode: u32, left: &mut usize) -> Self {
         if raw.len() > FILE || raw.len() > *left {
             return Self::Unknown("tooBig".into());
@@ -91,12 +121,60 @@ fn command(root: &Path) -> Command {
     cmd
 }
 
+// Each blocking capture gets a single deadline across all of its Git calls.
+// Keep output off the pipe so a large status cannot stall while we poll.
+thread_local! {
+    static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn bounded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let previous = DEADLINE.replace(Some(end));
+    let result = f();
+    DEADLINE.set(previous);
+    if std::time::Instant::now() < end { result } else { Err("Checkout scan timed out".into()) }
+}
+
+fn output(cmd: &mut Command) -> Result<(Option<i32>, Vec<u8>)> {
+    use std::io::{Read, Seek};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let end = DEADLINE.get().unwrap_or_else(|| Instant::now() + Duration::from_secs(20));
+    if Instant::now() >= end {
+        return Err("Checkout scan timed out".into());
+    }
+    let mut data = tempfile::tempfile().map_err(super::error)?;
+    let mut child = cmd
+        .stdout(data.try_clone().map_err(super::error)?)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Git unavailable")?;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Checkout scan timed out".into());
+            }
+        }
+    };
+    data.rewind().map_err(super::error)?;
+    let mut bytes = vec![];
+    data.take((TURN + 1) as u64).read_to_end(&mut bytes).map_err(super::error)?;
+    if bytes.len() > TURN {
+        return Err("Git output too large".into());
+    }
+    Ok((status.code(), bytes))
+}
+
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = command(root).args(args).output().map_err(|_| "Git unavailable")?;
-    if !out.status.success() {
+    let (status, bytes) = output(command(root).args(args))?;
+    if status != Some(0) {
         return Err("Cannot inspect the worktree".into());
     }
-    Ok(out.stdout)
+    Ok(bytes)
 }
 
 fn line(root: &Path, args: &[&str]) -> Result<String> {
@@ -112,10 +190,10 @@ fn relative(path: &str) -> bool {
 
 fn ignored(root: &Path, path: &str) -> bool {
     !relative(path)
-        || !command(root)
-            .args(["check-ignore", "-q", "--no-index", "--", path])
-            .output()
-            .is_ok_and(|o| o.status.code() == Some(1))
+        || !matches!(
+            output(command(root).args(["check-ignore", "-q", "--no-index", "--", path])),
+            Ok((Some(1), _))
+        )
 }
 
 fn linked(m: &fs::Metadata) -> bool {
@@ -139,6 +217,10 @@ fn mode(m: &fs::Metadata) -> u32 {
 }
 
 fn inspect(root: &Path, path: &str, left: &mut usize) -> Result<Image> {
+    inspect_after(root, path, left, None)
+}
+
+fn inspect_after(root: &Path, path: &str, left: &mut usize, before: Option<&Image>) -> Result<Image> {
     if !relative(path) {
         return Err("Invalid path".into());
     }
@@ -155,11 +237,20 @@ fn inspect(root: &Path, path: &str, left: &mut usize) -> Result<Image> {
             return Err("Unsupported file or link".into());
         }
         if m.is_file() {
+            if let Some(old @ Image::Skipped { stamp, .. }) = before
+                && Stamp::read(&m).as_ref() == Some(stamp)
+            {
+                return Ok(old.clone());
+            }
             if m.len() > FILE.min(*left) as u64 {
-                return Ok(Image::Unknown("tooBig".into()));
+                let reason = if m.len() > FILE as u64 { "tooBig" } else { "notRecorded" }.to_owned();
+                return Ok(match Stamp::read(&m) {
+                    Some(stamp) => Image::Skipped { reason, stamp },
+                    None => Image::Unknown(reason),
+                });
             }
             use std::io::Read;
-            let (file, _parents) = crate::uploads::open_generated_file(root, Path::new(path))
+            let (file, _parents) = crate::uploads::open_beneath(root, Path::new(path), false)
                 .map_err(|_| "Cannot safely open file")?;
             let mut bytes = vec![];
             file.take(FILE as u64 + 1).read_to_end(&mut bytes).map_err(|_| "Cannot read file")?;
@@ -220,15 +311,12 @@ fn exclude_ignored(root: &Path, paths: &mut BTreeSet<String>) -> Result<()> {
         write!(input, "{path}\0").map_err(super::error)?;
     }
     input.rewind().map_err(super::error)?;
-    let out = command(root)
-        .args(["check-ignore", "--no-index", "-z", "--stdin"])
-        .stdin(input)
-        .output()
-        .map_err(super::error)?;
-    if !matches!(out.status.code(), Some(0 | 1)) {
+    let (status, bytes) =
+        output(command(root).args(["check-ignore", "--no-index", "-z", "--stdin"]).stdin(input))?;
+    if !matches!(status, Some(0 | 1)) {
         return Err("Cannot verify ignored files".into());
     }
-    for p in out.stdout.split(|b| *b == 0) {
+    for p in bytes.split(|b| *b == 0) {
         paths.remove(std::str::from_utf8(p).map_err(super::error)?);
     }
     Ok(())
@@ -272,27 +360,29 @@ fn committed(root: &Path, head: &str, path: &str, left: &mut usize) -> Result<Im
     ))
 }
 
-struct Start {
-    root: PathBuf,
+pub(super) struct Start {
+    pub root: PathBuf,
     head: String,
-    at: i64,
+    pub at: i64,
     message: String,
     dirty: BTreeMap<String, Image>,
     shared: bool,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Turn {
+pub(super) struct Turn {
     chat: String,
     message: String,
+    #[serde(default)]
+    pub steers: Vec<String>,
     at: i64,
     commits: u64,
-    shared: bool,
+    pub shared: bool,
     changes: Vec<Change>,
 }
 
 impl Start {
-    fn capture(cwd: &Path, message: String) -> Result<Self> {
+    pub fn capture(cwd: &Path, message: String) -> Result<Self> {
         let top = if cwd.join(".git").exists() {
             cwd.to_path_buf()
         } else {
@@ -310,7 +400,7 @@ impl Start {
         Ok(Self { root, head, at: now(), message, dirty: files, shared: false })
     }
 
-    fn finish(mut self, chat: &str) -> Result<Turn> {
+    pub fn finish(mut self, chat: &str) -> Result<Turn> {
         let root = &self.root;
         let (end, mut paths) = dirty(root)?;
         paths.extend(self.dirty.keys().cloned());
@@ -340,14 +430,15 @@ impl Start {
         // this turn, or read its contents, if the rules changed.
         for rule in paths.iter().filter(|p| p.rsplit('/').next() == Some(".gitignore")) {
             let current = inspect(root, rule, &mut FILE.clone())?;
-            if self.dirty.get(rule) != Some(&current) || matches!(current, Image::Unknown(_)) {
+            if self.dirty.get(rule) != Some(&current) || current.reason().is_some() {
                 return Err("Ignore rules changed".into());
             }
         }
         let mut changes = vec![];
         let mut left = TURN;
         for path in paths {
-            let Ok(after) = inspect(root, &path, &mut left) else { continue };
+            let after = inspect_after(root, &path, &mut left, self.dirty.get(&path))
+                .unwrap_or_else(|_| Image::Unknown("notRecorded".into()));
             let before = match self.dirty.remove(&path) {
                 Some(image) => image,
                 None => committed(root, &self.head, &path, &mut left)
@@ -360,6 +451,7 @@ impl Start {
         Ok(Turn {
             chat: chat.into(),
             message: self.message,
+            steers: vec![],
             at: self.at,
             commits,
             shared: self.shared,
@@ -368,19 +460,13 @@ impl Start {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Ledger {
-    active: HashMap<String, Start>,
-    turns: Vec<(PathBuf, usize, Turn)>,
-    loaded: bool,
+    pub turns: Vec<(PathBuf, usize, Arc<Turn>)>,
 }
 
 impl Ledger {
-    fn load(&mut self, dir: &Path) {
-        if self.loaded {
-            return;
-        }
-        self.loaded = true;
+    pub fn load(&mut self, dir: &Path) {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if path.extension().is_none_or(|s| s != "json") {
@@ -392,13 +478,16 @@ impl Ledger {
             if let Ok(bytes) = fs::read(&path)
                 && let Ok(turn) = serde_json::from_slice::<Turn>(&bytes)
             {
-                self.turns.push((path, bytes.len(), turn));
+                self.turns.push((path, bytes.len(), Arc::new(turn)));
             }
         }
-        self.trim();
+        for file in self.trim() {
+            let _ = fs::remove_file(file);
+        }
     }
 
-    fn trim(&mut self) {
+    pub fn trim(&mut self) -> Vec<PathBuf> {
+        let mut expired = Vec::new();
         let mut total = 0;
         let mut per_chat = HashMap::new();
         let since = now() - AGE;
@@ -406,73 +495,48 @@ impl Ledger {
         self.turns.retain(|(file, size, turn)| {
             let used = per_chat.entry(turn.chat.clone()).or_insert(0);
             if turn.at < since || *used + size > CHAT || total + size > TOTAL {
-                let _ = fs::remove_file(file);
+                expired.push(file.clone());
                 return false;
             }
             *used += size;
             total += size;
             true
         });
+        expired
     }
 
-    pub fn start(
-        &mut self,
-        dir: &Path,
+    // Treat the original restore as the first transition of the edited
+    // history. A -> B (edit), B -> C (agent) becomes C -> A on undo.
+    pub fn plan(
+        &self,
         chat: &str,
-        cwd: &Path,
-        message: String,
-        started: std::time::Instant,
-    ) {
-        if self.active.get(chat).is_some_and(|s| s.message == message) {
-            return;
-        }
-        self.finish(dir, chat);
-        let Ok(mut start) = Start::capture(cwd, message) else { return };
-        if started.elapsed() > std::time::Duration::from_millis(550) {
-            return;
-        }
-        for other in self.active.values_mut().filter(|s| s.root == start.root) {
-            start.shared = true;
-            other.shared = true;
-        }
-        self.active.insert(chat.into(), start);
-    }
-
-    pub fn finish_until(&mut self, dir: &Path, chat: &str, at: i64) {
-        if self.active.get(chat).is_some_and(|s| s.at <= at) {
-            self.finish(dir, chat);
-        }
-    }
-
-    pub fn finish(&mut self, dir: &Path, chat: &str) {
-        let Some(start) = self.active.remove(chat) else { return };
-        let Ok(turn) = start.finish(chat) else { return };
-        self.load(dir);
-        let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
-        if save(&path, &turn).is_ok()
-            && let Ok(meta) = path.metadata()
-        {
-            self.turns.push((path, meta.len() as usize, turn));
-            self.trim();
-        }
-    }
-
-    pub fn plan(&mut self, dir: &Path, chat: &str, messages: &[&str]) -> Plan {
-        self.load(dir);
-        self.trim();
+        messages: &[&str],
+        active: impl Fn(&Path) -> bool,
+        undo: Option<(i64, Vec<Change>)>,
+    ) -> Plan {
         let mut plan = Plan::default();
         let mut missing: BTreeSet<_> = messages.iter().copied().collect();
         let mut changes = BTreeMap::<(PathBuf, String), (Change, i64, Option<&str>)>::new();
-        for (_, _, t) in self
-            .turns
-            .iter()
-            .rev()
-            .filter(|(_, _, t)| t.chat == chat && messages.contains(&t.message.as_str()))
-        {
+        let mut originals = BTreeSet::new();
+        if let Some((at, previous)) = undo {
+            for mut c in previous {
+                let key = (c.root.clone(), c.path.clone());
+                originals.insert(key.clone());
+                c.reverse();
+                changes.insert(key, (c, at, None));
+            }
+        }
+        for (_, _, t) in self.turns.iter().rev().filter(|(_, _, t)| {
+            t.chat == chat && t.at >= now() - AGE && messages.contains(&t.message.as_str())
+        }) {
             missing.remove(t.message.as_str());
+            for steer in &t.steers {
+                missing.remove(steer.as_str());
+            }
             plan.commits += t.commits;
             for c in &t.changes {
                 let key = (c.root.clone(), c.path.clone());
+                originals.remove(&key);
                 let (merged, _, reason) = changes.entry(key).or_insert_with(|| {
                     let mut initial = c.clone();
                     initial.after = initial.before.clone();
@@ -484,19 +548,16 @@ impl Ledger {
                 if t.shared {
                     *reason = Some("otherChat");
                 }
-                if let Image::Unknown(why) = &c.before {
-                    *reason = Some(why);
-                }
-                if let Image::Unknown(why) = &c.after {
+                if let Some(why) = c.before.reason().or_else(|| c.after.reason()) {
                     *reason = Some(why);
                 }
                 merged.after = c.after.clone();
             }
         }
         plan.unavailable = !missing.is_empty();
-        for (_, (change, at, mut reason)) in changes {
+        for (key, (change, at, mut reason)) in changes {
             let root = &change.root;
-            if self.active.values().any(|s| &s.root == root)
+            if active(root)
                 || self.turns.iter().any(|(_, _, t)| {
                     t.chat != chat
                         && t.at >= at
@@ -505,7 +566,7 @@ impl Ledger {
             {
                 reason = Some("otherChat");
             }
-            if plan.unavailable {
+            if plan.unavailable && !originals.contains(&key) {
                 reason = reason.or(Some("notRecorded"));
             }
             if reason.is_none() && !change.matches(&change.after) {
@@ -528,13 +589,6 @@ impl Change {
             && inspect(&self.root, &self.path, &mut FILE.clone()).as_ref() == Ok(image)
     }
 
-    pub fn current(&self) -> bool {
-        self.matches(&self.after)
-    }
-    pub fn kept(&self) -> Value {
-        json!({"path":self.path,"reason":"changedSince"})
-    }
-
     pub fn reverse(&mut self) {
         std::mem::swap(&mut self.before, &mut self.after);
     }
@@ -546,7 +600,7 @@ impl Change {
         }
         match to {
             Image::Missing => fs::remove_file(dest).map_err(|_| "Cannot remove changed file".into()),
-            Image::Unknown(_) => Err("Missing file snapshot".into()),
+            Image::Unknown(_) | Image::Skipped { .. } => Err("Missing file snapshot".into()),
             Image::File { data, mode } => {
                 let bytes = STANDARD.decode(data).map_err(|_| "Unreadable file snapshot")?;
                 let parent = dest.parent().ok_or("Missing directory")?;
@@ -674,7 +728,8 @@ mod tests {
         let p = tempfile::tempdir().unwrap();
         let mut ledger = Ledger::default();
         save(&p.path().join("turn.json"), &turn).unwrap();
-        let plan = ledger.plan(p.path(), "chat", &["message"]);
+        ledger.load(p.path());
+        let plan = ledger.plan("chat", &["message"], |_| false, None);
         assert_eq!(plan.kept[0]["reason"], "changedSince");
         assert_eq!(plan.changes.len(), 1);
         apply(&plan.changes).unwrap();
@@ -685,20 +740,73 @@ mod tests {
     }
 
     #[test]
-    fn two_chats_in_one_checkout_do_not_steal_each_others_changes() {
+    fn unchanged_large_and_budget_skipped_files_do_not_count() {
         let tmp = repo();
-        let p = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for path in ["a", "b", "c"] {
+            fs::write(root.join(path), vec![0; FILE]).unwrap();
+        }
+        fs::write(root.join("large"), vec![1; FILE + 1]).unwrap();
+        let start = Start::capture(root, "msg".into()).unwrap();
+        assert_eq!(start.dirty["large"].reason(), Some("tooBig"));
+        assert_eq!(start.dirty["c"].reason(), Some("notRecorded"));
+        assert!(start.finish("chat").unwrap().changes.is_empty());
+        let start = Start::capture(root, "msg".into()).unwrap();
+        fs::write(root.join("large"), vec![0; FILE + 2]).unwrap();
+        let turn = start.finish("chat").unwrap();
+        assert_eq!(turn.changes.len(), 1);
+        assert_eq!(turn.changes[0].before.reason(), Some("tooBig"));
+    }
+
+    #[test]
+    fn unreadable_postimage_is_kept_and_never_deleted() {
+        let tmp = repo();
+        let root = tmp.path();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(root.join("path"), "file").unwrap();
+        let capture = Start::capture(root, "msg".into()).unwrap();
+        fs::remove_file(root.join("path")).unwrap();
+        #[cfg(windows)]
+        junction::create(outside.path(), root.join("path")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), root.join("path")).unwrap();
+        let turn = capture.finish("chat").unwrap();
         let mut ledger = Ledger::default();
-        let mut capture = Start::capture(tmp.path(), "msg".into()).unwrap();
-        capture.shared = true;
-        ledger.active.insert("a".into(), capture);
-        ledger.active.insert("b".into(), Start::capture(tmp.path(), "other".into()).unwrap());
-        fs::write(tmp.path().join("shared"), "other").unwrap();
-        ledger.finish(p.path(), "a");
-        let plan = ledger.plan(p.path(), "a", &["msg"]);
+        ledger.turns.push((PathBuf::new(), 0, Arc::new(turn)));
+        let plan = ledger.plan("chat", &["msg"], |_| false, None);
         assert!(plan.changes.is_empty());
-        assert_eq!(plan.kept[0]["reason"], "otherChat");
-        assert!(ledger.plan(p.path(), "a", &["gone"]).unavailable);
+        assert_eq!(plan.kept[0]["reason"], "notRecorded");
+        #[cfg(windows)]
+        junction::delete(root.join("path")).unwrap();
+    }
+
+    #[test]
+    fn undo_composes_the_edit_with_the_response_and_preserves_outside_writes() {
+        let tmp = repo();
+        let root = tmp.path();
+        fs::write(root.join("both"), "base").unwrap();
+        let first = Start::capture(root, "old".into()).unwrap();
+        fs::write(root.join("both"), "original").unwrap();
+        let old = first.finish("chat").unwrap();
+        apply(&old.changes).unwrap();
+        let edit = Start::capture(root, "edit".into()).unwrap();
+        fs::write(root.join("both"), "changed").unwrap();
+        fs::write(root.join("new"), "response").unwrap();
+        let turn = edit.finish("chat").unwrap();
+        let mut ledger = Ledger::default();
+        ledger.turns.push((PathBuf::new(), 0, Arc::new(turn)));
+        let plan = || ledger.plan("chat", &["edit"], |_| false, Some((old.at, old.changes.clone())));
+        let undo = plan();
+        assert_eq!(undo.changes.len(), 2);
+        apply(&undo.changes).unwrap();
+        assert!(!root.join("new").exists());
+        assert_eq!(fs::read(root.join("both")).unwrap(), b"original");
+        rollback(&undo.changes).unwrap();
+        fs::write(root.join("both"), "outside").unwrap();
+        let guarded = plan();
+        assert_eq!(guarded.kept[0]["reason"], "changedSince");
+        apply(&guarded.changes).unwrap();
+        assert_eq!(fs::read(root.join("both")).unwrap(), b"outside");
     }
 
     #[test]

@@ -476,3 +476,16 @@ async fn empty_review_skips_run_and_eviction_cleans_up_archived_reviewer() {
     let row = service.start_review(opts,false).unwrap();
     assert_eq!(row["harness"],"codex");
 }
+
+impl Care {
+    pub(crate) fn pending_for_test(&self, parent: &str, wakes: u64, paused: bool) {
+        let mut l = link();
+        let mut pr = sample();
+        pr["comments"]["nodes"] = json!([comment("event","MEMBER")]);
+        poll(&mut l,&pr,now());
+        l.due = now() + 600_000;
+        l.wakes = wakes;
+        l.paused = paused.then(|| "person".into());
+        self.lock().data.links.insert(parent.into(),l);
+    }
+}

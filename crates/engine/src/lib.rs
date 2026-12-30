@@ -45,6 +45,7 @@ pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
 pub mod doc_host;
+mod environment;
 mod fs_watch;
 mod git_tree;
 pub mod harness_updates;
@@ -72,6 +73,7 @@ pub mod repos;
 pub mod request_rows;
 mod pr_care;
 mod rewind;
+mod goals;
 pub mod routines;
 pub mod rpc;
 pub mod run_journal;
@@ -303,6 +305,10 @@ impl EngineCore {
                 edge: edge.clone(),
             },
         );
+        let terminals = Terminals::new();
+        let project_actions = ProjectActionsStore::open(profile.store_root())?;
+        doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
+        doc_host.set_environments(environment::Environments::open(profile.store_root())?);
         let box_project = wavex_proto::is_sandbox_device(&device_id) && runner::session().is_some();
         if box_project { doc_host.hold_work(); }
         let holds_work = wavex_update::transaction::in_trial() || wake_update::armed();
@@ -409,6 +415,12 @@ impl EngineCore {
         sessions.set_mcp_servers(mcp_servers.clone());
         sessions.set_doc_host(doc_host.clone());
         if workspace.team_device().is_none() && !box_project {
+            if !wavex_proto::team::is_team_owner(workspace.owner()) {
+                match goals::Goals::open(profile.store_root()) {
+                    Ok(goals) => sessions.set_goals(goals),
+                    Err(error) => tracing::warn!(%error, "chat goals unavailable, leaving their file untouched"),
+                }
+            }
             pr_care::start(profile.store_root(), &sessions, &doc_host, &workspace);
         }
         // Recovery invalidates pending account switches before any turn resumes.
@@ -472,7 +484,8 @@ impl EngineCore {
                 })
             }),
         );
-        let terminals = Terminals::new();
+
+        if let Some(preparation) = doc_host.preparation() { preparation.follow(&workspace); }
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
         delegation::Supervisor {
             tasks: sessions.delegations(),
@@ -508,8 +521,6 @@ impl EngineCore {
         );
         let commands = commands::Commands::default();
         commands.follow_chats(workspace.watch_chats());
-        let project_actions = ProjectActionsStore::open(profile.store_root())?;
-        doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let keepers = workspace.clone();
         previews.catalog().set_box_keepers(Arc::new(move |device| keepers.box_relay(device)));
         previews.serve_streams(
@@ -582,6 +593,12 @@ impl EngineCore {
                 let agents = agents.clone();
                 Box::pin(async move { agents.preparing(harness, &chat).await })
             }));
+        }
+        if let Some(goals) = sessions.goals() {
+            goals::Service {
+                goals: goals.clone(), sessions: sessions.clone(), docs: doc_host.clone(),
+                workspace: workspace.clone(), repos: repos.clone(), commands: commands.clone(),
+            }.start();
         }
         plugins.agents().set_host(Arc::new(plugin_agents::EngineAgentHost {
             accounts: agent_accounts.clone(),

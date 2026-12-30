@@ -474,6 +474,7 @@ struct DocHostInner {
     workspace: OnceLock<WorkspaceHost>,
     guests: OnceLock<Arc<dyn GuestChats>>,
     repos: OnceLock<crate::repos::Repos>,
+    environments: OnceLock<Arc<crate::environment::Environments>>,
     project_action_runtime: OnceLock<(ProjectActionsStore, Terminals)>,
     shutdown: CancellationToken,
     edge_disconnected: AtomicBool,
@@ -987,6 +988,10 @@ impl ChatDocHandle {
         }
     }
 
+    pub(crate) fn human_pending(&self) -> bool {
+        self.next_queued().is_some() || self.continues_with_sent_message()
+    }
+
     fn next_queued(&self) -> Option<QueuedMessage> {
         let queue = self.doc.read_queue().ok()?;
         let stopped = lock(&self.stopped_rows);
@@ -1407,6 +1412,7 @@ impl DocHost {
                 workspace: OnceLock::new(),
                 guests: OnceLock::new(),
                 repos: OnceLock::new(),
+                environments: OnceLock::new(),
                 project_action_runtime: OnceLock::new(),
                 shutdown: CancellationToken::new(),
                 edge_disconnected: AtomicBool::new(false),
@@ -1483,7 +1489,7 @@ impl DocHost {
         );
     }
 
-    fn sessions(&self) -> Option<SessionsEngine> {
+    pub(crate) fn sessions(&self) -> Option<SessionsEngine> {
         lock(&self.inner.sessions).clone()
     }
 
@@ -1793,6 +1799,22 @@ impl DocHost {
             Guesthood::Open(guest) => Some(guest.edge),
             Guesthood::Closed => None,
         }
+    }
+
+    pub(crate) fn set_environments(&self, envs: Arc<crate::environment::Environments>) {
+        let _ = self.inner.environments.set(envs);
+    }
+
+    pub(crate) fn preparation(&self) -> Option<crate::environment::Preparation> {
+        let (actions, terminals) = self.inner.project_action_runtime.get()?;
+        Some(crate::environment::Preparation {
+            actions: actions.clone(), terminals: terminals.clone(),
+            envs: self.inner.environments.get()?.clone(), docs: self.clone(),
+        })
+    }
+
+    fn preparing(&self, chat: &str) -> bool {
+        self.inner.environments.get().is_some_and(|e| e.blocked(chat))
     }
 
     pub fn set_project_action_runtime(
@@ -4904,6 +4926,7 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        if self.preparing(chat_id) { return Ok(false) }
         let Some(candidate) = handle
             .doc
             .read_queue()?
@@ -4946,6 +4969,7 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        if self.preparing(chat_id) { return Ok(false) }
         let Some(candidate) = handle
             .doc
             .read_queue()?
@@ -5011,6 +5035,18 @@ impl DocHost {
             return;
         }
         let _drain = handle.drain_lock.lock().await;
+        if self.inner.environments.get().is_some_and(|e| e.has_fresh())
+            && handle.next_queued().is_some()
+            && let Some(worker) = self.preparation()
+            && let Some(cwd) = self.workspace().and_then(|ws| ws.chat(&handle.chat_id).ok().flatten()).and_then(|c| c.cwd)
+        {
+            match worker.attach(&handle.chat_id, &new_id(), &cwd) {
+                Ok(true) => worker.start(&handle.chat_id),
+                Ok(false) => {}
+                Err(_) => return,
+            }
+        }
+        if self.preparing(&handle.chat_id) { return }
         self.thaw_recovered_queue(handle, &sessions);
         self.resume_for_member(handle);
         if handle.queue_paused.load(Ordering::Acquire) {
@@ -5092,6 +5128,48 @@ impl DocHost {
         }
     }
 
+    pub(crate) fn queue_candidate(
+        &self,
+        chat: &str,
+        prompt: &str,
+        attachments: &[String],
+        spec: wavex_proto::WorktreeSpec,
+    ) -> Result<(), EngineError> {
+        let prompt = queued_message_prompt(prompt, attachments);
+        let mut request = self.request_from_chat_row(chat, &prompt)
+            .ok_or_else(|| EngineError::Other("Missing comparison chat.".into()))?;
+        request.attachments = attachments.to_vec();
+        request.worktree = Some(spec);
+        self.queue_command(chat, SessionCommandPayload::Run {
+            request, message_id: format!("comparison-{chat}"),
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn candidate_command(&self, chat: &str) -> Result<Option<String>, String> {
+        let handle = self.open(chat).map_err(|e| e.to_string())?;
+        let message = format!("comparison-{chat}");
+        let command = handle.doc.read_commands().map_err(|e| e.to_string())?.into_iter()
+            .find(|c| matches!(&c.payload, SessionCommandPayload::Run { message_id, .. } if message_id == &message))
+            .ok_or("Comparison interrupted before the first command was saved.")?;
+        match command.status {
+            SessionCommandStatus::Pending => {
+                // A crash between the processed ledger and the command outcome
+                // leaves a command that the host must never execute again.
+                if self.inner.store.is_processed(&command.id).unwrap_or(false)
+                    && !lock(&self.inner.executing).contains(&command.id)
+                    && handle.doc.read_commands().is_ok_and(|commands| commands.iter()
+                        .any(|c| c.id == command.id && c.status == SessionCommandStatus::Pending))
+                {
+                    return Err("Worktree creation was interrupted.".into());
+                }
+                Ok(None)
+            }
+            SessionCommandStatus::Applied => Ok(Some(command.id)),
+            _ => Err(command.resolution.unwrap_or_else(|| "The candidate could not start.".into())),
+        }
+    }
+
     pub(crate) async fn deliver_wake(
         &self,
         chat_id: &str,
@@ -5114,7 +5192,19 @@ impl DocHost {
         if self.rewinds().generation(chat_id) != generation {
             return Err(EngineError::Other("The chat was rewound".into()));
         }
-        if sessions.turn_in_flight(chat_id) {
+        if self.preparing(chat_id) || sessions.turn_in_flight(chat_id) { return Ok(false) }
+        let priority = crate::goals::next(
+            handle.human_pending(), sessions.pending_limit(chat_id),
+            sessions.settling(chat_id), sessions.care().is_some_and(|c| c.wants_wake(chat_id)),
+        );
+        match priority {
+            crate::goals::Next::Goal => {}
+            crate::goals::Next::Care if message_id.starts_with("pr-care-") => {}
+            _ => return Ok(false),
+        }
+        if let Some(revision) = message_id.strip_prefix("goal-")
+            && !sessions.goals().is_some_and(|g| g.ready(chat_id, revision))
+        {
             return Ok(false);
         }
         let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
@@ -5295,7 +5385,9 @@ impl DocHost {
                         if !crate::pr_care::automatic(&prompt) {
                             current.auto_approve = previous.auto_approve;
                         }
-                        current.worktree = previous.worktree.clone();
+                        if !message_id.starts_with("goal-") {
+                            current.worktree = previous.worktree.clone();
+                        }
                     }
                     current
                 })
@@ -6660,16 +6752,6 @@ impl DocHost {
                         }
                     }
                 }
-                if let Some(spec) = worktree_spec.as_ref()
-                    && spec.space_id.is_some()
-                {
-                    self.complete_worktree_setup_handoff(
-                        &entry.id,
-                        chat_id,
-                        spec,
-                        fresh_worktree.as_ref(),
-                    );
-                }
                 let harness = self.harness_for_request(chat_id, &request);
                 if let Some(ws) = self.workspace()
                     && ws.chat_config(chat_id).is_none()
@@ -6687,6 +6769,27 @@ impl DocHost {
                         tracing::warn!(chat = %chat_id, error = %err, "run-config backfill failed");
                     }
                 }
+                let preparation = self.preparation();
+                let mut started = match (&preparation, &fresh_worktree) {
+                    (Some(worker), None) => worker.attach(chat_id, &entry.id, &request.cwd)?,
+                    _ => false,
+                };
+                if let Some(spec) = worktree_spec.as_ref()
+                    && let Some(space) = spec.space_id.as_deref()
+                {
+                    if let (Some(worker), Some(wt)) = (&preparation, &fresh_worktree) {
+                        started = worker.plan(chat_id, &entry.id, space, &spec.repo_path, &wt.path)?;
+                    }
+                    if !started {
+                        self.complete_worktree_setup_handoff(&entry.id, chat_id, spec, fresh_worktree.as_ref());
+                    }
+                }
+                if self.preparing(chat_id) {
+                    self.hold_until_turn_end(handle, message_id, &request.prompt, entry.issued_at, false, Some(&request))?;
+                    if started && let Some(worker) = preparation { worker.start(chat_id); }
+                    return Ok((SessionCommandStatus::Applied, Some("Waiting for worktree preparation".into())));
+                }
+                if started && let Some(worker) = preparation { worker.start(chat_id); }
                 let other_provider = sessions.live_harness(chat_id).is_some_and(|live| live != harness);
                 let sent_before_turn = sessions
                     .turn_started_ms(chat_id)
@@ -6730,6 +6833,11 @@ impl DocHost {
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
+                if self.preparing(chat_id) {
+                    let id = message_id.as_deref().unwrap_or(&entry.id);
+                    self.hold_until_turn_end(handle, id, prompt, entry.issued_at, false, None)?;
+                    return Ok((SessionCommandStatus::Applied, Some("Waiting for worktree preparation".into())));
+                }
                 self.deliver_prompt(
                     sessions,
                     handle,

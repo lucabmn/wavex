@@ -54,7 +54,7 @@ async fn rewind_keeps_queue_child_and_archive_then_undo() {
     s.handle(methods::UNDO_CHAT_REWIND, undo.clone()).await.unwrap();
     assert_eq!(read(&h).unwrap()[1].id, "last");
     assert!(s.handle(methods::UNDO_CHAT_REWIND, undo).await.is_err());
-    assert!(s.workspace.chat(archive).unwrap().unwrap().archived);
+    assert!(s.workspace.chat(archive).unwrap().is_none());
 }
 
 #[tokio::test]
@@ -107,13 +107,17 @@ async fn rewind_recovers_before_archive_after_archive_after_files_and_after_comm
             start: 1,
             edited: id(),
             undo: false,
+            removed: vec![],
+            frontier: vec![],
+            taken_back: None,
+            at: now(),
             changes: vec![change],
             children: vec![],
             queued: vec![],
         };
         save(&store.path("chat", "pending"), &intent).unwrap();
         if stage >= 1 {
-            s.archive(s.chat("chat").unwrap(), &intent.archive, &entries).unwrap();
+            s.archive(s.chat("chat").unwrap(), &intent.archive, &entries, false).unwrap();
         }
         if stage >= 2 {
             s.apply(&intent).unwrap();
@@ -173,6 +177,10 @@ async fn rewind_restart_reopens_durable_decision_and_undo_record() {
             start: 1,
             edited: id(),
             undo: false,
+            removed: vec![],
+            frontier: vec![],
+            taken_back: None,
+            at: now(),
             changes: vec![files::example_change(&root)],
             children: vec![],
             queued: vec![],
@@ -180,7 +188,7 @@ async fn rewind_restart_reopens_durable_decision_and_undo_record() {
         let entries = read(&h).unwrap();
         s.docs.persist_fork(&h).unwrap();
         save(&s.docs.rewinds().path("chat", "pending"), &intent).unwrap();
-        s.archive(s.chat("chat").unwrap(), &intent.archive, &entries).unwrap();
+        s.archive(s.chat("chat").unwrap(), &intent.archive, &entries, false).unwrap();
         s.apply(&intent).unwrap();
         if committed {
             let (entry, _) = s.replacement(&h, &entries[1], "chat", &edit(), &intent.edited).unwrap();
@@ -213,5 +221,93 @@ async fn rewind_restart_reopens_durable_decision_and_undo_record() {
         }
         assert_eq!(read(&h).unwrap(), entries);
         next.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn undo_archives_the_answer_and_preserves_a_reused_archive() {
+    for changed in [false, true] {
+        let (_tmp, _core, s, h) = fixture();
+        let reply = s.handle(methods::REWIND_CHAT, edit()).await.unwrap();
+        let earlier = reply["earlierChatId"].as_str().unwrap();
+        let archive = s.docs.open(earlier).unwrap();
+        if changed {
+            archive.write_user_message("separate", "separate", now()).unwrap();
+        } else {
+            s.workspace.set_chat_archived(earlier, false).unwrap();
+        }
+        let mut answer = read(&h).unwrap()[1].clone();
+        answer.id = "answer".into();
+        answer.role = MessageRole::Assistant;
+        h.doc().push_message(&answer).unwrap();
+        let edited = read(&h).unwrap();
+        let response = s
+            .handle(methods::UNDO_CHAT_REWIND, json!({"chatId":"chat","earlierChatId":earlier}))
+            .await
+            .unwrap();
+        let taken = response["takenBackChatId"].as_str().unwrap();
+        let row = s.workspace.chat(taken).unwrap().unwrap();
+        assert!(row.archived && row.title.unwrap().ends_with(", the edit taken back"));
+        assert_eq!(read(&s.docs.open(taken).unwrap()).unwrap(), edited);
+        assert!(s.workspace.chat(earlier).unwrap().is_some());
+        assert_eq!(read(&archive).unwrap().len(), if changed { 3 } else { 2 });
+        let original = read(&h).unwrap();
+        assert_eq!(original.len(), 2);
+        assert_eq!(original[1].id, "last");
+    }
+}
+
+#[tokio::test]
+async fn committed_edit_returns_success_and_recovers_before_next_undo() {
+    let (_tmp, _core, s, h) = fixture();
+    let store = s.docs.rewinds();
+    // Simulate a failed write of the undo record after the cut.
+    let path = store.path("chat", "undo");
+    fs::create_dir_all(&path).unwrap();
+    let reply = s.handle(methods::REWIND_CHAT, edit()).await.unwrap();
+    assert!(store.path("chat", "pending").exists());
+    assert!(read(&h).unwrap()[1].id.starts_with("rewind-"));
+    fs::remove_dir(path).unwrap();
+    s.handle(methods::UNDO_CHAT_REWIND, json!({"chatId":"chat","earlierChatId":reply["earlierChatId"]}))
+        .await
+        .unwrap();
+    assert!(!store.path("chat", "pending").exists());
+    assert_eq!(read(&h).unwrap()[1].id, "last");
+}
+
+#[tokio::test]
+async fn undo_recovery_preserves_the_right_archive_on_each_side_of_the_cut() {
+    for committed in [false, true] {
+        let (_tmp, _core, s, h) = fixture();
+        let reply = s.handle(methods::REWIND_CHAT, edit()).await.unwrap();
+        let earlier = reply["earlierChatId"].as_str().unwrap();
+        let before = read(&h).unwrap();
+        let original = read(&s.docs.open(earlier).unwrap()).unwrap();
+        let taken = id();
+        let intent = Intent {
+            token: id(),
+            chat: "chat".into(),
+            archive: earlier.into(),
+            start: 1,
+            edited: id(),
+            undo: true,
+            changes: vec![],
+            children: vec![],
+            queued: vec![],
+            removed: vec![],
+            frontier: vec![],
+            taken_back: Some(taken.clone()),
+            at: now(),
+        };
+        save(&s.docs.rewinds().path("chat", "pending"), &intent).unwrap();
+        s.archive(s.chat("chat").unwrap(), &taken, &before, true).unwrap();
+        if committed {
+            h.doc().rewind(&before, 1, &original[1..], None, &intent.token).unwrap();
+        }
+        s.recover();
+        s.recover();
+        assert_eq!(s.workspace.chat(earlier).unwrap().is_some(), !committed);
+        assert_eq!(s.workspace.chat(&taken).unwrap().is_some(), committed);
+        assert_eq!(read(&h).unwrap(), if committed { original } else { before });
     }
 }
