@@ -1802,7 +1802,7 @@ impl DocHost {
         })
     }
 
-    fn preparing(&self, chat: &str) -> bool {
+    pub(crate) fn preparing(&self, chat: &str) -> bool {
         self.inner.environments.get().is_some_and(|e| e.blocked(chat))
     }
 
@@ -5150,7 +5150,7 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        if self.preparing(chat_id) || sessions.turn_in_flight(chat_id) { return Ok(false) }
+        if !self.is_host(chat_id) || self.preparing(chat_id) || sessions.turn_in_flight(chat_id) { return Ok(false) }
         let priority = crate::goals::next(
             handle.human_pending(), sessions.pending_limit(chat_id),
             sessions.settling(chat_id), sessions.care().is_some_and(|c| c.wants_wake(chat_id)),
@@ -6255,8 +6255,7 @@ impl DocHost {
             return false;
         }
         self.workspace().is_none_or(|ws| ws.is_host(chat_id)
-            && !ws.moves().row(chat_id).is_some_and(|r| matches!(r.phase,
-                crate::chat_moves::Phase::Outgoing | crate::chat_moves::Phase::Cancelling)))
+            && !ws.moves().outgoing(chat_id))
     }
 
     pub(crate) fn harness_for(&self, chat_id: &str) -> HarnessId {
@@ -8298,7 +8297,7 @@ mod publication_eviction_tests {
         host.shutdown_workers().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test]
     async fn lru_eviction_replays_unacknowledged_updates_after_reopen() {
         let _budget_guard = SYNC_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
@@ -8311,7 +8310,10 @@ mod publication_eviction_tests {
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
             },
         );
-        let handle = host.open("evicted").unwrap();
+        // On this single-thread runtime there is no yield until after
+        // eviction. Neither sync admission nor persistence can temporarily
+        // pin the document while we are checking the cache boundary.
+        let handle = host.open_local("evicted").unwrap();
         handle
             .doc
             .doc()
@@ -8319,34 +8321,30 @@ mod publication_eviction_tests {
             .insert(0, "unacknowledged cleanup")
             .unwrap();
         handle.doc.doc().commit();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while lock(&handle.chat2).is_none() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(lock(&handle.chat2).as_ref().unwrap().stats().pending_pushes > 0);
-        for i in 0..WARM_DOC_CAP {
-            host.open(&format!("other-{i}")).unwrap();
-        }
-
-        host.stop_sync(&handle).await;
+        let before = store.pending_chat_updates("evicted").unwrap();
+        assert!(!before.is_empty());
         assert!(
             !host.pinned(&handle),
             "durably queued ops need not retain the whole doc in memory"
         );
         drop(handle);
-        host.open("overflow").unwrap();
+        let _others = (0..WARM_DOC_CAP)
+            .map(|i| host.open_local(&format!("other-{i}")).unwrap())
+            .collect::<Vec<_>>();
         host.evict_over_budget();
         assert!(!lock(&host.inner.handles).contains_key("evicted"));
-        let before = store.pending_chat_updates("evicted").unwrap();
         let reopened = host.open("evicted").unwrap();
         assert_eq!(
             reopened.doc.doc().get_text("body").to_string(),
             "unacknowledged cleanup"
         );
         assert_eq!(store.pending_chat_updates("evicted").unwrap(), before);
+        // Check the *new* client's replay, not just the pre-eviction queue.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !lock(&reopened.chat2).as_ref().is_some_and(|c| c.stats().pending_pushes > 0) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("the reopened client replays the durable outbox");
         drop(reopened);
         host.shutdown_workers().await;
     }

@@ -181,6 +181,8 @@ struct Plan {
 
 impl Plan {
     fn begin(&mut self, setup: bool) {
+        // A resumed turn may immediately depend on files from this device.
+        if self.command.starts_with("move:") { self.environment.wait_for_ready = true; }
         self.state = "preparing".into();
         self.steps.clear();
         let mut step = |id: &str, title: &str| self.steps.push(json!({"id":id,"title":title,"state":"waiting"}));
@@ -288,6 +290,26 @@ pub(crate) struct Preparation {
 }
 
 impl Preparation {
+    pub(crate) fn moved(&self, chat: &str, id: &str, repo: Option<&str>, work: &Path) -> Result<(), EngineError> {
+        let Some(repo) = repo else { return Ok(()) };
+        if self.envs.read().projects.is_empty() { return Ok(()) }
+        let command = format!("move:{id}");
+        if self.envs.read().chats.get(chat).is_some_and(|p| p.command == command) { return Ok(()) }
+        let Some(workspace) = self.docs.workspace() else { return Ok(()) };
+        let Ok(root) = fs::canonicalize(repo) else { return Ok(()) };
+        // The source space id names a project on the other computer.
+        for space in workspace.read_spaces()? {
+            if space.device_id == self.docs.device_id()
+                && fs::canonicalize(&space.path).ok().as_ref() == Some(&root)
+                && self.plan(chat, &command, &space.id, repo, &work.to_string_lossy())?
+            {
+                self.start(chat);
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub fn attach(&self, chat: &str, command: &str, cwd: &str) -> Result<bool,EngineError> {
         if self.envs.read().fresh.is_empty() { return Ok(false) }
         let Ok(path) = fs::canonicalize(cwd) else { return Ok(false) };
@@ -369,7 +391,10 @@ impl Preparation {
     fn release(&self, chat: &str) {
         let docs = self.docs.clone();
         let Ok(handle) = docs.open(chat) else { return };
-        self.docs.spawn_worker(async move { docs.drain_queue(&handle).await; });
+        self.docs.spawn_worker(async move {
+            docs.drain_commands(&handle).await;
+            docs.drain_queue(&handle).await;
+        });
     }
 
     pub fn start(&self, chat: &str) {

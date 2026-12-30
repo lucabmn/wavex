@@ -1458,6 +1458,9 @@ impl SessionsEngine {
             if !ws.moves().available(chat_id) && !ws.is_host(chat_id) {
                 return Err(EngineError::Other("Chat ownership is not confirmed on this device".into()));
             }
+            if self.inner.doc_host().is_some_and(|host| host.preparing(chat_id)) {
+                return Err(EngineError::Other("Worktree preparation pending".into()));
+            }
             if let Some(row) = ws.moves().row(chat_id) {
                 if !ws.is_host(chat_id) || matches!(row.phase,
                     crate::chat_moves::Phase::Outgoing | crate::chat_moves::Phase::Cancelling) {
@@ -2434,8 +2437,10 @@ impl SessionsEngine {
     }
 
     fn note_user_stop(&self, chat_id: &str) {
-        if let Some(goals) = self.goals() { goals.stop(chat_id); }
-        self.clear_limit(chat_id);
+        if !self.inner.workspace().is_some_and(|ws| ws.moves().outgoing(chat_id)) {
+            if let Some(goals) = self.goals() { goals.stop(chat_id); }
+            self.clear_limit(chat_id);
+        }
         *lock(&self.inner.user_stops)
             .entry(chat_id.to_string())
             .or_default() += 1;
@@ -8769,9 +8774,10 @@ async fn drive_run(
             if turn_was_active && !inner.shutting_down.load(std::sync::atomic::Ordering::Acquire)
                 && let Some(goals) = inner.goals.get()
             {
-                goals.finish(&chat_id, crate::goals::End {
+                let moving = inner.workspace().is_some_and(|ws| ws.moves().outgoing(&chat_id));
+                goals.finish_turn(&chat_id, crate::goals::End {
                     status: *status, cost, limit: plan_limit.is_some(), feedback: feedback.is_some(),
-                });
+                }, moving);
             }
         }
 

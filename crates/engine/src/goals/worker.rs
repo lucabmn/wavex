@@ -25,6 +25,14 @@ impl Service {
     pub(super) async fn folder(&self, chat: &wavex_proto::Chat) -> Result<(PathBuf, PathBuf)> {
         let cwd = crate::repos::chat_folder(&self.workspace, chat, &self.repos.scratch_root())?;
         let path = PathBuf::from(cwd);
+        // A moved checkout has its own bare repository. It isn't in the
+        // old project's worktree list, even when both machines have a copy.
+        if self.workspace.moves().row(&chat.id).and_then(|row| row.location)
+            .is_some_and(|location| Path::new(&location.cwd) == path && path.is_dir()
+                && chat.checkout_id.as_deref() == Some(&location.checkout))
+        {
+            return Ok((path.clone(), path));
+        }
         let Some(space) = &chat.space_id else {
             if !path.is_dir() { return Err("Chat folder is unavailable.".into()) }
             return Ok((path.clone(), path));
@@ -83,6 +91,8 @@ impl Service {
 
     async fn tick(&self, id: &str) {
         self.sessions.wait_for_recovery(id).await;
+        let Ok(_admission) = self.workspace.moves().background(id).try_read_owned() else { return };
+        if !self.docs.hosts(id) || self.docs.preparing(id) { return }
         let Some(job) = self.goals.job(id) else { return };
         if job.ended.is_some() { return }
         // A pre-restart turn was already charged. Boot recovery has first claim on it.
@@ -124,7 +134,7 @@ impl Service {
             return;
         }
         let decision = self.step(id, &job).await;
-        if decision.is_err() {
+        if decision.is_err() && self.docs.hosts(id) {
             let _ = self.goals.edit(id, |j| {
                 if j.revision != job.revision { return Err(CHANGED.into()) }
                 j.pause("error");

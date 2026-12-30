@@ -16,7 +16,7 @@ use wavex_proto::{Chat, HarnessId, capabilities::CHAT_MOVE_V1};
 use wavex_rpc::{Caller, RpcError, RpcReply, methods, parse_params};
 
 use super::EngineRpc;
-use crate::chat_moves::{Code, Location, Phase, Progress, Reason, Row};
+use crate::chat_moves::{Automation, Code, Location, Phase, Progress, Reason, Row};
 
 pub(super) const PEER: &str = "ChatMovePeerV1";
 
@@ -111,6 +111,7 @@ impl EngineRpc {
         let chat = self.workspace.chat(id)?.filter(|c| allowed(c, from)).context("notYours")?;
         ensure!(chat.is_top_level(), "childChats");
         if from == self.workspace.device_id() {
+            ensure!(!self.sessions.goals().is_some_and(|g| g.comparing(id)), Code::Comparison.reason());
             self.check_children(id, &self.workspace.read_chats()?, &self.workspace.read_sessions()?)?;
         }
         Ok(chat)
@@ -223,7 +224,8 @@ impl EngineRpc {
     async fn plan_move(&self, p: &Request) -> MovePlan {
         let mut plan = MovePlan {
             chat_id: p.chat_id.clone(), from_device_id: self.workspace.device_id().into(),
-            to_device_id: p.to_device_id.clone(), busy: self.busy(&p.chat_id),
+            to_device_id: p.to_device_id.clone(), busy: self.busy(&p.chat_id)
+                || self.sessions.goals().is_some_and(|g| g.move_busy(&p.chat_id)),
             folder: Folder { state: "none".into(), ..Default::default() }, changes: Default::default(),
             agent: Agent { state: "missing".into(), label: String::new() },
             blockers: vec![], reasons: vec![], warnings: vec!["freshSession".into()],
@@ -321,6 +323,7 @@ impl EngineRpc {
                 if plan.busy && !p.confirm_turn_stop { return Err(failed("turnStops")); }
                 let previous = book.row(&p.chat_id);
                 let row = Row {
+                    automation: None,
                     id: uuid::Uuid::new_v4().to_string(), peer: p.to_device_id.clone(), phase: Phase::Outgoing,
                     status: Progress {
                         chat_id: p.chat_id.clone(), to_device_id: p.to_device_id.clone(), state: "preparing".into(),
@@ -391,6 +394,9 @@ impl EngineRpc {
         let id = &p.chat_id;
         self.sessions.wait_for_recovery(id).await;
         let handle = self.doc_host.open_local(id)?;
+        ensure!(p.confirm_turn_stop || !self.sessions.goals().is_some_and(|g| g.move_busy(id)), "turnStops");
+        // Finish any admitted check or PR wake before freezing the queue.
+        let _background = book.background(id).write_owned().await;
         let _commands = handle.command_drain_lock.lock().await;
         let _queue = handle.drain_lock.lock().await;
         let _admission = book.gate(id).write_owned().await;
@@ -476,7 +482,20 @@ impl EngineRpc {
                 .collect::<Result<Vec<_>>>()?;
             self.check_children(id, &chats, &doc.read_sessions()?)?;
             book.replace(row.clone(), Phase::Outgoing)
-        })
+        })?;
+        self.install_automation(id, Automation::default(), "")
+    }
+
+    fn install_automation(&self, chat: &str, state: Automation, cwd: &str) -> Result<()> {
+        // Local credentials and wake timers never cross the device boundary.
+        self.sessions.forget_moved_limit(chat).map_err(anyhow::Error::msg)?;
+        if let Some(goals) = self.sessions.goals() {
+            goals.install_move(chat, state.goal).map_err(anyhow::Error::msg)?;
+        }
+        if let Some(care) = self.sessions.care() {
+            care.install_move(chat, state.pr_care, cwd).map_err(anyhow::Error::msg)?;
+        }
+        Ok(())
     }
 
     fn publish_move(&self, row: &Row, from: &str) -> Result<()> {
@@ -491,7 +510,11 @@ impl EngineRpc {
 
     async fn deliver_once(&self, row: &Row) -> Result<()> {
         let commit = row.phase == Phase::Committed;
-        if commit { self.publish_move(row, self.workspace.device_id())?; }
+        if commit {
+            // Also covers restart immediately after the durable decision.
+            self.install_automation(&row.status.chat_id, Automation::default(), "")?;
+            self.publish_move(row, self.workspace.device_id())?;
+        }
         let step = if commit { "commit" } else { "abort" };
         self.peer_call(&row.peer, json!({"step":step,"chat":row.status.chat_id,"id":row.id})).await?;
         let mut done = row.clone();
@@ -564,7 +587,7 @@ impl EngineRpc {
             self.personal(chat, &peer)?;
             ensure!(!self.sessions.has_run(chat), "targetDirty");
             let row = Row {
-                id, peer, phase: Phase::Receiving,
+                id, peer, phase: Phase::Receiving, automation: None,
                 status: Progress { chat_id: chat.into(), to_device_id: self.workspace.device_id().into(),
                     state: "preparing".into(), sent: 0, total: 0, error: None, detail: None, reasons: vec![], started_at: crate::now_ms() },
                 unavailable_model: model.filter(|_| checked.agent.state == "modelMissing"),
@@ -637,7 +660,8 @@ impl EngineRpc {
             }
             "apply" if row.phase == Phase::Receiving => {
                 self.personal(chat, &peer)?;
-                let (location, draft) = self.apply_move(&row, &dir).await?;
+                let (location, draft, automation) = self.apply_move(&row, &dir).await?;
+                row.automation = Some(automation);
                 row.draft = draft;
                 row.phase = Phase::Prepared;
                 row.status.state = "applying".into();
@@ -689,6 +713,10 @@ impl EngineRpc {
                 self.doc_host.persist_fork(&handle)?;
                 ensure!(self.doc_host.checkpoint_store(), "chat checkpoint failed");
                 handle.publish_messages();
+                self.install_automation(chat, row.automation.take().unwrap_or_default(), &location.cwd)?;
+                if let Some(prep) = self.doc_host.preparation() {
+                    prep.moved(chat, &row.id, row.folder.as_deref(), &dir.join("work"))?;
+                }
                 row.phase = Phase::Home;
                 row.status.state = "done".into();
                 book.replace(row, Phase::Prepared)?;
@@ -703,6 +731,7 @@ impl EngineRpc {
                 }
                 let previous = row.phase;
                 row.draft = None;
+                row.automation = None;
                 row.phase = Phase::Discarded;
                 row.status.state = "cancelled".into();
                 book.replace(row, previous)?;
@@ -714,7 +743,7 @@ impl EngineRpc {
         Ok(Value::Null)
     }
 
-    async fn apply_move(&self, row: &Row, dir: &Path) -> Result<(Location, Option<Value>)> {
+    async fn apply_move(&self, row: &Row, dir: &Path) -> Result<(Location, Option<Value>, Automation)> {
         let path = dir.join("incoming");
         let bytes = tokio::fs::read(&path).await?;
         ensure!(bytes.len() == row.status.total && tree::digest(&bytes) == row.checksum, "checksum");
@@ -725,7 +754,7 @@ impl EngineRpc {
         let checkout = self.repos.checkout_identity(&cwd).await?.id;
         let verify = cwd.clone();
         let tree = tokio::task::spawn_blocking(move || tree::scan(&verify, true)?.tree.hash()).await??;
-        let draft = self.install_snapshot(&row.status.chat_id, &snapshot)?;
+        let (draft, automation) = self.install_snapshot(&row.status.chat_id, &snapshot)?;
         ensure!(self.doc_host.checkpoint_store(), "chat checkpoint failed");
         tokio::fs::remove_file(path).await?;
         let devices = self.workspace.read_devices()?;
@@ -734,12 +763,14 @@ impl EngineRpc {
         Ok((Location {
             cwd: cwd.to_str().context("path")?.into(), branch, checkout, tree,
             from_name: name(&row.peer)?, to_name: name(&row.status.to_device_id)?,
-        }, draft))
+        }, draft, automation))
     }
 }
 
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
+    #[serde(default)]
+    automation: Automation,
     doc: String,
     draft: Option<Value>,
     held: Vec<String>,
@@ -752,7 +783,13 @@ impl EngineRpc {
         ensure!(doc.len() <= tree::MAX/2, "tooLarge");
         let mut held = handle.move_held();
         let files = self.move_attachments(handle.doc().read_queue()?, &mut held, &mut vec![], true)?;
-        Ok(serde_json::to_vec(&Snapshot { draft, doc: B64.encode(doc), held, files })?)
+        let chat = handle.chat_id();
+        let automation = Automation {
+            goal: self.sessions.goals().map(|g| g.export_move(chat)).transpose()
+                .map_err(anyhow::Error::msg)?.flatten(),
+            pr_care: self.sessions.care().and_then(|c| c.export_move(chat)),
+        };
+        Ok(serde_json::to_vec(&Snapshot { automation, draft, doc: B64.encode(doc), held, files })?)
     }
 
     fn move_attachments(&self, queue: Vec<wavex_doc::QueuedMessage>, held: &mut Vec<String>,
@@ -797,8 +834,13 @@ impl EngineRpc {
         Ok(files)
     }
 
-    fn install_snapshot(&self, chat: &str, bytes: &[u8]) -> Result<Option<Value>> {
+    fn install_snapshot(&self, chat: &str, bytes: &[u8]) -> Result<(Option<Value>, Automation)> {
         let snapshot: Snapshot = serde_json::from_slice(bytes)?;
+        if let Some(job) = &snapshot.automation.goal {
+            ensure!(self.sessions.goals().is_some(), "goal service unavailable");
+            job.verify_move().map_err(anyhow::Error::msg)?;
+        }
+        ensure!(snapshot.automation.pr_care.is_none() || self.sessions.care().is_some(), "PR care unavailable");
         for (name, encoded) in snapshot.files {
             let (id, file) = name.split_once('-').context("invalid upload")?;
             let path = self.uploads.pending_target(id, file);
@@ -815,6 +857,6 @@ impl EngineRpc {
         self.doc_host.install_move_held(chat, &handle, snapshot.held)?;
         self.doc_host.persist_fork(&handle)?;
         handle.publish_messages();
-        Ok(snapshot.draft)
+        Ok((snapshot.draft, snapshot.automation))
     }
 }

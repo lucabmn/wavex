@@ -278,7 +278,7 @@ fn sending_row(p: &Request) -> Row {
         id:uuid::Uuid::new_v4().to_string(), phase:Phase::Outgoing, peer:"second".into(),
         status:Progress { chat_id:"thread".into(),to_device_id:"second".into(),sent:0,total:0,
             state:"preparing".into(),detail:None,reasons:vec![],error:None,started_at:1 },
-        resume_turn:false, unavailable_model:None, draft:None, location:None, origin:None, folder:p.folder.clone(), stage:None, relative:String::new(),checksum:String::new(),
+        automation:None, resume_turn:false, unavailable_model:None, draft:None, location:None, origin:None, folder:p.folder.clone(), stage:None, relative:String::new(),checksum:String::new(),
     }
 }
 
@@ -289,8 +289,18 @@ async fn cuts_and_both_restarts_replay_only_the_durable_decision() {
         let (source,target) = repo(dir.path());
         let p: Request = serde_json::from_value(params(&target)).unwrap();
         let committed = matches!(cut, "decision" | "commit");
+        let before;
         {
             let (a,b,mut rpc) = pair(dir.path(),&source);
+            a.sessions.goals().unwrap().seed_move_goal("thread", "");
+            let link = serde_json::from_value(json!({
+                "pr":{"repo":"test/project","number":42,"state":"closed"},"care":"on","wakes":3
+            })).unwrap();
+            a.sessions.care().unwrap().install_move("thread", Some(link), "source").unwrap();
+            before = automation(&a);
+            assert_eq!(before["goal"]["paused"], "person");
+            assert_eq!(before["prCare"]["wakes"], 3);
+            waiting(&a);
             a.workspace.persist_move().unwrap();
             b.workspace.persist_move().unwrap();
             let mut row = sending_row(&p);
@@ -299,6 +309,15 @@ async fn cuts_and_both_restarts_replay_only_the_durable_decision() {
             let result = rpc.prepare_move(&p,&mut row).await;
             assert_eq!(result.is_ok(),committed,"{cut}: {result:?}");
             if cut == "edit" { assert_eq!(result.unwrap_err().to_string(), "source changed"); }
+            assert!(automation(&b).as_object().unwrap().is_empty(), "{cut}");
+            assert_eq!(a.agent_accounts.limit("thread").is_none(), committed, "{cut}");
+            if committed {
+                assert_eq!(automation(&a), json!({}));
+                let prepared = b.workspace.moves().row("thread").unwrap();
+                assert_eq!(serde_json::to_value(prepared.automation).unwrap(), before);
+            } else {
+                assert_eq!(automation(&a), before);
+            }
             if cut == "commit" {
                 assert!(rpc.deliver_once(&row).await.is_err());
                 assert!(b.workspace.is_host("thread"));
@@ -316,6 +335,11 @@ async fn cuts_and_both_restarts_replay_only_the_durable_decision() {
         rpc.deliver_once(&pending).await.unwrap();
         assert_eq!(a.workspace.is_host("thread"),!committed,"{cut}");
         assert_eq!(b.workspace.is_host("thread"),committed,"{cut}");
+        let (owner, other) = if committed { (&b, &a) } else { (&a, &b) };
+        assert_eq!(automation(owner), before, "{cut}");
+        assert_eq!(automation(other), json!({}), "{cut}");
+        assert_eq!(a.agent_accounts.limit("thread").is_none(), committed, "{cut}");
+        assert!(b.agent_accounts.limit("thread").is_none());
         let handle = b.doc_host.open_local("thread").unwrap();
         let marker = format!("move:second:{}", pending.id);
         let history = handle.doc().read_entries().unwrap();
@@ -383,6 +407,15 @@ async fn live_turn_requires_confirmation_then_continues_from_history_with_change
     let dir = tempfile::tempdir().unwrap();
     let (source,target) = repo(dir.path());
     let (a,b,rpc) = pair(dir.path(),&source);
+    b.workspace.create_space("local", "second", target.to_str().unwrap(), None, true).unwrap();
+    fs::create_dir(target.join("private")).unwrap();
+    fs::write(target.join("private/local"), "from target").unwrap();
+    let prep = b.doc_host.preparation().unwrap();
+    prep.envs.set("local", serde_json::from_value(json!({
+        "copy":["private/local"], "waitForReady":false
+    })).unwrap()).unwrap();
+    waiting(&b);
+    a.sessions.goals().unwrap().seed_move_goal("thread", "");
     let request = a.doc_host.request_from_chat_row("thread","/stream 180").unwrap();
     a.sessions.dispatch("thread", HarnessId::Mock, request, Some("started".into())).await.unwrap();
     let mut p = params(&target);
@@ -408,6 +441,13 @@ async fn live_turn_requires_confirmation_then_continues_from_history_with_change
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }).await.expect("the interrupted turn continues once");
+    assert!(!a.sessions.goals().unwrap().has_goal("thread"));
+    let goal = b.sessions.goals().unwrap().moved_goal_view("thread");
+    assert_eq!(goal["spent"]["turns"], 4, "the interruption must not cost a fifth turn: {goal}");
+    assert!(goal["pausedBy"].is_null(), "{goal}");
+    assert!(!prep.envs.blocked("thread"));
+    assert_eq!(fs::read(work.join("private/local")).unwrap(), b"from target");
+    assert!(b.agent_accounts.limit("thread").is_none());
     assert_eq!(handle.doc().read_entries().unwrap().iter().filter(|m| m.id == prompt).count(),1);
     let request = a.doc_host.request_from_chat_row("thread","should not run").unwrap();
     assert!(a.sessions.dispatch("thread", HarnessId::Mock, request, None).await.is_err());
@@ -552,4 +592,49 @@ async fn only_live_or_waiting_children_prevent_a_parent_move() {
             assert!(rpc.personal("thread","first").is_ok());
         }
     }
+}
+
+fn automation(core: &crate::EngineCore) -> Value {
+    serde_json::to_value(Automation {
+        goal: core.sessions.goals().unwrap().export_move("thread").unwrap(),
+        pr_care: core.sessions.care().unwrap().export_move("thread"),
+    }).unwrap()
+}
+
+fn waiting(core: &crate::EngineCore) {
+    let until = crate::now_ms() + 3_600_000;
+    core.agent_accounts.publish_limit(&crate::agent_accounts::limits::Pending {
+        view: wavex_proto::ChatLimit {
+            chat_id:"thread".into(), harness: HarnessId::Mock, account_id:"local".into(),
+            account_label:"Local".into(), resets_at:Some(until), next:None, unsent:false,
+            state:wavex_proto::LimitState::Waiting, wait_until:Some(until),
+        },
+        message:"message".into(), model:None, token:"local".into(), tried:vec![],
+    }).unwrap();
+}
+
+#[tokio::test]
+async fn undecided_candidates_conflict_and_checks_and_helpers_require_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, target) = repo(dir.path());
+    let (a, _b, rpc) = pair(dir.path(), &source);
+    let goals = a.sessions.goals().unwrap();
+    goals.seed_candidate("thread", false);
+    let plan = call(&rpc, methods::PLAN_CHAT_MOVE, params(&target)).await.unwrap();
+    assert_eq!(plan["blockers"], json!(["conflict"]));
+    assert_eq!(plan["reasons"], json!([{"code":"comparison"}]));
+    goals.seed_candidate("thread", true);
+    for kind in ["check", "helper"] {
+        goals.seed_move_goal("thread", kind);
+        let plan = call(&rpc, methods::PLAN_CHAT_MOVE, params(&target)).await.unwrap();
+        assert_eq!(plan["blockers"], json!([]), "{plan}");
+        assert_eq!(plan["busy"], true, "{kind}");
+        assert!(goals.export_move("thread").is_err());
+    }
+}
+
+#[test]
+fn legacy_snapshot_has_no_automation() {
+    let snapshot: Snapshot = serde_json::from_value(json!({"doc":"","held":[],"files":{}})).unwrap();
+    assert_eq!(serde_json::to_value(snapshot.automation).unwrap(), json!({}));
 }

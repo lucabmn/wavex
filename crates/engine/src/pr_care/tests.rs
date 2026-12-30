@@ -476,3 +476,29 @@ async fn empty_review_skips_run_and_eviction_cleans_up_archived_reviewer() {
     let row = service.start_review(opts,false).unwrap();
     assert_eq!(row["harness"],"codex");
 }
+
+#[test]
+fn moving_freezes_inherited_care_without_resetting_the_budget() {
+    let source = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let from = Care::open(source.path());
+    let to = Care::open(target.path());
+    to.update(|d| { d.defaults["default"] = json!("off"); Ok(()) }).unwrap();
+    for (default, mode) in [("ask","ask"), ("always","on"), ("off","off")] {
+        from.update(|d| {
+            d.defaults["default"] = json!(default);
+            d.links.insert("chat".into(), Link {
+                opened: true, wakes: 5, cwd: "old".into(),
+                pr: json!({"repo":"test/project","number":42}), ..Default::default()
+            });
+            Ok(())
+        }).unwrap();
+        to.install_move("chat", from.export_move("chat"), "new").unwrap();
+        let data = &to.lock().data;
+        assert_eq!(data.links["chat"].cwd, "new");
+        let view = data.view("chat");
+        assert_eq!(view["care"], mode);
+        assert_eq!(view["pr"]["number"], 42);
+        assert_eq!(view["paused"], "limit");
+    }
+}

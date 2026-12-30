@@ -222,7 +222,8 @@ impl Service {
         let result = match method {
             WATCH_PR_CARE | SET_PR_CARE => {
                 let id = required(&p,"chatId")?;
-                if !self.workspace.is_host(id) || care.reviewing(id) { return Err("Expected local author chat".into()) }
+                let _guard = self.workspace.moves().background(id).try_read_owned().map_err(|_| "Chat is moving")?;
+                if !self.docs.hosts(id) || care.reviewing(id) { return Err("Expected local author chat".into()) }
                 if method == WATCH_PR_CARE { return Ok(care.watch(Some(id.into()),Value::Null)) }
                 care.set(id,&p)?
             }

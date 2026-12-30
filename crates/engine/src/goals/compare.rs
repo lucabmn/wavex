@@ -92,6 +92,10 @@ impl Comparison {
         }
     }
 
+    pub(super) fn awaiting_pick(&self, chat: &str) -> bool {
+        self.picked.is_none() && self.entries.iter().any(|entry| entry.chat == chat)
+    }
+
     pub(super) fn tracks(&self, chat: &str) -> bool {
         self.entries.iter().any(|e| e.chat == chat && e.open())
     }

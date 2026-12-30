@@ -151,12 +151,17 @@ impl AgentAccounts {
     }
 
     pub(crate) fn cancel_limit(&self, chat: &str) {
-        if self.limit(chat).is_some() && self.change_limits(Some(chat), |data| {
-            data.pending.remove(chat);
-            Ok(())
-        }).is_err() {
+        if self.forget_limit(chat).is_err() {
             tracing::warn!("Could not clear the pending chat limit");
         }
+    }
+
+    pub(crate) fn forget_limit(&self, chat: &str) -> Result<(), String> {
+        if self.limit(chat).is_none() { return Ok(()) }
+        self.change_limits(Some(chat), |data| {
+            data.pending.remove(chat);
+            Ok(())
+        })
     }
 
     pub(crate) fn transition(&self, pending: &Pending, state: LimitState, next: Option<NextAccount>) -> Result<(), String> {

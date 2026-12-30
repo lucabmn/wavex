@@ -52,7 +52,7 @@ fn settings() -> Value {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct Link {
+pub(crate) struct Link {
     pr: Value,
     opened: bool,
     care: Option<String>,
@@ -196,6 +196,29 @@ pub(crate) struct Care {
 }
 
 impl Care {
+    pub(crate) fn export_move(&self, chat: &str) -> Option<Link> {
+        let state = self.lock();
+        let mut link = state.data.links.get(chat)?.clone();
+        // Preserve the effective choice even if the other device has different defaults.
+        link.care = Some(link.mode(&state.data.defaults).to_owned());
+        link.reactions = link.reactions(&state.data.defaults).clone();
+        link.cwd.clear();
+        Some(link)
+    }
+
+    pub(crate) fn install_move(&self, chat: &str, link: Option<Link>, cwd: &str) -> Result<()> {
+        if link.is_none() && !self.lock().data.links.contains_key(chat) { return Ok(()) }
+        self.update(|data| {
+            if let Some(mut link) = link {
+                link.cwd = cwd.into();
+                data.links.insert(chat.into(), link);
+            } else {
+                data.links.remove(chat);
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn wants_wake(&self, id: &str) -> bool {
         let state = self.lock();
         let data = &state.data;

@@ -20,7 +20,7 @@ pub(crate) enum Phase {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Code {
-    DetachedHead, GitOperation, Unmerged, Submodule, NoCommonCommit,
+    Comparison, DetachedHead, GitOperation, Unmerged, Submodule, NoCommonCommit,
     TooLarge, UnsupportedFile, SourceChanged, NoSpace, CloneFailed, Other,
 }
 
@@ -100,6 +100,8 @@ pub(crate) struct Row {
     pub stage: Option<String>,
     #[serde(default)]
     pub resume_turn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<Automation>,
     #[serde(default)]
     pub draft: Option<serde_json::Value>,
     #[serde(default)]
@@ -108,6 +110,24 @@ pub(crate) struct Row {
     pub folder: Option<String>,
     pub origin: Option<String>,
     pub relative: String,
+}
+
+/// Prepared on disk with the checkout. Nothing in this record is executable
+/// until the sender's decision arrives. Older peers omit both fields.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Automation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crate::goals::Job>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_care: Option<crate::pr_care::Link>,
+}
+
+impl std::fmt::Debug for Automation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Automation").field("goal", &self.goal.is_some())
+            .field("pr_care", &self.pr_care.is_some()).finish()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -124,7 +144,7 @@ struct Inner {
     db: Option<Connection>,
     rows: HashMap<String, Row>,
     events: HashMap<String, watch::Sender<Option<Progress>>>,
-    gates: HashMap<String, Weak<RwLock<()>>>,
+    gates: HashMap<(String, bool), Weak<RwLock<()>>>,
 }
 
 pub(crate) struct Book {
@@ -226,11 +246,22 @@ impl Book {
     }
 
     pub fn gate(&self, chat: &str) -> Arc<RwLock<()>> {
+        self.chat_lock(chat, false)
+    }
+
+    // Workers may themselves take the queue and dispatch locks. Drain
+    // them first, before taking either of those locks in the move.
+    pub fn background(&self, chat: &str) -> Arc<RwLock<()>> {
+        self.chat_lock(chat, true)
+    }
+
+    fn chat_lock(&self, chat: &str, background: bool) -> Arc<RwLock<()>> {
         let mut inner = self.lock();
-        if let Some(gate) = inner.gates.get(chat).and_then(Weak::upgrade) { return gate; }
+        let key = (chat.into(), background);
+        if let Some(gate) = inner.gates.get(&key).and_then(Weak::upgrade) { return gate; }
         inner.gates.retain(|_, v| v.strong_count() > 0);
         let gate = Arc::new(RwLock::new(()));
-        inner.gates.insert(chat.into(), Arc::downgrade(&gate));
+        inner.gates.insert(key, Arc::downgrade(&gate));
         gate
     }
 
@@ -241,6 +272,10 @@ impl Book {
     pub fn pending(&self) -> Vec<Row> {
         self.lock().rows.values().filter(|r| matches!(r.phase, Phase::Outgoing | Phase::Cancelling | Phase::Committed | Phase::Aborting))
             .cloned().collect()
+    }
+
+    pub fn outgoing(&self, chat: &str) -> bool {
+        self.lock().rows.get(chat).is_some_and(|r| matches!(r.phase, Phase::Outgoing | Phase::Cancelling))
     }
 
     pub fn blocked(&self, chat: &str) -> bool {

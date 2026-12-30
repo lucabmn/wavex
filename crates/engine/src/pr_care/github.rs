@@ -257,6 +257,8 @@ impl Service {
     }
 
     fn delay(&self, id: &str, why: Option<&str>) {
+        let Ok(_guard) = self.workspace.moves().background(id).try_read_owned() else { return };
+        if !self.docs.hosts(id) { return }
         let _ = self.care.update(|data| {
             let l = data.links.entry(id.into()).or_default();
             l.paused = why.map(str::to_owned);
@@ -283,7 +285,7 @@ impl Service {
         }
         for chat in chats {
             let id = &chat.id;
-            if chat.archived || chat.device_id != self.workspace.device_id() || chat.child_kind.is_some()
+            if chat.archived || !self.docs.hosts(id) || self.docs.preparing(id) || chat.device_id != self.workspace.device_id() || chat.child_kind.is_some()
                 || chat.member_id.is_some() || chat.agent_id.is_some() { continue }
             let (link,auto,watching,enabled,owner) = {
                 let state = self.care.lock();
@@ -365,8 +367,14 @@ impl Service {
                         }) => logs(gh,&repo,pr,&Link { catch_up:true, ..Default::default() }).await,
                         None => HashMap::new(),
                     };
+                    // A GitHub request can finish after the author chat has moved.
+                    let live: Vec<_> = chats.iter().filter_map(|chat| {
+                        let guard = self.workspace.moves().background(&chat.id).try_read_owned().ok()?;
+                        self.docs.hosts(&chat.id).then_some((chat, guard))
+                    }).collect();
+                    if live.is_empty() { continue }
                     let _ = self.care.update(|data| {
-                        for chat in chats {
+                        for (chat, _) in &live {
                             let l = data.links.entry(chat.id.clone()).or_default();
                             l.project = chat.space_id.clone().unwrap_or_default();
                             l.cwd = chat.cwd.clone().unwrap_or_default();
@@ -396,7 +404,8 @@ impl Service {
     }
 
     async fn wake(&self, id: &str) {
-        if self.sessions.turn_in_flight(id) { return }
+        let Ok(_guard) = self.workspace.moves().background(id).try_read_owned() else { return };
+        if !self.docs.hosts(id) || self.docs.preparing(id) || self.sessions.turn_in_flight(id) { return }
         let at = now();
         let candidate = {
             let state = self.care.lock();
