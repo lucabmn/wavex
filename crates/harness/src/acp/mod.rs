@@ -5040,7 +5040,7 @@ fn is_user_question(options: &[Value]) -> bool {
 
 #[derive(Default)]
 struct PendingQuestions {
-    feedback: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    feedback: TurnControl,
     unanswered: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
     tasks: tokio::task::JoinSet<()>,
 }
@@ -5069,7 +5069,7 @@ impl PendingQuestions {
 
     fn cancel_all(&mut self, client: &RpcClient) {
         self.tasks.abort_all();
-        self.feedback = Default::default();
+        let _ = self.feedback.take_feedback();
         for id in std::mem::take(&mut *self.lock()) {
             client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
         }
@@ -5175,7 +5175,7 @@ fn handle_server_request_live(
                 .unwrap_or_default();
             let (response, changes) = permission::answered(&options, &question, &answers);
             if let Some(changes) = changes {
-                feedback.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(changes);
+                feedback.push_feedback(changes);
             }
             response
         });
@@ -6577,7 +6577,7 @@ async fn run_session(session: Session) {
     let mut interrupt_sent = false;
     let mut stopping = false;
     let mut stop_deadline: Option<tokio::time::Instant> = None;
-    let mut questions = PendingQuestions::default();
+    let mut questions = PendingQuestions { feedback: turn_control.clone(), ..Default::default() };
     let mut done_current = false;
     let mut done_after_interrupt = false;
     let mut escalation_target = None;
@@ -7079,13 +7079,11 @@ async fn run_session(session: Session) {
                 }
                 let stopped = std::mem::take(&mut stopping);
                 queued_steers.retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
-                // A permission reply carries only an option id. Continue this turn
-                // with the person's changes after declining the mode switch.
-                let changes = std::mem::take(&mut *questions.feedback.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner));
-                let revising = !changes.is_empty() && res.is_ok() && !interrupted && !stopped;
-                if revising {
-                    queued_steers.push_front(PromptInput::new(changes.join("\n"), &[], false, false).await);
+                let changes = (res.is_ok() && !interrupted && !stopped)
+                    .then(|| questions.feedback.take_feedback()).flatten();
+                let revising = changes.is_some();
+                if let Some(text) = changes {
+                    queued_steers.push_front(PromptInput::new(text, &[], false, false).await);
                 }
                 let preempted = (std::mem::take(&mut preempt_sent) || revising)
                     && !interrupted

@@ -142,16 +142,33 @@ pub(crate) fn always(question: &UserInputQuestion, answers: &[UserInputAnswer]) 
 }
 
 pub(crate) fn feedback<'a>(question: &UserInputQuestion, answers: &'a [UserInputAnswer]) -> Option<&'a str> {
-    answers.iter().filter(|a| a.question_id == question.id)
-        .flat_map(|a| &a.labels).map(|s| s.trim()).find(|s| {
-            !s.is_empty() && !s.eq_ignore_ascii_case(DENY) && !s.eq_ignore_ascii_case(ALLOW)
-                && !s.eq_ignore_ascii_case("Ask for changes") && !s.eq_ignore_ascii_case(wavex_proto::ALWAYS_ALLOW)
-        })
+    let answer = answers.iter().find(|a| a.question_id == question.id)?;
+    if let [decision, text, ..] = &answer.labels[..]
+        && (decision.eq_ignore_ascii_case(DENY) || decision.eq_ignore_ascii_case("Ask for changes"))
+    {
+        return Some(text.trim()).filter(|s| !s.is_empty());
+    }
+    answer.labels.iter().map(|s| s.trim()).find(|s| {
+        !s.is_empty() && !s.eq_ignore_ascii_case(DENY) && !s.eq_ignore_ascii_case(ALLOW)
+            && !s.eq_ignore_ascii_case("Ask for changes") && !s.eq_ignore_ascii_case(wavex_proto::ALWAYS_ALLOW)
+    })
+}
+
+pub fn decline_message(question: &UserInputQuestion, answers: &[UserInputAnswer]) -> Option<String> {
+    if approved(question, answers) || always(question, answers) {
+        return None;
+    }
+    let text = feedback(question, answers)?;
+    Some(if question.plan.is_some() {
+        format!("Stay in plan mode and revise the plan with this feedback.\n{text}")
+    } else {
+        format!("The user declined the action. Their feedback follows.\n{text}")
+    })
 }
 
 pub fn approved(question: &UserInputQuestion, answers: &[UserInputAnswer]) -> bool {
     answers.iter().any(|a| {
-        a.question_id == question.id && a.labels.iter().any(|l| l.eq_ignore_ascii_case(ALLOW))
+        a.question_id == question.id && a.labels.first().is_some_and(|l| l.eq_ignore_ascii_case(ALLOW))
     })
 }
 
@@ -215,6 +232,9 @@ mod tests {
         };
         assert!(approved(&q, &answer(&["Yes"])));
         assert!(!approved(&q, &answer(&["No"])));
+        let refused = answer(&["No", "Yes"]);
+        assert!(!approved(&q, &refused));
+        assert!(decline_message(&q, &refused).unwrap().ends_with("\nYes"));
         assert!(!approved(&q, &answer(&["sure, go ahead"])));
         assert!(!approved(&q, &[]));
     }

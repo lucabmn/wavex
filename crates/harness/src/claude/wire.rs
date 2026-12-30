@@ -127,6 +127,8 @@ pub(crate) struct Delta {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct MessageFrame {
     #[serde(default)]
+    pub api_error: Value,
+    #[serde(default)]
     pub uuid: Option<String>,
     #[serde(default)]
     pub parent_tool_use_id: Option<String>,
@@ -191,6 +193,8 @@ pub(crate) struct RateLimitFrame {
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct RateLimitInfo {
+    #[serde(default, rename = "resetsAt", alias = "resets_at")]
+    pub resets_at: Value,
     #[serde(default)]
     pub status: String,
     #[serde(rename = "rateLimitType", default)]
@@ -287,6 +291,45 @@ pub(crate) struct ControlRequestBody {
     pub description: Option<String>,
     #[serde(default)]
     pub input: Value,
+}
+
+pub(super) fn observe_limit(hit: &mut Option<crate::PlanLimit>, frame: &Frame, hub: bool) {
+    use crate::PlanLimit;
+    match frame {
+        Frame::RateLimit(f) if f.rate_limit_info.blocks() => {
+            *hit = Some(PlanLimit::at(&f.rate_limit_info.resets_at));
+        }
+        Frame::Assistant(f) if f.parent_tool_use_id.is_none() && f.error.is_some() => {
+            if hit.is_none() {
+                *hit = PlanLimit::error(&f.api_error, hub)
+                    .or_else(|| PlanLimit::text(&f.message.content.to_string(), hub));
+            }
+        }
+        Frame::Result(f) if matches!(f.api_error_status, Some(401 | 403 | 529)) => *hit = None,
+        Frame::Result(f) if f.is_error || f.api_error_status.is_some() || f.subtype != "success" => {
+            if hit.is_none() {
+                *hit = f.errors.iter().find_map(|e| PlanLimit::error(e, hub))
+                    .or_else(|| PlanLimit::text(f.result.as_deref().unwrap_or_default(), hub))
+                    .or_else(|| (hub && f.api_error_status == Some(429)).then(PlanLimit::default));
+            }
+        }
+        Frame::Result(_) => *hit = None,
+        _ => {}
+    }
+}
+
+#[test]
+fn rejected_usage_keeps_the_reset_and_retry_success_clears_it() {
+    let mut limit = None;
+    for line in [
+        r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":2000000000,"rateLimitType":"five_hour"}}"#,
+        r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429}"#,
+    ] {
+        observe_limit(&mut limit, &parse_frame(line).unwrap(), false);
+    }
+    assert_eq!(limit.unwrap().resets_at, Some(2_000_000_000_000));
+    observe_limit(&mut limit, &parse_frame(r#"{"type":"result","subtype":"success"}"#).unwrap(), false);
+    assert_eq!(limit, None);
 }
 
 pub(crate) fn parse_frame(line: &str) -> Result<Frame, serde_json::Error> {

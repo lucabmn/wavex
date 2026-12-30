@@ -886,6 +886,7 @@ pub(crate) fn latest_switch(
     for entry in entries.iter().rev().map(std::borrow::Borrow::borrow) {
         for part in &entry.parts {
             match part {
+                MessagePart::Switch { id, .. } if id.starts_with("limit:") => continue,
                 MessagePart::Switch { to_harness, .. } => {
                     return Some(to_harness.as_deref().and_then(HarnessId::from_slug));
                 }
@@ -4459,6 +4460,9 @@ impl DocHost {
             // in a chat read as a guest: a chat of one's own says nothing.
             let _typed = (typed && self.is_guest_chat(chat_id)).then(TypedMessage::mark);
             handle.doc.push_queued(&item)?;
+        }
+        if let Some(sessions) = self.sessions() {
+            sessions.clear_limit(chat_id);
         }
         handle.publish_queue();
         self.spawn_row_transfers(chat_id, transfers);
