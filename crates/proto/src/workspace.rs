@@ -200,7 +200,8 @@ mod tests {
                     "agent-requests-v1",
                     "integrations-v1",
                     "voice-target-v1",
-                    "device-ports-v1"
+                    "device-ports-v1",
+                    "usage-hubs-share-v1"
                 ],
             })
         );
