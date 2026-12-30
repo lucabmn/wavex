@@ -23,7 +23,18 @@ async fn pr_care_rpc_stream_and_parentless_side_chat() {
     assert_eq!(item["wakeLimit"],5);
     assert!(rpc.handle(methods::SET_PR_CARE_SETTINGS,json!({"wakeLimit":0})).await.is_err());
     rpc.handle(methods::SET_PR_CARE,json!({"chatId":"author","care":"off"})).await.unwrap();
-    for method in [methods::WATCH_PR_CARE,methods::WATCH_REVIEWS] {
+    let target = json!({"repo":"fixture/repo","number":42});
+    let watch = rpc.handle(methods::WATCH_PR_GUIDE,target.clone()).await.unwrap();
+    assert!(super::member_gate::tests::first(watch).await.is_null());
+    for name in [methods::START_PR_GUIDE,methods::CANCEL_PR_GUIDE,methods::WATCH_PR_GUIDE] {
+        assert!(super::forwardable(name) && handles(name));
+        for caller in [wavex_rpc::Caller::Agent { chat:Some("author".into()) },
+            wavex_rpc::Caller::Peer { device:Some("other".into()),user:Some("different".into()),runner:false }] {
+            let result = wavex_rpc::with_caller(caller,rpc.handle(name,target.clone())).await;
+            assert!(result.is_err(),"{name}");
+        }
+    }
+    for method in [methods::WATCH_PR_CARE,methods::WATCH_REVIEWS,methods::WATCH_PR_GUIDE] {
         assert!(super::forwardable(method) && super::is_stream_method(method));
         assert!(!super::peer_gate::passes(method) && !super::peer_gate::machine_passes(method));
     }
@@ -35,6 +46,9 @@ pub(super) fn handles(method: &str) -> bool {
         | methods::SET_PR_CARE
         | methods::GET_PR_CARE_SETTINGS
         | methods::SET_PR_CARE_SETTINGS
+        | methods::START_PR_GUIDE
+        | methods::CANCEL_PR_GUIDE
+        | methods::WATCH_PR_GUIDE
         | methods::START_REVIEW
         | methods::CANCEL_REVIEW
         | methods::WATCH_REVIEWS

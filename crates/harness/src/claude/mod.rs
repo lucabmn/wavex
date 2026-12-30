@@ -87,7 +87,11 @@ fn config_root(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
 pub const REVIEW_ENV: &str = "WAVEX_CLAUDE_REVIEW";
 
 fn reviewing(request: &RunRequest) -> bool {
-    request.env.get(REVIEW_ENV).is_some_and(|s| s == "1")
+    matches!(request.env.get(REVIEW_ENV).map(String::as_str), Some("1" | "guide"))
+}
+
+fn guide(request: &RunRequest) -> bool {
+    request.env.get(REVIEW_ENV).is_some_and(|s| s == "guide")
 }
 
 fn managed_mcp_config() -> bool {
@@ -479,7 +483,11 @@ impl ClaudeHarness {
             // Not --bare: that never reads a subscription's login.
             args.extend(["--restricted", "--setting-sources", "", "--disable-slash-commands", "--no-chrome",
                 "--tools", "Read,Grep,Glob", "--strict-mcp-config",
-                "--allowedTools", "mcp__wavex__report_review,mcp__wavex__review_diff",
+                "--allowedTools", if guide(request) {
+                    "mcp__wavex__report_guide,mcp__wavex__review_diff"
+                } else {
+                    "mcp__wavex__report_review,mcp__wavex__review_diff"
+                },
                 "--disallowedTools=Agent,Task,Workflow,Bash,Edit,Write,WebFetch,WebSearch,mcp__claude-artifacts__*",
             ].map(str::to_owned));
             settings.insert("disableAllHooks".into(), Value::Bool(true));
@@ -2112,7 +2120,9 @@ fn handle_control_request(
     if reviewing(config) {
         // Never allow a permission question to extend this fixed tool list.
         let response = match req.request.tool_name.as_str() {
-            "mcp__wavex__report_review" | "mcp__wavex__review_diff" => allow_response(req.request.input),
+            "mcp__wavex__report_review" if !guide(config) => allow_response(req.request.input),
+            "mcp__wavex__report_guide" if guide(config) => allow_response(req.request.input),
+            "mcp__wavex__review_diff" => allow_response(req.request.input),
             _ => deny_response("A reviewer cannot request additional permissions."),
         };
         let _ = stdin_tx.send(StdinMsg::Line(control_response_line(&req.request_id, response)));
@@ -2928,6 +2938,13 @@ mod mcp_injection_tests {
         let servers: Value = serde_json::from_slice(&std::fs::read(value("--mcp-config")).unwrap()).unwrap();
         assert_eq!(servers["mcpServers"].as_object().unwrap().len(), 1);
         assert!(servers["mcpServers"]["wavex"].is_object());
+
+        req.env.insert(REVIEW_ENV.into(), "guide".into());
+        let (cmd, _dir) = ClaudeHarness::build_command_with_config(std::path::Path::new("claude"), &req, false);
+        let args: Vec<_> = cmd.as_std().get_args().map(|arg| arg.to_str().unwrap()).collect();
+        assert!(args.contains(&"mcp__wavex__report_guide,mcp__wavex__review_diff"));
+        assert!(!args.iter().any(|arg| arg.contains("report_review")));
+        assert!(args.contains(&"--restricted") && args.contains(&"Read,Grep,Glob"));
     }
 
     #[test]

@@ -2965,6 +2965,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_COMPARISON
             | methods::WATCH_PR_CARE
             | methods::WATCH_REVIEWS
+            | methods::WATCH_PR_GUIDE
             | methods::WATCH_ROUTINES
             | methods::WATCH_ROUTINE_RUNS
             | methods::WATCH_CHAT_ENVIRONMENT
@@ -3612,14 +3613,14 @@ impl RpcService for EngineRpc {
         // On a team's device, another device is answered a short list.
         box_gate(&wavex_rpc::caller(),method,&params)?;
         self.peer_gate(method, &params)?;
-        if crate::goals::handles(method) {
+        if crate::goals::handles(method) || matches!(method,methods::START_PR_GUIDE | methods::WATCH_PR_GUIDE | methods::CANCEL_PR_GUIDE) {
             let caller = wavex_rpc::caller();
             if !caller.is_person() || self.workspace.team_device().is_some()
                 || wavex_proto::team::is_team_owner(self.workspace.owner())
                 || matches!(caller, wavex_rpc::Caller::Peer { user, .. }
                     if user.as_deref() != Some(self.workspace.owner()))
             {
-                return Err(RpcError::Failed("Goals and comparisons require your own device.".into()));
+                return Err(RpcError::Failed("This action requires your own device.".into()));
             }
         }
         if matches!(method, methods::SET_ACCOUNT_POLICY | methods::RESOLVE_CHAT_LIMIT)

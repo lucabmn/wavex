@@ -2271,6 +2271,14 @@ mod tests {
         responses: Mutex<VecDeque<Result<ProcessOutput, ProcessRunError>>>,
     }
 
+    impl GitHubCli {
+        pub(crate) fn for_test_response(response: serde_json::Value) -> Self {
+            Self::with_runner(FakeProcessRunner::with_responses([
+                command_success(serde_json::to_vec(&response).unwrap())
+            ]))
+        }
+    }
+
     impl FakeProcessRunner {
         fn with_responses(
             responses: impl IntoIterator<Item = Result<ProcessOutput, ProcessRunError>>,
