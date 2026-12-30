@@ -3568,7 +3568,9 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
             // before anybody is asked.
             let refused = held && held_refuses(permission, props, dir);
             let ask = (!refused && !crate::approval::allowed_without_asking(access, action)).then(|| {
-                let question = permission_question(props, dir);
+                let mut question = permission_question(props, dir);
+                question.parent_tool_use_id = children.get(&session).map(|child| child.parent_tool_use_id.clone())
+                    .or_else(|| crate::approval::parent(props));
                 (question.clone(), (request_input)(vec![question]))
             });
             tokio::spawn(async move {
@@ -3613,7 +3615,11 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
             let Some(id) = props.get("id").and_then(Value::as_str) else {
                 return BusOutcome::Continue;
             };
-            let pairs = map_questions(props);
+            let mut pairs = map_questions(props);
+            if let Some((_, first)) = pairs.first_mut() {
+                first.parent_tool_use_id = children.get(&session).map(|child| child.parent_tool_use_id.clone())
+                    .or_else(|| crate::approval::parent(props));
+            }
             if pairs.is_empty() || !seen_requests.insert(id.to_owned()) {
                 return BusOutcome::Continue;
             }
@@ -4136,6 +4142,8 @@ fn map_questions(props: &Value) -> Vec<(String, UserInputQuestion)> {
                                 .unwrap_or("Question")
                                 .to_owned(),
                             question: question.to_owned(),
+                            option_details: crate::approval::details(q["options"].as_array().into_iter()
+                                .flatten().filter(|o| o["label"].is_string())),
                             options: q
                                 .get("options")
                                 .and_then(Value::as_array)
@@ -4152,6 +4160,7 @@ fn map_questions(props: &Value) -> Vec<(String, UserInputQuestion)> {
                                 .get("multiple")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false),
+                            ..Default::default()
                         },
                     ))
                 })
@@ -4586,7 +4595,13 @@ fn v2_question_form_payload(form: &Value) -> Vec<Value> {
                                         o.get("value")
                                             .and_then(Value::as_str)
                                             .or_else(|| o.get("label").and_then(Value::as_str))
-                                            .map(|label| json!({ "label": label }))
+                                            .map(|label| {
+                                                let mut option = json!({ "label": label });
+                                                if let Some(detail) = o["description"].as_str() {
+                                                    option["description"] = json!(detail);
+                                                }
+                                                option
+                                            })
                                     })
                                     .collect::<Vec<_>>()
                             })

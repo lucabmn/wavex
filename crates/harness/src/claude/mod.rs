@@ -83,6 +83,13 @@ fn config_root(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
     )
 }
 
+/// Set only for a dedicated reviewer before the harness is launched.
+pub const REVIEW_ENV: &str = "WAVEX_CLAUDE_REVIEW";
+
+fn reviewing(request: &RunRequest) -> bool {
+    request.env.get(REVIEW_ENV).is_some_and(|s| s == "1")
+}
+
 fn managed_mcp_config() -> bool {
     let path = if cfg!(target_os = "macos") {
         "/Library/Application Support/ClaudeCode/managed-mcp.json"
@@ -318,10 +325,12 @@ fn approval_question(
 ) -> Option<UserInputQuestion> {
     if tool == "ExitPlanMode" {
         return (!access.is_full_access()).then(|| {
-            approval::question(
+            let mut question = approval::question(
                 "Approve plan",
                 "Claude wants to start implementing its plan. Allow it?",
-            )
+            );
+            question.plan = approval::plan(&input["plan"]);
+            question
         });
     }
     let edit = EDIT_TOOLS.contains(&tool);
@@ -458,7 +467,7 @@ impl ClaudeHarness {
             args.extend(["--effort".into(), effort.into()]);
         }
         args.extend(["--permission-mode".into(), permission_mode(request).into()]);
-        if request.auto_approve {
+        if request.auto_approve && !reviewing(request) {
             args.push(if request.plan {
                 "--allow-dangerously-skip-permissions".into()
             } else {
@@ -466,6 +475,15 @@ impl ClaudeHarness {
             });
         }
         let mut settings = serde_json::Map::new();
+        if reviewing(request) {
+            // Not --bare: that never reads a subscription's login.
+            args.extend(["--restricted", "--setting-sources", "", "--disable-slash-commands", "--no-chrome",
+                "--tools", "Read,Grep,Glob", "--strict-mcp-config",
+                "--allowedTools", "mcp__wavex__report_review,mcp__wavex__review_diff",
+                "--disallowedTools=Agent,Task,Workflow,Bash,Edit,Write,WebFetch,WebSearch,mcp__claude-artifacts__*",
+            ].map(str::to_owned));
+            settings.insert("disableAllHooks".into(), Value::Bool(true));
+        }
         if option_is_on(&request.model_options, "fastMode") {
             settings.insert("fastMode".into(), Value::Bool(true));
         }
@@ -504,7 +522,10 @@ impl ClaudeHarness {
         if request.env.contains_key("ANTHROPIC_AUTH_TOKEN") && request.env.contains_key("ANTHROPIC_BASE_URL") {
             crate::clear_hub_conflicts(&mut cmd);
             // Settings files can reintroduce a subscription, helper or another endpoint.
-            cmd.args(["--setting-sources", ""]);
+            // A reviewer reads none to begin with.
+            if !reviewing(request) {
+                cmd.args(["--setting-sources", ""]);
+            }
         }
         crate::apply_run_env(&mut cmd, &request.env);
         if request.env.contains_key("ANTHROPIC_API_KEY") && request.env.contains_key("ANTHROPIC_BASE_URL") {
@@ -529,6 +550,12 @@ impl ClaudeHarness {
             if !managed_mcp_config() {
                 cmd.arg("--strict-mcp-config");
             }
+        } else if reviewing(request) {
+            let config = mcp_config_args(request.mcp.as_ref(), &[], private_mcp_config);
+            cmd.args(&config.args);
+            mcp_config_dir = config.dir;
+            cmd.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+            cmd.env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
         } else {
             let config =
                 mcp_config_args(request.mcp.as_ref(), &request.extra_mcp, private_mcp_config);
@@ -583,6 +610,14 @@ impl ClaudeHarness {
         title_only: bool,
     ) -> Result<Runtime, HarnessError> {
         let (mut command, mcp_config) = Self::build_command_with_config(exe, request, title_only);
+        if reviewing(request) && (managed_mcp_config() || mcp_config.is_none()
+            || !request.mcp.as_ref().is_some_and(|m| m.name == "wavex" && m.http.is_some())
+            || request.resume.is_some() || !approval::held(request) || request.auto_approve)
+        {
+            return Err(HarnessError::Protocol(
+                "Claude review requires an isolated, private Wavex MCP configuration.".into(),
+            ));
+        }
         tracing::debug!(target: "first_word", title_only, "claude spawning");
         let mut child = crate::process::spawn_agent(&mut command).map_err(|e| {
             let cwd = (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd));
@@ -1380,10 +1415,13 @@ async fn run_session(session: Session) {
     let mut pending_steers = std::collections::VecDeque::new();
     let mut reconfigures = 0u64;
     let mut mode_switches = 0u64;
+    let mut input_parents = std::collections::HashMap::<String, String>::new();
     let mut open_tools = std::collections::HashSet::new();
     let mut steering_open = true;
     let mut interrupted = false;
     let mut interrupt_sent = false;
+    let mut plan_limit = None;
+    let hub = config.env.contains_key("ANTHROPIC_AUTH_TOKEN") && config.env.contains_key("ANTHROPIC_BASE_URL");
     let mut turn_open = true;
     turn.set_wakes_on_background(true);
     let mut restore_fallback = launched.resume.is_some();
@@ -1532,6 +1570,10 @@ async fn run_session(session: Session) {
                         }
                         continue;
                     }
+                    wire::observe_limit(&mut plan_limit, &frame, hub);
+                    if matches!(frame, Frame::Result(_)) {
+                        turn.set_plan_limit(plan_limit.take());
+                    }
                     let listed = shells.observe(&frame);
                     if listed {
                         turn.set_background_processes(shells.tasks());
@@ -1559,7 +1601,13 @@ async fn run_session(session: Session) {
                             _ => {}
                         }
                     }
-                    if let Frame::ControlRequest(req) = frame {
+                    if let Frame::ControlRequest(mut req) = frame {
+                        if req.request.parent_tool_use_id.is_none() {
+                            req.request.parent_tool_use_id = req.parent_tool_use_id.take()
+                                .or_else(|| norm.input_parent(req.request.agent_id.as_deref()))
+                                .or_else(|| req.request.tool_use_id.as_ref()
+                                    .and_then(|id| input_parents.remove(id)));
+                        }
                         handle_control_request(req, title_only, &config, &request_input, &stdin.tx);
                         continue;
                     }
@@ -1618,6 +1666,15 @@ async fn run_session(session: Session) {
                         stdin.replay = None;
                     }
                     for ev in events {
+                        if let AgentEvent::Subagent { parent_tool_use_id, event } = &ev {
+                            match event.as_ref() {
+                                AgentEvent::ToolCall { id, .. } => {
+                                    input_parents.insert(id.clone(), parent_tool_use_id.clone());
+                                }
+                                AgentEvent::ToolResult { id, .. } => { input_parents.remove(id); }
+                                _ => {}
+                            }
+                        }
                         match &ev {
                             AgentEvent::ToolCall { id, .. } => {
                                 open_tools.insert(id.clone());
@@ -1982,6 +2039,46 @@ type RequestInputFn = Box<
         + Sync,
 >;
 
+// Never forward a settings destination, a mode change, or a rule for another tool.
+fn session_rules(body: &wire::ControlRequestBody) -> Vec<Value> {
+    if matches!(body.tool_name.as_str(), "ExitPlanMode" | "EnterPlanMode" | "AskUserQuestion") {
+        return vec![];
+    }
+    body.permission_suggestions.as_array().into_iter().flatten().filter_map(|update| {
+        if update["type"] != "addRules" || update["behavior"] != "allow" {
+            return None;
+        }
+        let rules: Vec<_> = update["rules"].as_array()?.iter()
+            .filter(|rule| rule["toolName"] == body.tool_name && !body.tool_name.is_empty())
+            .collect();
+        (!rules.is_empty()).then(|| serde_json::json!({
+            "type":"addRules", "behavior":"allow", "rules":rules, "destination":"session"
+        }))
+    }).collect()
+}
+
+fn permission_reply(
+    question: &UserInputQuestion, answers: &[UserInputAnswer], input: Value,
+    rules: Vec<Value>, after_plan: &str, exit: bool,
+) -> Value {
+    if !exit && !rules.is_empty() && approval::always(question, answers) {
+        let mut response = allow_response(input);
+        response["updatedPermissions"] = Value::Array(rules);
+        return response;
+    }
+    if !approval::approved(question, answers) {
+        if let Some(message) = approval::feedback(question, answers) {
+            return if exit {
+                deny_response(message)
+            } else {
+                deny_response(&format!("{APPROVAL_DENIED} {message}"))
+            };
+        }
+        return deny_response(APPROVAL_DENIED);
+    }
+    if exit { wire::exit_plan_response(input, after_plan) } else { allow_response(input) }
+}
+
 fn handle_control_request(
     req: ControlRequestFrame,
     title_only: bool,
@@ -2011,6 +2108,15 @@ fn handle_control_request(
         let _ = stdin_tx.send(StdinMsg::Line(line));
         return;
     }
+    if reviewing(config) {
+        // Never allow a permission question to extend this fixed tool list.
+        let response = match req.request.tool_name.as_str() {
+            "mcp__wavex__report_review" | "mcp__wavex__review_diff" => allow_response(req.request.input),
+            _ => deny_response("A reviewer cannot request additional permissions."),
+        };
+        let _ = stdin_tx.send(StdinMsg::Line(control_response_line(&req.request_id, response)));
+        return;
+    }
     if req.request.tool_name != "AskUserQuestion" {
         let body = req.request;
         if let Some(refusal) = held_refusal(&body.tool_name, &body.input, config) {
@@ -2018,17 +2124,8 @@ fn handle_control_request(
             let _ = stdin_tx.send(StdinMsg::Line(line));
             return;
         }
-        let allow = {
-            let after_plan = access_permission_mode(config);
-            let exit_plan = body.tool_name == "ExitPlanMode";
-            move |input: Value| {
-                if exit_plan {
-                    wire::exit_plan_response(input, after_plan)
-                } else {
-                    allow_response(input)
-                }
-            }
-        };
+        let after_plan = access_permission_mode(config);
+        let exit = body.tool_name == "ExitPlanMode";
         let question = approval_question(
             &body.tool_name,
             body.display_name.as_deref(),
@@ -2036,20 +2133,21 @@ fn handle_control_request(
             &body.input,
             access(config),
         );
-        let Some(question) = question else {
-            let line = control_response_line(&req.request_id, allow(body.input));
+        let Some(mut question) = question else {
+            let response = if exit { wire::exit_plan_response(body.input, after_plan) }
+                else { allow_response(body.input) };
+            let line = control_response_line(&req.request_id, response);
             let _ = stdin_tx.send(StdinMsg::Line(line));
             return;
         };
+        let rules = if approval::held(config) { vec![] } else { session_rules(&body) };
+        question.can_always = (!rules.is_empty()).then_some(true);
+        question.parent_tool_use_id = body.parent_tool_use_id;
         let answers = (request_input)(vec![question.clone()]);
         let stdin_tx = stdin_tx.clone();
         tokio::spawn(async move {
             let answers = answers.await.unwrap_or_default();
-            let response = if approval::approved(&question, &answers) {
-                allow(body.input)
-            } else {
-                deny_response(APPROVAL_DENIED)
-            };
+            let response = permission_reply(&question, &answers, body.input, rules, after_plan, exit);
             let line = control_response_line(&req.request_id, response);
             let _ = stdin_tx.send(StdinMsg::Line(line));
         });
@@ -2060,7 +2158,10 @@ fn handle_control_request(
     tokio::spawn(async move {
         let request_id = req.request_id;
         let input = req.request.input;
-        let questions = parse_questions(&input);
+        let mut questions = parse_questions(&input);
+        if let Some(first) = questions.first_mut() {
+            first.parent_tool_use_id = req.request.parent_tool_use_id;
+        }
         let answers = (request_input)(questions.clone()).await.unwrap_or_default();
         let response = if answers.is_empty() {
             serde_json::json!({ "behavior": "deny", "message": QUESTIONS_DISMISSED })
@@ -2085,6 +2186,7 @@ fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
             UserInputQuestion {
                 note: None,
                 id: uuid::Uuid::new_v4().to_string(),
+                option_details: approval::details(q["options"].as_array().into_iter().flatten()),
                 header: field(["header", "title"]).unwrap_or("Question").into(),
                 question: field(["question", "prompt"]).unwrap_or("").into(),
                 prefill: None,
@@ -2109,6 +2211,7 @@ fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
                             .into(),
                     })
                     .collect(),
+                ..Default::default()
             }
         })
         .collect()
@@ -2428,6 +2531,58 @@ mod access_tests {
         assert!(cmd.as_std().get_envs().any(|(k, v)| k == "ANTHROPIC_AUTH_TOKEN" && v.unwrap() == "fixture-secret"));
     }
 
+    #[test]
+    fn refusal_includes_feedback_for_commands_and_file_changes() {
+        for q in [approval::command("Claude", "echo"), approval::edit("Claude", &["file"])] {
+            let answers = [UserInputAnswer { question_id: q.id.clone(), labels: vec!["No".into(), "Review first".into()] }];
+            let reply = permission_reply(&q, &answers, json!({}), vec![], "default", false);
+            assert_eq!(reply, json!({"behavior":"deny","message":format!("{APPROVAL_DENIED} Review first")}));
+        }
+    }
+
+    #[test]
+    fn rich_claude_questions_and_plan_feedback_preserve_scope() {
+        let qs = parse_questions(&json!({"questions":[{"options":[
+            {"label":"A","description":"Detail"}, "B", {"label":"C"}
+        ]}]}));
+        assert_eq!(json!(qs[0])["optionDetails"], json!(["Detail",null,null]));
+        let plan = json!({"plan":"# Steps\n1. Review"});
+        let q = approval_question("ExitPlanMode", None, None, &plan, AccessMode::Supervised).unwrap();
+        assert_eq!(q.plan.as_deref(), plan["plan"].as_str());
+        assert_eq!(q.can_always, None);
+        let answers = [UserInputAnswer { question_id:q.id.clone(), labels:vec!["No".into(), "Review first".into()] }];
+        let reply = permission_reply(&q, &answers, plan, vec![], "default", true);
+        assert_eq!(reply, json!({"behavior":"deny","message":"Review first"}));
+        assert!(approval::plan(&json!("é".repeat(40000))).unwrap().len() <= 32768);
+    }
+
+    #[tokio::test]
+    async fn rich_claude_session_grant_uses_only_the_requested_tool_and_session() {
+        let frame: ControlRequestFrame = serde_json::from_value(json!({
+            "request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash",
+            "parent_tool_use_id":"parent","input":{"command":"ls"},
+            "permission_suggestions":[{"type":"addRules","behavior":"allow","destination":"localSettings",
+                "rules":[{"toolName":"Bash","ruleContent":"ls"},{"toolName":"Edit"}]},
+                {"type":"setMode","mode":"bypassPermissions"}]}
+        })).unwrap();
+        let ask: Arc<RequestInputFn> = Arc::new(Box::new(|questions| {
+            let q = &questions[0];
+            assert_eq!(q.parent_tool_use_id.as_deref(), Some("parent"));
+            assert_eq!(q.can_always, Some(true));
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tx.send(vec![UserInputAnswer { question_id:q.id.clone(), labels:vec!["Yes, always".into()] }]).unwrap();
+            rx
+        }));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_control_request(frame, false, &request(AccessMode::Supervised, false, false), &ask, &tx);
+        let Some(StdinMsg::Line(line)) = rx.recv().await else { panic!("no response") };
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["response"]["response"]["updatedPermissions"], json!([{
+            "type":"addRules","behavior":"allow","destination":"session",
+            "rules":[{"toolName":"Bash","ruleContent":"ls"}]
+        }]));
+    }
+
     fn request(access: AccessMode, auto_approve: bool, plan: bool) -> RunRequest {
         RunRequest {
             mcp: None,
@@ -2745,6 +2900,33 @@ mod mcp_injection_tests {
                     .collect(),
             }),
         }
+    }
+
+    #[test]
+    fn pr_care_claude_actual_command_is_read_only() {
+        let mut req = access_tests_request();
+        req.auto_approve = false;
+        req.mcp = Some(engine_served());
+        let mut other = engine_served();
+        other.name = "project".into();
+        req.extra_mcp.push(other);
+        req.env.insert(REVIEW_ENV.into(), "1".into());
+        let (cmd, _dir) = ClaudeHarness::build_command_with_config(std::path::Path::new("claude"), &req, false);
+        let args: Vec<_> = cmd.as_std().get_args().map(|arg| arg.to_str().unwrap()).collect();
+        let value = |key| args[args.iter().position(|arg| *arg == key).unwrap()+1];
+        assert_eq!(value("--tools"), "Read,Grep,Glob");
+        assert_eq!(value("--setting-sources"), "");
+        assert_eq!(value("--allowedTools"), "mcp__wavex__report_review,mcp__wavex__review_diff");
+        assert!(args.contains(&"--strict-mcp-config") && args.contains(&"--restricted"));
+        assert!(args.contains(&"--disable-slash-commands") && args.contains(&"--no-chrome"));
+        assert!(!args.contains(&"--bare"), "a subscription's login must stay usable");
+        assert_eq!(args.iter().filter(|arg| **arg == "--setting-sources").count(), 1);
+        assert!(!args.contains(&"--dangerously-skip-permissions"));
+        let settings: Value = serde_json::from_str(value("--settings")).unwrap();
+        assert_eq!(settings["disableAllHooks"], true);
+        let servers: Value = serde_json::from_slice(&std::fs::read(value("--mcp-config")).unwrap()).unwrap();
+        assert_eq!(servers["mcpServers"].as_object().unwrap().len(), 1);
+        assert!(servers["mcpServers"]["wavex"].is_object());
     }
 
     #[test]

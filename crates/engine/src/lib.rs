@@ -46,6 +46,7 @@ pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
 pub mod doc_host;
+mod environment;
 mod fs_watch;
 mod git_tree;
 pub mod harness_updates;
@@ -71,6 +72,7 @@ pub mod registry;
 pub mod remote_terminals;
 pub mod repos;
 pub mod request_rows;
+mod pr_care;
 pub mod routines;
 pub mod rpc;
 pub mod run_journal;
@@ -302,6 +304,10 @@ impl EngineCore {
                 edge: edge.clone(),
             },
         );
+        let terminals = Terminals::new();
+        let project_actions = ProjectActionsStore::open(profile.store_root())?;
+        doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
+        doc_host.set_environments(environment::Environments::open(profile.store_root())?);
         let box_project = wavex_proto::is_sandbox_device(&device_id) && runner::session().is_some();
         if box_project { doc_host.hold_work(); }
         let holds_work = wavex_update::transaction::in_trial() || wake_update::armed();
@@ -407,6 +413,9 @@ impl EngineCore {
         }
         sessions.set_mcp_servers(mcp_servers.clone());
         sessions.set_doc_host(doc_host.clone());
+        if workspace.team_device().is_none() && !box_project {
+            pr_care::start(profile.store_root(), &sessions, &doc_host, &workspace);
+        }
         if let Some(jobs) = after_core {
             // Use the existing authenticated bridge until the path has
             // passed the same ownership checks as a synchronous install.
@@ -446,7 +455,8 @@ impl EngineCore {
                 })
             }),
         );
-        let terminals = Terminals::new();
+
+        if let Some(preparation) = doc_host.preparation() { preparation.follow(&workspace); }
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
         delegation::Supervisor {
             tasks: sessions.delegations(),
@@ -482,8 +492,7 @@ impl EngineCore {
         );
         let commands = commands::Commands::default();
         commands.follow_chats(workspace.watch_chats());
-        let project_actions = ProjectActionsStore::open(profile.store_root())?;
-        doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
+
         let previews = wavex_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
             device_id.clone(),
@@ -531,6 +540,13 @@ impl EngineCore {
         });
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
+        if let Some(care) = sessions.care() {
+            care.set_accounts(agent_accounts.watch_snapshots());
+        }
+        agent_accounts.install_hub_ports(&workspace, previews.clone());
+        if workspace.team_device().is_none() && !wavex_proto::team::is_team_owner(workspace.owner()) {
+            sessions.install_limits(agent_accounts.clone());
+        }
         let runtime = edge.as_ref().filter(|_| profile.scope() != WorkspaceScope::Local
             && workspace.team_device().is_none() && !wavex_proto::is_chat_machine(&device_id)
             && !wavex_proto::is_enrolled_computer(&device_id)).map(|edge| {

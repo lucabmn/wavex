@@ -75,6 +75,11 @@ impl AgentAccounts {
         }
     }
 
+    pub(super) fn codex_pin_home(&self, account: &str) -> std::io::Result<std::path::PathBuf> {
+        let key = fingerprint("codex", account).replace(':', "-");
+        Ok(self.inner.config.private_root()?.join(key))
+    }
+
     pub fn set_pin_hook(&self, hook: PinHook) {
         *lock(&self.inner.pin_hook) = Some(hook);
     }
@@ -82,6 +87,9 @@ impl AgentAccounts {
     pub fn pin_mechanism(&self, account: &AgentAccount) -> Option<&'static str> {
         if super::usage_hubs::is_hub(&account.id) {
             return Some("env");
+        }
+        if account.harness == HarnessId::Codex && account.switchable {
+            return self.read_slot(account.harness, &account.id).map(|_| "root");
         }
         if account.auth_kind == Some(AgentAuthKind::ApiKey) {
             return None;
@@ -127,6 +135,11 @@ impl AgentAccounts {
     }
 
     pub fn set_pin(&self, harness: HarnessId, chat: &str, account: Option<&str>) {
+        self.cancel_limit(chat);
+        self.save_pin(harness, chat, account);
+    }
+
+    pub(crate) fn save_pin(&self, harness: HarnessId, chat: &str, account: Option<&str>) {
         let now = now_ms();
         let mut state = lock(&self.inner.pins);
         let by_harness = state.chats.entry(chat.to_owned()).or_default();
@@ -144,9 +157,7 @@ impl AgentAccounts {
             by.retain(|_, e| e.account.is_some() || now - e.since < CLEARED_KEPT_MS);
             !by.is_empty()
         });
-        let snapshot = state.clone();
-        drop(state);
-        self.persist_pins(&snapshot);
+        self.persist_pins(&state);
     }
 
     async fn pin_for_run(&self, harness: HarnessId, chat: &str) -> Option<String> {
@@ -154,8 +165,7 @@ impl AgentAccounts {
         if let Some(entry) = existing {
             return entry.account;
         }
-        // Only hub accounts can be pinned for Codex. Existing pins above must
-        // still be resolved (and fail closed if the hub was disconnected).
+        // Native Codex pins above work without enabling the optional pin hook.
         if harness == HarnessId::Codex && !self.has_codex_hub().await {
             return None;
         }
@@ -167,6 +177,13 @@ impl AgentAccounts {
         match harness {
             HarnessId::ClaudeCode => {
                 let Some(slot) = self.read_slot(harness, account) else { return Ok(None) };
+                if let Some(key) = str_field(&slot.credentials, "key") {
+                    let url = str_field(&slot.credentials, "baseUrl").unwrap_or_else(|| "https://api.anthropic.com".into());
+                    return Ok(Some(PinRun {
+                        credential: fingerprint("claude-key", &key),
+                        env: BTreeMap::from([("ANTHROPIC_API_KEY".into(), key), ("ANTHROPIC_BASE_URL".into(), url)]),
+                    }));
+                }
                 if self.claude_key().is_none() && !self.claude_slot_is_not_live(&slot).await {
                     return Ok(None);
                 }
@@ -185,6 +202,25 @@ impl AgentAccounts {
                 Ok(Some(PinRun {
                     credential: fingerprint("claude", &token),
                     env: BTreeMap::from([("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), token)]),
+                }))
+            }
+            HarnessId::Codex => {
+                let slot = self.read_slots(harness).into_iter().find(|s| s.id == account)
+                    .ok_or("This Codex account is no longer saved.")?;
+                let home = self.codex_pin_home(account).map_err(|e| e.to_string())?;
+                super::private_dir(&home).map_err(|e| e.to_string())?;
+                let auth = home.join("auth.json");
+                // Codex rotates its own refresh token. Keep that file until a newer login.
+                let source = home.join("login-source");
+                let json = serde_json::to_string(&slot.credentials).map_err(|e| e.to_string())?;
+                let key = fingerprint("login", &json);
+                if !auth.is_file() || std::fs::read_to_string(&source).ok().as_ref() != Some(&key) {
+                    write_file_atomic(&auth, json.as_bytes(), true).map_err(|e| e.to_string())?;
+                    write_file_atomic(&source, key.as_bytes(), true).map_err(|e| e.to_string())?;
+                }
+                Ok(Some(PinRun {
+                    env: BTreeMap::from([("CODEX_HOME".into(), home.to_string_lossy().into_owned())]),
+                    credential: account.to_owned(),
                 }))
             }
             HarnessId::Muse => {
@@ -243,7 +279,7 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
             return Some(credential);
         }
         if harness == HarnessId::Codex {
-            return None;
+            return account.map(str::to_owned);
         }
         if let Some(entry) = pinned {
             let run = match entry.account {

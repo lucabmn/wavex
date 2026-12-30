@@ -102,6 +102,8 @@ pub struct TranscriptWindowInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_tool_use_id: Option<String>,
     pub request_id: String,
     pub questions: Vec<wavex_proto::UserInputQuestion>,
 }
@@ -151,11 +153,13 @@ fn pending_input<E: Borrow<SessionMessageEntry>>(entries: &[E]) -> Option<Pendin
     entries.iter().rev().find_map(|entry| {
         entry.borrow().parts.iter().rev().find_map(|part| match part {
             MessagePart::Input {
+                parent_tool_use_id,
                 request_id,
                 questions,
                 resolved: false,
                 ..
             } => Some(PendingInput {
+                parent_tool_use_id: parent_tool_use_id.clone(),
                 request_id: request_id.clone(),
                 questions: questions.clone(),
             }),
@@ -1087,6 +1091,7 @@ mod context_update_tests {
     fn a_window_finds_a_question_older_than_its_slice() {
         let mut entries = window_entries(&["asks", "after"]);
         entries[0].parts.push(MessagePart::Input {
+            parent_tool_use_id: Some("spawn".into()),
             id: "p".into(),
             request_id: "r1".into(),
             questions: Vec::new(),
@@ -1095,7 +1100,9 @@ mod context_update_tests {
         });
         let (slice, info) = TranscriptWindow::tail(1).apply(&entries);
         assert_eq!(slice[0].id, "after");
-        assert_eq!(info.pending_input.unwrap().request_id, "r1");
+        let pending = info.pending_input.unwrap();
+        assert_eq!(pending.request_id, "r1");
+        assert_eq!(pending.parent_tool_use_id.as_deref(), Some("spawn"));
         let MessagePart::Input { resolved, .. } = &mut entries[0].parts[0] else {
             unreachable!()
         };

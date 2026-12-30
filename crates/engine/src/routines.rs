@@ -17,6 +17,10 @@ use wavex_proto::{MAX_ROUTINES, MAX_ROUTINES_PER_AGENT, Routine, RoutineTarget, 
 
 use crate::{DocHost, WorkspaceHost};
 
+pub(crate) mod github;
+mod history;
+use history::Pending;
+
 /// The longest the scheduler sleeps between looks at the clock. A computer
 /// that slept doesn't count that time on the timer a sleep waits on, so a
 /// long sleep would fire late by as long as the lid was shut.
@@ -29,6 +33,8 @@ pub struct Routines {
 
 struct Store {
     path: PathBuf,
+    history: Mutex<std::collections::HashMap<String, history::History>>,
+    runs: watch::Sender<u64>,
     routines: Mutex<Vec<Routine>>,
     changed: watch::Sender<Vec<Routine>>,
 }
@@ -53,6 +59,8 @@ impl Routines {
         Self {
             inner: Arc::new(Store {
                 path,
+                history: Mutex::default(),
+                runs: watch::channel(0).0,
                 changed: watch::channel(routines.clone()).0,
                 routines: Mutex::new(routines),
             }),
@@ -104,6 +112,9 @@ impl Routines {
                 }
                 routine.last_run_at = None;
                 routine.last_error = None;
+                if routine.trigger.is_some() {
+                    self.record(&routine.id, |h| h.reset(now.timestamp_millis()))?;
+                }
                 routines.push(routine.clone());
                 return Ok(routine);
             };
@@ -112,6 +123,9 @@ impl Routines {
             // another agent would take it away from the first.
             if kept.agent_id != routine.agent_id {
                 return Err("That routine is another agent's".to_owned());
+            }
+            if routine.trigger != kept.trigger || routine.enabled != kept.enabled {
+                self.record(&routine.id, |h| h.reset(now.timestamp_millis()))?;
             }
             routine.created_at = kept.created_at;
             routine.last_run_at = kept.last_run_at;
@@ -127,7 +141,11 @@ impl Routines {
         if !lock(&self.inner.routines).iter().any(mine) {
             return false;
         }
-        self.update(|routines| routines.retain(|routine| !mine(routine)));
+        self.update(|routines| {
+            routines.retain(|routine| !mine(routine));
+            self.forget(id);
+            self.inner.runs.send_modify(|n| *n += 1);
+        });
         true
     }
 
@@ -135,7 +153,7 @@ impl Routines {
     pub fn until_next(&self, now: DateTime<Utc>) -> Option<Duration> {
         lock(&self.inner.routines)
             .iter()
-            .filter(|routine| routine.enabled)
+            .filter(|routine| routine.enabled && routine.trigger.is_none())
             .filter_map(|routine| routine.next_run_at)
             .min()
             .map(|at| (at - now).to_std().unwrap_or_default())
@@ -147,14 +165,22 @@ impl Routines {
         if lock(&self.inner.routines).iter().all(|routine| lives(&routine.agent_id)) {
             return;
         }
-        self.update(|routines| routines.retain(|routine| lives(&routine.agent_id)));
+        self.update(|routines| routines.retain(|routine| {
+            if lives(&routine.agent_id) { return true }
+            self.forget(&routine.id);
+            false
+        }));
     }
 
     /// Fires every routine that has come due at `now`, each moving on to its
     /// next time whether or not `fire` could deliver it.
     pub fn fire_due<Tz: TimeZone>(&self, now: &DateTime<Tz>, fire: impl Fn(&Routine) -> Result<(), String>) -> usize {
+        self.fire_scheduled(now, |r| fire(r).map(|_| None))
+    }
+
+    fn fire_scheduled<Tz: TimeZone>(&self, now: &DateTime<Tz>, fire: impl Fn(&Routine) -> history::Receipt) -> usize {
         let at = now.with_timezone(&Utc);
-        let due: Vec<Routine> = lock(&self.inner.routines).iter().filter(|routine| routine.due(at)).cloned().collect();
+        let due: Vec<Routine> = lock(&self.inner.routines).iter().filter(|routine| routine.trigger.is_none() && routine.due(at)).cloned().collect();
         if due.is_empty() {
             return 0;
         }
@@ -164,18 +190,23 @@ impl Routines {
         let outcomes: Vec<_> = due.into_iter()
             .filter(|routine| self.get(&routine.id).as_ref() == Some(routine))
             .map(|routine| {
-                let result = fire(&routine);
+                let result = self.launch(&routine, at, |_| Some(Pending::new("schedule")), &fire);
                 (routine, result)
             })
             .collect();
-        let fired = outcomes.len();
+        let fired = outcomes.iter().filter(|(_,r)| !matches!(r,Ok(false))).count();
         self.update(|routines| {
             for (sent, outcome) in outcomes {
                 if let Some(routine) = routines.iter_mut().find(|routine| **routine == sent) {
                     if let Err(why) = &outcome {
                         tracing::warn!(routine = %sent.id, %why, "a routine couldn't fire");
                     }
-                    routine.fired(now, outcome);
+                    if matches!(outcome, Ok(false)) {
+                        routine.next_run_at = routine.schedule.next_after(now);
+                        routine.enabled = routine.next_run_at.is_some();
+                    } else {
+                        routine.fired(now, outcome.map(drop));
+                    }
                 }
             }
         });
@@ -185,12 +216,17 @@ impl Routines {
     /// Fires `id` now, whatever its schedule says, without moving its next
     /// time.
     pub fn fire_now(&self, id: &str, fire: impl Fn(&Routine) -> Result<(), String>) -> Result<(), String> {
+        self.fire_manual(id, |r| fire(r).map(|_| None))
+    }
+
+    pub(crate) fn fire_manual(&self, id: &str, fire: impl Fn(&Routine) -> history::Receipt) -> Result<(), String> {
         let routine = self.get(id).ok_or_else(|| format!("no such routine: {id}"))?;
-        let outcome = fire(&routine);
+        let outcome = self.launch(&routine, Utc::now(), |_| Some(Pending::new("manual")), fire);
         self.update(|routines| {
             if let Some(kept) = routines.iter_mut().find(|kept| **kept == routine) {
                 match &outcome {
-                    Ok(()) => {
+                    Ok(false) => {}
+                    Ok(true) => {
                         kept.last_run_at = Some(Utc::now());
                         kept.last_error = None;
                     }
@@ -198,7 +234,7 @@ impl Routines {
                 }
             }
         });
-        outcome
+        outcome.map(drop)
     }
 }
 
@@ -213,10 +249,24 @@ pub(crate) struct Scheduler {
 impl Scheduler {
     pub(crate) fn spawn(self) {
         let host = self.doc_host.clone();
-        host.spawn_worker(self.run());
+        host.spawn_worker(async move {
+            tokio::join!(self.run(), self.github_loop());
+        });
     }
 
-    async fn run(self) {
+    // A slow GitHub command must not delay a clock-based routine.
+    async fn github_loop(&self) {
+        loop {
+            if self.workspace.team_device().is_none()
+                && (crate::runner::agent_session().is_none() || self.workspace.registry_synced())
+            {
+                self.poll_github().await;
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+    }
+
+    async fn run(&self) {
         let mut changed = self.routines.watch();
         let mut agents = self.workspace.watch_agents();
         let mut heard_of_agents = false;
@@ -237,7 +287,8 @@ impl Scheduler {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             }
-            self.routines.fire_due(&Local::now(), |routine| self.deliver(routine));
+            self.reconcile();
+            self.routines.fire_scheduled(&Local::now(), |routine| self.deliver(routine));
             let wait = self.routines.until_next(Utc::now()).map_or(LOOK_EVERY, |wait| wait.min(LOOK_EVERY));
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
@@ -248,8 +299,8 @@ impl Scheduler {
     }
 
     /// Sends a routine's prompt where it goes.
-    pub(crate) fn deliver(&self, routine: &Routine) -> Result<(), String> {
-        deliver(&self.workspace, &self.doc_host, &self.device_id, routine)
+    pub(super) fn deliver(&self, routine: &Routine) -> history::Receipt {
+        deliver(&self.workspace, &self.doc_host, &self.device_id, routine).map(Some)
     }
 }
 
@@ -258,7 +309,7 @@ pub(crate) fn deliver(
     doc_host: &DocHost,
     device_id: &str,
     routine: &Routine,
-) -> Result<(), String> {
+) -> Result<(String, String), String> {
     // Neither place a routine goes exists there: no main chat, and no task.
     if workspace.team_device().is_some() {
         return Err(crate::team_device::TEAM_RUNS_NO_ROUTINES.into());
@@ -286,7 +337,7 @@ pub(crate) fn deliver(
     };
     doc_host
         .queue_message_with_behavior(&chat, &routine_message(routine), Vec::new(), true)
-        .map(drop)
+        .map(|message| (chat, message))
         .map_err(|error| error.to_string())
 }
 
@@ -308,6 +359,9 @@ mod tests {
             title: "Morning brief".into(),
             prompt: "Summarise what came in overnight.".into(),
             schedule,
+            trigger: None,
+            max_runs_per_day: None,
+            overlap: None,
             target: RoutineTarget::Main,
             enabled: true,
             next_run_at: None,

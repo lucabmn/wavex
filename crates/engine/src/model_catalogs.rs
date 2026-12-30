@@ -79,6 +79,23 @@ pub(crate) fn known(root: &Path, harness: &dyn Harness) -> Option<Vec<Model>> {
     read(&location(root, harness, &context), &context)
 }
 
+// Hubs only borrow picker metadata. A live CLI session and a matching
+// account fingerprint are unnecessary because the hub supplies the IDs.
+pub(crate) fn last_live(root: &Path, harness: HarnessId) -> Vec<Model> {
+    let dir = root.join("model-catalogs").join(harness.as_str());
+    let Ok(files) = std::fs::read_dir(dir) else { return vec![] };
+    files.flatten().filter_map(|file| {
+        let path = file.path();
+        if path.extension()?.to_str()? != "json" || !file.file_type().ok()?.is_file() {
+            return None;
+        }
+        let saved: Saved = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+        let modified = file.metadata().ok()?.modified().ok()?;
+        (saved.schema_version == SCHEMA && !saved.catalog.is_empty())
+            .then(|| ((saved.fetched_at, modified, path), saved.catalog))
+    }).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, rows)| rows).unwrap_or_default()
+}
+
 fn location(root: &Path, harness: &dyn Harness, context: &ModelContext) -> PathBuf {
     let id = serde_json::to_value(harness.id()).unwrap();
     root.join("model-catalogs")

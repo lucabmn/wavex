@@ -67,6 +67,7 @@ pub(super) fn form(params: &Value) -> Option<Form> {
 
     if properties.is_empty() {
         let question = UserInputQuestion {
+            parent_tool_use_id: crate::approval::parent(params),
             note: None,
             id: super::new_message_id(),
             header,
@@ -79,6 +80,7 @@ pub(super) fn form(params: &Value) -> Option<Form> {
             prefill: None,
             multiline: false,
             multi_select: false,
+            ..Default::default()
         };
         return Some(Form {
             fields: Vec::new(),
@@ -111,7 +113,12 @@ pub(super) fn form(params: &Value) -> Option<Form> {
             Kind::Choices { labels, .. } => (labels.clone(), true),
             Kind::Text | Kind::Number { .. } => (Vec::new(), false),
         };
+        let choices = field.get("items").unwrap_or(field);
         let question = UserInputQuestion {
+            parent_tool_use_id: crate::approval::parent(params),
+            option_details: choices.get("oneOf").or_else(|| choices.get("anyOf"))
+                .and_then(Value::as_array).and_then(|v| crate::approval::details(v.iter()))
+                .filter(|v| v.len() == options.len()),
             note: None,
             id: super::new_message_id(),
             header: header.clone(),
@@ -124,6 +131,7 @@ pub(super) fn form(params: &Value) -> Option<Form> {
             },
             multiline: false,
             multi_select,
+            ..Default::default()
         };
         fields.push(Field {
             key: key.clone(),

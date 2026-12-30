@@ -106,7 +106,7 @@ fn model(
     }
 }
 
-pub(crate) fn static_models() -> Vec<Model> {
+pub fn static_models() -> Vec<Model> {
     vec![
         model(
             "gpt-6-astra",

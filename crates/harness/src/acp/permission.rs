@@ -19,14 +19,8 @@ pub(super) fn allowed_without_asking(access: AccessMode, params: &Value) -> bool
 }
 
 pub(super) fn outcome(options: &[Value], allow: bool) -> Value {
-    let kinds: &[&str] = if allow {
-        &["allow_once"]
-    } else {
-        &["reject_once", "reject_always"]
-    };
-    let option = kinds
-        .iter()
-        .find_map(|kind| options.iter().find(|o| o["kind"] == *kind))
+    let kind = if allow { "allow_once" } else { "reject_once" };
+    let option = options.iter().find(|o| o["kind"] == kind)
         .and_then(|o| o["optionId"].as_str());
     match option {
         Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
@@ -78,8 +72,51 @@ fn review_reason(text: &str) -> String {
     capped.trim_end_matches(['.', '!', '?']).to_owned()
 }
 
+fn session_option(options: &[Value]) -> Option<&str> {
+    options.iter().filter(|o| o["kind"] == "allow_always")
+        .filter(|o| [&o["scope"], &o["_meta"]["scope"], &o["destination"]].into_iter()
+            .all(|v| v.is_null() || v == "session"))
+        .filter(|o| o["optionId"].as_str().is_some_and(|s| !s.is_empty()))
+        .filter(|o| {
+            let name = o["name"].as_str().unwrap_or_default().to_ascii_lowercase();
+            !["workspace", "project", "repository", "globally", "permanent", "save to"]
+                .iter().any(|word| name.contains(*word))
+        })
+        .min_by_key(|o| {
+            let name = o["name"].as_str().unwrap_or_default().to_ascii_lowercase();
+            !(o["scope"] == "session" || o["_meta"]["scope"] == "session"
+                || o["destination"] == "session" || name.contains("session"))
+        })
+        .and_then(|o| o["optionId"].as_str())
+}
+
+pub(super) fn answered(
+    options: &[Value],
+    question: &UserInputQuestion,
+    answers: &[wavex_proto::UserInputAnswer],
+) -> (Value, Option<String>) {
+    if approval::always(question, answers) && let Some(id) = session_option(options) {
+        return (json!({ "outcome": { "outcome": "selected", "optionId": id } }), None);
+    }
+    let allow = approval::approved(question, answers);
+    let feedback = approval::decline_message(question, answers);
+    (outcome(options, allow), feedback)
+}
+
 pub(super) fn question(agent: &str, params: &Value) -> UserInputQuestion {
     let mut question = base_question(agent, params);
+    question.parent_tool_use_id = approval::parent(params);
+    let tool = &params["toolCall"];
+    question.plan = approval::plan(&tool["rawInput"]["plan"])
+        .or_else(|| approval::plan(&tool["plan"]))
+        .or_else(|| approval::plan(&params["plan"]));
+    if question.plan.is_some() {
+        question.header = "Approve plan".into();
+        question.question = format!("{agent} wants to proceed with this plan. Allow it?");
+    } else if tool["kind"] != "switch_mode" {
+        question.can_always = params["options"].as_array()
+            .and_then(|options| session_option(options)).map(|_| true);
+    }
     let reason = review_reason(
         params["_meta"]["autoReview"]["explanation"]
             .as_str()
@@ -120,6 +157,46 @@ mod tests {
 
     fn permission(tool: Value) -> Value {
         json!({ "sessionId": "s", "toolCall": tool })
+    }
+
+    #[test]
+    fn rich_acp_session_permissions_and_plan_changes_are_separate() {
+        let options = vec![
+            json!({"optionId":"save","kind":"allow_always","scope":"project"}),
+            json!({"optionId":"session","kind":"allow_always"}),
+            json!({"optionId":"once","kind":"allow_once"}),
+            json!({"optionId":"no","kind":"reject_once"}),
+        ];
+        let mut params = json!({"options":options,"toolCall":{"kind":"execute","parentToolCallId":"p"}});
+        let q = question("Test", &params);
+        assert_eq!(q.parent_tool_use_id.as_deref(), Some("p"));
+        let answer = |q: &UserInputQuestion, text: &str| wavex_proto::UserInputAnswer {
+            question_id: q.id.clone(), labels: vec![text.into()],
+        };
+        for (text, id) in [("Yes", "once"), ("Yes, always", "session")] {
+            assert_eq!(answered(&options, &q, &[answer(&q, text)]).0["outcome"]["optionId"], id);
+        }
+        let mut denial = answer(&q, "No");
+        denial.labels.push("Use a smaller command".into());
+        let (reply, changes) = answered(&options, &q, &[denial]);
+        assert_eq!(reply["outcome"]["optionId"], "no");
+        assert!(changes.unwrap().ends_with("Use a smaller command"));
+        assert_eq!(session_option(&options[..1]), None);
+        let scoped = [
+            json!({"optionId":"prefix","kind":"allow_always","name":"Allow command prefix"}),
+            json!({"optionId":"here","kind":"allow_always","name":"Allow for session"}),
+            json!({"optionId":"other","kind":"allow_always"}),
+        ];
+        assert_eq!(session_option(&scoped), Some("here"));
+        let saved = json!({"optionId":"save","kind":"allow_always","name":"Allow in workspace"});
+        assert_eq!(session_option(&[saved]), None);
+        params["toolCall"] = json!({"kind":"switch_mode","rawInput":{"plan":"# Steps"}});
+        let q = question("Test", &params);
+        assert_eq!(q.plan.as_deref(), Some("# Steps"));
+        assert_eq!(q.can_always, None);
+        let (reply, feedback) = answered(&options, &q, &[answer(&q, "Add tests")]);
+        assert_eq!(reply["outcome"]["optionId"], "no");
+        assert!(feedback.unwrap().ends_with("Add tests"));
     }
 
     #[test]
@@ -204,7 +281,7 @@ mod tests {
             outcome(&options[..1], true),
             json!({ "outcome": { "outcome": "cancelled" } })
         );
-        assert_eq!(picked(&options[..3], false), "never");
+        assert_eq!(picked(&options[..3], false), Value::Null);
         assert_eq!(
             outcome(&options[..2], false),
             json!({ "outcome": { "outcome": "cancelled" } })

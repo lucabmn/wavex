@@ -1897,6 +1897,7 @@ async fn run_session(session: Session) {
     let mut streamed_text: HashSet<String> = HashSet::new();
     let mut reasoning_streams: HashMap<String, ReasoningStream> = HashMap::new();
     let mut pending_usage = normalize::TurnUsage::default();
+    let hub = request.env.contains_key("WAVEX_CLIPROXYAPI_URL");
     let mut held_error: Option<String> = None;
     let mut rate_limits: Option<Value> = None;
     let request_slots = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_SERVER_REQUESTS));
@@ -2156,6 +2157,11 @@ async fn run_session(session: Session) {
                         {
                             break 'main;
                         }
+                        if let Some(error) = params.pointer("/turn/error").filter(|e| !e.is_null()) {
+                            turn.set_plan_limit(normalize::plan_limit(error, rate_limits.as_ref(), hub));
+                        } else if params.pointer("/turn/status").and_then(Value::as_str) != Some("failed") {
+                            turn.set_plan_limit(None);
+                        }
                         let (error, notice) =
                             settle_turn_error(&params, held_error.take(), rate_limits.as_ref());
                         let status = if interrupted || stopping {
@@ -2176,6 +2182,18 @@ async fn run_session(session: Session) {
                             && !send(&event_tx, AgentEvent::Error { message }).await
                         {
                             break 'main;
+                        }
+                        if status == DoneStatus::Completed && !interrupted && !stopping
+                            && let Some(text) = turn.take_feedback()
+                        {
+                            if !steer_as_new_turn(
+                                &client, turn_params(&live, &text), &mut router, &event_tx,
+                                &mut assistant_message_id, &mut done_current,
+                            ).await {
+                                turn.push_feedback(text);
+                                break 'main;
+                            }
+                            continue 'main;
                         }
                         stopping = false;
                         done_current = true;
@@ -2228,6 +2246,9 @@ async fn run_session(session: Session) {
                         router.note_completed(&id);
                         stop_when_announced = false;
                         accepted_steers.clear();
+                        if let Some(error) = params.pointer("/turn/error").filter(|e| !e.is_null()) {
+                            turn.set_plan_limit(normalize::plan_limit(error, rate_limits.as_ref(), hub));
+                        }
                         let held = held_error.take();
                         if let Some(usage) = pending_usage.take()
                             && !send(&event_tx, usage).await
@@ -2319,6 +2340,7 @@ async fn run_session(session: Session) {
                                 "codex retrying: {}", notice.message
                             );
                         } else if !done_current {
+                            turn.set_plan_limit(normalize::plan_limit(&params["error"], rate_limits.as_ref(), hub));
                             held_error = Some(notice.message);
                         } else if !send(&event_tx, AgentEvent::Error { message: notice.message }).await {
                             break 'main;
@@ -2349,6 +2371,7 @@ async fn run_session(session: Session) {
                         crate::approval::held(&live),
                         &request_input,
                         &request_slots,
+                        &turn,
                     );
                 }
 
@@ -2813,6 +2836,7 @@ fn handle_server_request(
     held: bool,
     request_input: &Arc<RequestInputFn>,
     slots: &Arc<tokio::sync::Semaphore>,
+    turn: &crate::TurnControl,
 ) {
     let slot = || {
         let permit = Arc::clone(slots).try_acquire_owned().ok();
@@ -2873,51 +2897,87 @@ fn handle_server_request(
         });
         return;
     }
-    let reply: fn(&Value, bool) -> Value = match method {
-        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            |_, accept| json!({ "decision": if accept { "accept" } else { "decline" } })
-        }
-        "item/permissions/requestApproval" => |params, accept| {
-            json!({
-                "permissions": if accept { params["permissions"].clone() } else { json!({}) },
-                "scope": "turn",
-            })
-        },
-        _ => {
-            tracing::debug!(
-                target: "wavex_harness::codex",
-                "unhandled server request: {method}"
-            );
-            client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
-            return;
-        }
-    };
+    if !matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+        | "item/permissions/requestApproval")
+    {
+        client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
+        return;
+    }
     match approval_route(method, access, held) {
         Approval::Refused => {
             tracing::info!(target: "wavex_harness::codex", "refusing {method}: the run is held");
-            client.respond(&id, reply(params, false));
+            client.respond(&id, approval_reply(method, params, false, false));
             return;
         }
         Approval::Allowed => {
-            client.respond(&id, reply(params, true));
+            client.respond(&id, approval_reply(method, params, true, false));
             return;
         }
         Approval::Asked => {}
     }
 
     let Some(permit) = slot() else { return };
-    let question = approval_question(method, params);
+    let mut question = approval_question(method, params);
+    question.parent_tool_use_id = crate::approval::parent(params);
+    question.can_always = session_approval(method, params).then_some(true);
+    let method = method.to_owned();
     let params = params.clone();
     let client = client.clone();
+    let turn = turn.clone();
     let request_input = Arc::clone(request_input);
     tokio::spawn(async move {
         let _permit = permit;
         let answers = (request_input)(vec![question.clone()])
             .await
             .unwrap_or_default();
-        let accept = crate::approval::approved(&question, &answers);
-        client.respond(&id, reply(&params, accept));
+        let reply = answer_approval(&method, &params, &question, &answers, &turn);
+        client.respond(&id, reply);
     });
+}
+
+fn answer_approval(
+    method: &str, params: &Value, question: &UserInputQuestion,
+    answers: &[UserInputAnswer], turn: &crate::TurnControl,
+) -> Value {
+    let accept = crate::approval::approved(question, answers);
+    let always = crate::approval::always(question, answers);
+    if let Some(text) = crate::approval::decline_message(question, answers) {
+        turn.push_feedback(text);
+    }
+    approval_reply(method, params, accept, always)
+}
+
+#[test]
+fn command_and_file_denials_queue_feedback_exactly_once() {
+    for method in ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"] {
+        let turn = crate::TurnControl::default();
+        let q = approval_question(method, &json!({}));
+        let answers = [UserInputAnswer { question_id: q.id.clone(), labels: vec!["No".into(), "Review first".into()] }];
+        assert_eq!(answer_approval(method, &json!({}), &q, &answers, &turn)["decision"], "decline");
+        assert!(turn.clone().take_feedback().unwrap().ends_with("Review first"));
+        assert_eq!(turn.take_feedback(), None);
+    }
+}
+
+fn session_approval(method: &str, params: &Value) -> bool {
+    match method {
+        "item/permissions/requestApproval" => true,
+        "item/fileChange/requestApproval" | "item/commandExecution/requestApproval" =>
+            params.get("availableDecisions").filter(|d| !d.is_null())
+                .is_none_or(|d| d.as_array().is_some_and(|a| a.iter().any(|v| v == "acceptForSession"))),
+        _ => false,
+    }
+}
+
+fn approval_reply(method: &str, params: &Value, accept: bool, always: bool) -> Value {
+    let session = always && session_approval(method, params);
+    if method == "item/permissions/requestApproval" {
+        return json!({
+            "permissions": if accept || session { params["permissions"].clone() } else { json!({}) },
+            "scope": if session { "session" } else { "turn" },
+        });
+    }
+    json!({"decision": if session { "acceptForSession" } else if accept { "accept" } else { "decline" }})
 }
 
 fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
@@ -2942,6 +3002,9 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
             let question = UserInputQuestion {
                 note: None,
                 id: new_message_id(),
+                option_details: crate::approval::details(q["options"].as_array().into_iter().flatten()),
+                plan: crate::approval::plan(q.get("plan").unwrap_or(&params["plan"])),
+                parent_tool_use_id: crate::approval::parent(params),
                 header: {
                     let h = field(["header", "title", "label"]);
                     if h.is_empty() {
@@ -2973,6 +3036,7 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
                     .iter()
                     .find_map(|k| q.get(*k).and_then(Value::as_bool))
                     .unwrap_or(false),
+                ..Default::default()
             };
             (wire_id, question)
         })
@@ -3830,4 +3894,26 @@ mod skill_discovery_tests {
         assert_ne!(skills[0].path, skills[1].path);
         assert!(!skills[1].enabled);
     }
+}
+
+#[test]
+fn rich_codex_decisions_respect_the_session_scope_and_offer() {
+    let command = "item/commandExecution/requestApproval";
+    let once = json!({"availableDecisions":["accept","decline"]});
+    assert!(!session_approval(command, &once));
+    assert_eq!(approval_reply(command, &once, false, true)["decision"], "decline");
+    let both = json!({"availableDecisions":["accept","acceptForSession","decline"]});
+    assert_eq!(approval_reply(command, &both, false, true)["decision"], "acceptForSession");
+    assert_eq!(approval_reply(command, &both, true, false)["decision"], "accept");
+    let params = json!({"permissions":{"network":{"enabled":true}}});
+    let permission = "item/permissions/requestApproval";
+    assert_eq!(approval_reply(permission, &params, false, true)["scope"], "session");
+    assert_eq!(approval_reply(permission, &params, true, false)["scope"], "turn");
+    let fields = user_input_questions(&json!({"parentToolUseId":"p","questions":[{
+        "id":"a","question":"Which?", "options":[{"label":"A"},{"label":"B","description":"Details"}]
+    }]}));
+    let q = &fields[0].1;
+    assert_eq!(q.parent_tool_use_id.as_deref(), Some("p"));
+    assert_eq!(q.can_always, None);
+    assert_eq!(json!(q)["optionDetails"], json!([null,"Details"]));
 }

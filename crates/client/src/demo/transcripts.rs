@@ -557,6 +557,7 @@ fn picker(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     "Two viable sources — the local device's harness install, or the space's owning device. The desktop recently moved to the latter (`aa128a6`). Before I wire the RPC, two decisions:",
                 ),
                 MessagePart::Input {
+                    parent_tool_use_id: None,
                     id: "req-1".into(),
                     request_id: "req-1".into(),
                     questions: vec![
@@ -575,6 +576,7 @@ fn picker(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                             prefill: None,
                             multiline: false,
                             multi_select: false,
+                            ..Default::default()
                         },
                         UserInputQuestion {
                             note: None,
@@ -590,6 +592,7 @@ fn picker(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                             prefill: None,
                             multiline: false,
                             multi_select: true,
+                            ..Default::default()
                         },
                     ],
                     resolved: false,
@@ -977,6 +980,7 @@ fn release_audit(host: &str, now: i64) -> Vec<SessionMessageEntry> {
             vec![
                 text("t0", "Three fuzz targets cover the tokenizer and the expression parser. I'll run the parser's for a minute."),
                 MessagePart::Input {
+                    parent_tool_use_id: None,
                     id: "req-fuzz".into(),
                     request_id: "req-fuzz".into(),
                     questions: vec![UserInputQuestion {
@@ -988,6 +992,7 @@ fn release_audit(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                         prefill: None,
                         multiline: false,
                         multi_select: false,
+                        ..Default::default()
                     }],
                     resolved: false,
                     answers: None,
@@ -1007,6 +1012,7 @@ fn release_branch(host: &str, now: i64) -> Vec<SessionMessageEntry> {
             vec![
                 text("t0", "`main` is 82 commits past `release/0.3`, and `next` has the new sync protocol."),
                 MessagePart::Input {
+                    parent_tool_use_id: None,
                     id: "req-branch".into(),
                     request_id: "req-branch".into(),
                     questions: vec![UserInputQuestion {
@@ -1018,6 +1024,7 @@ fn release_branch(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                         prefill: None,
                         multiline: false,
                         multi_select: false,
+                        ..Default::default()
                     }],
                     resolved: false,
                     answers: None,
@@ -1312,6 +1319,7 @@ pub(crate) fn asking() -> Vec<Step> {
             prefill: None,
             multiline: false,
             multi_select: false,
+            ..Default::default()
         }]),
     ]
 }

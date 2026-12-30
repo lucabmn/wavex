@@ -438,6 +438,7 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
                 chip("running", SubagentStatus::Running),
                 chip("done", SubagentStatus::Done),
                 MessagePart::Input {
+                    parent_tool_use_id: None,
                     id: "a1-input".into(),
                     request_id: "q-1".into(),
                     questions: vec![wavex_proto::UserInputQuestion {
@@ -449,6 +450,7 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
                         prefill: None,
                         multiline: false,
                         multi_select: false,
+                        ..Default::default()
                     }],
                     resolved: false,
                     answers: None,

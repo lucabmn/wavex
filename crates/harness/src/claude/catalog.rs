@@ -393,7 +393,7 @@ pub(super) fn with_discovered_models_for(
     Ok(models)
 }
 
-fn snapshot_base(id: &str) -> Option<&str> {
+pub fn snapshot_base(id: &str) -> Option<&str> {
     let (base, date) = id.rsplit_once('-')?;
     (date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())).then_some(base)
 }

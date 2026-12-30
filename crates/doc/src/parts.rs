@@ -228,6 +228,8 @@ pub enum MessagePart {
     },
     #[serde(rename_all = "camelCase")]
     Input {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_tool_use_id: Option<String>,
         id: String,
         request_id: String,
         questions: Vec<UserInputQuestion>,
@@ -555,12 +557,14 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
             }
         }
         AgentEvent::InputRequested {
+            parent_tool_use_id,
             request_id,
             questions,
         } => {
             let id = format!("in-{request_id}");
             if !out.iter().any(|p| p.id() == id) {
                 out.push(MessagePart::Input {
+                    parent_tool_use_id: parent_tool_use_id.clone(),
                     id,
                     request_id: request_id.clone(),
                     questions: questions.clone(),
@@ -962,6 +966,7 @@ mod tests {
     #[test]
     fn input_resolution_records_what_the_run_received() {
         let asked = |id: &str| AgentEvent::InputRequested {
+            parent_tool_use_id: None,
             request_id: id.into(),
             questions: vec![],
         };
@@ -1012,6 +1017,7 @@ mod tests {
             vec![(true, Some(picked)), (true, Some(vec![])), (true, None)]
         );
         let bare = MessagePart::Input {
+            parent_tool_use_id: None,
             id: "i".into(),
             request_id: "i".into(),
             questions: vec![],

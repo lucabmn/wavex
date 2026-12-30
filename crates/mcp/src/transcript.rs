@@ -289,6 +289,7 @@ mod tests {
         parts.push(tool(129, false, false));
         parts.push(MessagePart::Error { id: "err".into(), message: "lost link".into() });
         parts.push(MessagePart::Input {
+            parent_tool_use_id: None,
             id: "i".into(), request_id: "req-1".into(), questions: vec![], resolved: false, answers: None,
         });
         let user = MessagePart::Text { id: "u".into(), text: "repeat verbatim ".repeat(100) };
@@ -359,6 +360,7 @@ mod tests {
                         text: "done".into(),
                     },
                     MessagePart::Input {
+                        parent_tool_use_id: None,
                         id: "i".into(),
                         request_id: "req-1".into(),
                         questions: vec![],
@@ -395,9 +397,11 @@ mod tests {
             multi_select: false,
             prefill: None,
             multiline: false,
+            ..Default::default()
         };
         let input =
             |id: &str, answers: Option<Vec<wavex_proto::UserInputAnswer>>| MessagePart::Input {
+                parent_tool_use_id: None,
                 id: id.into(),
                 request_id: id.into(),
                 questions: vec![question("q", "Recherche")],

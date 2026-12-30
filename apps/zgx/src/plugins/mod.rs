@@ -1992,6 +1992,18 @@ impl Bridge {
                 async move {
                     let asked = value_json(&asked);
                     let op = asked["op"].as_str().unwrap_or_default().to_owned();
+                    if crate::pr_care::handles(&op) {
+                        // Waking chats and starting reviews is the bundled GitHub plugin's alone.
+                        let bundled = plugin == "github"
+                            && me.upgrade().and_then(|b| b.item(&plugin)).is_some_and(|i| i.json["builtin"].as_bool() == Some(true));
+                        if !bundled {
+                            return Err("not supported".to_string());
+                        }
+                        if !op.ends_with(".watch") && !op.ends_with(".get_settings") {
+                            preview::refuse(&op)?;
+                        }
+                        return crate::pr_care::ask(&op, &asked["args"]).await.map(|said| json_value(&said));
+                    }
                     let mut params = json!({ "plugin": plugin, "op": op, "args": asked["args"] });
                     let device = asked["device"].as_str().filter(|d| !d.is_empty()).map(str::to_owned);
                     if let Some(device) = &device {

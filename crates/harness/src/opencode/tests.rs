@@ -1357,6 +1357,7 @@ fn questions_map_to_input_panel_shape() {
     assert_eq!(question.header, "Color");
     assert_eq!(question.question, "Which color?");
     assert_eq!(question.options, vec!["Red", "Blue"]);
+    assert_eq!(json!(question.option_details), json!(["warm", "cool"]));
     assert!(question.multi_select);
 }
 
@@ -1385,7 +1386,7 @@ fn v2_question_forms_fold_into_the_input_panel_shape() {
         "id":"frm_116e46801001","sessionID":"ses_1","form":true,
         "questions":[
             {"key":"q0","header":"Color","question":"Which color?","multiple":false,
-             "options":[{"label":"Red"},{"label":"Blue"}]},
+             "options":[{"label":"Red","description":"warm"},{"label":"Blue","description":"cool"}]},
             {"key":"q1","header":"Toppings","question":"Pick some","multiple":true,
              "options":[{"label":"A"},{"label":"B"}]}
         ]}})]

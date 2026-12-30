@@ -724,9 +724,8 @@ pub(crate) fn preferred_allow_option(options: &[Value]) -> Option<String> {
             .iter()
             .find(|o| o.get("kind").and_then(Value::as_str) == Some(kind))
     };
-    by_kind("allow_always")
-        .or_else(|| by_kind("allow_once"))
-        .or_else(|| options.first())
+    by_kind("allow_once")
+        .or_else(|| by_kind("reject_once"))
         .map(|o| str_field(o, "optionId"))
         .filter(|id| !id.is_empty())
 }
@@ -965,13 +964,14 @@ mod tests {
     }
 
     #[test]
-    fn permission_options_prefer_allow_always() {
+    fn permission_options_prefer_allow_once() {
         let options = vec![
             json!({ "optionId": "once", "name": "Allow once", "kind": "allow_once" }),
             json!({ "optionId": "always", "name": "Always", "kind": "allow_always" }),
             json!({ "optionId": "no", "name": "Reject", "kind": "reject_once" }),
         ];
-        assert_eq!(preferred_allow_option(&options), Some("always".into()));
+        assert_eq!(preferred_allow_option(&options), Some("once".into()));
+        assert_eq!(preferred_allow_option(&options[1..2]), None);
         let only_reject = vec![json!({ "optionId": "no", "kind": "reject_once" })];
         assert_eq!(preferred_allow_option(&only_reject), Some("no".into()));
         assert_eq!(preferred_allow_option(&[]), None);

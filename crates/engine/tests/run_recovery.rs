@@ -485,6 +485,7 @@ async fn a_crash_while_waiting_for_an_answer_is_not_revived() {
                 text: "Which environment?".into(),
             },
             AgentEvent::InputRequested {
+                parent_tool_use_id: None,
                 request_id: "q-1".into(),
                 questions: vec![],
             },

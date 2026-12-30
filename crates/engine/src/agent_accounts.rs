@@ -34,6 +34,7 @@ mod api_keys;
 mod box_accounts;
 mod muse;
 mod pins;
+pub(crate) mod limits;
 mod oauth;
 mod registry_login;
 #[cfg(test)]
@@ -602,6 +603,8 @@ struct CachedClaudeCredentials {
 }
 
 struct Inner {
+    limits: limits::Store,
+    hub_ports: std::sync::OnceLock<usage_hubs::Ports>,
     hubs: tokio::sync::OnceCell<Arc<usage_hubs::Hubs>>,
     config: AgentAccountsConfig,
     http: reqwest::Client,
@@ -694,6 +697,8 @@ impl AgentAccounts {
             .unwrap_or_default();
         Self {
             inner: Arc::new(Inner {
+                limits: limits::Store::load(&config),
+                hub_ports: Default::default(),
                 hubs: tokio::sync::OnceCell::new(),
                 config,
                 http,
@@ -735,6 +740,7 @@ impl AgentAccounts {
             s
         }
         if let Ok(snapshot) = &result {
+            self.reconcile_limits(&snapshot.accounts);
             self.inner.snapshots.send_if_modified(|last| {
                 let changed = last.as_ref().map(unstamped) != Some(unstamped(snapshot));
                 if changed {
@@ -1438,6 +1444,9 @@ impl AgentAccounts {
                 self.sign_out(harness, store_key.as_deref(), &expected)
                     .await?;
             }
+        }
+        if harness == HarnessId::Codex {
+            remove_if_exists(&self.codex_pin_home(account_id)?.join("auth.json"))?;
         }
         if !slot_removed && file.exists() {
             std::fs::remove_file(&file)?;
@@ -5779,7 +5788,9 @@ fn usage_error_message(
         .unwrap_or_default();
     Some(match error {
         ProbeError::RateLimited { .. } => format!("Rate limited by {provider}{retry}"),
-        ProbeError::Unauthorized { status: 400 | 401 } => {
+        // The grant itself was refused, or Claude's was already renewed here and refused again.
+        // Every other active login is renewed by its own CLI the next time that runs.
+        ProbeError::Unauthorized { status } if *status == 400 || (*status == 401 && harness == HarnessId::ClaudeCode) => {
             "Signed out — sign in again".to_string()
         }
         ProbeError::Unauthorized { .. } if harness == HarnessId::Devin => {

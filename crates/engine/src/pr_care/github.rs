@@ -1,0 +1,433 @@
+use super::*;
+use crate::source_control::ChangeRequestError;
+
+// One connection per repository batch. Never interpolate branch names into the query.
+const FIELDS: &str = r#"
+    number title url state isDraft headRefName baseRefName headRefOid baseRefOid
+    headRepository { nameWithOwner } authorAssociation viewerDidAuthor createdAt
+    mergeStateStatus mergeable reviewDecision
+    comments(last:30) { nodes { ...comment } }
+    reviews(last:20) { nodes { id body state submittedAt authorAssociation viewerDidAuthor author { login __typename } } }
+    reviewThreads(last:40) { nodes { isResolved comments(last:5) { nodes {
+        id body createdAt path line authorAssociation viewerDidAuthor author { login __typename }
+    } } } }
+    commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100) { nodes {
+        ... on CheckRun { name status conclusion detailsUrl }
+        ... on StatusContext { context state }
+    } } } } } }
+"#;
+const COMMENT: &str = "fragment comment on IssueComment { id body createdAt authorAssociation viewerDidAuthor author { login __typename } }";
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Selector {
+    Number(u64),
+    Branch(String),
+}
+
+async fn batch(gh: &GitHubCli, repo: &str, queries: &[Selector]) -> std::result::Result<Value,ChangeRequestError> {
+    let mut vars = json!({});
+    let mut types = String::new();
+    let mut fields = String::new();
+    for (i,key) in queries.iter().enumerate() {
+        match key {
+            Selector::Number(n) => fields.push_str(&format!("p{i}:pullRequest(number:{n}) {{ ...pr }} ")),
+            Selector::Branch(b) => {
+                types.push_str(&format!(",$b{i}:String!"));
+                vars[format!("b{i}")] = json!(b);
+                fields.push_str(&format!("p{i}:pullRequests(first:5,states:[OPEN],headRefName:$b{i},orderBy:{{field:CREATED_AT,direction:DESC}}) {{ nodes {{ ...pr }} }} "));
+            }
+        }
+    }
+    query_repository(gh, repo, &fields, &format!("fragment pr on PullRequest {{ {FIELDS} }}"), &types, vars).await
+}
+
+pub(crate) async fn query_repository(gh: &GitHubCli, repo: &str, fields: &str, fragments: &str, types: &str, mut vars: Value)
+    -> std::result::Result<Value,ChangeRequestError>
+{
+    let (owner,name) = repo.split_once('/').ok_or(ChangeRequestError::UnsupportedRepository)?;
+    vars["owner"] = json!(owner);
+    vars["name"] = json!(name);
+    let query = format!("query($owner:String!,$name:String!{types}) {{ repository(owner:$owner,name:$name) {{ {fields} }} }} {fragments} {COMMENT}");
+    gh.graphql_request(&query,vars).await.map(|v| v["data"]["repository"].clone())
+}
+
+pub(crate) fn nodes(v: &Value) -> impl Iterator<Item=&Value> {
+    v["nodes"].as_array().into_iter().flatten()
+}
+
+pub(crate) fn timestamp(v: &Value) -> i64 {
+    v.as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map_or(0, |d| d.timestamp_millis())
+}
+
+pub(crate) fn trusted(v: &Value) -> bool {
+    matches!(string(v,"authorAssociation"),"OWNER"|"MEMBER"|"COLLABORATOR")
+}
+
+fn human(v: &Value) -> bool {
+    trusted(v) && v["viewerDidAuthor"] == false && person(&v["author"])
+}
+
+pub(crate) fn backoff(previous: i64, error: bool) -> i64 {
+    (previous * 2).clamp(30_000, if error { 900_000 } else { 300_000 })
+}
+
+pub(crate) fn person(v: &Value) -> bool {
+    let login = string(v,"login").to_ascii_lowercase();
+    v["__typename"] == "User"
+        && !login.is_empty() && !login.ends_with("[bot]") && !login.starts_with("wavex")
+}
+
+pub(crate) fn failed(c: &Value) -> bool {
+    (c["status"] == "COMPLETED" && matches!(string(c,"conclusion"),"FAILURE"|"TIMED_OUT"|"ACTION_REQUIRED"|"STARTUP_FAILURE"))
+        || matches!(string(c,"state"),"FAILURE"|"ERROR")
+}
+
+pub(crate) fn name(c: &Value) -> &str {
+    c["name"].as_str().unwrap_or_else(|| string(c,"context"))
+}
+
+pub(crate) fn rollup(pr: &Value) -> &Value {
+    &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+}
+
+fn summary(repo: &str, pr: &Value) -> Value {
+    let checks = rollup(pr);
+    let failures: Vec<_> = nodes(&checks["contexts"]).filter(|c| failed(c)).map(name).collect();
+    let state = match string(pr,"state") {
+        "CLOSED" => "closed", "MERGED" => "merged", _ if pr["isDraft"] == true => "draft", _ => "open",
+    };
+    let status = match string(checks,"state") {
+        _ if !failures.is_empty() => "failing",
+        "SUCCESS" => "passing", "ERROR"|"FAILURE" => "failing", "" => "none", _ => "pending",
+    };
+    let merge = match string(pr,"mergeStateStatus") {
+        _ if pr["mergeable"] == "CONFLICTING" => "conflicts",
+        "DIRTY" => "conflicts", "CLEAN"|"HAS_HOOKS" => "clean", "BEHIND" => "behind",
+        "BLOCKED"|"UNSTABLE"|"DRAFT" => "blocked", _ => "unknown",
+    };
+    let review = match string(pr,"reviewDecision") {
+        "REVIEW_REQUIRED" => "required", "APPROVED" => "approved",
+        "CHANGES_REQUESTED" => "changesRequested", _ => "none",
+    };
+    let unresolved = nodes(&pr["reviewThreads"]).filter(|t| t["isResolved"] == false).count();
+    let ready = state == "open" && merge == "clean" && matches!(status,"none"|"passing")
+        && !matches!(review,"required"|"changesRequested") && unresolved == 0;
+    json!({"repo":repo,"number":pr["number"],"title":pr["title"],"url":pr["url"],"state":state,
+        "headRef":pr["headRefName"],"baseRef":pr["baseRefName"],"headSha":pr["headRefOid"],
+        "checks":status,"failing":failures,"merge":merge,"review":review,"unresolved":unresolved,"ready":ready})
+}
+
+fn failure_key(pr: &Value, check: &Value) -> String {
+    format!("check:{}:{}",string(pr,"headRefOid"),name(check))
+}
+
+fn settled(link: &Link, pr: &Value, at: i64) -> bool {
+    !nodes(&rollup(pr)["contexts"]).any(|c| c["state"] == "PENDING" || (!c["status"].is_null() && c["status"] != "COMPLETED"))
+        || (link.pr["headSha"] == pr["headRefOid"] && link.first_failure.is_some_and(|t| at-t >= 120_000))
+}
+
+pub(super) fn ingest(link: &mut Link, defaults: &Value, repo: &str, pr: &Value, logs: &HashMap<String,String>, at: i64) {
+    let new = summary(repo,pr);
+    let changed = new != link.pr;
+    let baseline = link.since == 0;
+    let first = link.pr.is_null();
+    let conflicts = link.pr["merge"] != "conflicts" && new["merge"] == "conflicts";
+    if link.pr["headSha"] != new["headSha"] {
+        link.pending.retain(|e| e.reason == "reviews");
+        link.first_failure = None;
+        link.auto_at = at + 30_000;
+    }
+    link.pr = new;
+    link.paused = None;
+    link.own = pr["viewerDidAuthor"] == true;
+    let created = timestamp(&pr["createdAt"]);
+    let end = if link.turn_end == 0 { at } else { link.turn_end };
+    if link.own && link.turn_start > 0 && (link.turn_start-1000..=end+1000).contains(&created) {
+        link.opened = true;
+    }
+    if link.closed() { link.pending.clear(); return }
+    let mut fresh = false;
+    let catch_up = link.catch_up || (first && link.opened && link.mode(defaults) == "on");
+    link.catch_up = false;
+    let comments = nodes(&pr["comments"]).chain(nodes(&pr["reviews"])).map(|c| (c,false))
+        .chain(nodes(&pr["reviewThreads"]).flat_map(|t| {
+            nodes(&t["comments"]).map(move |c| (c,t["isResolved"] == false))
+        }));
+    for (c,unresolved) in comments {
+        if !human(c) || c["state"] == "PENDING" { continue }
+        let time = timestamp(&c["createdAt"]).max(timestamp(&c["submittedAt"]));
+        let key = string(c,"id").to_owned();
+        let unseen = link.seen.insert(key.clone());
+        if !(catch_up && unresolved) && (!unseen || baseline || time < link.since) { continue }
+        if link.mode(defaults) != "on" || !link.handled.insert(key) { continue }
+        let body = format!("{} {} {} {}\n{}",string(&c["author"],"login"),string(c,"state"),
+            string(c,"path"),c["line"],string(c,"body"));
+        link.add(defaults,"reviews",body,at);
+        fresh = true;
+    }
+    if baseline { link.since = at }
+    // A fork cannot supply CI output to an automatic turn in the base checkout.
+    let safe_head = string(&pr["headRepository"],"nameWithOwner").eq_ignore_ascii_case(repo)
+        && trusted(pr);
+    if safe_head && ((conflicts && !baseline) || (catch_up && link.pr["merge"] == "conflicts")) {
+        link.add(defaults,"conflicts","The PR has merge conflicts.".into(),at);
+    }
+    let complete = settled(link,pr,at);
+    let mut waiting = false;
+    if safe_head && pr["commits"]["nodes"][0]["commit"]["oid"] == pr["headRefOid"] {
+        for c in nodes(&rollup(pr)["contexts"]).filter(|c| failed(c)) {
+            let key = failure_key(pr,c);
+            if link.handled.contains(&key) { continue }
+            if catch_up { link.seen.remove(&key); }
+            if link.seen.contains(&key) { continue }
+            if !complete && (!baseline || catch_up) {
+                waiting = true;
+                link.first_failure.get_or_insert(at);
+                continue;
+            }
+            if (!baseline || catch_up) && link.mode(defaults) == "on" {
+                link.handled.insert(key.clone());
+                let tail = logs.get(&key).map(String::as_str).unwrap_or_default();
+                link.add(defaults,"checks",format!("{} failed\n{tail}",name(c)),at);
+                fresh = true;
+            }
+            link.seen.insert(key);
+        }
+    }
+    if !waiting { link.first_failure = None }
+    link.interval = if changed || fresh || waiting || link.pr["checks"] == "pending" {
+        20_000
+    } else { (link.interval*2).clamp(30_000,300_000) };
+    link.due = at + link.interval;
+}
+
+async fn logs(gh: &GitHubCli, repo: &str, pr: &Value, link: &Link) -> HashMap<String,String> {
+    let mut logs = HashMap::new();
+    if (link.since == 0 && !link.catch_up) || !trusted(pr) || !settled(link,pr,now())
+        || !string(&pr["headRepository"],"nameWithOwner").eq_ignore_ascii_case(repo)
+    {
+        return logs;
+    }
+    for c in nodes(&rollup(pr)["contexts"]).filter(|c| failed(c)) {
+        let key = failure_key(pr,c);
+        if link.handled.contains(&key) || (!link.catch_up && link.seen.contains(&key)) { continue }
+        let url = string(c,"detailsUrl").to_ascii_lowercase();
+        let Some(rest) = url.strip_prefix(&format!("https://github.com/{repo}/actions/runs/")) else { continue };
+        let Some(id) = rest.split("/job/").nth(1).and_then(|s| s.split('?').next()?.parse::<u64>().ok()) else { continue };
+        if let Some(tail) = gh.job_tail(repo,id).await { logs.insert(key,tail); }
+        if logs.len() >= 4 { break }
+    }
+    logs
+}
+
+pub(super) const LOOKUPS_PER_TICK: usize = 8;
+
+pub(super) fn discover_auto(last_active: i64, at: i64, budget: &mut usize) -> bool {
+    if last_active < at - 7 * 86_400_000 || *budget == 0 { return false }
+    *budget -= 1;
+    true
+}
+
+impl Care {
+    pub(super) fn prune_links(&self, chats: &[Chat]) {
+        if chats.is_empty() { return }
+        let live: BTreeSet<_> = chats.iter().filter(|c| !c.archived).map(|c| c.id.as_str()).collect();
+        if self.lock().data.links.keys().any(|id| !live.contains(id.as_str())) {
+            let _ = self.update(|data| {
+                data.links.retain(|id,_| live.contains(id.as_str()));
+                Ok(())
+            });
+        }
+    }
+}
+
+impl Service {
+    async fn lookup(&self, chat: &Chat, link: &Link) -> Result<(String,Selector)> {
+        if let Some(n) = link.pr["number"].as_u64() {
+            return Ok((string(&link.pr,"repo").into(),Selector::Number(n)));
+        }
+        let cwd = chat.cwd.as_deref().ok_or("Missing checkout")?;
+        let repo = repository(cwd).await?;
+        let mut branch = chat.source_context.as_ref().map(|s| s.branch.clone()).or_else(|| chat.branch.clone()).unwrap_or_default();
+        if branch.is_empty() || link.pushed.max(link.created) > link.since {
+            branch = git(cwd,&["branch","--show-current"]).await?;
+        }
+        if branch.is_empty() { return Err("Detached checkout".into()) }
+        Ok((repo,Selector::Branch(branch)))
+    }
+
+    fn delay(&self, id: &str, why: Option<&str>) {
+        let _ = self.care.update(|data| {
+            let l = data.links.entry(id.into()).or_default();
+            l.paused = why.map(str::to_owned);
+            l.interval = backoff(l.interval, why.is_some());
+            l.due = now()+l.interval;
+            Ok(())
+        });
+    }
+
+    pub(super) async fn tick(&self, gh: &GitHubCli) {
+        {
+            let state = self.care.lock();
+            if state.watching.is_empty() && state.data.links.is_empty()
+                && state.data.projects.values().all(|v| v["auto"] == "off") { return }
+        }
+        let at = now();
+        let mut groups = BTreeMap::<String,BTreeMap<Selector,Vec<Chat>>>::new();
+        let Ok(mut chats) = self.workspace.read_chats() else { return };
+        self.care.prune_links(&chats);
+        let mut budget = LOOKUPS_PER_TICK;
+        {
+            let state = self.care.lock();
+            chats.sort_by_key(|chat| state.data.links.get(&chat.id).map_or(0, |l| l.due));
+        }
+        for chat in chats {
+            let id = &chat.id;
+            if chat.archived || chat.device_id != self.workspace.device_id() || chat.child_kind.is_some()
+                || chat.member_id.is_some() || chat.agent_id.is_some() { continue }
+            let (link,auto,watching,enabled,owner) = {
+                let state = self.care.lock();
+                let data = &state.data;
+                let watching = state.watching.contains_key(id);
+                let auto = chat.space_id.as_ref().and_then(|p| data.projects.get(p))
+                    .is_some_and(|v| matches!(string(v,"auto"),"once"|"everyPush"));
+                if !watching && !auto && !data.links.contains_key(id) { continue }
+                let l = data.links.get(id).cloned().unwrap_or_default();
+                let owner = data.owner(&l.pr).as_ref() == Some(id);
+                let enabled = l.mode(&data.defaults) == "on";
+                (l,auto,watching,enabled,owner)
+            };
+            if link.closed() { continue }
+            let fresh = link.due > at && link.due-at <= 900_000;
+            if owner && fresh && !link.pr.is_null() && link.paused.is_none() {
+                if enabled && chat.sleep.is_none() { self.wake(id).await }
+                if auto && link.own && at >= link.auto_at { self.auto_review(&chat,&link).await }
+            }
+            let pushed = link.pr.is_null() && link.pushed.max(link.created) > at-180_000;
+            if fresh { continue }
+            if !watching && !enabled && !pushed {
+                if !auto { continue }
+                let active = chat.last_message_at.unwrap_or(chat.created_at).timestamp_millis();
+                if link.pr.is_null() && !discover_auto(active,at,&mut budget) { continue }
+            }
+            match self.lookup(&chat,&link).await {
+                Ok((repo,key)) => groups.entry(repo).or_default().entry(key).or_default().push(chat),
+                Err(_) => self.delay(id,None),
+            }
+        }
+        for (repo,mut group) in groups {
+            if group.keys().any(|key| matches!(key,Selector::Branch(_))) {
+                let cached = self.care.lock().indexes.get(&repo).cloned().unwrap_or_default();
+                if let Some((etag,mut heads)) = gh.open_heads(&repo,&cached.0).await {
+                    if etag == cached.0 { heads = cached.1; }
+                    group.retain(|key,chats| {
+                        if let Selector::Branch(b) = key && !heads.contains(b) {
+                            for chat in chats { self.delay(&chat.id,None) }
+                            return false;
+                        }
+                        true
+                    });
+                    self.care.lock().indexes.insert(repo.clone(),(etag,heads));
+                }
+            }
+            for keys in group.keys().cloned().collect::<Vec<_>>().chunks(6) {
+                let result = batch(gh,&repo,keys).await;
+                for (i,key) in keys.iter().enumerate() {
+                    let chats = &group[key];
+                    let responses = match &result {
+                        Ok(v) => v,
+                        Err(err) => {
+                            let pause = if matches!(err,ChangeRequestError::Authentication) { "signedOut" } else { "offline" };
+                            for chat in chats { self.delay(&chat.id,Some(pause)) }
+                            continue;
+                        }
+                    };
+                    let root = &responses[format!("p{i}")];
+                    let pr = match key {
+                        Selector::Number(_) => root,
+                        Selector::Branch(_) => nodes(root).find(|p| string(&p["headRepository"],"nameWithOwner").eq_ignore_ascii_case(&repo)).unwrap_or(&Value::Null),
+                    };
+                    if pr["number"].as_u64().is_none() {
+                        for chat in chats { self.delay(&chat.id,None) }
+                        continue;
+                    }
+                    let snapshot = summary(&repo,pr);
+                    let previous = {
+                        let state = self.care.lock();
+                        state.data.owner(&snapshot).and_then(|id| state.data.links.get(&id).cloned())
+                    };
+                    let tails = match &previous {
+                        Some(l) => logs(gh,&repo,pr,l).await,
+                        None if chats.iter().any(|chat| {
+                            let state = self.care.lock();
+                            state.data.links.get(&chat.id).is_some_and(|l| l.catch_up
+                                || (l.turn_start > 0 && state.data.defaults["default"] == "always"))
+                        }) => logs(gh,&repo,pr,&Link { catch_up:true, ..Default::default() }).await,
+                        None => HashMap::new(),
+                    };
+                    let _ = self.care.update(|data| {
+                        for chat in chats {
+                            let l = data.links.entry(chat.id.clone()).or_default();
+                            l.project = chat.space_id.clone().unwrap_or_default();
+                            l.cwd = chat.cwd.clone().unwrap_or_default();
+                        }
+                        // Advance every linked chat's cursor together, even when only
+                        // one has a viewer. A later ownership change cannot replay it.
+                        for (id,l) in &mut data.links {
+                            if (l.pr["repo"] == snapshot["repo"] && l.pr["number"] == snapshot["number"])
+                                || (matches!(key,Selector::Branch(_)) && l.pr.is_null()
+                                    && l.created.max(l.pushed) <= at
+                                    && chats.iter().any(|chat| chat.id == *id)) {
+                                ingest(l,&data.defaults,&repo,pr,&tails,now());
+                            }
+                        }
+                        let owner = data.owner(&snapshot);
+                        for (id,l) in &mut data.links {
+                            if l.pr["repo"] == snapshot["repo"] && l.pr["number"] == snapshot["number"]
+                                && Some(id) != owner.as_ref() {
+                                l.pending.clear();
+                            }
+                        }
+                        Ok(())
+                    });
+                }
+            }
+        }
+    }
+
+    async fn wake(&self, id: &str) {
+        if self.sessions.turn_in_flight(id) { return }
+        let at = now();
+        let candidate = {
+            let state = self.care.lock();
+            let data = &state.data;
+            let Some(l) = data.links.get(id) else { return };
+            if l.reason(&data.defaults).is_some() || data.owner(&l.pr).as_deref() != Some(id) { return }
+            let Some(first) = l.pending.iter().find(|e| !e.context) else { return };
+            if at - first.at < 12_000 { return }
+            (l.message(false),first.reason.clone())
+        };
+        let (Some(body),reason) = candidate else { return };
+        // Claim the batch durably before dispatch. Restore it only on a definite refusal.
+        let Ok((events,last)) = self.care.update(|data| {
+            let link = data.links.get_mut(id).ok_or("No link")?;
+            if link.mode(&data.defaults) != "on" || link.reason(&data.defaults).is_some() { return Err("Paused".into()) }
+            let last = link.last.clone();
+            link.wakes += 1;
+            link.last = json!({"at":at,"reason":reason});
+            let (events,rest) = std::mem::take(&mut link.pending).into_iter().partition::<Vec<_>,_>(|e| !e.context);
+            link.pending = rest;
+            Ok((events,last))
+        }) else { return };
+        let message = format!("pr-care-{}",uuid::Uuid::new_v4());
+        if matches!(self.docs.deliver_wake(id,&message,&body).await,Ok(false)) {
+            let _ = self.care.update(|data| {
+                let l = data.links.get_mut(id).ok_or("No link")?;
+                l.wakes = l.wakes.saturating_sub(1);
+                l.last = last;
+                if l.mode(&data.defaults) == "on" { l.pending.extend(events) }
+                Ok(())
+            });
+        }
+    }
+}

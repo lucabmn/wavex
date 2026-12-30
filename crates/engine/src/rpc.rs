@@ -11,7 +11,20 @@ mod sandboxes;
 mod servers;
 mod integrations;
 mod main_chat;
+mod pr_care;
+
+#[cfg(test)]
+pub(crate) fn pr_care_test_service() -> (tempfile::TempDir, crate::pr_care::Service) {
+    let (dir, core) = member_gate::tests::own_device();
+    let service = crate::pr_care::Service {
+        care: core.sessions.care().unwrap().clone(), docs: core.doc_host.clone(),
+        sessions: core.sessions.clone(), workspace: core.workspace.clone(),
+    };
+    (dir, service)
+}
+
 mod routines;
+mod environment;
 mod team;
 mod voice_chat;
 mod voice_remote;
@@ -2677,14 +2690,15 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::APPLY_HARNESS_UPDATE => crate::harness_updates::APPLY_REPLY_DEADLINE,
         methods::CREATE_WORKTREE | methods::RUN_PROJECT_ACTION => Duration::from_secs(120),
         methods::RUN_COMMAND => crate::commands::MAX_TIMEOUT + Duration::from_secs(30),
-        methods::LIST_MODELS | methods::LIST_COMMANDS => Duration::from_secs(100),
+        methods::LIST_MODELS | methods::LIST_COMMANDS | methods::SHARE_USAGE_HUB
+        | methods::ADD_USAGE_HUB | methods::UPDATE_USAGE_HUB => Duration::from_secs(100),
         _ => Duration::from_secs(30),
     }
 }
 
 const LOGIN_TUNNEL_TTL: Duration = Duration::from_secs(15 * 60);
 
-fn warm_signed_out(
+pub(crate) fn warm_signed_out(
     snapshot: Option<&wavex_proto::AgentAccountsSnapshot>,
     harness: wavex_proto::HarnessId,
     set: impl Fn(&str) -> bool,
@@ -2715,7 +2729,7 @@ fn forwardable(method: &str) -> bool {
     if chat_move::public(method) { return true; }
     // A computer's sandboxes are looked at, started and stopped from any of
     // the person's devices.
-    if wavex_proto::box_methods::ALL.contains(&method) || voice_remote::handles(method) || routines::handles(method) || sandboxes::handles(method) {
+    if wavex_proto::box_methods::ALL.contains(&method) || voice_remote::handles(method) || pr_care::handles(method) || routines::handles(method) || environment::handles(method) || sandboxes::handles(method) {
         return true;
     }
     // An agent's main chat is archived and started anew on its home device.
@@ -2841,7 +2855,12 @@ fn forwardable(method: &str) -> bool {
             | methods::STOP_COMMAND
             | methods::LIST_BACKGROUND_COMMANDS
             | methods::WATCH_BACKGROUND_COMMANDS
+            | methods::GET_ACCOUNT_POLICIES
+            | methods::SET_ACCOUNT_POLICY
+            | methods::WATCH_CHAT_LIMIT
+            | methods::RESOLVE_CHAT_LIMIT
             | methods::LIST_USAGE_HUBS
+            | methods::SHARE_USAGE_HUB
             | methods::ADD_USAGE_HUB
             | methods::UPDATE_USAGE_HUB
             | methods::REMOVE_USAGE_HUB
@@ -2950,7 +2969,11 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_HARNESS_UPDATES
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
+            | methods::WATCH_PR_CARE
+            | methods::WATCH_REVIEWS
             | methods::WATCH_ROUTINES
+            | methods::WATCH_ROUTINE_RUNS
+            | methods::WATCH_CHAT_ENVIRONMENT
             | methods::WATCH_AGENT_REQUESTS
             | wavex_proto::box_methods::WATCH_BOXES
             | methods::WATCH_SANDBOXES
@@ -3598,6 +3621,62 @@ impl RpcService for EngineRpc {
         if chat_move::public(method) || method == chat_move::PEER {
             self.check_move_caller(method)?;
         }
+        if matches!(method, methods::SET_ACCOUNT_POLICY | methods::RESOLVE_CHAT_LIMIT)
+            && (!wavex_rpc::caller().is_person() || self.workspace.team_device().is_some()
+                || wavex_proto::team::is_team_owner(self.workspace.owner()))
+        {
+            return Err(RpcError::Failed("Only the person can change how account limits are handled.".into()));
+        }
+        // Check before routing. A forwarded tool call can arrive as a peer.
+        if environment::handles(method)
+            || matches!(method, methods::CHECK_ROUTINE_TRIGGER | methods::WATCH_ROUTINE_RUNS | methods::LIST_ROUTINE_RUNS)
+            || (method == methods::SAVE_ROUTINE && params["routine"]["trigger"]["from"] == "anyone")
+        {
+            let owner = match wavex_rpc::caller() {
+                wavex_rpc::Caller::Local => true,
+                wavex_rpc::Caller::Peer { runner: false, user: Some(user), .. } => user == self.workspace.owner(),
+                _ => false,
+            };
+            if !owner || self.workspace.team_device().is_some() {
+                return Err(RpcError::Failed("Only the owner can do this on a personal device".into()));
+            }
+        }
+        if method == methods::SHARE_USAGE_HUB
+            || (method == methods::ADD_USAGE_HUB && !params["viaDeviceId"].is_null())
+        {
+            use crate::agent_accounts::usage_hubs::tunnel;
+            use wavex_proto::capabilities::USAGE_HUBS_SHARE_V1;
+            let devices = self.workspace.watch_devices();
+            let devices = devices.borrow();
+            let here = self.workspace.device_id();
+            let via = params["viaDeviceId"].as_str();
+            let failed = |e: &str| {
+                if method == methods::ADD_USAGE_HUB {
+                    RpcError::Failed("unsupported".into())
+                } else {
+                    RpcError::Failed(e.into())
+                }
+            };
+            if self.workspace.team_device().is_some() {
+                return Err(failed(tunnel::PRIVATE));
+            }
+            tunnel::authorize(self.workspace.owner(), here, &devices, &wavex_rpc::caller(), via)
+                .map_err(failed)?;
+            let target = params["targetDeviceId"].as_str().filter(|id| *id != here);
+            let destination = params["toDeviceId"].as_str().filter(|id| *id != here || target.is_none());
+            for id in target.into_iter().chain(destination) {
+                let peer = tunnel::peer(&devices, here, id).map_err(failed)?;
+                if !peer.supports(USAGE_HUBS_SHARE_V1) {
+                    return Err(failed("Update Wavex on the other computer to share hubs."));
+                }
+            }
+            if method == methods::ADD_USAGE_HUB {
+                let id = via.ok_or_else(|| failed(tunnel::PRIVATE))?;
+                if id != here || target.is_none() {
+                    tunnel::peer(&devices, here, id).map_err(failed)?;
+                }
+            }
+        }
         // Before retiring voice sessions or the plugin signing key.
         AuthRpc::check_caller(method)?;
         let params = self.agent_gate(method, params)?;
@@ -3616,6 +3695,7 @@ impl RpcService for EngineRpc {
         if let Some(reply) = self.member_view(method, &params) {
             return reply;
         }
+        let params = self.routed_environment(method, params);
         let params = self.routed_routine(method, params);
         let params = self.routed_main_chat(method, params);
         self.check_machine_destination(method, &params)?;
@@ -3798,8 +3878,14 @@ impl RpcService for EngineRpc {
             };
             return Box::pin(async move { plugins.dispatch(method, params).await }).await;
         }
+        if pr_care::handles(method) {
+            return Box::pin(self.pr_care(method, params)).await;
+        }
         if routines::handles(method) {
-            return self.routines(method, params);
+            return Box::pin(self.routines(method, params)).await;
+        }
+        if environment::handles(method) {
+            return Box::pin(self.environment(method, params)).await;
         }
         if main_chat::handles(method) {
             return Box::pin(self.main_chat(method, params)).await;
@@ -4050,9 +4136,12 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&commands)
             }
             methods::QUEUE_COMMAND => {
-                let p: QueueCommandParams = parse_params(params)?;
+                let mut p: QueueCommandParams = parse_params(params)?;
                 if wavex_rpc::caller().is_person() {
                     self.workspace.person_wrote(&p.chat_id);
+                    if let Some(care) = self.sessions.care() {
+                        care.command(&p.chat_id, &mut p.command);
+                    }
                 }
                 let command_id = self
                     .doc_host
@@ -4387,9 +4476,12 @@ impl RpcService for EngineRpc {
                 ))
             }
             methods::QUEUE_MESSAGE => {
-                let p: QueueMessageParams = parse_params(params)?;
+                let mut p: QueueMessageParams = parse_params(params)?;
                 if wavex_rpc::caller().is_person() {
                     self.workspace.person_wrote(&p.chat_id);
+                    if let Some(text) = self.sessions.care().and_then(|c| c.input(&p.chat_id, &p.text)) {
+                        p.text = text;
+                    }
                 }
                 if let Some(cfg) = &p.config {
                     let switching = self
@@ -6033,6 +6125,11 @@ impl RpcService for EngineRpc {
                     setup_error: None,
                 };
                 if let Some((space, project_root)) = setup_space {
+                    if let Some(worker) = self.doc_host.preparation()
+                        && worker.envs.remember(&space.id, &outcome.worktree.path).map_err(RpcError::Failed)?
+                    {
+                        return RpcReply::value(&outcome);
+                    }
                     match self
                         .project_actions
                         .setup_action(&space.id, std::path::Path::new(&space.path))
@@ -6314,6 +6411,46 @@ impl RpcService for EngineRpc {
                     .status(&p.terminal_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&status)
+            }
+            methods::SHARE_USAGE_HUB => {
+                let p: wavex_proto::ShareUsageHubParams = parse_params(params)?;
+                Box::pin(crate::agent_accounts::usage_hubs::share(
+                    &self.agent_accounts, &p.id, self.workspace.device_id(),
+                    async |payload| self.forward(&p.to_device_id, methods::ADD_USAGE_HUB, payload).await,
+                )).await
+            }
+            methods::GET_ACCOUNT_POLICIES => {
+                RpcReply::value(&serde_json::json!({"policies": self.agent_accounts.policies()}))
+            }
+            methods::SET_ACCOUNT_POLICY => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct SetPolicy {
+                    harness: wavex_proto::HarnessId,
+                    order: Option<Vec<String>>,
+                    on_limit: Option<wavex_proto::OnLimit>,
+                }
+                let p: SetPolicy = parse_params(params)?;
+                let policy = self.agent_accounts.set_policy(p.harness, p.order, p.on_limit)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&policy)
+            }
+            methods::WATCH_CHAT_LIMIT => {
+                let chat = params["chatId"].as_str().ok_or_else(|| RpcError::BadParams("Missing chatId".into()))?;
+                Ok(RpcReply::Stream(watch_stream(self.agent_accounts.watch_limit(chat))))
+            }
+            methods::RESOLVE_CHAT_LIMIT => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Resolve {
+                    chat_id: String,
+                    action: String,
+                    account_id: Option<String>,
+                }
+                let p: Resolve = parse_params(params)?;
+                Box::pin(self.sessions.resolve_limit(&p.chat_id, &p.action, p.account_id.as_deref()))
+                    .await.map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({"ok":true}))
             }
             methods::LIST_USAGE_HUBS
             | methods::ADD_USAGE_HUB
@@ -7339,8 +7476,10 @@ mod tests {
     #[test]
     fn usage_hubs_route_between_devices_but_are_not_exposed_to_agents() {
         for method in [
+            methods::GET_ACCOUNT_POLICIES, methods::SET_ACCOUNT_POLICY,
+            methods::WATCH_CHAT_LIMIT, methods::RESOLVE_CHAT_LIMIT,
             methods::LIST_USAGE_HUBS, methods::ADD_USAGE_HUB, methods::UPDATE_USAGE_HUB,
-            methods::REMOVE_USAGE_HUB, methods::USE_USAGE_HUB_RESET,
+            methods::REMOVE_USAGE_HUB, methods::USE_USAGE_HUB_RESET, methods::SHARE_USAGE_HUB,
         ] {
             assert!(forwardable(method));
             assert!(!wavex_rpc::peer_refused(method, &serde_json::json!({})));

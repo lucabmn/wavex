@@ -1476,6 +1476,55 @@ pub enum AuthState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AccountPolicy {
+    pub harness: HarnessId,
+    #[serde(default)]
+    pub order: Vec<String>,
+    #[serde(default)]
+    pub on_limit: OnLimit,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OnLimit {
+    #[default]
+    Ask,
+    Switch,
+    Wait,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LimitState {
+    Asking,
+    Waiting,
+    Switched,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextAccount {
+    pub account_id: String,
+    pub label: String,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatLimit {
+    pub chat_id: String,
+    pub harness: HarnessId,
+    pub account_id: String,
+    pub account_label: String,
+    pub resets_at: Option<i64>,
+    pub next: Option<NextAccount>,
+    pub state: LimitState,
+    pub wait_until: Option<i64>,
+    pub unsent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentAccount {
     pub id: String,
     pub harness: HarnessId,
@@ -1507,6 +1556,12 @@ pub struct AgentAccount {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageHub {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_error: Option<String>,
+    #[serde(default)]
+    pub chat_harnesses: Vec<HarnessId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_device_id: Option<String>,
     #[serde(default)]
     pub use_for_chats: bool,
     pub id: String,
@@ -1548,7 +1603,16 @@ pub struct ListUsageHubsParams {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ShareUsageHubParams {
+    pub id: String,
+    pub to_device_id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AddUsageHubParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_device_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_for_chats: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

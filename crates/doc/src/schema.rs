@@ -68,6 +68,8 @@ struct DocPartJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     questions: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_tool_use_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     resolved: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answers: Option<serde_json::Value>,
@@ -209,6 +211,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             ..Default::default()
         },
         MessagePart::Input {
+            parent_tool_use_id,
             id: _,
             request_id,
             questions,
@@ -217,6 +220,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
         } => DocPartJson {
             id: request_id.clone(),
             kind: "input".into(),
+            parent_tool_use_id: parent_tool_use_id.clone(),
             questions: Some(serde_json::to_value(questions)?),
             resolved: Some(*resolved),
             answers: answers.as_ref().map(serde_json::to_value).transpose()?,
@@ -308,6 +312,7 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             },
         },
         "input" => MessagePart::Input {
+            parent_tool_use_id: p.parent_tool_use_id,
             id: p.id.clone(),
             request_id: p.id,
             questions: p
@@ -1474,6 +1479,7 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         ("path", &doc_part.path),
         ("name", &doc_part.name),
         ("mimeType", &doc_part.mime_type),
+        ("parentToolUseId", &doc_part.parent_tool_use_id),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
@@ -2000,6 +2006,7 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
         ("path", &doc_part.path),
         ("name", &doc_part.name),
         ("mimeType", &doc_part.mime_type),
+        ("parentToolUseId", &doc_part.parent_tool_use_id),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
@@ -3006,6 +3013,7 @@ mod tests {
     #[test]
     fn resolve_input_stamps_the_part_in_place() {
         let input = |id: &str| MessagePart::Input {
+            parent_tool_use_id: None,
             id: id.into(),
             request_id: id.into(),
             questions: vec![],
@@ -3045,9 +3053,16 @@ mod tests {
     #[test]
     fn input_answers_round_trip_and_old_parts_read_as_unrecorded() {
         let answered = MessagePart::Input {
+            parent_tool_use_id: Some("spawn".into()),
             id: "r1".into(),
             request_id: "r1".into(),
-            questions: vec![],
+            questions: vec![wavex_proto::UserInputQuestion {
+                id: "q".into(),
+                options: vec!["Brief".into(), "Deep dive".into()],
+                option_details: Some(vec![None, Some("Details".into())]),
+                plan: Some("# Proposal".into()),
+                ..Default::default()
+            }],
             resolved: true,
             answers: Some(vec![wavex_proto::UserInputAnswer {
                 question_id: "q".into(),

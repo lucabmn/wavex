@@ -325,6 +325,7 @@ fn question_chip_reads_what_was_answered() {
         multi_select: false,
         prefill: None,
         multiline: false,
+        ..Default::default()
     };
     let chip = |questions: Vec<wavex_proto::UserInputQuestion>, resolved: bool, answers: Option<Vec<wavex_proto::UserInputAnswer>>| {
         let mut w = worker(390.0);
@@ -332,7 +333,7 @@ fn question_chip_reads_what_was_answered() {
             entries: vec![Arc::new(SessionMessageEntry {
                 id: "a".into(),
                 role: MessageRole::Assistant,
-                parts: vec![MessagePart::Input { id: "r1".into(), request_id: "r1".into(), questions, resolved, answers }],
+                parts: vec![MessagePart::Input { parent_tool_use_id: None, id: "r1".into(), request_id: "r1".into(), questions, resolved, answers }],
                 created_at: 0,
                 device_id: String::new(),
                 status: Some(MessageStatus::Complete),

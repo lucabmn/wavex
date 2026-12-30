@@ -306,12 +306,13 @@ async fn a_rejected_token_reprobes_after_codex_rotation_or_manual_retry_even_acr
     let save = |access: &str| write(&config.codex_auth_file(), &serde_json::json!({
         "tokens": {
             "id_token": jwt(serde_json::json!({"email":"a@example.com"})),
-            "access_token": access
+            "access_token": access,
+            "refresh_token": "grant"
         }
     }).to_string());
     save("old");
     let listed = accounts.list(true).await.unwrap();
-    assert!(rows(&listed, HarnessId::Codex)[0].usage_error.as_ref().unwrap().contains("sign in again"));
+    assert!(rows(&listed, HarnessId::Codex)[0].usage_error.as_ref().unwrap().contains("the next time codex runs"));
     let mut entries = lock(&accounts.inner.usage).clone();
     for entry in entries.values_mut() {
         entry.checked_at = 0;
