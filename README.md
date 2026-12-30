@@ -92,6 +92,22 @@ A Box stops when idle and starts again when you write. Deleting the chat deletes
 
 **Cubicle:** to run Boxes at [cubicle.sh](https://cubicle.sh) instead, add your own token in **Settings → Boxes**. Cubicle bills you for them. Logins, your Git sign-in and env files go there only after you turn that on.
 
+## More in a chat
+
+- **CLIProxyAPI hubs** you already run can show your plan limits and run Claude Code and Codex chats, also from a hub on another of your computers: **Settings → Providers → CLIProxyAPI hubs**.
+- **At a limit**, a chat asks, uses your next account or waits for the reset, in the account order you set under **Settings → Providers → At a limit**.
+- **Move to…** in a chat's menu continues the chat on another of your computers, in its own copy of the project there.
+- **Goals** (`/goal`) keep a chat working on its own until the goal is reached, within the turns you give it.
+- **Try on several models…** in a new chat's model picker runs one prompt on 2 to 4 models, each in its own copy of the project, and compares them side by side.
+- **Pull requests:** a chat can look after its pull request and react to checks, reviews and conflicts. An agent can review a pull request or a chat's changes, and a pull request reads in chapters, with an agent's guide if you ask for one. Wavex posts nothing to GitHub on its own.
+- **While an agent works**, Enter steers it at its next step and Alt+Enter queues your message for after the turn. **Settings → Shortcuts → Enter steers** swaps them.
+- **Routines** can start when something happens in a GitHub repository, not only on a schedule.
+- **Worktree environment** in a project's panel copies ignored files such as `.env` into each new worktree and starts what it needs before the agent does.
+- **Needs you** lets you answer questions, requests and plans without opening the chat.
+- **Edit a sent message** in place to take the chat back to that point. The chat as it was is kept, archived.
+
+See [RELEASE_NOTES_4.0.md](RELEASE_NOTES_4.0.md) for details.
+
 ## Multi-device sync (optional)
 
 Sign in to start an agent on one device and follow or drive it from another:
