@@ -1476,6 +1476,55 @@ pub enum AuthState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AccountPolicy {
+    pub harness: HarnessId,
+    #[serde(default)]
+    pub order: Vec<String>,
+    #[serde(default)]
+    pub on_limit: OnLimit,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OnLimit {
+    #[default]
+    Ask,
+    Switch,
+    Wait,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LimitState {
+    Asking,
+    Waiting,
+    Switched,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextAccount {
+    pub account_id: String,
+    pub label: String,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatLimit {
+    pub chat_id: String,
+    pub harness: HarnessId,
+    pub account_id: String,
+    pub account_label: String,
+    pub resets_at: Option<i64>,
+    pub next: Option<NextAccount>,
+    pub state: LimitState,
+    pub wait_until: Option<i64>,
+    pub unsent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentAccount {
     pub id: String,
     pub harness: HarnessId,

@@ -19,6 +19,8 @@ use crate::doc_host::{ChatDocHandle, DocHost};
 
 #[path = "session_activity.rs"]
 mod activity;
+#[path = "session_limits.rs"]
+mod limits;
 use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
@@ -348,12 +350,14 @@ struct RoutedSteer {
 
 #[derive(Debug, Clone)]
 struct Revival {
+    fresh: bool,
     stops_seen: u64,
     message_id: String,
     continuation: Option<String>,
 }
 
 struct Inner {
+    limits: OnceLock<crate::agent_accounts::limits::Accounts>,
     // Set before wiring the doc host on a deferred boot. Reads and sync
     // proceed while only writers of a still-interrupted turn have to wait.
     recovery: OnceLock<crate::startup::Recovery>,
@@ -569,6 +573,7 @@ impl SessionsEngine {
                 ipc_token_file: Mutex::new(None),
                 mcp_endpoint: Mutex::new(None),
                 viewers: Arc::default(),
+                limits: OnceLock::new(),
                 journal,
                 registry,
                 doc_host: Mutex::new(None),
@@ -1430,6 +1435,11 @@ impl SessionsEngine {
         request.disable_native_subagents = false;
         request.code_mode = false;
         request.wavex_mcp_only = false;
+        let pickup = message_id.as_deref().is_some_and(|id| self.inner.reviving(chat_id, id));
+        if !idle && !startup_retry && !pickup && spawn_attempt == 0 {
+            self.clear_limit(chat_id);
+            self.choose_account(chat_id, harness_id, &request).await;
+        }
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -1630,7 +1640,9 @@ impl SessionsEngine {
         let delegation = self.inner.delegation(chat_id);
 
         let mut resume_injected = false;
-        if request.resume.is_none() {
+        if revival.as_ref().is_some_and(|r| r.fresh) {
+            request.resume = None;
+        } else if request.resume.is_none() {
             let live = |id: &String| !self.inner.resume_was_rejected(chat_id, id);
             request.resume = self
                 .inner
@@ -1642,7 +1654,7 @@ impl SessionsEngine {
             resume_injected = request.resume.is_some();
         }
         let revival = revival.map(|mut revival| {
-            if request.resume.is_none() {
+            if request.resume.is_none() && !revival.fresh {
                 revival.continuation = None;
             }
             revival
@@ -1686,6 +1698,9 @@ impl SessionsEngine {
                         },
                     );
                 }
+                let feedback = (matches!(harness_id, HarnessId::Muse | HarnessId::Opencode | HarnessId::Mock)
+                    && wavex_proto::is_approval(&questions))
+                    .then(|| (turn_for_input.clone(), questions[0].clone()));
                 let _ = engine_tx.send(AgentEvent::InputRequested {
                     parent_tool_use_id,
                     request_id: request_id.clone(),
@@ -1695,7 +1710,14 @@ impl SessionsEngine {
                 let engine_tx = engine_tx.clone();
                 tokio::spawn(async move {
                     tokio::select! {
-                        answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
+                        answer = answer_rx => if let Ok(answer) = answer {
+                            if let Some((turn, q)) = feedback
+                                && let Some(message) = wavex_harness::approval::decline_message(&q, &answer)
+                            {
+                                turn.push_feedback(message);
+                            }
+                            let _ = tx.send(answer);
+                        },
                         _ = tx.closed() => {
                             lock(&pending).remove(&request_id);
                             let _ = engine_tx.send(AgentEvent::InputResolved {
@@ -2320,6 +2342,7 @@ impl SessionsEngine {
     }
 
     fn note_user_stop(&self, chat_id: &str) {
+        self.clear_limit(chat_id);
         *lock(&self.inner.user_stops)
             .entry(chat_id.to_string())
             .or_default() += 1;
@@ -2463,6 +2486,28 @@ impl SessionsEngine {
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.engine_tx.send(event).is_ok())
+    }
+
+    async fn continue_feedback(&self, chat: &str, harness: HarnessId, text: String, stops_seen: u64) {
+        if self.has_run(chat) || self.inner.user_stop_count(chat) != stops_seen
+            || self.inner.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
+        let Ok(handle) = self.doc_handle(chat) else { return };
+        let Ok(entries) = handle.doc().read_entries() else { return };
+        let Some(user) = entries.iter().rev().find(|e| e.role == MessageRole::User) else { return };
+        let Some((mut request, _)) = self.revival_request(chat, &text) else { return };
+        request.resume = None;
+        request.attachments.clear();
+        let fresh = self.inner.resume_for(chat, &request.cwd, harness).is_none()
+            && Inner::own_provider_session(handle.doc(), harness, &request.cwd).is_none();
+        lock(&self.inner.revivals).insert(chat.to_owned(), Revival {
+            fresh, stops_seen, message_id: user.id.clone(), continuation: Some(text),
+        });
+        if self.dispatch_with(chat, harness, request, Some(user.id.clone()), false, 0, Some(stops_seen)).await.is_err() {
+            self.inner.drop_revival(chat, &user.id);
+        }
     }
 
     pub fn respond_input(
@@ -2682,6 +2727,7 @@ impl SessionsEngine {
             lock(&self.inner.revivals).insert(
                 chat_id.clone(),
                 Revival {
+                    fresh: false,
                     stops_seen: self.inner.user_stop_count(&chat_id),
                     message_id: user_id.clone(),
                     continuation,
@@ -6740,6 +6786,12 @@ async fn drive_run(
     let device_id = inner.device_id.clone();
     let harness_id = harness.id();
     let initial_model = request.model.clone();
+    let limit_accounts = inner.limits.get().and_then(|weak| weak.upgrade());
+    let limits = limit_accounts.as_ref().filter(|_| {
+        limits::supported(harness_id) && !wavex_harness::approval::held(&request)
+    });
+    let mut account = None;
+    let mut sent_model = initial_model.clone();
     let begin_usage = || inner.usage.get().map(|ledger| {
         let agent = inner.workspace().and_then(|ws| ws.chat(&chat_id).ok().flatten())
             .and_then(|chat| chat.agent_id);
@@ -6916,12 +6968,20 @@ async fn drive_run(
         request.prompt = continuation;
     }
     let mut carried_history = false;
+    if resume_state.revival.as_ref().is_some_and(|r| r.fresh)
+        && let Some(prompt) = inner.recovery_history_prompt(
+            &doc, harness_id, &request.prompt, Some(&resume_state.user_message_id),
+        )
+    {
+        request.prompt = prompt;
+        carried_history = true;
+    }
     let mut run_session: Option<(String, String)> = None;
     let provider = match request.resume.as_deref() {
         None => ProviderSession::Fresh,
         resumed => ProviderSession::Continued(resumed),
     };
-    if !resume_state.idle
+    if !resume_state.idle && !carried_history
         && let Some(prompt) = inner.fork_history_prompt(
             &chat_id,
             &doc,
@@ -7116,10 +7176,11 @@ async fn drive_run(
                         path.to_string_lossy().into_owned(),
                     );
                 }
-                let prepared = inner
-                    .registry
-                    .prepare_run(harness_id, Some(&chat_id), &mut wire_request)
-                    .await;
+                let prepared = inner.registry.prepare_run(harness_id, Some(&chat_id), &mut wire_request).await;
+                if let Some(accounts) = limits {
+                    account = accounts.active_id(harness_id, &chat_id).await;
+                    sent_model = wire_request.model.clone();
+                }
                 if prepared.is_ok() {
                     if let Some(turn) = &mut usage { turn.prepared(); }
                     let now = inner.registry.run_credential(harness_id, Some(&chat_id)).await;
@@ -7198,6 +7259,18 @@ async fn drive_run(
                 .started
                 .store(true, std::sync::atomic::Ordering::Release);
             stream
+        }
+        // Some adapters reject the initial prompt before returning a stream.
+        // Settle those limits through the same path as a failed turn.
+        Err(err) if limits.is_some() && !resume_state.idle && wavex_harness::PlanLimit::text(
+            &err.to_string(), account.as_deref().is_some_and(crate::agent_accounts::usage_hubs::is_hub),
+        ).is_some() => {
+            futures::stream::once(async move {
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Errored, result: None,
+                    error: Some(err.to_string()), session_id: None,
+                })
+            }).boxed()
         }
         Err(err)
             if !resume_state.idle
@@ -7421,6 +7494,9 @@ async fn drive_run(
         std::collections::HashMap::new();
     let mut last_subagent_activity: Option<tokio::time::Instant> = None;
 
+    let mut plan_limit = None;
+    let mut feedback = None;
+    let mut limit_text = None;
     let mut final_completed_turn = None;
     let mut final_outcome = None;
     let final_status = loop {
@@ -8436,7 +8512,33 @@ async fn drive_run(
         }
         inner.update_open_tools_wait_state(&chat_id, open_tools.len());
 
-        if resume_state.resume_injected
+        if let Some(accounts) = limits {
+            let hub = account.as_deref().is_some_and(crate::agent_accounts::usage_hubs::is_hub);
+            match &event {
+                AgentEvent::Error { message } => limit_text = wavex_harness::PlanLimit::text(message, hub),
+                AgentEvent::Done { status, error, .. } => {
+                    let signal = turn.take_plan_limit();
+                    if *status == DoneStatus::Completed && turn_was_active && !interrupted {
+                        accounts.limit_success(&chat_id, harness_id, account.as_deref().unwrap_or("live"));
+                    }
+                    if *status == DoneStatus::Errored && !interrupted {
+                        plan_limit = signal.or_else(|| match error {
+                            Some(text) => wavex_harness::PlanLimit::text(text, hub),
+                            None => limit_text,
+                        });
+                    }
+                    limit_text = None;
+                }
+                _ => {}
+            }
+        }
+        if let AgentEvent::Done { status, .. } = &event {
+            let changes = turn.take_feedback();
+            if !interrupted && *status != DoneStatus::Interrupted {
+                feedback = changes;
+            }
+        }
+        if feedback.is_none() && plan_limit.is_none() && resume_state.resume_injected
             && !resume_state.idle
             && !resume_state.startup_retry
             && !saw_session_started
@@ -8881,7 +8983,7 @@ async fn drive_run(
             }
             let stopped_in_place =
                 *status == DoneStatus::Interrupted && stops_turn_in_place && !interrupted;
-            let stays_alive = (*status == DoneStatus::Completed || stopped_in_place)
+            let stays_alive = feedback.is_none() && (*status == DoneStatus::Completed || stopped_in_place)
                 && steerable
                 && !interrupted
                 && !inner.registry.update_pending(harness_id);
@@ -9171,6 +9273,14 @@ async fn drive_run(
     lock(&inner.wait_state).remove(&chat_id);
     inner.set_blocked_on_wait(&chat_id, false);
 
+    let engine = SessionsEngine { inner: inner.clone() };
+    let pending_limit = if let (Some(accounts), Some(hit)) = (limits, plan_limit)
+        && !interrupted && !inner.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+    {
+        engine.prepare_limit(accounts, &chat_id, harness_id, account, sent_model, hit).await
+    } else {
+        None
+    };
     let orphans: Vec<RoutedSteer> = {
         let mut runs = lock(&inner.runs);
         if runs.get(&chat_id).is_some_and(|h| h.run_id == run_id)
@@ -9200,6 +9310,13 @@ async fn drive_run(
     } else {
         orphans
     };
+    if orphans.is_empty() && let Some(pending) = pending_limit {
+        engine.finish_limit(pending, resume_state.stops_seen).await;
+    } else if orphans.is_empty() && !interrupted
+        && let Some(text) = feedback.or_else(|| turn.take_feedback())
+    {
+        engine.continue_feedback(&chat_id, harness_id, text, resume_state.stops_seen).await;
+    }
     if !orphans.is_empty() {
         let engine = SessionsEngine {
             inner: inner.clone(),
@@ -9836,6 +9953,75 @@ mod tests {
             system_instructions: None,
             disable_native_subagents: false,
         }
+    }
+
+    struct DeclineAndExit(Arc<Mutex<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl wavex_harness::Harness for DeclineAndExit {
+        fn id(&self) -> HarnessId { HarnessId::Mock }
+        fn display_name(&self) -> &str { "Fixture" }
+        fn supports_steering(&self) -> bool { false }
+        fn steering_mode(&self) -> wavex_proto::SteeringMode { wavex_proto::SteeringMode::TurnBoundary }
+        fn reasoning_levels(&self) -> &[wavex_proto::ReasoningLevel] { &[] }
+        async fn models(&self) -> Result<Vec<wavex_proto::Model>, wavex_harness::HarnessError> { Ok(vec![]) }
+
+        async fn run(
+            &self, request: wavex_proto::RunRequest, controls: wavex_harness::RunControls,
+        ) -> Result<futures::stream::BoxStream<'static, Result<wavex_proto::AgentEvent, wavex_harness::HarnessError>>, wavex_harness::HarnessError> {
+            lock(&self.0).push(request.prompt);
+            let first = lock(&self.0).len() == 1;
+            Ok(Box::pin(futures::stream::once(async move {
+                if first {
+                    let question = wavex_harness::approval::edit("Fixture", &["file"]);
+                    let answers = (controls.request_input)(vec![question.clone()]).await.unwrap();
+                    assert!(!wavex_harness::approval::approved(&question, &answers));
+                }
+                Ok(wavex_proto::AgentEvent::Done {
+                    status: wavex_proto::DoneStatus::Completed,
+                    result: None, error: None, session_id: Some("session".into()),
+                })
+            })))
+        }
+    }
+
+    #[tokio::test]
+    async fn refusal_words_reach_a_new_run_once_when_the_agent_exits_after_declining() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let registry = crate::HarnessRegistry::new();
+        registry.register(Arc::new(DeclineAndExit(calls.clone())));
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(dir.path()).unwrap(), Arc::new(registry), HarnessId::Mock, None,
+        ).unwrap();
+        core.workspace.create_chat("chat", None, Some(&core.device_id), None, None).unwrap();
+        let mut r = request();
+        r.auto_approve = false;
+        r.model = None;
+        r.cwd = dir.path().to_string_lossy().into_owned();
+        r.harness = Some(HarnessId::Mock);
+        core.sessions.dispatch("chat", HarnessId::Mock, r, Some("original".into())).await.unwrap();
+        let handle = core.doc_host.open("chat").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let mut answered = false;
+            while lock(&calls).len() < 2 || core.sessions.has_run("chat") {
+                if !answered {
+                    for part in handle.doc().read_entries().unwrap().into_iter().flat_map(|e| e.parts) {
+                        if let wavex_doc::MessagePart::Input { request_id, questions, .. } = part {
+                            answered = core.sessions.respond_input("chat", &request_id, vec![wavex_proto::UserInputAnswer {
+                                question_id: questions[0].id.clone(), labels: vec!["No".into(), "Review first".into()],
+                            }]).unwrap();
+                        }
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        let observed = lock(&calls).clone();
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[1].matches("Review first").count(), 1);
+        assert_eq!(handle.doc().read_entries().unwrap().iter().filter(|e| e.role == wavex_doc::MessageRole::User).count(), 1);
+        core.sessions.shutdown().await;
     }
 
     struct IdleStartupFixture {

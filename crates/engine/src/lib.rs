@@ -531,6 +531,9 @@ impl EngineCore {
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
         agent_accounts.install_hub_ports(&workspace, previews.clone());
+        if workspace.team_device().is_none() && !wavex_proto::team::is_team_owner(workspace.owner()) {
+            sessions.install_limits(agent_accounts.clone());
+        }
         let runtime = edge.as_ref().filter(|_| profile.scope() != WorkspaceScope::Local
             && workspace.team_device().is_none() && !wavex_proto::is_chat_machine(&device_id)
             && !wavex_proto::is_enrolled_computer(&device_id)).map(|edge| {

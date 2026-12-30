@@ -60,10 +60,34 @@ pub struct TurnControl {
     background: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     processes: std::sync::Arc<background::BackgroundWork>,
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    feedback: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    plan_limit: std::sync::Arc<std::sync::Mutex<Option<PlanLimit>>>,
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
+mod plan_limit;
+pub use plan_limit::PlanLimit;
+
 impl TurnControl {
+    pub fn push_feedback(&self, message: String) {
+        self.feedback.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(message);
+    }
+
+    // The adapter gets first chance to continue in place. If it exits, the
+    // sessions engine can still deliver an unclaimed refusal on resume.
+    pub fn take_feedback(&self) -> Option<String> {
+        let messages = std::mem::take(&mut *self.feedback.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        (!messages.is_empty()).then(|| messages.join("\n"))
+    }
+
+    pub fn set_plan_limit(&self, limit: Option<PlanLimit>) {
+        *self.plan_limit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = limit;
+    }
+
+    pub fn take_plan_limit(&self) -> Option<PlanLimit> {
+        self.plan_limit.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
     pub fn enable_generation_scoped_stop(&self) {
         self.generation_scoped_stop
             .store(true, std::sync::atomic::Ordering::Release);

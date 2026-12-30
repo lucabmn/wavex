@@ -469,6 +469,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn account_policy_and_limit_resolution_are_for_people_only() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        let change = json!({"harness":"codex","order":["b","a"],"onLimit":"switch"});
+        for (method, args) in [
+            (methods::SET_ACCOUNT_POLICY, change.clone()),
+            (methods::RESOLVE_CHAT_LIMIT, json!({"chatId":"c","action":"cancel"})),
+        ] {
+            let err = with_caller(agent("worker"), rpc.handle(method, args)).await.err().unwrap();
+            assert!(err.to_string().contains("Only the person"));
+        }
+        let wavex_rpc::RpcReply::Value(result) = rpc.handle(methods::SET_ACCOUNT_POLICY, change.clone()).await.unwrap()
+            else { panic!("policy") };
+        assert_eq!(result, change);
+        let wavex_rpc::RpcReply::Value(result) = rpc.handle(methods::GET_ACCOUNT_POLICIES, json!({})).await.unwrap()
+            else { panic!("policies") };
+        assert_eq!(result, json!({"policies":[change]}));
+        assert!(wavex_proto::capabilities::CURRENT.contains(&"chat-limits-v1"));
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn an_agent_cannot_grant_session_permission_by_queue_or_relay() {
         let (_temp, core) = core().await;
         let rpc = core.rpc_service();

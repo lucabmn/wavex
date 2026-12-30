@@ -139,6 +139,20 @@ impl Stored {
 
     fn account(&self, harness: HarnessId) -> AgentAccount {
         let name = format!("CLIProxyAPI · {}", self.snapshot.name);
+        // A pool has room while any enabled upstream account has room.
+        let now = now_ms();
+        let upstreams = self.snapshot.accounts.iter().filter(|a| a.harness == Some(harness) && !a.disabled);
+        let full = |w: &wavex_proto::AgentUsageWindow| w.used_fraction >= 1.0
+            && w.resets_at.is_none_or(|t| t.timestamp_millis() > now);
+        let blocked: Option<Vec<_>> = upstreams.clone().map(|a| {
+            a.usage_windows.iter().filter(|w| full(w)).max_by_key(|w| w.resets_at).cloned()
+        }).collect();
+        let usage_windows = blocked.unwrap_or_default().into_iter()
+            .min_by_key(|w| (w.resets_at.is_none(), w.resets_at)).into_iter().collect();
+        // Only a successful reading with room can clear an undated 429.
+        let usage_fetched_at = upstreams.filter(|a| a.usage_error.is_none()
+            && !a.usage_windows.is_empty() && !a.usage_windows.iter().any(full))
+            .filter_map(|a| a.usage_fetched_at).max();
         AgentAccount {
             id: self.account_id(harness),
             harness,
@@ -151,9 +165,9 @@ impl Stored {
             auth_kind: Some(AgentAuthKind::ApiKey),
             switchable: true,
             plan_label: None,
-            usage_windows: vec![],
+            usage_windows,
             codex_reset_credits: None,
-            usage_fetched_at: None,
+            usage_fetched_at,
             usage_error: None,
             organization: None,
             saved_at: None,
@@ -456,6 +470,10 @@ impl AgentAccounts {
         result.map_err(|e| crate::EngineError::Other(e.into()))
     }
 
+    pub(in crate::agent_accounts) async fn active_hub_id(&self, harness: HarnessId) -> Option<String> {
+        self.selected_hub(harness, None, None).await.ok()?.map(|entry| entry.account_id(harness))
+    }
+
     async fn selected_hub(
         &self,
         harness: HarnessId,
@@ -508,6 +526,26 @@ impl AgentAccounts {
         };
         let (hosted, catalog) = self.catalog(harness).await;
         Ok(Some(models::rows(harness, entry.ids(harness), hosted.as_ref(), &catalog)))
+    }
+
+    pub(in crate::agent_accounts) async fn model_for_account(
+        &self, harness: HarnessId, account: &str, model: Option<&str>,
+    ) -> Option<String> {
+        let (hosted, catalog) = self.catalog(harness).await;
+        let models = if is_hub(account) {
+            let entry = self.selected_hub(harness, Some(account), Some(AUTO_MS)).await.ok()??;
+            if entry.snapshot.chat_error.is_some() {
+                return None;
+            }
+            models::rows(harness, entry.ids(harness), hosted.as_ref(), &catalog)
+        } else {
+            catalog
+        };
+        let row = match model.filter(|s| !s.is_empty()) {
+            Some(id) => models::resolve(&models, id, hosted.as_ref())?,
+            None => models.iter().find(|m| m.default).or_else(|| models.first())?,
+        };
+        Some(row.id.clone())
     }
 
     async fn catalog(&self, harness: HarnessId) -> (Option<crate::hosted_models::HostedHarness>, Vec<Model>) {

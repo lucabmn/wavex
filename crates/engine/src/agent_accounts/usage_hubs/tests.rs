@@ -1050,3 +1050,130 @@ fn hub_gpt_versions_are_numeric_and_inherit_the_closest_lower_ladder() {
     assert_eq!(rows[1].reasoning_levels, rows[2].reasoning_levels);
     assert!(!rows[1].reasoning_levels.is_empty());
 }
+
+#[tokio::test]
+async fn hub_limit_matches_model_aliases_and_recovers_on_a_fresh_pool_reading() {
+    use wavex_proto::HarnessId::ClaudeCode;
+    let (dir, hubs) = store();
+    let server = MockServer::start(|_, path, _| match path {
+        "/v8/management/credentials" => reply(json!({"files":[]})),
+        "/v1/models" => reply(json!({"data":[{"id":"provider/claude-opus-5-5-20251101"}]})),
+        _ => panic!("unexpected route"),
+    }).await;
+    rpc(&hubs, methods::ADD_USAGE_HUB, json!({
+        "url":server.base, "managementKey":KEY, "clientKey":CLIENT, "useForChats":true
+    })).await.unwrap();
+    let accounts = AgentAccounts::new(super::super::AgentAccountsConfig::isolated(dir.path()));
+    accounts.inner.hubs.set(hubs.clone()).ok().unwrap();
+    accounts.published(Ok(Default::default())).unwrap();
+    let hub = accounts.active_id(ClaudeCode, "chat").await.unwrap();
+    accounts.set_policy(ClaudeCode, Some(vec![hub.clone()]), None).unwrap();
+    let next = accounts.candidate(ClaudeCode, Some("claude-opus-5-5"), &[], None).await.unwrap();
+    assert_eq!(next.account_id, hub);
+    assert_eq!(next.model, "provider/claude-opus-5-5-20251101");
+    assert!(accounts.candidate(ClaudeCode, Some("claude-haiku-4-5"), &[], None).await.is_none());
+    accounts.record_limit("chat", ClaudeCode, Some(hub.clone()), Some(next.model),
+        "message".into(), true, None).await.unwrap();
+    assert!(accounts.candidate(ClaudeCode, None, &[], None).await.is_some());
+    assert_eq!(accounts.blocked(ClaudeCode, &hub), Some(None));
+    let mut upstream = wavex_proto::UsageHubAccount {
+        harness: Some(ClaudeCode), usage_fetched_at: Some(now_ms() + 1),
+        usage_windows: vec![serde_json::from_value(json!({"label":"session","usedFraction":1.0})).unwrap()],
+        ..Default::default()
+    };
+    hubs.entries.lock().await[0].snapshot.accounts = vec![upstream.clone()];
+    assert!(accounts.candidate(ClaudeCode, None, &[], None).await.is_some());
+    assert_eq!(accounts.blocked(ClaudeCode, &hub), Some(None));
+    upstream.usage_windows[0].used_fraction = 0.2;
+    hubs.entries.lock().await[0].snapshot.accounts.push(upstream);
+    assert!(accounts.candidate(ClaudeCode, None, &[], None).await.is_some());
+    assert_eq!(accounts.blocked(ClaudeCode, &hub), None);
+}
+
+struct HubRetry(String);
+
+#[async_trait::async_trait]
+impl wavex_harness::Harness for HubRetry {
+    fn id(&self) -> wavex_proto::HarnessId { wavex_proto::HarnessId::ClaudeCode }
+    fn display_name(&self) -> &str { "Fixture" }
+    fn supports_steering(&self) -> bool { false }
+    fn steering_mode(&self) -> wavex_proto::SteeringMode { wavex_proto::SteeringMode::TurnBoundary }
+    fn reasoning_levels(&self) -> &[wavex_proto::ReasoningLevel] { &[] }
+    async fn models(&self) -> std::result::Result<Vec<wavex_proto::Model>, wavex_harness::HarnessError> { Ok(vec![]) }
+
+    async fn run(
+        &self, request: wavex_proto::RunRequest, controls: wavex_harness::RunControls,
+    ) -> std::result::Result<
+        futures::stream::BoxStream<'static, std::result::Result<wavex_proto::AgentEvent, wavex_harness::HarnessError>>,
+        wavex_harness::HarnessError,
+    > {
+        use wavex_proto::{AgentEvent, DoneStatus};
+        let base = &request.env["ANTHROPIC_BASE_URL"];
+        assert_eq!(base, &self.0);
+        let response = reqwest::Client::builder().no_proxy().build().unwrap()
+            .post(format!("{base}/v1/messages")).body(request.prompt).send().await.unwrap();
+        let limited = response.status().as_u16() == 429;
+        if limited && response.text().await.unwrap() == "dated" {
+            controls.turn.set_plan_limit(Some(wavex_harness::PlanLimit { resets_at: Some(now_ms() + 120_000) }));
+        }
+        Ok(Box::pin(futures::stream::once(async move {
+            Ok(AgentEvent::Done {
+                status: if limited { DoneStatus::Errored } else { DoneStatus::Completed },
+                error: limited.then(|| "HTTP 429".into()), result: None, session_id: None,
+            })
+        })))
+    }
+}
+
+#[tokio::test]
+async fn hub_without_usage_accepts_a_new_message_after_429_even_before_a_known_reset() {
+    use wavex_proto::HarnessId::ClaudeCode;
+    let dir = tempfile::tempdir().unwrap();
+    let requests = std::sync::atomic::AtomicUsize::new(0);
+    let server = MockServer::start(move |_, path, _| match path {
+        "/v8/management/credentials" => reply(json!({"files":[]})),
+        "/v1/models" => reply(json!({"data":[{"id":"claude-opus-5-5"}]})),
+        "/v1/messages" => match requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => (429, "undated".into()),
+            2 => (429, "dated".into()),
+            _ => reply(json!({})),
+        },
+        _ => panic!("unexpected route"),
+    }).await;
+    let registry = crate::HarnessRegistry::new();
+    registry.register(Arc::new(HubRetry(server.base.clone())));
+    let core = crate::EngineCore::assemble_with_profile(
+        crate::EngineProfile::local(dir.path()).unwrap(), Arc::new(registry), ClaudeCode, None,
+    ).unwrap();
+    core.workspace.create_chat("chat", None, Some(&core.device_id), None, None).unwrap();
+    let accounts = &core.agent_accounts;
+    rpc(hubs(accounts).await.unwrap(), methods::ADD_USAGE_HUB, json!({
+        "url":server.base, "managementKey":KEY, "clientKey":CLIENT, "useForChats":true
+    })).await.unwrap();
+    accounts.published(Ok(Default::default())).unwrap();
+    let hub = accounts.active_id(ClaudeCode, "chat").await.unwrap();
+    let mut watch = accounts.watch_limit("chat");
+    for (i, prompt) in ["undated", "retry", "dated", "retry again"].into_iter().enumerate() {
+        let request = serde_json::from_value(json!({
+            "harness":"claude-code", "prompt":prompt, "cwd":dir.path(), "model":"claude-opus-5-5",
+            "sandbox":"workspace-write", "resume":null, "reasoning":null
+        })).unwrap();
+        core.sessions.dispatch("chat", ClaudeCode, request, Some(format!("m{i}"))).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            if i % 2 == 0 {
+                let limited = watch.wait_for(Option::is_some).await.unwrap().clone().unwrap();
+                assert_eq!(limited.resets_at.is_some(), i == 2);
+                assert_eq!(accounts.blocked(ClaudeCode, &hub), Some(limited.resets_at));
+            }
+            while core.sessions.has_run("chat") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(server.hits("POST /v1/messages"), i + 1);
+        if i % 2 == 1 {
+            assert_eq!(accounts.blocked(ClaudeCode, &hub), None);
+            assert!(accounts.limit("chat").is_none());
+        }
+    }
+    core.sessions.shutdown().await;
+}
