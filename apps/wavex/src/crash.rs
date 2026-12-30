@@ -139,8 +139,16 @@ pub fn install_panic_hook() {
     }));
 }
 
+fn unreachable_ice_packet(target: &str, message: &str) -> bool {
+    target.starts_with("webrtc")
+        && message.contains("Failed to write packet")
+        && (message.contains("os error 10051")
+            || message.contains("Network is unreachable")
+            || message.contains("unreachable network"))
+}
+
 fn on_tracing_error(record: &ErrorLogRecord<'_>) {
-    if IN_PANIC_HOOK.with(Cell::get) {
+    if IN_PANIC_HOOK.with(Cell::get) || unreachable_ice_packet(record.target, record.message) {
         return;
     }
     let already_in = IN_ERROR_SINK.with(|flag| flag.replace(true));
@@ -529,6 +537,14 @@ fn scrub_secret_prefix(input: &str, prefix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreachable_ice_routes_are_not_engine_crashes() {
+        let packet = "Failed to write packet: unreachable network (os error 10051)";
+        assert!(unreachable_ice_packet("webrtc_ice::agent", packet));
+        assert!(!unreachable_ice_packet("engine", packet));
+        assert!(!unreachable_ice_packet("webrtc_ice::agent", "Failed to write packet: corrupt"));
+    }
 
     #[test]
     fn scrubs_paths_and_tokens() {

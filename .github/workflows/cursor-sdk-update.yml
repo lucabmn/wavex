@@ -43,6 +43,13 @@ jobs:
 
           The Cursor compatibility workflow checks the actual SDK's token refresh, stream authentication invalidation, and transient exchange recovery, plus harness steering and session recovery regressions. Review SDK API changes and the dispatched workflow result before merging. This PR is never automatically merged.
           BODY
-            gh pr create --base main --head "$branch" --title 'chore(cursor): update pinned SDK' --body-file "$RUNNER_TEMP/cursor-sdk-pr.md"
+            if result=$(gh pr create --base main --head "$branch" --title 'chore(cursor): update pinned SDK' --body-file "$RUNNER_TEMP/cursor-sdk-pr.md" 2>&1); then
+              echo "$result"
+            elif [[ "$result" == *"GitHub Actions is not permitted to create or approve pull requests"* ]]; then
+              echo "::notice::Repository settings prevent automatic PR creation. Open the pushed branch at ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/main...$branch?expand=1"
+            else
+              echo "$result" >&2
+              exit 1
+            fi
           fi
           gh workflow run cursor-compatibility.yml --ref "$branch"
