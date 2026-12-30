@@ -488,7 +488,8 @@ local function banked(c: CardProps, row: State<Account>): Node
 			end
 			return nil
 		end,
-		lead = ui.div { tooltip = Tooltip { explain }, ui.presence(lead, function(kind: string): Node
+		lead = ui.div { tooltip = Tooltip { explain },
+			ui.presence(lead, function(kind: string): Node
 			if kind == "using" then
 				return M.disc(progress.ProgressRing { size = 16, tone = "neutral", label = locale.s("ds.provider_card.reset_using") })
 			elseif kind == "danger" then
