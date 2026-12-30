@@ -1313,20 +1313,12 @@ mod tests {
         assert_eq!(persistence.writes.load(Ordering::Relaxed), 1, "a full write replaced the loaded base");
     }
 
-    #[test]
-    fn a_streaming_chat_is_saved_whole_only_when_quiet_or_at_the_hard_cap() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
+    #[tokio::test(start_paused = true)]
+    async fn a_streaming_chat_is_saved_whole_only_when_quiet_or_at_the_hard_cap() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(DocsStore::open(dir.path()).unwrap());
         let doc = Arc::new(SessionDoc::init("stream").unwrap());
-        let persistence = {
-            let _guard = runtime.enter();
-            ChatPersistence::new(&doc, store.clone(), "stream".into(), 0)
-        };
+        let persistence = ChatPersistence::new(&doc, store.clone(), "stream".into(), 0);
         let mut cursor = 0u64;
         let mut seed = 0x51_7cc1_b727_220a_95u64;
         let mut tick = |cursor: &mut u64| {
@@ -1343,23 +1335,24 @@ mod tests {
             doc.doc().commit();
             *cursor += 1;
             persistence.applied(*cursor, false);
-            std::thread::sleep(Duration::from_millis(100));
         };
         let whole = || persistence.writes.load(Ordering::Relaxed);
         tick(&mut cursor);
-        std::thread::sleep(Duration::from_millis(1_300));
+        tokio::time::sleep(SAVE_INTERVAL + Duration::from_millis(100)).await;
         let first = whole();
         assert_eq!(first, 1);
         for _ in 0..80 {
             tick(&mut cursor);
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(persistence.compaction_due.load(Ordering::Acquire), "the fixture never passed the budget");
         assert_eq!(whole(), first, "a whole save landed while commits kept arriving");
-        std::thread::sleep(QUIET_FOR_COMPACTION + Duration::from_millis(1_500));
+        tokio::time::sleep(SAVE_INTERVAL + QUIET_FOR_COMPACTION + Duration::from_millis(100)).await;
         assert_eq!(whole(), first + 1, "the deltas weren't folded in when the chat went quiet");
         assert_eq!(store.snapshot_delta_stats("stream").unwrap(), (0, 0));
         for _ in 0..320 {
             tick(&mut cursor);
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(whole() >= first + 2, "the hard cap didn't force a whole save");
         persistence.compact_sync();
@@ -1368,7 +1361,6 @@ mod tests {
         loaded.import(&bytes).unwrap();
         assert_eq!(loaded.get_deep_value(), doc.doc().get_deep_value());
         assert_eq!(last, cursor);
-        drop(runtime);
     }
 
     #[test]

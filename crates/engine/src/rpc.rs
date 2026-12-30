@@ -64,6 +64,8 @@ struct ListModelsParams {
     #[serde(default)]
     native_only: bool,
     #[serde(default)]
+    wait_for_discovery: bool,
+    #[serde(default)]
     force: bool,
 }
 
@@ -504,6 +506,8 @@ struct ListAgentAccountsParams {
     refresh_hub_models: bool,
     #[serde(default)]
     force_usage: Option<bool>,
+    #[serde(default)]
+    retry_rejected: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3964,6 +3968,7 @@ impl RpcService for EngineRpc {
                     self.agent_accounts.model_sources(p.harness, self.repos.data_dir()),
                     harness,
                     p.force,
+                    p.wait_for_discovery,
                     Some(lease),
                 )
                 .await
@@ -6320,10 +6325,11 @@ impl RpcService for EngineRpc {
                 if p.refresh_hub_models || p.force_usage == Some(true) {
                     self.agent_accounts.refresh_hub_models().await;
                 }
-                let snapshot = self
-                    .agent_accounts
-                    .list(p.force_usage.unwrap_or(false))
-                    .await
+                let snapshot = if p.retry_rejected {
+                    self.agent_accounts.retry_usage().await
+                } else {
+                    self.agent_accounts.list(p.force_usage.unwrap_or(false)).await
+                }
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&snapshot)
             }

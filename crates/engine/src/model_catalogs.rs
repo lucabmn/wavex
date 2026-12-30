@@ -135,7 +135,7 @@ pub(crate) async fn list_with_lease(
     force: bool,
     lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
 ) -> Result<Vec<Model>, HarnessError> {
-    list_with_sources(root, Vec::new(), harness, force, lease).await
+    list_with_sources(root, Vec::new(), harness, force, false, lease).await
 }
 
 pub(crate) async fn list_with_sources(
@@ -143,6 +143,7 @@ pub(crate) async fn list_with_sources(
     mut sources: Vec<Box<dyn PickerSource>>,
     harness: Arc<dyn Harness>,
     force: bool,
+    wait_for_discovery: bool,
     lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
 ) -> Result<Vec<Model>, HarnessError> {
     let root = root.to_path_buf();
@@ -165,7 +166,7 @@ pub(crate) async fn list_with_sources(
         };
         let providers = provider_rows(&mut sources, force);
         let (result, _, api) = tokio::join!(
-            list_inner(&root, harness.clone(), context.as_ref(), force, lease),
+            list_inner(&root, harness.clone(), context.as_ref(), force, wait_for_discovery, lease),
             refresh,
             providers,
         );
@@ -225,6 +226,7 @@ async fn list_inner(
     harness: Arc<dyn Harness>,
     context: Option<&ModelContext>,
     force: bool,
+    wait_for_discovery: bool,
     lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,
 ) -> Result<ModelCatalog, HarnessError> {
     let Some(context) = context else {
@@ -265,7 +267,7 @@ async fn list_inner(
             result
         }
     });
-    let result = if disk.is_some() && !force {
+    let result = if disk.is_some() && !force && !wait_for_discovery {
         tokio::time::timeout(Duration::from_millis(100), &mut refresh)
             .await
             .ok()
@@ -286,6 +288,10 @@ async fn list_inner(
                 return Err(CatalogFailure::from(error).into());
             }
         }
+        None => ModelCatalog {
+            models: disk.expect("only cached lookups have a deadline"),
+            source: "cache",
+        },
         result => {
             tracing::warn!(error = ?result, binary_path = %context.binary_path.display(), binary_version = ?context.binary_version, "Model discovery unavailable");
             match disk {
@@ -448,7 +454,7 @@ mod tests {
         new.label.clear();
         rows.push(new);
         let source = Offline(crate::model_source::ModelList::default(), rows);
-        let actual = list_with_sources(dir.path(), vec![Box::new(source)], probe, true, None)
+        let actual = list_with_sources(dir.path(), vec![Box::new(source)], probe, true, false, None)
             .await
             .unwrap();
         assert_eq!(actual.len(), 2);
@@ -594,6 +600,21 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert_eq!(read(&path, &context), Some(models()));
     }
+    #[tokio::test]
+    async fn picker_waits_for_late_discovery_without_forcing_a_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = Probe::new();
+        let context = probe.model_context().unwrap().unwrap();
+        let path = location(dir.path(), probe.as_ref(), &context);
+        let mut old = models();
+        old[0].id = "previous".into();
+        save(&path, &context, &old).unwrap();
+        probe.delay.store(true, SeqCst);
+        let fresh = list_with_sources(dir.path(), vec![], probe.clone(), false, true, None).await.unwrap();
+        assert_eq!(fresh, models());
+        assert!(!probe.forced.load(SeqCst));
+    }
+
     #[tokio::test]
     async fn a_forced_list_waits_for_the_probe_over_the_kept_one() {
         let dir = tempfile::tempdir().unwrap();
