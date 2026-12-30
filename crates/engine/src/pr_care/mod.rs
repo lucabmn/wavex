@@ -2,6 +2,7 @@
 mod api;
 pub(crate) mod github;
 mod reviews;
+mod guide;
 #[cfg(test)]
 mod tests;
 
@@ -154,6 +155,7 @@ struct Data {
     links: BTreeMap<String, Link>,
     projects: HashMap<String, Value>,
     reviews: Vec<Value>,
+    guides: Vec<Value>,
     locations: HashMap<String,Value>,
     reviewed: HashMap<String,String>,
 }
@@ -161,11 +163,19 @@ struct Data {
 impl Default for Data {
     fn default() -> Self {
         Self { defaults: settings(), links: Default::default(), projects: Default::default(),
-            reviews: vec![], locations: Default::default(), reviewed: Default::default() }
+            reviews: vec![], guides: vec![], locations: Default::default(), reviewed: Default::default() }
     }
 }
 
 impl Data {
+    fn runs(&self) -> impl Iterator<Item=&Value> {
+        self.reviews.iter().chain(&self.guides)
+    }
+
+    fn running_mut(&mut self, id: &str) -> Option<&mut Value> {
+        self.reviews.iter_mut().chain(&mut self.guides).find(|r| r["id"] == id && r["state"] == "running")
+    }
+
     fn owner(&self, pr: &Value) -> Option<String> {
         self.links.iter().filter(|(_,l)| !pr.is_null() && l.pr["repo"] == pr["repo"] && l.pr["number"] == pr["number"])
             .max_by_key(|(_,l)| (l.pushed, l.created, l.opened, l.mode(&self.defaults) == "on"))
@@ -184,6 +194,8 @@ struct Runtime {
     commands: HashMap<(String,String),bool>,
     waking: BTreeSet<String>,
     active: HashMap<String,reviews::Scope>,
+    #[cfg(test)]
+    checkout: Option<(GitHubCli,String)>,
     accounts: Option<watch::Receiver<Option<wavex_proto::AgentAccountsSnapshot>>>,
     indexes: HashMap<String,(String,Vec<String>)>,
 }
@@ -232,17 +244,37 @@ impl Care {
         self.lock().accounts = Some(accounts);
     }
 
-    fn open(root: &Path) -> Self {
+    fn open(root: &Path) -> std::io::Result<Self> {
         let file = root.join("pr-care.json");
-        let mut data: Data = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        for row in &mut data.reviews {
+        let mut data: Data = match std::fs::read(&file) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(data) => data,
+                Err(error) => {
+                    let aside = file.with_extension(format!("unreadable-{}.json", uuid::Uuid::new_v4()));
+                    std::fs::rename(&file, aside)?;
+                    tracing::warn!(line = error.line(), "unreadable PR care file set aside");
+                    Data::default()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Data::default(),
+            Err(e) => return Err(e),
+        };
+        let mut interrupted = false;
+        for row in data.reviews.iter_mut().chain(&mut data.guides) {
             if row["state"] == "running" {
+                interrupted = true;
                 row["state"] = json!("failed");
-                row["error"] = json!("The engine stopped before the review finished.");
+                row["error"] = if row["chapters"].is_array() {
+                    json!("The engine stopped before the guide finished. Start the guide again.")
+                } else {
+                    json!("The engine stopped before the review finished.")
+                };
                 row["finishedAt"] = json!(now());
             }
         }
-        Self { file, changes: watch::channel(0).0, inner: Arc::new(Mutex::new(Runtime { data, ..Default::default() })) }
+        let care = Self { file, changes: watch::channel(0).0, inner: Arc::new(Mutex::new(Runtime { data, ..Default::default() })) };
+        if interrupted { care.update(|_| Ok(())).map_err(std::io::Error::other)?; }
+        Ok(care)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Runtime> {
@@ -259,6 +291,20 @@ impl Care {
         state.data = next;
         self.changes.send_modify(|v| *v = v.wrapping_add(1));
         Ok(result)
+    }
+
+    pub(crate) fn rewind(&self, id: &str) -> Result<()> {
+        if !self.lock().data.links.contains_key(id) { return Ok(()) }
+        self.update(|data| {
+            if let Some(link) = data.links.get_mut(id) {
+                link.pending.clear();
+                link.wakes = 0;
+                link.first_failure = None;
+                link.catch_up = false;
+                link.since = now();
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn input(&self, id: &str, prompt: &str) -> Option<String> {
@@ -348,11 +394,17 @@ pub(crate) struct Service {
 }
 
 pub(crate) fn start(root: &Path, sessions: &SessionsEngine, docs: &DocHost, workspace: &WorkspaceHost) {
-    let care = Care::open(root);
+    let care = match Care::open(root) {
+        Ok(care) => care,
+        Err(error) => {
+            tracing::warn!(%error, "PR care unavailable, leaving its file untouched");
+            return;
+        }
+    };
     sessions.set_care(care.clone());
     let service = Service { care, docs: docs.clone(), sessions: sessions.clone(), workspace: workspace.clone() };
     docs.spawn_worker(async move {
-        let interrupted: Vec<_> = service.care.lock().data.reviews.iter()
+        let interrupted: Vec<_> = service.care.lock().data.runs()
             .filter(|r| r["state"] != "running").map(|r| string(r,"chatId").to_owned()).collect();
         for chat in interrupted { service.archive_reviewer(&chat); }
         let github = GitHubCli::new();

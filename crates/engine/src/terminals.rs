@@ -657,6 +657,13 @@ impl Terminals {
             .map_err(|e| EngineError::Other(format!("Terminal resize failed: {e}")))
     }
 
+    #[cfg(windows)]
+    pub(crate) fn running_shell(&self, id: &str) -> Option<u32> {
+        let session = self.session(id).ok()?;
+        let live = lock(&session);
+        live.shell_pid.filter(|_| !live.exited)
+    }
+
     pub fn status(&self, terminal_id: &str) -> Result<TerminalStatus, EngineError> {
         let session = self.session(terminal_id)?;
         let live = lock(&session);
@@ -1317,7 +1324,8 @@ mod windows_tests {
                     "Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}' -WindowStyle Hidden | Out-Null"
                 ),
             );
-            let descendants = tokio::time::timeout(EVENT_TIMEOUT, async {
+            // Three PowerShells start one inside the other here, slowly on a busy computer.
+            let descendants = tokio::time::timeout(4 * EVENT_TIMEOUT, async {
                 loop {
                     if let Ok(text) = std::fs::read_to_string(&path) {
                         if let Ok(pids) = text

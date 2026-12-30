@@ -108,6 +108,7 @@ impl EngineRpc {
     }
 
     fn personal(&self, id: &str, from: &str) -> Result<Chat> {
+        ensure!(!self.doc_host.rewinds().blocks_move(id), "message edit in progress");
         let chat = self.workspace.chat(id)?.filter(|c| allowed(c, from)).context("notYours")?;
         ensure!(chat.is_top_level(), "childChats");
         if from == self.workspace.device_id() {
@@ -333,6 +334,9 @@ impl EngineRpc {
                     unavailable_model: previous.as_ref().and_then(|r| r.unavailable_model.clone()),
                     resume_turn: false, draft: previous.and_then(|r| r.draft), stage: None, checksum: String::new(), folder: plan.folder.path, origin: plan.folder.repo, relative: String::new(),
                 };
+                // Publish Outgoing under the same lock used to admit an edit.
+                let _guard = book.background(&p.chat_id).try_read_owned().map_err(|_| failed("conflict"))?;
+                if self.doc_host.rewinds().blocks_move(&p.chat_id) { return Err(failed("conflict")); }
                 book.begin(row.clone()).map_err(failed)?;
                 let status = row.status.clone();
                 let engine = self.clone();
@@ -483,6 +487,7 @@ impl EngineRpc {
             self.check_children(id, &chats, &doc.read_sessions()?)?;
             book.replace(row.clone(), Phase::Outgoing)
         })?;
+        self.doc_host.rewinds().discard_recording(id);
         self.install_automation(id, Automation::default(), "")
     }
 
@@ -512,6 +517,7 @@ impl EngineRpc {
         let commit = row.phase == Phase::Committed;
         if commit {
             // Also covers restart immediately after the durable decision.
+            self.doc_host.rewinds().discard_recording(&row.status.chat_id);
             self.install_automation(&row.status.chat_id, Automation::default(), "")?;
             self.publish_move(row, self.workspace.device_id())?;
         }
@@ -583,6 +589,7 @@ impl EngineRpc {
             ensure!(checked.agent.state != "missing" && checked.agent.state != "signedOut", "agentMissing");
             let id = uuid::Uuid::parse_str(p["id"].as_str().context("id")?)?.to_string();
             let _guard = book.receiver.lock().await;
+            let _background = book.background(chat).try_write_owned().map_err(|_| anyhow::anyhow!("conflict"))?;
             let _gate = book.gate(chat).write_owned().await;
             self.personal(chat, &peer)?;
             ensure!(!self.sessions.has_run(chat), "targetDirty");

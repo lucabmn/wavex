@@ -659,8 +659,14 @@ impl Supervisor {
     }
 
     fn wake(&self, parent: &str) -> Option<Duration> {
+        let generation = self.doc_host.rewinds().generation(parent);
         if self.sessions.turn_in_flight(parent) || lock(&self.tasks.inner.waking).contains(parent) {
             return None;
+        }
+        // Keep the result pending while a higher priority wake owns the chat.
+        // deliver_wake checks again under the queue lock.
+        if self.sessions.pending_limit(parent) || self.sessions.care().is_some_and(|c| c.wants_wake(parent)) {
+            return Some(self.tasks.timing().tick);
         }
         let now = tokio::time::Instant::now();
         if let Some((_, at)) = lock(&self.tasks.inner.backoff).get(parent)
@@ -694,7 +700,7 @@ impl Supervisor {
             if since < timing.coalesce {
                 return Some(timing.coalesce - since);
             }
-            self.deliver(parent, WakeKind::Results, results, held);
+            self.deliver(parent, generation, WakeKind::Results, results, held);
             return None;
         }
         let mut due: Option<Duration> = None;
@@ -713,13 +719,13 @@ impl Supervisor {
             .cloned()
             .collect();
         if !questions.is_empty() {
-            self.deliver(parent, WakeKind::Question, questions, held);
+            self.deliver(parent, generation, WakeKind::Question, questions, held);
             return None;
         }
         due
     }
 
-    fn deliver(&self, parent: &str, kind: WakeKind, tasks: Vec<DelegatedTask>, held: Vec<DelegatedTask>) {
+    fn deliver(&self, parent: &str, generation: u64, kind: WakeKind, tasks: Vec<DelegatedTask>, held: Vec<DelegatedTask>) {
         lock(&self.tasks.inner.waking).insert(parent.to_owned());
         let message_id = format!("delegated-{}", uuid::Uuid::new_v4());
         let told: HashSet<&str> = tasks.iter().map(|t| t.task_id.as_str()).collect();
@@ -755,7 +761,7 @@ impl Supervisor {
         let this = self.clone();
         let parent = parent.to_owned();
         self.doc_host.spawn_worker(async move {
-            let sent = this.doc_host.deliver_wake(&parent, &message_id, &text).await;
+            let sent = this.doc_host.deliver_wake(&parent, &message_id, &text, generation).await;
             let sent = match sent {
                 Ok(true) => true,
                 Ok(false) => {
@@ -1006,6 +1012,66 @@ mod tests {
             completion_wake: CompletionWake::Always,
             baseline: DelegationBaseline::default(),
         }
+    }
+
+    async fn result_after_hold(limit: bool, exhausted: bool) {
+        let (dir,core,_) = crate::goals::tests::device();
+        let (_data,tasks) = store();
+        let parent = "parent";
+        core.workspace.create_chat(parent,None,Some(&core.device_id),None,
+            Some(dir.path().to_string_lossy().into())).unwrap();
+        let care = core.sessions.care().unwrap();
+        let timing = Timing { coalesce:Duration::ZERO, tick:Duration::from_millis(50), ..Timing::default() };
+        tasks.set_timing(timing);
+        let supervisor = Supervisor {
+            tasks:tasks.clone(), sessions:core.sessions.clone(),
+            doc_host:core.doc_host.clone(), workspace:core.workspace.clone(),
+        };
+        let task = tasks.register(new_task("child","turn")).unwrap();
+        supervisor.settle(&task.task_id,DelegatedStatus::Completed,Some("finished".into()));
+        if limit {
+            let accounts = &core.agent_accounts;
+            let pending = accounts.record_limit(parent,HarnessId::Codex,Some("fixture".into()),None,
+                "turn".into(),false,None).await.unwrap();
+            accounts.publish_limit(&pending).unwrap();
+        } else {
+            care.pending_for_test(parent,0,false);
+            assert!(care.wants_wake(parent));
+        }
+        let status = || tasks.of_parent(parent)[0].delivery_state;
+        assert_eq!(supervisor.wake(parent),Some(timing.tick));
+        assert_eq!(status(),DeliveryState::Pending);
+        assert!(core.doc_host.open(parent).unwrap().doc().read_entries().unwrap().is_empty());
+        supervisor.clone().spawn();
+        if limit {
+            core.sessions.resolve_limit(parent,"cancel",None).await.unwrap();
+        } else {
+            care.pending_for_test(parent,if exhausted { 5 } else { 0 },!exhausted);
+            assert!(!care.wants_wake(parent));
+        }
+        tokio::time::timeout(Duration::from_secs(30),async {
+            while status() != DeliveryState::Acknowledged {
+                tokio::time::sleep(timing.tick).await;
+            }
+        }).await.unwrap();
+        supervisor.wake(parent);
+        let entries = core.doc_host.open(parent).unwrap().doc().read_entries().unwrap();
+        assert_eq!(entries.iter().filter(|e| e.id.starts_with("delegated-")).count(),1);
+    }
+
+    #[tokio::test]
+    async fn result_waits_for_the_parent_limit_to_clear() {
+        result_after_hold(true,false).await;
+    }
+
+    #[tokio::test]
+    async fn result_follows_pr_care_when_its_wakes_are_exhausted() {
+        result_after_hold(false,true).await;
+    }
+
+    #[tokio::test]
+    async fn result_follows_paused_pr_care() {
+        result_after_hold(false,false).await;
     }
 
     #[test]

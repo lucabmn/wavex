@@ -63,6 +63,11 @@ pub mod methods {
     pub const RELAY_COMMAND: &str = "RelayCommand";
     pub const RETRY_DELIVERY: &str = "RetryDelivery";
     pub const FORK_SIDE_CHAT: &str = "ForkSideChat";
+
+    // Person-only edits to sent chat messages, on the chat host.
+    pub const PLAN_CHAT_REWIND: &str = "PlanChatRewind";
+    pub const REWIND_CHAT: &str = "RewindChat";
+    pub const UNDO_CHAT_REWIND: &str = "UndoChatRewind";
     pub const WATCH_DOC_MESSAGES: &str = "WatchDocMessages";
     pub const FOCUS_CHAT: &str = "FocusChat";
     pub const SET_VIEWPORT_FOCUS: &str = "SetViewportFocus";
@@ -95,6 +100,9 @@ pub mod methods {
     pub const SET_PR_CARE: &str = "SetPrCare";
     pub const GET_PR_CARE_SETTINGS: &str = "GetPrCareSettings";
     pub const SET_PR_CARE_SETTINGS: &str = "SetPrCareSettings";
+    pub const START_PR_GUIDE: &str = "StartPrGuide";
+    pub const CANCEL_PR_GUIDE: &str = "CancelPrGuide";
+    pub const WATCH_PR_GUIDE: &str = "WatchPrGuide";
     pub const START_REVIEW: &str = "StartReview";
     pub const CANCEL_REVIEW: &str = "CancelReview";
     pub const WATCH_REVIEWS: &str = "WatchReviews";

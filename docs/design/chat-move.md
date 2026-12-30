@@ -85,3 +85,5 @@ the bounded negotiation window, and a reproducible checkout. Unsupported
 index flags, submodules, unresolved merges, unsafe paths and tree
 mismatches stop the move. The source and existing destination checkout
 are never reset, stashed, cleaned or pushed.
+
+Moves and rewinds acquire the chat’s background lock before the command drain lock and the command drain lock before the queue drain lock.

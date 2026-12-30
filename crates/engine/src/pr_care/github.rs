@@ -406,6 +406,7 @@ impl Service {
     async fn wake(&self, id: &str) {
         let Ok(_guard) = self.workspace.moves().background(id).try_read_owned() else { return };
         if !self.docs.hosts(id) || self.docs.preparing(id) || self.sessions.turn_in_flight(id) { return }
+        let generation = self.docs.rewinds().generation(id);
         let at = now();
         let candidate = {
             let state = self.care.lock();
@@ -433,7 +434,7 @@ impl Service {
             return;
         };
         let message = format!("pr-care-{}",uuid::Uuid::new_v4());
-        if matches!(self.docs.deliver_wake(id,&message,&body).await,Ok(false)) {
+        if matches!(self.docs.deliver_wake(id,&message,&body,generation).await,Ok(false)) {
             let _ = self.care.update(|data| {
                 let l = data.links.get_mut(id).ok_or("No link")?;
                 l.wakes = l.wakes.saturating_sub(1);

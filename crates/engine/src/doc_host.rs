@@ -460,6 +460,7 @@ impl Default for SidecarUploadSlot {
 }
 
 struct DocHostInner {
+    rewinds: Arc<crate::rewind::Store>,
     store: Arc<DocsStore>,
     config: DocHostConfig,
     sessions: Mutex<Option<SessionsEngine>>,
@@ -654,7 +655,23 @@ enum QueueSend {
 const ATTACHMENT_ONLY_PROMPT: &str = "See the attached image(s).";
 const ATTACHMENT_PROMPT_HEADER: &str = "Attached images (local files — open them to view):";
 
-fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
+pub(crate) fn previous_attachments(entry: &SessionMessageEntry) -> Vec<String> {
+    let mut files = vec![];
+    for part in &entry.parts {
+        match part {
+            MessagePart::Image { path,.. } => files.push(path.clone()),
+            MessagePart::Text { text,.. } => {
+                if let Some((_,tail)) = text.rsplit_once(ATTACHMENT_PROMPT_HEADER) {
+                    files.extend(tail.lines().filter_map(|line| line.strip_prefix("- ")).map(String::from));
+                }
+            }
+            _ => {}
+        }
+    }
+    files
+}
+
+pub(crate) fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
     if attachments.is_empty() {
         return text.to_string();
     }
@@ -1388,6 +1405,7 @@ impl DocHost {
     pub fn new(store: Arc<DocsStore>, config: DocHostConfig) -> Self {
         let host = Self {
             inner: Arc::new(DocHostInner {
+                rewinds: Arc::new(crate::rewind::Store::new(store.path().with_file_name("rewind"))),
                 store,
                 config,
                 sessions: Mutex::new(None),
@@ -4245,6 +4263,21 @@ impl DocHost {
     }
 
     // Only the host needs the stopped IDs. Keep them beside this profile's docs store.
+    pub(crate) fn rewinds(&self) -> &Arc<crate::rewind::Store> {
+        &self.inner.rewinds
+    }
+
+    pub(crate) fn hold_rewind_queue(&self, handle: &ChatDocHandle, queued: &[String]) -> Result<(),EngineError> {
+        let mut stopped = lock(&handle.stopped_rows);
+        stopped.extend(queued.iter().cloned());
+        stopped.extend(handle.doc.read_queue()?.into_iter().map(|q| q.id));
+        self.save_stopped_rows(&handle.chat_id,&stopped)?;
+        drop(stopped);
+        lock(&handle.held_sends).clear();
+        handle.publish_queue();
+        Ok(())
+    }
+
     fn stopped_rows_path(&self, chat_id: &str) -> std::path::PathBuf {
         self.inner.store.path().with_file_name("stopped-queues")
             .join(format!("{:x}.json", Sha256::digest(chat_id.as_bytes())))
@@ -5122,21 +5155,54 @@ impl DocHost {
         }
     }
 
+    pub(crate) fn queue_candidate(
+        &self,
+        chat: &str,
+        prompt: &str,
+        attachments: &[String],
+        spec: wavex_proto::WorktreeSpec,
+    ) -> Result<(), EngineError> {
+        let prompt = queued_message_prompt(prompt, attachments);
+        let mut request = self.request_from_chat_row(chat, &prompt)
+            .ok_or_else(|| EngineError::Other("Missing comparison chat.".into()))?;
+        request.attachments = attachments.to_vec();
+        request.worktree = Some(spec);
+        self.queue_command(chat, SessionCommandPayload::Run {
+            request, message_id: format!("comparison-{chat}"),
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn candidate_command(&self, chat: &str) -> Result<Option<String>, String> {
+        let handle = self.open(chat).map_err(|e| e.to_string())?;
+        let message = format!("comparison-{chat}");
+        let command = handle.doc.read_commands().map_err(|e| e.to_string())?.into_iter()
+            .find(|c| matches!(&c.payload, SessionCommandPayload::Run { message_id, .. } if message_id == &message))
+            .ok_or("Comparison interrupted before the first command was saved.")?;
+        match command.status {
+            SessionCommandStatus::Pending => {
+                // A crash between the processed ledger and the command outcome
+                // leaves a command that the host must never execute again.
+                if self.inner.store.is_processed(&command.id).unwrap_or(false)
+                    && !lock(&self.inner.executing).contains(&command.id)
+                    && handle.doc.read_commands().is_ok_and(|commands| commands.iter()
+                        .any(|c| c.id == command.id && c.status == SessionCommandStatus::Pending))
+                {
+                    return Err("Worktree creation was interrupted.".into());
+                }
+                Ok(None)
+            }
+            SessionCommandStatus::Applied => Ok(Some(command.id)),
+            _ => Err(command.resolution.unwrap_or_else(|| "The candidate could not start.".into())),
+        }
+    }
+
     pub(crate) async fn deliver_wake(
         &self,
         chat_id: &str,
         message_id: &str,
         text: &str,
-    ) -> Result<bool, EngineError> {
-        self.deliver_task(chat_id, message_id, text, vec![]).await
-    }
-
-    pub(crate) async fn deliver_task(
-        &self,
-        chat_id: &str,
-        message_id: &str,
-        text: &str,
-        attachments: Vec<String>,
+        generation: u64,
     ) -> Result<bool, EngineError> {
         let Some(_dispatch) = self.dispatch_guard() else {
             return Ok(false);
@@ -5150,6 +5216,9 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        if self.rewinds().generation(chat_id) != generation {
+            return Err(EngineError::Other("The chat was rewound".into()));
+        }
         if !self.is_host(chat_id) || self.preparing(chat_id) || sessions.turn_in_flight(chat_id) { return Ok(false) }
         let priority = crate::goals::next(
             handle.human_pending(), sessions.pending_limit(chat_id),
@@ -5165,8 +5234,7 @@ impl DocHost {
         {
             return Ok(false);
         }
-        let mut item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
-        item.attachments = attachments;
+        let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
         self.dispatch_queued(&handle, &item, QueueSend::NextTurn).await?;
         Ok(true)
     }
@@ -6367,7 +6435,13 @@ impl DocHost {
             let messages = handle.doc.read_entries_shared().unwrap_or_default();
             let current_turn_id = messages.last().map(|m| m.id.clone());
             let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
-            let disposition = evaluate_command(
+            // An offline device can still be replying to a prompt that
+            // was cut away. Its independent sends remain valid.
+            let removed_turn = matches!(entry.payload, SessionCommandPayload::Interrupt {} | SessionCommandPayload::RespondInput { .. })
+                && handle.doc.rewind_id().is_some()
+                && entry.based_on.as_ref().and_then(|b| b.turn_id.as_deref())
+                    .is_some_and(|id| !turn_is_past(id));
+            let disposition = if removed_turn { CommandDisposition::Superseded } else { evaluate_command(
                 &entry,
                 &EvaluationContext {
                     is_processed: &is_processed,
@@ -6376,7 +6450,7 @@ impl DocHost {
                     current_turn_id: current_turn_id.as_deref(),
                     turn_is_past: &turn_is_past,
                 },
-            );
+            ) };
             if matches!(disposition, CommandDisposition::Execute) {
                 let missing = self.missing_attachments(&entry);
                 if !missing.is_empty() {

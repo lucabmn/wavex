@@ -7,7 +7,7 @@ use zgx_script::{ScriptHost, Shared, Value};
 use crate::engine::{self, rpc::{Rpc, Watch}};
 use crate::plugins::{json_value, value_json};
 
-fn rename(value: Json, snake: bool) -> Json {
+pub(crate) fn rename(value: Json, snake: bool) -> Json {
     match value {
         Json::Array(rows) => Json::Array(rows.into_iter().map(|row| rename(row, snake)).collect()),
         Json::Object(fields) => Json::Object(fields.into_iter().map(|(key, value)| {

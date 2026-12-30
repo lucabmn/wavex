@@ -39,7 +39,7 @@ impl Care {
         if let Some(enriched) = self.input(id,text) { *text = enriched; }
     }
 
-    fn watch(&self, id: Option<String>, target: Value) -> RpcReply {
+    fn watch(&self, id: Option<String>, target: Value, guide: bool) -> RpcReply {
         if let Some(id) = &id {
             *self.lock().watching.entry(id.clone()).or_default() += 1;
         }
@@ -56,6 +56,7 @@ impl Care {
                         let data = &runtime.data;
                         match &lease.1 {
                             Some(id) => data.view(id),
+                            None if guide => data.guide_view(&target),
                             None => Value::Array(data.reviews.iter().filter(|r| r["target"] == target).cloned().collect()),
                         }
                     };
@@ -205,7 +206,8 @@ impl Service {
             to = Some(chat);
         }
         let chat = to.ok_or("No target chat")?;
-        if !self.workspace.is_host(&chat) || self.care.reviewing(&chat) { return Err("Choose a local author chat".into()) }
+        let _guard = self.workspace.moves().background(&chat).try_read_owned().map_err(|_| "Chat is moving")?;
+        if !self.docs.hosts(&chat) || self.care.reviewing(&chat) { return Err("Choose a local author chat".into()) }
         let body = format!("[Wavex review findings]\nPlease verify and fix the selected issues.\n{}",quote(&content));
         self.docs.queue_message_with_behavior(&chat,&body,vec![],true).map_err(|e| e.to_string())?;
         self.care.update(|data| {
@@ -224,12 +226,21 @@ impl Service {
                 let id = required(&p,"chatId")?;
                 let _guard = self.workspace.moves().background(id).try_read_owned().map_err(|_| "Chat is moving")?;
                 if !self.docs.hosts(id) || care.reviewing(id) { return Err("Expected local author chat".into()) }
-                if method == WATCH_PR_CARE { return Ok(care.watch(Some(id.into()),Value::Null)) }
+                if method == WATCH_PR_CARE { return Ok(care.watch(Some(id.into()),Value::Null,false)) }
                 care.set(id,&p)?
             }
             GET_PR_CARE_SETTINGS => care.lock().data.defaults.clone(),
             SET_PR_CARE_SETTINGS => care.settings(&p)?,
-            WATCH_REVIEWS => return Ok(care.watch(None,reviews::target(&p)?)),
+            WATCH_REVIEWS => return Ok(care.watch(None,reviews::target(&p)?,false)),
+            WATCH_PR_GUIDE => return Ok(care.watch(None,guide::target(&p)?,true)),
+            START_PR_GUIDE => self.start_guide(p)?,
+            CANCEL_PR_GUIDE => {
+                let target = guide::target(&p)?;
+                let id = care.lock().data.guides.iter().find(|r| r["target"] == target && r["state"] == "running")
+                    .map(|r| string(r,"id").to_owned()).ok_or("No running guide")?;
+                self.cancel(&id).await?;
+                Value::Null
+            }
             START_REVIEW => self.start_review(p,false)?,
             CANCEL_REVIEW => { self.cancel(required(&p,"id")?).await?; Value::Null }
             TRIAGE_FINDING => care.triage(&p)?,

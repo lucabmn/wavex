@@ -47,6 +47,7 @@ mod projects;
 mod quit_prompt;
 mod relaunch;
 mod pr_care;
+mod rewind;
 mod roster;
 mod team;
 mod integrations;
@@ -676,6 +677,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     mcp::install(&host);
     roster::install(&host);
     pr_care::install(&host);
+    rewind::install(&host);
     team::install(&host);
     integrations::install(&host);
     acp_registry::install(cx, &host);

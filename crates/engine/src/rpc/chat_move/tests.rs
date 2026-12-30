@@ -56,7 +56,14 @@ fn engine(dir: &Path, name: &str) -> crate::EngineCore {
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join("device-id"), name).unwrap();
     let registry = crate::HarnessRegistry::new();
-    registry.register(Arc::new(wavex_harness::mock::MockHarness { script: vec![] }));
+    // /stream holds the source turn open. A normal continuation on the
+    // destination must finish successfully, not end with an unexpected EOF.
+    registry.register(Arc::new(wavex_harness::mock::MockHarness { script: vec![
+        wavex_proto::AgentEvent::TextDelta { text:"Continued".into() },
+        wavex_proto::AgentEvent::Done {
+            status:wavex_proto::DoneStatus::Completed, result:None, error:None, session_id:None,
+        },
+    ] }));
     crate::EngineCore::assemble_with_profile(profile(dir), Arc::new(registry), HarnessId::Mock, None).unwrap()
 }
 
@@ -362,6 +369,12 @@ async fn cancel_and_commit_compete_for_one_durable_transition() {
     let mut row = sending_row(&p);
     a.workspace.moves().begin(row.clone()).unwrap();
     assert!(a.workspace.moves().begin(sending_row(&p)).is_err());
+    let edit = json!({"chatId":"thread","messageId":"one","files":"keep","text":"edited"});
+    let plan = call(&rpc, methods::PLAN_CHAT_REWIND, edit.clone()).await.unwrap();
+    assert!(plan["blockers"].as_array().unwrap().contains(&json!("moving")));
+    for method in [methods::REWIND_CHAT, methods::UNDO_CHAT_REWIND] {
+        assert!(call(&rpc, method, edit.clone()).await.unwrap_err().to_string().contains("moving"));
+    }
     let mut delayed = row.clone();
     delayed.peer = "first".into();
     delayed.phase = Phase::Receiving;
@@ -637,4 +650,38 @@ async fn undecided_candidates_conflict_and_checks_and_helpers_require_confirmati
 fn legacy_snapshot_has_no_automation() {
     let snapshot: Snapshot = serde_json::from_value(json!({"doc":"","held":[],"files":{}})).unwrap();
     assert_eq!(serde_json::to_value(snapshot.automation).unwrap(), json!({}));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn moved_edit_preserves_only_the_current_provider_generation_and_leaves_file_history_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, target) = repo(dir.path());
+    let (a, b, rpc) = pair(dir.path(), &source);
+    let handle = a.doc_host.open_local("thread").unwrap();
+    handle.write_user_message("before", "original", 1).unwrap();
+    let doc = handle.doc();
+    let mark = |id: &str| wavex_doc::ProviderSessionMark {
+        session_id: id.into(), cwd: source.display().to_string(), seen: None,
+    };
+    doc.set_provider_session("codex", &mark("old")).unwrap();
+    let before = doc.read_entries_whole().unwrap();
+    let mut after = before.clone();
+    after[0].id = "edited".into();
+    doc.rewind(&before, 0, &after, None, "cut").unwrap();
+    doc.set_provider_session("mock", &mark("new")).unwrap();
+    call(&rpc, methods::MOVE_CHAT, params(&target)).await.unwrap();
+    let end = finished(&rpc).await;
+    assert_eq!(end.phase, Phase::Away, "{end:?}");
+    let h = b.doc_host.open_local("thread").unwrap();
+    assert_eq!(h.doc().rewind_id().as_deref(), Some("cut"));
+    assert!(h.doc().provider_session("codex").is_none());
+    assert_eq!(h.doc().provider_session("mock").unwrap().session_id, "new");
+    let edit = json!({"chatId":"thread","messageId":"edited","earlierChatId":"archive"});
+    let target_rpc = b.rpc_service();
+    let plan = call(&target_rpc, methods::PLAN_CHAT_REWIND, edit.clone()).await.unwrap();
+    assert_eq!(plan["files"]["state"], "unavailable", "{plan}");
+    let error = call(&target_rpc, methods::UNDO_CHAT_REWIND, edit).await.unwrap_err();
+    assert!(error.to_string().contains("previous device"), "{error}");
+    a.shutdown().await;
+    b.shutdown().await;
 }

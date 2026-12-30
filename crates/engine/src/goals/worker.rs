@@ -93,6 +93,7 @@ impl Service {
         self.sessions.wait_for_recovery(id).await;
         let Ok(_admission) = self.workspace.moves().background(id).try_read_owned() else { return };
         if !self.docs.hosts(id) || self.docs.preparing(id) { return }
+        let generation = self.docs.rewinds().generation(id);
         let Some(job) = self.goals.job(id) else { return };
         if job.ended.is_some() { return }
         // A pre-restart turn was already charged. Boot recovery has first claim on it.
@@ -133,7 +134,7 @@ impl Service {
         {
             return;
         }
-        let decision = self.step(id, &job).await;
+        let decision = self.step(id, &job, generation).await;
         if decision.is_err() && self.docs.hosts(id) {
             let _ = self.goals.edit(id, |j| {
                 if j.revision != job.revision { return Err(CHANGED.into()) }
@@ -143,7 +144,7 @@ impl Service {
         }
     }
 
-    async fn step(&self, id: &str, job: &Job) -> Result<()> {
+    async fn step(&self, id: &str, job: &Job, generation: u64) -> Result<()> {
         let chat = self.chat(id)?;
         if chat.archived { return Err("Chat archived.".into()) }
         if job.state == State::Checking {
@@ -187,7 +188,7 @@ impl Service {
             })?;
         } else {
             let message = format!("goal-{}", job.revision);
-            self.docs.deliver_wake(id, &message, &job.prompt()).await.map_err(|e| e.to_string())?;
+            self.docs.deliver_wake(id, &message, &job.prompt(), generation).await.map_err(|e| e.to_string())?;
         }
         Ok(())
     }

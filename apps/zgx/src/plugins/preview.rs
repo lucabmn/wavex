@@ -82,6 +82,8 @@ pub const BLOCKED: &[&str] = &[
     "integrations.connect",
     "integrations.disconnect",
     "integrations.answer",
+    "rewind.start",
+    "rewind.undo",
     "pr_care.set",
     "pr_care.set_settings",
     "reviews.start",

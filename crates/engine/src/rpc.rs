@@ -2688,7 +2688,8 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::GET_ACP_AGENT_SIGN_IN | methods::SIGN_OUT_ACP_AGENT => Duration::from_secs(90),
         methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
         methods::APPLY_HARNESS_UPDATE => crate::harness_updates::APPLY_REPLY_DEADLINE,
-        methods::CREATE_WORKTREE | methods::RUN_PROJECT_ACTION => Duration::from_secs(120),
+        methods::PLAN_CHAT_REWIND | methods::REWIND_CHAT | methods::UNDO_CHAT_REWIND
+        | methods::CREATE_WORKTREE | methods::RUN_PROJECT_ACTION => Duration::from_secs(120),
         methods::RUN_COMMAND => crate::commands::MAX_TIMEOUT + Duration::from_secs(30),
         methods::LIST_MODELS | methods::LIST_COMMANDS | methods::SHARE_USAGE_HUB
         | methods::ADD_USAGE_HUB | methods::UPDATE_USAGE_HUB => Duration::from_secs(100),
@@ -2747,6 +2748,9 @@ fn forwardable(method: &str) -> bool {
     matches!(
         method,
         methods::FORK_SIDE_CHAT
+            | methods::PLAN_CHAT_REWIND
+            | methods::REWIND_CHAT
+            | methods::UNDO_CHAT_REWIND
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -2973,6 +2977,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_COMPARISON
             | methods::WATCH_PR_CARE
             | methods::WATCH_REVIEWS
+            | methods::WATCH_PR_GUIDE
             | methods::WATCH_ROUTINES
             | methods::WATCH_ROUTINE_RUNS
             | methods::WATCH_CHAT_ENVIRONMENT
@@ -3623,14 +3628,24 @@ impl RpcService for EngineRpc {
         if chat_move::public(method) || method == chat_move::PEER {
             self.check_move_caller(method)?;
         }
-        if crate::goals::handles(method) {
+        if crate::rewind::handles(method) {
+            let owner = match wavex_rpc::caller() {
+                wavex_rpc::Caller::Local => true,
+                wavex_rpc::Caller::Peer { runner:false, user:Some(user), .. } => user == self.workspace.owner(),
+                _ => false,
+            };
+            if !owner || self.workspace.team_device().is_some() || wavex_proto::team::is_team_owner(self.workspace.owner()) {
+                return Err(RpcError::Failed("Only the person can edit a sent message".into()));
+            }
+        }
+        if crate::goals::handles(method) || matches!(method,methods::START_PR_GUIDE | methods::WATCH_PR_GUIDE | methods::CANCEL_PR_GUIDE) {
             let caller = wavex_rpc::caller();
             if !caller.is_person() || self.workspace.team_device().is_some()
                 || wavex_proto::team::is_team_owner(self.workspace.owner())
                 || matches!(caller, wavex_rpc::Caller::Peer { user, .. }
                     if user.as_deref() != Some(self.workspace.owner()))
             {
-                return Err(RpcError::Failed("Goals and comparisons require your own device.".into()));
+                return Err(RpcError::Failed("This action requires your own device.".into()));
             }
         }
         if matches!(method, methods::SET_ACCOUNT_POLICY | methods::RESOLVE_CHAT_LIMIT)
@@ -3877,6 +3892,16 @@ impl RpcService for EngineRpc {
         if chat_move::public(method) || method == chat_move::PEER
             || matches!(method, "WatchMovedDrafts" | "AcceptMovedDraft") && wavex_rpc::caller().is_local() {
             return Box::pin(self.chat_move(method, params)).await;
+        }
+        if crate::rewind::handles(method) {
+            let service = crate::rewind::Service {
+                docs:self.doc_host.clone(), workspace:self.workspace.clone(), sessions:self.sessions.clone(),
+            };
+            let method = method.to_owned();
+            // The edit must finish even if the requesting window disconnects.
+            let reply = tokio::spawn(async move { service.handle(&method,params).await }).await
+                .map_err(|e| RpcError::Failed(e.to_string()))?.map_err(RpcError::Failed)?;
+            return RpcReply::value(&reply);
         }
         if voice_remote::handles(method) {
             return self.voice_remote(method, params).await;
