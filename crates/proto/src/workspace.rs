@@ -29,6 +29,10 @@ pub mod capabilities {
     /// Routines (`crate::routines`): a device that keeps and fires the
     /// routines of the agents that run on it.
     pub const ROUTINES_V1: &str = crate::routines::ROUTINES_CAPABILITY;
+    pub const ROUTINES_V2: &str = "routines-v2";
+
+    /// The project device prepares fresh worktrees before the chat starts.
+    pub const WORKTREE_ENVIRONMENT_V1: &str = "worktree-environment-v1";
 
     /// Requests to change agents (`crate::agent_requests`): a device that
     /// takes them from its agents and applies the ones the person approves.
@@ -88,6 +92,8 @@ pub mod capabilities {
         crate::voice::remote::CAPABILITY,
         AGENTS_V1,
         ROUTINES_V1,
+        ROUTINES_V2,
+        WORKTREE_ENVIRONMENT_V1,
         PR_CARE_V1,
         AGENT_REQUESTS_V1,
         INTEGRATIONS_V1,
@@ -202,6 +208,8 @@ mod tests {
                     "voice-client-media-v1",
                     "agents-v1",
                     "routines-v1",
+                    "routines-v2",
+                    "worktree-environment-v1",
                     "pr-care-v1",
                     "agent-requests-v1",
                     "integrations-v1",

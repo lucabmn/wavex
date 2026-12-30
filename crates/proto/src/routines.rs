@@ -87,6 +87,41 @@ pub enum RoutineTarget {
     Task,
 }
 
+pub const GITHUB_EVENTS: &[&str] = &[
+    "prOpened", "prReady", "reviewRequested", "prMerged", "issueOpened",
+    "issueLabeled", "comment", "checksFailed", "releasePublished",
+];
+
+fn collaborators() -> String {
+    "collaborators".into()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubTrigger {
+    pub kind: String,
+    pub repo: String,
+    pub events: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    #[serde(default = "collaborators")]
+    pub from: String,
+}
+
+impl GithubTrigger {
+    pub fn valid(&self) -> bool {
+        self.kind == "github" && matches!(self.from.as_str(), "collaborators" | "anyone")
+            && (1..=GITHUB_EVENTS.len()).contains(&self.events.len())
+            && self.events.iter().all(|e| GITHUB_EVENTS.contains(&e.as_str()))
+            && self.repo.len() <= 150 && self.repo.matches('/').count() == 1
+            && self.repo.split('/').all(|s| !matches!(s, "" | "." | "..")
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+            && self.labels.len() <= 50 && self.labels.iter().all(|l| !l.is_empty() && l.len() <= 200)
+            && self.branch.as_ref().is_none_or(|b| !b.is_empty() && b.len() <= 255)
+    }
+}
+
 fn enabled_by_default() -> bool {
     true
 }
@@ -99,6 +134,12 @@ pub struct Routine {
     pub title: String,
     pub prompt: String,
     pub schedule: Schedule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<GithubTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs_per_day: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<String>,
     #[serde(default)]
     pub target: RoutineTarget,
     #[serde(default = "enabled_by_default")]
@@ -168,6 +209,12 @@ impl Routine {
         self.prompt = self.prompt.trim().to_owned();
         if self.prompt.is_empty() || self.prompt.chars().count() > MAX_ROUTINE_PROMPT_CHARS {
             return Err(RoutineError::Prompt);
+        }
+        if self.trigger.as_ref().is_some_and(|t| !t.valid() || !matches!(self.schedule, Schedule::Every { .. }))
+            || self.max_runs_per_day.is_some_and(|n| !(1..=200).contains(&n))
+            || self.overlap.as_deref().is_some_and(|s| !matches!(s, "queue" | "skip"))
+        {
+            return Err(RoutineError::Schedule);
         }
         match &mut self.schedule {
             Schedule::Every { minutes } => {
@@ -243,6 +290,9 @@ mod tests {
             title: " Morning brief ".into(),
             prompt: "Summarise what came in overnight.".into(),
             schedule,
+            trigger: None,
+            max_runs_per_day: None,
+            overlap: None,
             target: RoutineTarget::Main,
             enabled: true,
             next_run_at: None,
