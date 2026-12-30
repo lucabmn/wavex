@@ -158,6 +158,7 @@ impl Harness for TeamHarness {
                     prefill: None,
                     multiline: false,
                     multi_select: false,
+                    ..Default::default()
                 }])
                 .await
                 .unwrap_or_default();

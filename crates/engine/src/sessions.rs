@@ -1662,7 +1662,8 @@ impl SessionsEngine {
             let engine_tx = engine_tx.clone();
             let turn_state = turn_state.clone();
             let turn_for_input = turn.clone();
-            Box::new(move |questions: Vec<UserInputQuestion>| {
+            Box::new(move |mut questions: Vec<UserInputQuestion>| {
+                let parent_tool_use_id = questions.iter_mut().find_map(|q| q.parent_tool_use_id.take());
                 let (mut tx, rx) = oneshot::channel();
                 let (answer_tx, answer_rx) = oneshot::channel();
                 let request_id = new_id();
@@ -1686,6 +1687,7 @@ impl SessionsEngine {
                     );
                 }
                 let _ = engine_tx.send(AgentEvent::InputRequested {
+                    parent_tool_use_id,
                     request_id: request_id.clone(),
                     questions,
                 });
@@ -10388,6 +10390,7 @@ mod tests {
     #[test]
     fn turn_tail_flags_open_questions_and_finished_turns() {
         let asked = |id: &str| AgentEvent::InputRequested {
+            parent_tool_use_id: None,
             request_id: id.into(),
             questions: vec![],
         };

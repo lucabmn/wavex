@@ -259,6 +259,8 @@ pub(crate) struct UsageBody {
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ControlRequestFrame {
+    #[serde(default, alias = "parentToolUseId")]
+    pub parent_tool_use_id: Option<String>,
     #[serde(default)]
     pub request_id: String,
     #[serde(default)]
@@ -267,6 +269,14 @@ pub(crate) struct ControlRequestFrame {
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ControlRequestBody {
+    #[serde(default, alias = "parentToolUseId")]
+    pub parent_tool_use_id: Option<String>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    #[serde(default, alias = "permissionSuggestions")]
+    pub permission_suggestions: Value,
     #[serde(default)]
     pub subtype: String,
     #[serde(default)]

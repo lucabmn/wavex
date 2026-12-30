@@ -169,6 +169,7 @@ pub struct PendingSend {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputRequest {
+    pub parent_tool_use_id: Option<String>,
     pub entry_id: String,
     pub request_id: String,
     pub questions: Vec<UserInputQuestion>,

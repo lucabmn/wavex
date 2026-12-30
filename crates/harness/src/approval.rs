@@ -105,7 +105,48 @@ pub fn question(header: impl Into<String>, question: impl Into<String>) -> UserI
         multi_select: false,
         prefill: None,
         multiline: false,
+        ..Default::default()
     }
+}
+
+pub(crate) fn parent(params: &serde_json::Value) -> Option<String> {
+    [params, &params["toolCall"], &params["_meta"]].into_iter().find_map(|p| {
+        p["parentToolUseId"].as_str().or_else(|| p["parent_tool_use_id"].as_str())
+            .or_else(|| p["parentToolCallId"].as_str()).filter(|s| !s.is_empty()).map(str::to_owned)
+    })
+}
+
+pub(crate) fn details<'a>(options: impl Iterator<Item = &'a serde_json::Value>) -> Option<Vec<Option<String>>> {
+    let details: Vec<_> = options.map(|o| o["description"].as_str().map(str::trim)
+        .filter(|s| !s.is_empty()).map(str::to_owned)).collect();
+    details.iter().any(Option::is_some).then_some(details)
+}
+
+pub(crate) fn plan(value: &serde_json::Value) -> Option<String> {
+    let text = value.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    const LIMIT: usize = 32 * 1024;
+    Some(if text.len() > LIMIT {
+        format!("{}...", &text[..text.floor_char_boundary(LIMIT - 3)])
+    } else {
+        text.to_owned()
+    })
+}
+
+pub(crate) fn always(question: &UserInputQuestion, answers: &[UserInputAnswer]) -> bool {
+    question.can_always == Some(true) && question.plan.is_none()
+        && matches!(answers, [answer] if answer.question_id == question.id
+            && answer.labels == [wavex_proto::ALWAYS_ALLOW])
+}
+
+pub(crate) fn feedback<'a>(question: &UserInputQuestion, answers: &'a [UserInputAnswer]) -> Option<&'a str> {
+    answers.iter().filter(|a| a.question_id == question.id)
+        .flat_map(|a| &a.labels).map(|s| s.trim()).find(|s| {
+            !s.is_empty() && !s.eq_ignore_ascii_case(DENY) && !s.eq_ignore_ascii_case(ALLOW)
+                && !s.eq_ignore_ascii_case("Ask for changes") && !s.eq_ignore_ascii_case(wavex_proto::ALWAYS_ALLOW)
+        })
 }
 
 pub fn approved(question: &UserInputQuestion, answers: &[UserInputAnswer]) -> bool {

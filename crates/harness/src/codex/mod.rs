@@ -2873,40 +2873,30 @@ fn handle_server_request(
         });
         return;
     }
-    let reply: fn(&Value, bool) -> Value = match method {
-        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            |_, accept| json!({ "decision": if accept { "accept" } else { "decline" } })
-        }
-        "item/permissions/requestApproval" => |params, accept| {
-            json!({
-                "permissions": if accept { params["permissions"].clone() } else { json!({}) },
-                "scope": "turn",
-            })
-        },
-        _ => {
-            tracing::debug!(
-                target: "wavex_harness::codex",
-                "unhandled server request: {method}"
-            );
-            client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
-            return;
-        }
-    };
+    if !matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+        | "item/permissions/requestApproval")
+    {
+        client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
+        return;
+    }
     match approval_route(method, access, held) {
         Approval::Refused => {
             tracing::info!(target: "wavex_harness::codex", "refusing {method}: the run is held");
-            client.respond(&id, reply(params, false));
+            client.respond(&id, approval_reply(method, params, false, false));
             return;
         }
         Approval::Allowed => {
-            client.respond(&id, reply(params, true));
+            client.respond(&id, approval_reply(method, params, true, false));
             return;
         }
         Approval::Asked => {}
     }
 
     let Some(permit) = slot() else { return };
-    let question = approval_question(method, params);
+    let mut question = approval_question(method, params);
+    question.parent_tool_use_id = crate::approval::parent(params);
+    question.can_always = session_approval(method, params).then_some(true);
+    let method = method.to_owned();
     let params = params.clone();
     let client = client.clone();
     let request_input = Arc::clone(request_input);
@@ -2916,8 +2906,30 @@ fn handle_server_request(
             .await
             .unwrap_or_default();
         let accept = crate::approval::approved(&question, &answers);
-        client.respond(&id, reply(&params, accept));
+        let always = crate::approval::always(&question, &answers);
+        client.respond(&id, approval_reply(&method, &params, accept, always));
     });
+}
+
+fn session_approval(method: &str, params: &Value) -> bool {
+    match method {
+        "item/permissions/requestApproval" => true,
+        "item/fileChange/requestApproval" | "item/commandExecution/requestApproval" =>
+            params.get("availableDecisions").filter(|d| !d.is_null())
+                .is_none_or(|d| d.as_array().is_some_and(|a| a.iter().any(|v| v == "acceptForSession"))),
+        _ => false,
+    }
+}
+
+fn approval_reply(method: &str, params: &Value, accept: bool, always: bool) -> Value {
+    let session = always && session_approval(method, params);
+    if method == "item/permissions/requestApproval" {
+        return json!({
+            "permissions": if accept || session { params["permissions"].clone() } else { json!({}) },
+            "scope": if session { "session" } else { "turn" },
+        });
+    }
+    json!({"decision": if session { "acceptForSession" } else if accept { "accept" } else { "decline" }})
 }
 
 fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
@@ -2942,6 +2954,9 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
             let question = UserInputQuestion {
                 note: None,
                 id: new_message_id(),
+                option_details: crate::approval::details(q["options"].as_array().into_iter().flatten()),
+                plan: crate::approval::plan(q.get("plan").unwrap_or(&params["plan"])),
+                parent_tool_use_id: crate::approval::parent(params),
                 header: {
                     let h = field(["header", "title", "label"]);
                     if h.is_empty() {
@@ -2973,6 +2988,7 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
                     .iter()
                     .find_map(|k| q.get(*k).and_then(Value::as_bool))
                     .unwrap_or(false),
+                ..Default::default()
             };
             (wire_id, question)
         })
@@ -3830,4 +3846,26 @@ mod skill_discovery_tests {
         assert_ne!(skills[0].path, skills[1].path);
         assert!(!skills[1].enabled);
     }
+}
+
+#[test]
+fn rich_codex_decisions_respect_the_session_scope_and_offer() {
+    let command = "item/commandExecution/requestApproval";
+    let once = json!({"availableDecisions":["accept","decline"]});
+    assert!(!session_approval(command, &once));
+    assert_eq!(approval_reply(command, &once, false, true)["decision"], "decline");
+    let both = json!({"availableDecisions":["accept","acceptForSession","decline"]});
+    assert_eq!(approval_reply(command, &both, false, true)["decision"], "acceptForSession");
+    assert_eq!(approval_reply(command, &both, true, false)["decision"], "accept");
+    let params = json!({"permissions":{"network":{"enabled":true}}});
+    let permission = "item/permissions/requestApproval";
+    assert_eq!(approval_reply(permission, &params, false, true)["scope"], "session");
+    assert_eq!(approval_reply(permission, &params, true, false)["scope"], "turn");
+    let fields = user_input_questions(&json!({"parentToolUseId":"p","questions":[{
+        "id":"a","question":"Which?", "options":[{"label":"A"},{"label":"B","description":"Details"}]
+    }]}));
+    let q = &fields[0].1;
+    assert_eq!(q.parent_tool_use_id.as_deref(), Some("p"));
+    assert_eq!(q.can_always, None);
+    assert_eq!(json!(q)["optionDetails"], json!([null,"Details"]));
 }

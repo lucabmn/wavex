@@ -226,6 +226,7 @@ impl Harness for Agent {
                     prefill: None,
                     multiline: false,
                     note: None,
+                    ..Default::default()
                 }])
             });
             if !answer(request.prompt.clone()).await {

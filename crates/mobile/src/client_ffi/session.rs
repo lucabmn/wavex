@@ -167,6 +167,9 @@ impl From<&zc::PendingSend> for PendingSend {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct UserInputQuestion {
+    pub option_details: Option<Vec<Option<String>>>,
+    pub plan: Option<String>,
+    pub can_always: Option<bool>,
     pub id: String,
     pub header: String,
     pub question: String,
@@ -184,6 +187,7 @@ pub struct UserInputAnswer {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct InputRequest {
+    pub parent_tool_use_id: Option<String>,
     pub entry_id: String,
     pub request_id: String,
     pub questions: Vec<UserInputQuestion>,
@@ -315,6 +319,7 @@ impl From<&zc::ComposerState> for ComposerState {
             },
             transfer_progress: c.transfer_progress,
             open_input: c.open_input.as_ref().map(|i| InputRequest {
+                parent_tool_use_id: i.parent_tool_use_id.clone(),
                 is_approval: wavex_proto::is_approval(&i.questions),
                 entry_id: i.entry_id.clone(),
                 request_id: i.request_id.clone(),
@@ -322,6 +327,9 @@ impl From<&zc::ComposerState> for ComposerState {
                     .questions
                     .iter()
                     .map(|q| UserInputQuestion {
+                        option_details: q.option_details.clone(),
+                        plan: q.plan.clone(),
+                        can_always: q.can_always,
                         id: q.id.clone(),
                         header: q.header.clone(),
                         question: q.question.clone(),

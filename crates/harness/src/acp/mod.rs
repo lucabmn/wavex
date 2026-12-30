@@ -5040,6 +5040,7 @@ fn is_user_question(options: &[Value]) -> bool {
 
 #[derive(Default)]
 struct PendingQuestions {
+    feedback: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     unanswered: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
     tasks: tokio::task::JoinSet<()>,
 }
@@ -5068,6 +5069,7 @@ impl PendingQuestions {
 
     fn cancel_all(&mut self, client: &RpcClient) {
         self.tasks.abort_all();
+        self.feedback = Default::default();
         for id in std::mem::take(&mut *self.lock()) {
             client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
         }
@@ -5161,16 +5163,25 @@ fn handle_server_request_live(
             client.respond(&id, permission::outcome(&options, true));
             return Vec::new();
         }
-        let question = permission::question(agent_name, params);
+        let mut question = permission::question(agent_name, params);
+        if held.is_some() {
+            question.can_always = None;
+        }
+        let feedback = questions.feedback.clone();
         let request_input = std::sync::Arc::clone(request_input);
         questions.spawn(client.clone(), id, async move {
             let answers = (request_input)(vec![question.clone()])
                 .await
                 .unwrap_or_default();
-            permission::outcome(&options, crate::approval::approved(&question, &answers))
+            let (response, changes) = permission::answered(&options, &question, &answers);
+            if let Some(changes) = changes {
+                feedback.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(changes);
+            }
+            response
         });
         return Vec::new();
     }
+    let options: Vec<_> = options.into_iter().filter(|o| o["kind"] != "allow_always").collect();
     let names: Vec<String> = options
         .iter()
         .map(|o| {
@@ -5184,6 +5195,8 @@ fn handle_server_request_live(
         note: None,
         id: new_message_id(),
         header: "Agent question".into(),
+        option_details: crate::approval::details(options.iter()),
+        parent_tool_use_id: crate::approval::parent(params),
         question: params
             .get("toolCall")
             .and_then(|t| t.get("title"))
@@ -5194,6 +5207,7 @@ fn handle_server_request_live(
         prefill: None,
         multiline: false,
         multi_select: false,
+        ..Default::default()
     };
     let request_input = std::sync::Arc::clone(request_input);
     questions.spawn(client.clone(), id, async move {
@@ -7065,7 +7079,15 @@ async fn run_session(session: Session) {
                 }
                 let stopped = std::mem::take(&mut stopping);
                 queued_steers.retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
-                let preempted = std::mem::take(&mut preempt_sent)
+                // A permission reply carries only an option id. Continue this turn
+                // with the person's changes after declining the mode switch.
+                let changes = std::mem::take(&mut *questions.feedback.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner));
+                let revising = !changes.is_empty() && res.is_ok() && !interrupted && !stopped;
+                if revising {
+                    queued_steers.push_front(PromptInput::new(changes.join("\n"), &[], false, false).await);
+                }
+                let preempted = (std::mem::take(&mut preempt_sent) || revising)
                     && !interrupted
                     && !stopped
                     && (res.is_ok() || res.as_ref().is_err_and(is_cancelled_prompt_error))
@@ -7142,7 +7164,7 @@ async fn run_session(session: Session) {
                         }
                     }
                     let mut prompts = Vec::with_capacity(queued_steers.len() + 1);
-                    if preempted && resend_unstarted && progress_seq != prompt_seq {
+                    if preempted && !revising && resend_unstarted && progress_seq != prompt_seq {
                         prompts.push(std::mem::take(&mut current_prompt));
                     }
                     while let Some(steer) = queued_steers.pop_front() {
