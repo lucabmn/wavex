@@ -5781,7 +5781,9 @@ fn usage_error_message(
         .unwrap_or_default();
     Some(match error {
         ProbeError::RateLimited { .. } => format!("Rate limited by {provider}{retry}"),
-        ProbeError::Unauthorized { status: 400 | 401 } => {
+        // The grant itself was refused, or Claude's was already renewed here and refused again.
+        // Every other active login is renewed by its own CLI the next time that runs.
+        ProbeError::Unauthorized { status } if *status == 400 || (*status == 401 && harness == HarnessId::ClaudeCode) => {
             "Signed out — sign in again".to_string()
         }
         ProbeError::Unauthorized { .. } if harness == HarnessId::Devin => {
