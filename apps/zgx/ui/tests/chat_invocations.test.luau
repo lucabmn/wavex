@@ -1,3 +1,4 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
 local function settle(app: any)
 	app:frames(30)
 end
@@ -18,7 +19,7 @@ local function reads(app: any): number
 	return n
 end
 
-local PREFS = "screens/settings/prefs.luau::settings_skill_completion"
+local PREFS = "settings_skill_completion"
 
 test("`/` lists the agent's commands, read as it opens, narrowing as the name is typed", function()
 	local app = chat()

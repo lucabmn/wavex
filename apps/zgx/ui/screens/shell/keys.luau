@@ -33,6 +33,10 @@ M.LIST = {
 for i = 1, 9 do
 	table.insert(M.LIST, { id = `shell.session_{i}`, title = `Session {i}`, key = `cmd+{i}`, group = "Go", menu = "Go", reserved = true })
 end
+-- What a message does when it's sent while the agent works (the composer makes them, screens/chat/composer): queued for after the turn, steered into it at its next step, or sent at once in its place. Enter queues, as it always did.
+table.insert(M.LIST, { id = "chat.send_queue", title = "Send while working: queue", key = "alt+enter", group = "Sessions", menu = "Edit", elsewhere = true })
+table.insert(M.LIST, { id = "chat.send_steer", title = "Send while working: steer", key = "enter", group = "Sessions", menu = "Edit", elsewhere = true })
+table.insert(M.LIST, { id = "chat.send_interrupt", title = "Send while working: interrupt", key = "cmd+alt+enter", group = "Sessions", menu = "Edit", elsewhere = true })
 -- The agents' own pages.
 table.insert(M.LIST, { id = "shell.office", title = "Overview", key = "cmd+shift+o", group = "Go", menu = "Go", rule = true })
 table.insert(M.LIST, { id = "shell.tasks", title = "Tasks", key = "", group = "Go", menu = "Go" })
@@ -95,6 +99,83 @@ function M.reset_all()
 		M.bound:set({})
 	end
 end
+-- The three ways to send while the agent works, by their shortcut's id.
+M.SENDS = { queue = "chat.send_queue", steer = "chat.send_steer", interrupt = "chat.send_interrupt" }
+
+-- Whether a key event is the shortcut `combo` ("cmd+alt+enter"): every modifier it names held, and no other. ⌘ is Ctrl off the Mac.
+function M.matches(combo: string, e: any): boolean
+	if combo == "" or type(e) ~= "table" or type(e.key) ~= "string" then
+		return false
+	end
+	local want = { cmd = false, ctrl = false, alt = false, shift = false }
+	local key = ""
+	for part in string.gmatch(string.lower(combo), "[^+]+") do
+		if want[part] ~= nil then
+			want[part] = true
+		else
+			key = part
+		end
+	end
+	local named = ({ enter = "enter", ["return"] = "enter", space = " ", esc = "escape", escape = "escape", tab = "tab" } :: { [string]: string })[key] or key
+	if string.lower(e.key) ~= named then
+		return false
+	end
+	local cmd = e.cmd == true or e.meta == true
+	return cmd == (want.cmd or want.ctrl) and (e.alt == true) == want.alt and (e.shift == true) == want.shift
+end
+
+-- The three ways, the ones the person bound first: a key they gave one way wins over the default another way still has.
+local function sends_in_order(): { { how: string, combo: string } }
+	local own, rest = {}, {}
+	for _, how in { "steer", "queue", "interrupt" } do
+		local id = M.SENDS[how]
+		table.insert(if M.customized(id) then own else rest, { how = how, combo = M.combo(id) })
+	end
+	for _, r in rest do
+		table.insert(own, r)
+	end
+	return own
+end
+
+-- How a key event sends while the agent works, if it is one of the three: the person's own keys, else the defaults.
+function M.send_how(e: any): string?
+	for _, s in sends_in_order() do
+		if M.matches(s.combo, e) then
+			return s.how
+		end
+	end
+	return nil
+end
+
+-- What the send key and the send button do while the agent works: the way bound to Enter (steer, as it came), else queue.
+function M.send_default(): string
+	for _, s in sends_in_order() do
+		if s.combo == "enter" then
+			return s.how
+		end
+	end
+	return "queue"
+end
+
+-- "Enter steers", as it comes: Enter steers and ⌥Enter queues. Turned off, Enter queues and ⌥Enter steers.
+function M.enter_steers(): boolean
+	return M.send_default() == "steer"
+end
+function M.set_enter_steers(on: boolean)
+	if on then
+		M.reset(M.SENDS.steer)
+		M.reset(M.SENDS.queue)
+		if M.combo(M.SENDS.interrupt) == "enter" then
+			M.reset(M.SENDS.interrupt)
+		end
+	else
+		local map = table.clone(M.bound:peek())
+		map[M.SENDS.steer] = "alt+enter"
+		map[M.SENDS.queue] = "enter"
+		M.bound:set(map)
+	end
+end
+
 function M.owner(combo: string, id: string?): string?
 	local owner = ui.shortcut_owner(combo)
 	return if owner ~= id then owner else nil

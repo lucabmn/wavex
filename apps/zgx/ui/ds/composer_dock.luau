@@ -708,10 +708,7 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 		return if type(s) == "function" then s() else s == true
 	end
 	local function action(): string
-		if now().cargo and #(now().cargo :: { cargo.Item }) > 0 then
-			return "send_now"
-		end
-		if now().reconfigures then
+		if (now().cargo and #(now().cargo :: { cargo.Item }) > 0) or now().reconfigures then
 			return if props.turn_running and props.turn_running() then "send_now" else "send_next"
 		end
 		if steer() then

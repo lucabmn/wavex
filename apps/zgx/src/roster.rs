@@ -650,6 +650,20 @@ pub fn install(host: &ScriptHost) {
         }
     });
 
+    // One agent's routines once, for the overview of every agent's (screens/agents/routines `Overview`):
+    // the watch above follows only the agent a page has open.
+    host.async_action("roster.list_routines", |args| {
+        let agent = id_of(&args, "agent");
+        async move {
+            if agent.is_empty() {
+                return Err("no agent".into());
+            }
+            let reply = engine::get().call("ListRoutines", json!({ "agentId": agent })).await?;
+            let list: Vec<Json> = reply.as_array().or_else(|| reply["routines"].as_array()).into_iter().flatten().map(routine_shown).collect();
+            Ok(json_value(&Json::Array(list)))
+        }
+    });
+
     host.async_action("roster.run_routine", |args| {
         let allowed = crate::plugins::preview::refuse("roster.run_routine");
         let (agent, id) = (id_of(&args, "agent"), id_of(&args, "id"));
@@ -735,6 +749,172 @@ pub fn install(host: &ScriptHost) {
             mutate(json!({ "op": "setChatNeeds", "chatId": chat })).await.map(|_| Value::Nil)
         }
     });
+
+    install_routine_runs(host);
+}
+
+/// A moment as seconds: the engine says RFC 3339, an older one milliseconds.
+fn moment(at: &Json) -> Json {
+    match at {
+        Json::Number(n) => n.as_f64().map_or(Json::Null, |n| json!(if n > 1e12 { (n / 1000.0).floor() } else { n.floor() } as i64)),
+        at => seconds(at),
+    }
+}
+
+/// A routine's run as its history reads it: moments as seconds.
+pub(crate) fn run_shown(run: &Json) -> Json {
+    let mut shown = run.clone();
+    shown["at"] = moment(&run["at"]);
+    shown["endedAt"] = moment(&run["endedAt"]);
+    shown
+}
+
+/// The runs in a reply, newest first: a list, or `{ runs }`.
+pub(crate) fn runs_of(reply: &Json) -> Vec<Json> {
+    let mut runs: Vec<Json> = reply
+        .as_array()
+        .or_else(|| reply["runs"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|r| r.is_object() && r["id"].is_string())
+        .map(run_shown)
+        .collect();
+    runs.sort_by(|a, b| b["at"].as_i64().cmp(&a["at"].as_i64()));
+    runs
+}
+
+/// What a watch of runs sends, on what the page shows: a whole list takes
+/// its place, one run takes the place of its earlier self. The last 50.
+pub(crate) fn runs_merged(now: &[Json], item: &Json) -> Vec<Json> {
+    if item.is_array() || item["runs"].is_array() {
+        return runs_of(item);
+    }
+    if !item.is_object() || !item["id"].is_string() {
+        return now.to_vec();
+    }
+    let run = run_shown(item);
+    let mut out: Vec<Json> = now.iter().filter(|r| r["id"] != run["id"]).cloned().collect();
+    out.push(run);
+    out.sort_by(|a, b| b["at"].as_i64().cmp(&a["at"].as_i64()));
+    out.truncate(50);
+    out
+}
+
+/// What the check of a trigger says, as the editor reads it.
+pub(crate) fn check_shown(reply: &Json) -> Json {
+    const PROBLEMS: [&str; 4] = ["noAccess", "notFound", "noGh", "signedOut"];
+    let problem = reply["problem"].as_str().filter(|p| PROBLEMS.contains(p));
+    json!({
+        "ok": reply["ok"].as_bool().unwrap_or(false) && problem.is_none(),
+        "problem": problem,
+        "recent": reply["recent"].as_u64(),
+    })
+}
+
+/// The one routine whose history is open, and its runs as they arrive.
+#[derive(Default)]
+struct RunsFollow {
+    routine: Option<String>,
+    runs: Vec<Json>,
+    watch: Option<Watch>,
+}
+
+fn runs_value(routine: Option<&str>, state: &str, runs: &[Json], error: Option<&str>) -> Value {
+    json_value(&json!({ "routine": routine, "state": state, "runs": runs, "error": error }))
+}
+
+fn follow_runs(follow: &Rc<RefCell<RunsFollow>>, shared: &Rc<Shared>, rpc: &Rpc) {
+    let Some(routine) = follow.borrow().routine.clone() else { return };
+    let (heard, ended) = (Rc::downgrade(follow), Rc::downgrade(follow));
+    let (to, to_end) = (shared.clone(), shared.clone());
+    let (watched, lost) = (routine.clone(), routine.clone());
+    let watch = rpc.watch_ending(
+        "WatchRoutineRuns",
+        json!({ "routineId": routine }),
+        move |item| {
+            let Some(follow) = heard.upgrade() else { return };
+            let mut f = follow.borrow_mut();
+            if f.routine.as_deref() != Some(watched.as_str()) {
+                return;
+            }
+            f.runs = runs_merged(&f.runs, &item);
+            to.set(runs_value(Some(&watched), "ready", &f.runs, None));
+        },
+        move |why| {
+            let Some(follow) = ended.upgrade() else { return };
+            let f = follow.borrow();
+            if f.routine.as_deref() == Some(lost.as_str()) && !why.is_empty() && f.runs.is_empty() {
+                to_end.set(runs_value(Some(&lost), "failed", &[], Some(&why)));
+            }
+        },
+    );
+    follow.borrow_mut().watch = Some(watch);
+}
+
+/// The history of routines and the check of a trigger before it is saved
+/// (target/polish/VERTRAG-ROUTINEN.md, part A). Both only read.
+fn install_routine_runs(host: &ScriptHost) {
+    host.async_action("routines.check_trigger", |args| {
+        let trigger = args.field("trigger").map(value_json).unwrap_or(Json::Null);
+        async move {
+            if !trigger.is_object() {
+                return Err("Say what on GitHub starts it".into());
+            }
+            let reply = engine::get().call("CheckRoutineTrigger", json!({ "trigger": trigger })).await?;
+            Ok(json_value(&check_shown(&reply)))
+        }
+    });
+    // Older runs than those shown, `before` the oldest's moment in seconds.
+    host.async_action("routines.runs", |args| {
+        let routine = id_of(&args, "routine");
+        let before = args.field("before").and_then(|b| b.as_f64());
+        let limit = args.field("limit").and_then(|l| l.as_f64()).map_or(50, |l| (l as u64).clamp(1, 50));
+        async move {
+            if routine.is_empty() {
+                return Err("no routine".into());
+            }
+            let mut params = json!({ "routineId": routine, "limit": limit });
+            if let Some(before) = before.and_then(|b| chrono::DateTime::from_timestamp(b as i64, 0)) {
+                params["before"] = json!(before.to_rfc3339());
+            }
+            let reply = engine::get().call("ListRoutineRuns", params).await?;
+            Ok(json_value(&json!(runs_of(&reply))))
+        }
+    });
+    let shared = Rc::new(host.shared("routines.runs", runs_value(None, "idle", &[], None)));
+    let follow = Rc::new(RefCell::new(RunsFollow::default()));
+    {
+        let (follow, shared) = (Rc::downgrade(&follow), Rc::downgrade(&shared));
+        engine::get().on_connect(move |rpc| {
+            if let (Some(follow), Some(shared)) = (follow.upgrade(), shared.upgrade()) {
+                follow.borrow_mut().watch = None;
+                follow_runs(&follow, &shared, rpc);
+            }
+        });
+    }
+    host.action("routines.watch_runs", move |args| {
+        let mut routine = Some(id_of(&args, "routine")).filter(|r| !r.is_empty());
+        // A history that closes stops only its own routine's: the next may have asked already.
+        if args.field("stop").is_some_and(|stop| stop.truthy()) {
+            if follow.borrow().routine != routine {
+                return;
+            }
+            routine = None;
+        }
+        {
+            let mut f = follow.borrow_mut();
+            if f.routine == routine && (routine.is_none() || f.watch.is_some()) {
+                return;
+            }
+            f.watch = None;
+            f.runs.clear();
+            f.routine = routine.clone();
+        }
+        shared.set(runs_value(routine.as_deref(), if routine.is_some() { "loading" } else { "idle" }, &[], None));
+        if let Some(rpc) = engine::get().current() {
+            follow_runs(&follow, &shared, &rpc);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -749,6 +929,8 @@ pub(crate) mod tests {
     mod consent;
     #[path = "office.rs"]
     mod office;
+    #[path = "routine_runs.rs"]
+    mod routine_runs;
     #[path = "sidebar_switch.rs"]
     mod sidebar_switch;
 
@@ -1539,8 +1721,8 @@ pub(crate) mod tests {
         app.host.run_command("agents_page.requests");
         app.host.run_command("agents_page.open");
         app.frames(30);
-        // Two requests wait beside the two chats that need the person.
-        assert_eq!(needs_count(&mut app), Some(4), "{}", app.tree());
+        // Two requests wait beside the two agents' chats that need the person and the chat of no agent that does.
+        assert_eq!(needs_count(&mut app), Some(5), "{}", app.tree());
         go(&app, "/office/needs");
         app.frames(30);
         assert_eq!(app.error(), None);
@@ -1891,8 +2073,9 @@ pub(crate) mod tests {
         app.frames(30);
         let row = AGENTS_SWITCH;
         assert!(app.shown(row));
-        assert_eq!(count_in(&mut app, row), None);
-        for (command, total) in [("team", 2), ("requests", 4), ("writes", 6), ("mcp_asked", 8), ("requests", 8)] {
+        // A chat of no agent stopped on the person ("Ship the release") is in Needs you too, and counted once, before any agent is.
+        assert_eq!(count_in(&mut app, row), Some(1));
+        for (command, total) in [("team", 3), ("requests", 5), ("writes", 7), ("mcp_asked", 9), ("requests", 9)] {
             app.host.run_command(&format!("agents_page.{command}"));
             app.frames(20);
             assert_eq!(needs_count(&mut app), Some(total), "{command}");

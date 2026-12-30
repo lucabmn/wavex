@@ -16,6 +16,7 @@
     "notifications",
     "network",
     "github",
+    "models.read",
     "commands",
     "clipboard"
   ],

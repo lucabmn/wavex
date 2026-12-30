@@ -4,6 +4,7 @@ local Mark = require("@self/mark")
 local AgentMark = require("@self/agent_mark")
 local EffortSlider = require("@self/effort_slider")
 local Switch = require("@self/switch")
+local Button = require("@self/button")
 local Icon = require("@self/icon")
 local icon_button = require("@self/icon_button")
 local IconButton = icon_button.IconButton
@@ -28,6 +29,10 @@ export type Model = {
 	fast: boolean?,
 	options: { Option }?,
 	default: boolean?,
+	-- Another provider's model the agent runs (through a hub): its provider's mark in place of the agent's.
+	mark: Mark.Name?,
+	-- Its name says its provider already: the provider is a word to find it by, not one shown.
+	hint_hidden: boolean?,
 }
 export type Account = {
 	id: string,
@@ -39,6 +44,10 @@ export type Account = {
 	can_switch: boolean,
 	-- A CLIProxyAPI hub's account: its models come from the hub.
 	hub: boolean?,
+	-- In use, the hub can't run chats now: why, in words.
+	problem: string?,
+	-- The agent's own account to go back to from the hub's.
+	back: string?,
 }
 export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
 export type Props = {
@@ -65,6 +74,12 @@ export type Props = {
 	open_with: State<number>?,
 	showing: State<boolean>?,
 	fold: (() -> number)?,
+	-- A row of the screen's own at the foot, under the model's choices ("Try on several models" for a new chat).
+	after: Node?,
+	-- While `after` has something to show; without it, always.
+	after_when: (() -> boolean)?,
+	-- Words on the button in place of the chosen model while they say something ("3 models" ticked for a comparison); its effort then stays off the button.
+	over: (() -> string?)?,
 }
 
 local LEAD = "lead"
@@ -161,6 +176,10 @@ return ui.component(function(props: Props): Node
 		end
 	end)
 	local function named(): string?
+		local over = if props.over then props.over() else nil
+		if over and over ~= "" then
+			return over
+		end
 		if current() ~= nil or not props.model_label then
 			return nil
 		end
@@ -242,11 +261,11 @@ return ui.component(function(props: Props): Node
 			table.insert(out, {
 				value = m.value,
 				label = m.label,
-				mark = if agent then agent.mark else nil,
-				svg = if agent then agent.icon else nil,
+				mark = m.mark or (if agent then agent.mark else nil),
+				svg = if agent and not m.mark then agent.icon else nil,
 				svg_seed = m.harness,
 				hint = if m.provider then m.provider.name else nil,
-				hint_when_found = nil,
+				hint_when_found = if m.hint_hidden then true else nil,
 			})
 		end
 		return out
@@ -418,13 +437,22 @@ return ui.component(function(props: Props): Node
 	local function provider_of(m: Model?): string?
 		return if m and m.provider then m.provider.id else nil
 	end
-	local function accounts(): { Account }
+	-- The agent whose accounts the foot shows: the chosen model's, or the agent a model no longer offered belongs to (a hub's list without it), so its accounts stay in reach.
+	local function account_harness(): (string?, string, string?)
 		local m = current()
-		return (if m and props.accounts then props.accounts(m.harness, m.value, provider_of(m)) else nil) or {}
+		if m then
+			return m.harness, m.value, provider_of(m)
+		end
+		local agent = chosen_agent()
+		return if agent then agent.id else nil, shown_id() or "", nil
+	end
+	local function accounts(): { Account }
+		local harness, value, provider = account_harness()
+		return (if harness and props.accounts then props.accounts(harness, value, provider) else nil) or {}
 	end
 	local function group(): AccountGroup?
-		local m = current()
-		return if m and props.account_group then props.account_group(m.harness, provider_of(m)) else nil
+		local harness, _, provider = account_harness()
+		return if harness and props.account_group then props.account_group(harness, provider) else nil
 	end
 	local function has_account_row(): boolean
 		if #accounts() > 0 then
@@ -526,9 +554,9 @@ return ui.component(function(props: Props): Node
 				})
 			end,
 			on_choose = function(id: string)
-				local m = current()
-				if m and props.on_account then
-					props.on_account(m.harness, id)
+				local harness = account_harness()
+				if harness and props.on_account then
+					props.on_account(harness, id)
 				end
 			end,
 			trigger = function(menu: Dropdown.Menu): Node
@@ -543,7 +571,29 @@ return ui.component(function(props: Props): Node
 					ui.show(function(): boolean
 						return in_use() == nil
 					end, ui.text { locale.t("ds.model_picker.no_account"), shrink = 0, text_size = "$font.size.md", color = "$text.tertiary" }),
-					PrivateText {
+					-- A hub's account is named by its hub, nothing private: the chat runs through it, and that shows here.
+					ui.show(function(): boolean
+						local a = in_use()
+						return a ~= nil and a.hub == true
+					end, function(): Node
+						return ui.text {
+							id = "model-picker-hub",
+							function(): string
+								local a = in_use()
+								return if a then a.email else ""
+							end,
+							truncate = true,
+							min_w = 0,
+							shrink = 1,
+							max_w = 160,
+							text_size = "$font.size.md",
+							color = "$text.tertiary",
+						}
+					end),
+					ui.show(function(): boolean
+						local a = in_use()
+						return a ~= nil and a.hub ~= true
+					end, PrivateText {
 						function(): string
 							local a = in_use()
 							return if a then a.email else ""
@@ -554,7 +604,7 @@ return ui.component(function(props: Props): Node
 						color = "$text.tertiary",
 						max_w = 128,
 						shrink = 1,
-					},
+					}),
 					ui.show(function(): boolean
 						local a = in_use()
 						return a ~= nil and a.used ~= nil
@@ -575,6 +625,64 @@ return ui.component(function(props: Props): Node
 				Menu.look(row)
 				return ui.row(row)
 			end,
+		}
+	end
+
+	-- The hub in use can't run chats now: why, and back to the agent's own account in a click.
+	local function problem(): string?
+		local a = in_use()
+		return if a and a.hub then a.problem else nil
+	end
+	local function problem_row(): Node
+		-- The words take the panel's width; the way back stands under them, on their edge.
+		return ui.column {
+			id = "model-picker-hub-problem",
+			w_full = true,
+			px = "$space.2",
+			py = "$space.1",
+			gap = "$space.2",
+			items = "start",
+			ui.row {
+				w_full = true,
+				min_w = 0,
+				gap = "$space.2",
+				items = "start",
+				ui.div { shrink = 0, mt = 1, color = "$wavex.tone.warning.ink", Icon { name = "danger-triangle", size = 14 } },
+				ui.text {
+					function(): string
+						return problem() or ""
+					end,
+					literal = true,
+					grow = 1,
+					min_w = 0,
+					wrap = true,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = "$text.secondary",
+				},
+			},
+			ui.show(function(): boolean
+				local a = in_use()
+				return a ~= nil and a.back ~= nil and props.on_account ~= nil
+			end, function(): Node
+				-- Under the words, past the mark beside them.
+				return ui.row {
+					gap = "$space.2",
+					ui.div { w = 14, shrink = 0 },
+					Button {
+						locale.t("ds.model_picker.use_own"),
+						size = "sm",
+						tone = "secondary",
+						on_click = function()
+							local a = in_use()
+							local harness = account_harness()
+							if a and a.back and harness and props.on_account then
+								props.on_account(harness, a.back)
+							end
+						end,
+					},
+				}
+			end),
 		}
 	end
 
@@ -644,6 +752,9 @@ return ui.component(function(props: Props): Node
 	end)
 	local foot: { Node } = {
 		ui.show(has_account_row, account_row()),
+		ui.show(function(): boolean
+			return problem() ~= nil
+		end, problem_row),
 		ui.show(
 			function(): boolean
 				return #owned:get() > 0
@@ -682,6 +793,9 @@ return ui.component(function(props: Props): Node
 			}
 		),
 	}
+	if props.after then
+		table.insert(foot, props.after)
+	end
 	local switch_row = fast_row()
 	if switch_row then
 		table.insert(
@@ -701,6 +815,9 @@ return ui.component(function(props: Props): Node
 			end
 			else nil,
 		say = named,
+		say_plain = function(): boolean
+			return props.over ~= nil and (props.over() or "") ~= ""
+		end,
 		say_mark = function(): Mark.Name?
 			local agent = chosen_agent()
 			return if agent and not agent.icon then agent.mark else nil
@@ -710,6 +827,9 @@ return ui.component(function(props: Props): Node
 		tone = props.tone or "chip",
 		mark = true,
 		detail = function(): string
+			if props.over and (props.over() or "") ~= "" then
+				return ""
+			end
 			local e = shown_effort()
 			for _, l in levels() do
 				if l.value == e then
@@ -815,9 +935,15 @@ return ui.component(function(props: Props): Node
 			table.unpack(foot),
 		},
 		extra_when = function(): boolean
+			if props.after and (props.after_when == nil or props.after_when()) then
+				return true
+			end
 			local m = current()
-			return m ~= nil
-				and ((m.efforts ~= nil and #m.efforts > 0) or (m.fast == true and fast ~= nil) or #ordered(m) > 0 or has_account_row())
+			if m == nil then
+				-- A model the agent no longer offers: its accounts stay in reach, to go back from a hub's.
+				return has_account_row()
+			end
+			return (m.efforts ~= nil and #m.efforts > 0) or (m.fast == true and fast ~= nil) or #ordered(m) > 0 or has_account_row()
 		end,
 		placement = props.placement,
 		bottom_up = bottom_up,

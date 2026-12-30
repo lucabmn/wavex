@@ -72,6 +72,8 @@ export type Props = {
 	list_when: (() -> boolean)?,
 	say: (() -> (string | Message)?)?,
 	say_mark: (() -> Mark.Name?)?,
+	-- While true, the button shows its words alone, without the chosen item's mark (words that name more than the one chosen).
+	say_plain: (() -> boolean)?,
 	empty: ((query: string) -> Empty)?,
 	expanded: (() -> boolean)?,
 	loading: (() -> boolean)?,
@@ -661,7 +663,13 @@ return ui.component(function(props: Props): Node
 	end
 	local tone = props.tone or "filled"
 	local field = tone == "field"
+	local function plain(): boolean
+		return props.say_plain ~= nil and props.say_plain()
+	end
 	local function chosen_mark(): Mark.Name?
+		if plain() then
+			return nil
+		end
 		local v = value:get()
 		for _, item in items() do
 			if item.value == v then
@@ -671,6 +679,9 @@ return ui.component(function(props: Props): Node
 		return if props.say_mark then props.say_mark() else nil
 	end
 	local function chosen_svg(): string
+		if plain() then
+			return ""
+		end
 		local v = value:get()
 		for _, item in items() do
 			if item.value == v then

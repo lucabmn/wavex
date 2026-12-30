@@ -1,3 +1,5 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
+local full = require("./state_name")
 local function open_reply(): any
 	local app = mount("mermaid_fixture.luau")
 	app:resize(900, 900)
@@ -58,13 +60,13 @@ test("a diagram opens in the lightbox, on the fence's fill", function()
 	app:frames(20)
 	app:click('role:button "View diagram"[1]')
 	app:frames(90)
-	local open = app:state("ds/lightbox.luau::open")
+	local open = app:state(full(app, "ds/lightbox.luau::open"))
 	expect(open).never.to_be_nil()
 	expect(open.items[1].src).to_be("assets/composer/transcript.png")
 	expect(open.items[1].name).to_be("Mermaid diagram")
 	app:key("Escape")
 	app:frames(120)
-	expect(app:state("ds/lightbox.luau::open")).to_be_nil()
+	expect(app:state(full(app, "ds/lightbox.luau::open"))).to_be_nil()
 	expect(app:error()).to_be_nil()
 end)
 

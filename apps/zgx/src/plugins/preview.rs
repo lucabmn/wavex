@@ -82,6 +82,26 @@ pub const BLOCKED: &[&str] = &[
     "integrations.connect",
     "integrations.disconnect",
     "integrations.answer",
+    "environment.set",
+    "environment.resolve",
+    "pr_guide.start",
+    "pr_guide.cancel",
+    "limits.set",
+    "limits.resolve",
+    "move.start",
+    "move.cancel",
+    "rewind.start",
+    "rewind.undo",
+    "goal.set",
+    "goal.control",
+    "compare.start",
+    "compare.judge",
+    "compare.pick",
+    "usage_hubs.add",
+    "usage_hubs.remove",
+    "usage_hubs.share",
+    "usage_hubs.update",
+    "usage_hubs.use_reset",
 ];
 
 pub fn blocked(action: &str) -> bool {
@@ -1682,7 +1702,7 @@ return ui.column {{
 
     #[test]
     fn every_blocked_action_checks_for_itself() {
-        let mut sources = String::new();
+        let mut sources = Vec::new();
         let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(dir).unwrap().flatten() {
@@ -1690,13 +1710,18 @@ return ui.column {{
                 if path.is_dir() {
                     stack.push(path);
                 } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("preview.rs") {
-                    sources.push_str(&std::fs::read_to_string(path).unwrap());
+                    sources.push(std::fs::read_to_string(path).unwrap());
                 }
             }
         }
         for action in BLOCKED {
             let (checked, aloud) = (format!("refuse(\"{action}"), format!("refuse_aloud(\"{action}"));
-            assert!(sources.contains(&checked) || sources.contains(&aloud), "nothing refuses {action}");
+            // Actions set up from a table are refused by the name the table gives them.
+            let (named, by_name) = (format!("\"{action}\""), "preview::refuse(action)");
+            assert!(
+                sources.iter().any(|s| s.contains(&checked) || s.contains(&aloud) || s.contains(&named) && s.contains(by_name)),
+                "nothing refuses {action}"
+            );
         }
     }
 

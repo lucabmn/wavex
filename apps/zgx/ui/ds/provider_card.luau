@@ -185,6 +185,10 @@ export type CardProps = {
 	key_request_seen: (() -> ())?,
 	note: (() -> string?)?,
 	can_add: (() -> boolean)?,
+	-- The accounts in the order they are tried in, moved by dragging a row or with Alt+↑ and Alt+↓ (positions from 1).
+	reorder: ((from: number, to: number) -> ())?,
+	-- A row under the accounts, as what the agent does at a limit.
+	after: Node?,
 }
 
 export type LoginMethod = {
@@ -1325,7 +1329,9 @@ function M.Card(c: CardProps): Node
 			if c.fixed then nil else Switch { value = c.enabled, label = locale.t("ds.provider_card.enabled", { name = provider.name }) :: any },
 		},
 	}
-	local list = ui.each(ui.computed(accounts), function(a: Account, _i: number, row: State<Account>): Node
+	local list = ui.each(ui.computed(accounts), function(a: Account, _i: number, given: State<Account>?): Node
+		-- A list that reorders builds its rows again as their accounts change, without a state of each.
+		local row: State<Account> = given or ui.use_state(a)
 		return ui.column {
 			w_full = true,
 			id = `account-row-{a.id or key(a)}`,
@@ -1336,7 +1342,7 @@ function M.Card(c: CardProps): Node
 				return banks(c, a) and (count(a) > 0 or word(a) ~= nil)
 			end, ui.column { w_full = true, rule(), banked(c, row) }),
 		}
-	end, { key = key })
+	end, { key = key, reorder = c.reorder })
 	local function foot(kind: string?): Node
 		if kind == "waiting" then
 			return waiting(provider, c.settle, c.login_note, c)
@@ -1372,14 +1378,14 @@ function M.Card(c: CardProps): Node
 		else nil
 	if c.groups then
 		return Settings.Group {
-			ui.column { w_full = true, head, note, grouped(c, kind) },
+			ui.column { w_full = true, head, note, grouped(c, kind), c.after },
 		}
 	end
 	local function adds(): boolean
 		return c.can_add == nil or c.can_add()
 	end
 	return Settings.Group {
-		ui.column { w_full = true, head, note, list },
+		ui.column { w_full = true, head, note, list, c.after },
 		ui.show(adds, ui.presence(kind, foot, { w_full = true })),
 	}
 end

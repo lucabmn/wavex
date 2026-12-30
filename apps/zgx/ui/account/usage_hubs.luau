@@ -29,6 +29,12 @@ export type Hub = {
 	url: string,
 	api: string?,
 	use_for_chats: boolean,
+	-- Why chats don't run through it now, though they are meant to (a code such as `no_client_key`, or the engine's words).
+	chat_error: string?,
+	-- The agents whose chats it can run.
+	chat_harnesses: { string },
+	-- The device it runs on when that's another of the person's: its address is that device's, and Wavex goes there for it.
+	via: string?,
 	state: string,
 	error: string?,
 	fetched: number?,
@@ -40,9 +46,10 @@ export type Entry = { status: string, hubs: { Hub }, error: string? }
 -- By device: "" this one, "cloud" the cloud's, otherwise a device's id (as `model.device` on the Usage page).
 M.by_device = ui.state("usage_hubs_by_device", {} :: { [string]: Entry })
 
--- The way out to the host, one place for the fixtures to stand in for.
+-- The way out to the host, one place for the fixtures to stand in for. A host without the action answers nothing, and the asker takes that as a failed ask.
 function M.call(action: string, params: { [string]: any }): any
-	return ui.call(action, params)
+	local ok, answer = pcall(ui.call, action, params)
+	return if ok then answer else nil
 end
 
 local function key_of(device: string?): string
@@ -148,12 +155,21 @@ function M.hub_of(h: any): Hub?
 	end
 	local state = text(h.state)
 	local err = h.error
+	local harnesses: { string } = {}
+	for _, x in (if type(h.chat_harnesses) == "table" then h.chat_harnesses else {}) :: { any } do
+		if type(x) == "string" and x ~= "" then
+			table.insert(harnesses, x)
+		end
+	end
 	return {
 		id = id,
 		name = text(h.name),
 		url = text(h.url),
 		api = if type(h.api) == "string" then h.api else nil,
 		use_for_chats = h.use_for_chats == true,
+		chat_error = if type(h.chat_error) == "string" and h.chat_error ~= "" then h.chat_error else nil,
+		chat_harnesses = harnesses,
+		via = if type(h.via) == "string" and h.via ~= "" then h.via else nil,
 		state = if state == "" then "ok" else state,
 		error = if type(err) == "string" and err ~= "" then err else nil,
 		fetched = seconds(h.fetched),
@@ -223,23 +239,47 @@ function M.reason(err: any): string
 	return if type(word) == "string" and word ~= "" then word else "failed"
 end
 
--- What a reason means, in words a person can act on.
-function M.words(reason: string?, url: string?): string
+-- The reasons Wavex has its own words for; any other is the engine's, said as it is.
+local KNOWN: { [string]: boolean } = {
+	unreachable = true,
+	unauthorized = true,
+	not_a_hub = true,
+	offline = true,
+	timeout = true,
+	no_client_key = true,
+	client_key_refused = true,
+	no_models = true,
+	unsupported = true,
+}
+
+-- What a reason means, in words a person can act on. `via`: the name of the device the hub runs on, when that's another one.
+function M.words(reason: string?, url: string?, via: string?): string
 	if reason == nil or reason == "" or reason == "failed" then
 		return ui.t("usage_hubs.error.failed"):get()
-	elseif reason == "unreachable" then
-		return ui.t("usage_hubs.error.unreachable"):get()
-	elseif reason == "unauthorized" then
-		return ui.t("usage_hubs.error.unauthorized"):get()
-	elseif reason == "not_a_hub" then
-		return ui.t("usage_hubs.error.not_a_hub"):get()
-	elseif reason == "offline" then
-		return ui.t("usage_hubs.error.offline"):get()
-	elseif reason == "timeout" then
-		return ui.t("usage_hubs.error.timeout"):get()
+	elseif reason == "unreachable" and via then
+		return ui.t("usage_hubs.error.unreachable_via", { device = via }):get()
+	elseif reason == "offline" and via then
+		return ui.t("usage_hubs.error.offline_via", { device = via }):get()
+	elseif KNOWN[reason] then
+		return ui.t(`usage_hubs.error.{reason}`):get()
 	end
 	local _ = url
 	return reason
+end
+
+-- What a person does about a reason: change the management key (`key`), give a client key (`client_key`), or try again (`retry`).
+function M.fix(reason: string?): string
+	if reason == "unauthorized" then
+		return "key"
+	elseif reason == "no_client_key" or reason == "client_key_refused" then
+		return "client_key"
+	end
+	return "retry"
+end
+
+-- A management key copied out of the hub's config: the hub keeps only a bcrypt hash of it there, and the hash is no key.
+function M.is_hash(key: string): boolean
+	return string.match(key, "^%s*%$2[abxy]?%$%d%d%$") ~= nil
 end
 
 -- Asks seen through, by device: a later answer wins, an earlier one that comes after it is dropped; a quiet ask while one is out is not sent again.
@@ -340,8 +380,9 @@ end
 -- What a hub's chats are set to in a change. `client_key` nil keeps the key the engine has (or has it read the key from the hub when chats turn on); "" has it read the key from the hub again.
 export type Chats = { on: boolean, client_key: string? }
 
--- Connects a hub. The host reads it once first and keeps it only when that worked.
-function M.add(device: string?, name: string, url: string, key: string, chats: Chats?): any
+-- Connects a hub. The host reads it once first and keeps it only when its limits read; a hub whose chats can't run yet is kept, and says why in `chat_error`.
+-- `via`: another of the person's devices the hub runs on, whose address `url` is.
+function M.add(device: string?, name: string, url: string, key: string, chats: Chats?, via: string?): any
 	local d = key_of(device)
 	return settle(M.call("usage_hubs.add", {
 		name = if name ~= "" then name else nil,
@@ -349,6 +390,7 @@ function M.add(device: string?, name: string, url: string, key: string, chats: C
 		key = key,
 		use_for_chats = if chats then chats.on else nil,
 		client_key = if chats and chats.on then chats.client_key else nil,
+		via = if via and via ~= "" then via else nil,
 		device = device_param(d),
 	}), function(v: any)
 		M.accounts_changed(d)
@@ -373,7 +415,55 @@ function M.update(device: string?, id: string, name: string, url: string, key: s
 	end)
 end
 
--- The models a hub account offers its agent, live from the hub: `{ harness, account?, chat?, device? }`. Answers `:after(ok, failed)`; `ok` gets the model ids.
+-- A model a hub offers, as the model picker takes it: `value` is `{harness}/{id}`.
+export type Model = {
+	value: string,
+	label: string,
+	harness: string,
+	provider: { id: string, name: string }?,
+	efforts: { { value: string, label: string } }?,
+	effort: string?,
+	fast: boolean?,
+	options: { any }?,
+	default: boolean?,
+}
+
+-- One model row made safe to read; a bare id (an engine before whole rows) is named by itself.
+local function model_of(harness: string, m: any): Model?
+	if type(m) == "string" then
+		return if m ~= "" then { value = `{harness}/{m}`, label = m, harness = harness } else nil
+	elseif type(m) ~= "table" then
+		return nil
+	end
+	local value = text(m.value)
+	if value == "" then
+		local id = text(m.id)
+		if id == "" then
+			return nil
+		end
+		value = `{harness}/{id}`
+	end
+	local provider: { id: string, name: string }? = nil
+	if type(m.provider) == "table" and text(m.provider.id) ~= "" then
+		local pid = string.lower(text(m.provider.id))
+		local name = text(m.provider.name)
+		-- A provider named by its id alone gets the name Wavex knows it by.
+		provider = { id = pid, name = if name == "" or string.lower(name) == pid then M.provider_name(pid) else name }
+	end
+	return {
+		value = value,
+		label = if text(m.label) ~= "" then text(m.label) else (string.match(value, "^[^/]+/(.+)$") or value),
+		harness = harness,
+		provider = provider,
+		efforts = if type(m.efforts) == "table" and #m.efforts > 0 then m.efforts else nil,
+		effort = if type(m.effort) == "string" then m.effort else nil,
+		fast = m.fast == true,
+		options = if type(m.options) == "table" and #m.options > 0 then m.options else nil,
+		default = m.default == true,
+	}
+end
+
+-- The models a hub account offers its agent, live from the hub: `{ harness, account?, chat?, device? }`. Answers `:after(ok, failed)`; `ok` gets the models, whole.
 function M.models(device: string?, harness: string, account: string?, chat: string?): any
 	local d = key_of(device)
 	return settle(M.call("usage_hubs.models", {
@@ -381,16 +471,45 @@ function M.models(device: string?, harness: string, account: string?, chat: stri
 		account = account,
 		chat = chat,
 		device = device_param(d),
-	}), function(v: any): { string }
-		local out: { string } = {}
+	}), function(v: any): { Model }
+		local out: { Model } = {}
 		for _, m in (if type(v) == "table" then v else {}) :: { any } do
-			local name = text(m)
-			if name ~= "" then
-				table.insert(out, name)
+			local model = model_of(harness, m)
+			if model then
+				table.insert(out, model)
 			end
 		end
 		return out
 	end)
+end
+
+-- The hub an agent's hub account (`hub-{harness}-{hub id}`) belongs to, among a device's hubs.
+function M.hub_of_account(device: string?, harness: string, account: string?): Hub?
+	if not M.is_account(account) then
+		return nil
+	end
+	local id = string.sub(account :: string, #`hub-{harness}-` + 1)
+	for _, h in M.hubs(device) do
+		if h.id == id then
+			return h
+		end
+	end
+	return nil
+end
+
+-- Sets a device's hub up on another of the person's devices, keys and all: asked of the hub's device (`device`), answered with the hub as `to` has it.
+-- `to_key`: where the copy is kept here, "" when `to` is this device.
+function M.share(device: string?, id: string, to: string, to_key: string): any
+	local d = key_of(device)
+	return settle(M.call("usage_hubs.share", { id = id, to = to, device = device_param(d) }), function(v: any)
+		M.accounts_changed(to_key)
+		return keep(to_key, v)
+	end)
+end
+
+-- Where a hub really is, the same on every device that uses it: the device it runs on and its address there.
+function M.origin(h: Hub, owner: string): string
+	return `{h.via or owner}|{h.url}`
 end
 
 -- Whether an agent account is a hub's.

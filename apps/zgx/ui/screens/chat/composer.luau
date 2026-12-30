@@ -37,6 +37,12 @@ local History = require("@app/screens/chat/history")
 
 local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 local Dock = require("@app/screens/chat/dock")
+local limit_card = require("@app/screens/chat/limit_card")
+local Rewind = require("@app/screens/chat/rewind")
+local move = require("@app/screens/chat/move")
+local Environment = require("@app/screens/chat/environment")
+local Goal = require("@app/screens/chat/goal")
+local ComparePick = require("@app/screens/chat/compare_pick")
 local FOOT = Dock.GAP
 -- How long words sent to a team's agent are shown waiting before the chat shows them under their id.
 local TEAM_PENDING_MS = 20000
@@ -113,6 +119,9 @@ local function Composer(): Node
 	local function new_chat(): boolean
 		return session_id:get() == nil
 	end
+	local rewind_props = Rewind.props_for(function(): string?
+		return session_id:peek()
+	end)
 	local slide_to: string? = nil
 	local asides = 0
 	local form_new = ui.state("chat_composer_form_new", session_id:peek() == nil)
@@ -727,7 +736,7 @@ local function Composer(): Node
 			local back = table.clone(e)
 			back.refused = true
 			Held.add(chat, back)
-			own_notice:set { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
+			own_notice:set { tone = "danger", key = "chat.composer.didnt_send_waits", dismissable = true }
 		end)
 	end
 	ui.effect(function()
@@ -885,10 +894,12 @@ local function Composer(): Node
 		if shared.showing() == key then
 			return
 		end
+		-- An edit of a queued message is the chat's it was begun in: it waits there, and comes back with that chat.
 		if editing:peek() then
-			end_edit("cancel")
+			edits.park()
 		end
 		shared.show(key)
+		edits.unpark(session_id:peek())
 	end)
 
 	local arrived = ui.state("chat_composer_arrived", "?")
@@ -961,7 +972,7 @@ local function Composer(): Node
 		end)
 	end
 
-	local function send(text: string, aside: boolean?): boolean?
+	local function send(text: string, aside: boolean?, how: string?): boolean?
 		local at = session_id:peek()
 		if at and route.team_chat(at) ~= nil then
 			send_team(at, text)
@@ -1046,6 +1057,8 @@ local function Composer(): Node
 				return
 			end
 			if running:peek() then
+				-- Steered into the turn, queued for after it, or sent in its place, as chosen (the send menu, its keys) or as Enter does.
+				req.deliver = Asks.deliver(how)
 				deliver(nil)
 				return
 			end
@@ -1107,9 +1120,29 @@ local function Composer(): Node
 			shared.give_back(key, given)
 		end
 		-- Sent aside (⌘↩): the chat starts and shows in the sidebar, and the new chat stays here for the next one. A message that fails waits in that chat.
+		-- Several models ticked: a comparison starts in place of one chat (screens/chat/compare_pick); a start that doesn't go gives the words back.
+		if not aside and ComparePick.active() then
+			local paths: { string } = {}
+			for _, a in attachments or {} do
+				if type(a) == "table" and type(a.path) == "string" then
+					table.insert(paths, a.path)
+				end
+			end
+			local started = ComparePick.send(plan.project or req.project or "", text_out, plan.device, if #paths > 0 then paths else nil, function(compared: string)
+				route.compare(compared)
+			end, access:peek(), function()
+				-- After the composer has emptied its field (a start refused at once comes back before it does).
+				ui.after(0, function()
+					shared.give_back(key, given)
+				end)
+			end)
+			if started ~= nil then
+				return
+			end
+		end
 		local function aside_unsent(_e: any)
 			if session_id:peek() == nil then
-				own_notice:set { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
+				own_notice:set { tone = "danger", key = "chat.composer.didnt_send_waits", dismissable = true }
 			end
 		end
 		if plan.cloud or plan.box then
@@ -1263,6 +1296,40 @@ local function Composer(): Node
 		local s = open()
 		return if s then s.id else nil
 	end)
+	-- "Try on several models", for a new chat (screens/chat/compare_pick).
+	local compare_props: ComparePick.Props = {
+		models = function(): { ds.Model }
+			return accounts.models(store.catalog:get().models)
+		end,
+		harnesses = function(): { ds.Harness }
+			return store.catalog:get().harnesses
+		end,
+		device = function(): string?
+			return device:get()
+		end,
+		current = function(): string?
+			return model:get()
+		end,
+	}
+	-- The palette's "Try on several models" (screens/shell/palette): offered while this composer can, and asked by a count.
+	local compare_offered = shared.compare_offered
+	local compare_ask = shared.compare_ask
+	local compare_seen = compare_ask:peek()
+	ui.effect(function()
+		local can = new_chat() and ComparePick.can(compare_props)
+		if compare_offered:peek() ~= can then
+			compare_offered:set(can)
+		end
+	end)
+	ui.effect(function()
+		local n = compare_ask:get()
+		if n ~= compare_seen then
+			compare_seen = n
+			if new_chat() and ComparePick.can(compare_props) then
+				ComparePick.open(compare_props)
+			end
+		end
+	end)
 	local function branch_fixed(): ds.ComposerFixed?
 		local s = open()
 		if not s then
@@ -1304,10 +1371,69 @@ local function Composer(): Node
 	local dictation = Dictation.bind(shared.text, function(): string
 		return `{session_id:get() or ""}|{if editing:get() then editing:get().item else ""}|{route.current:get().name}`
 	end, function(): boolean
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.on_page()
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or asks.plan:get() ~= nil or route.current:get().name == "settings" or route.on_page()
 	end, "main")
 
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
+	-- The dock is measured whole: what stands over the composer (the limit card, a plugin's line placed before it) counts in the room the transcript keeps at its foot.
+	local frame_h = ui.state("chat_composer_frame_h", 0)
+	local box_h = ui.state("chat_composer_box_h", 0)
+	-- What stands over the composer, one box at a time (target/polish/WUENSCHE.md): a move, else a worktree being prepared, else a plan limit.
+	-- A goal's line and a plugin's line aren't boxes: they stay, the goal's one row while a box stands.
+	local function chat_device(): string?
+		local s = open()
+		return if s then (s :: any).device else nil
+	end
+	local function over_chat(): boolean
+		return session_id:get() ~= nil and not route.needs_project:get() and not route.on_page() and team_note:get() == nil
+	end
+	local function moving_box(): boolean
+		return move.shown(session_id:get()) ~= nil
+	end
+	local function preparing_box(): boolean
+		return not moving_box() and Environment.shown(session_id:get()) ~= nil
+	end
+	local limit_props = {
+		chat = function(): string?
+			return session_id:get()
+		end,
+		device = chat_device,
+		harness = function(): string?
+			return string.match(model:get() or "", "^([^/]+)/")
+		end,
+		on_switch_model = function()
+			model_open:set(true)
+		end,
+	}
+	-- The limit card waits while a box above it stands, or the chat asks something (its card is the composer's own).
+	local function limit_room(): boolean
+		return not moving_box() and not preparing_box() and asks.question:get() == nil and asks.approval:get() == nil and asks.plan:get() == nil
+	end
+	local function crowded(): boolean
+		return moving_box() or preparing_box() or (limit_room() and limit_card.limit(limit_props) ~= nil)
+	end
+	local function tell_dock()
+		local sizes = composer_sizes:peek()
+		if not sizes then
+			return
+		end
+		local over = math.max(0, frame_h:peek() - box_h:peek())
+		local h, goal = sizes.presented + over, sizes.target + over
+		if math.abs(shared.dock_h:peek() - h) > 0.01 then
+			shared.dock_h:set(h)
+		end
+		if math.abs(shared.dock_target:peek() - goal) > 0.01 then
+			shared.dock_target:set(goal)
+		end
+	end
+	local function measured(s: State<number>): (size: { w: number, h: number }) -> ()
+		return function(size: { w: number, h: number })
+			if math.abs(s:peek() - size.h) >= 0.5 then
+				s:set(size.h)
+				tell_dock()
+			end
+		end
+	end
 	local function composer(): Node
 		return ds.Composer {
 			dictation = dictation,
@@ -1316,12 +1442,11 @@ local function Composer(): Node
 				if sizes.context == snap:peek() and sizes.ready and not sizes.settling then
 					place_snap:set(false)
 				end
-				if math.abs(shared.dock_h:peek() - sizes.presented) > 0.01 then
-					shared.dock_h:set(sizes.presented)
-				end
-				if math.abs(shared.dock_target:peek() - sizes.target) > 0.01 then
-					shared.dock_target:set(sizes.target)
-				end
+				tell_dock()
+			end,
+			-- The limit card's keys, while it stands and nothing is typed; Shift+↑ edits your last message where it stands.
+			on_key = function(e: any): boolean
+				return limit_card.keys(e, false) or Rewind.keys(e, rewind_props)
 			end,
 			keep = "chat",
 			toolbar_id = "composer-toolbar",
@@ -1384,6 +1509,23 @@ local function Composer(): Node
 			account_group = accounts.account_group,
 			on_account = accounts.on_account,
 			on_accounts_open = accounts.on_accounts_open,
+			-- A new chat can be tried on several models: the row in the picker's foot, and the model button saying how many.
+			model_after = function(): Node
+				return ComparePick.Row(compare_props)
+			end,
+			model_after_when = function(): boolean
+				return new_chat() and ComparePick.can(compare_props)
+			end,
+			model_over = function(): string?
+				return if new_chat() then ComparePick.button_words() else nil
+			end,
+			-- The plus holds more than files where the chat's device has goals.
+			plus_items = function(): { any }
+				if new_chat() or team_chat() then
+					return {}
+				end
+				return Goal.entries(session_id:peek(), chat_device())
+			end,
 			usage = function(): ds.ComposerUsage?
 				local s = open()
 				if not s or (s.context_tokens == nil and s.context_window == nil) then
@@ -1412,6 +1554,24 @@ local function Composer(): Node
 			branches = where.branches,
 			branches_empty = where.branches_empty,
 			branch_fixed = branch_fixed,
+			-- Moving the chat to another device, where there is one it can go to.
+			place_actions = {
+				{
+					label = ui.t("chat.move.menu"),
+					icon = "arrow-right",
+					shown = function(): boolean
+						local id = session_id:get()
+						local s = open()
+						return id ~= nil and #move.entries(id, if s then (s :: any).device else nil) > 0
+					end,
+					on_click = function()
+						local id = session_id:peek()
+						if id then
+							move.open(id)
+						end
+					end,
+				},
+			},
 			on_reach = function(r: string)
 				local s = open()
 				local machine = if s then cloud.project_session(s.id, (s :: any).device) else nil
@@ -1591,6 +1751,16 @@ local function Composer(): Node
 			can_always = asks.can_always,
 			on_approve = asks.on_approve,
 			on_deny = asks.on_deny,
+			on_send_now = asks.on_send_now,
+			on_send_all = asks.on_send_all,
+			on_step = asks.on_step,
+			plan_ask = asks.plan,
+			on_plan = asks.on_plan,
+			send_how = Asks.ways.send_how,
+			send_default = Asks.ways.send_default,
+			send_keys = Asks.ways.send_keys,
+			enter_steers = Asks.ways.enter_steers,
+			on_enter_steers = Asks.ways.on_enter_steers,
 			notice = notice,
 			on_dismiss_notice = function()
 				own_notice:set(nil)
@@ -1619,7 +1789,8 @@ local function Composer(): Node
 			disabled = function(): boolean
 				local s = store.session:get()
 				local id = session_id:get()
-				return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline")
+				-- A chat moving to another device is held, its draft kept.
+				return id ~= nil and ((s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline")) or move.holds(id))
 			end,
 			focus = shared.focus,
 			mentions = completions.lists,
@@ -1808,9 +1979,8 @@ local function Composer(): Node
 				local at = Placement.new_offset(page.height or 0, rest, tall, FOOT, Dock.hero_offset())
 				return at + hold:get()
 			end,
-			ui.div {
-				id = "chat-composer",
-				hook = "chat.composer",
+			ui.column {
+				id = "chat-composer-frame",
 				provide = { session = session_id },
 				w_full = true,
 				pointer_events = "auto",
@@ -1820,40 +1990,100 @@ local function Composer(): Node
 					end),
 					DOCK
 				),
+				on_resize = measured(frame_h),
+				ui.div {
+					id = "chat-composer-stack",
+					provide = { session = session_id },
+					w_full = true,
+					pointer_events = "auto",
 
-				on_file_hover = composer_zone.on_file_hover,
-				on_file_drop = composer_zone.on_file_drop,
-				drop_when = composer_zone.drop_when,
-				on_drag_over = composer_zone.on_drag_over,
-				on_drag_leave = composer_zone.on_drag_leave,
-				on_hover = composer_zone.on_hover,
-				on_drop = composer_zone.on_drop,
-				ui.show(function(): boolean
-					return not route.needs_project:get() and not route.on_page() and team_note:get() == nil
-				end, composer()),
-				-- A team's chat that is read and not written to says so where the composer would stand.
-				ui.show(
-					function(): boolean
-						local note = team_note:get()
-						return note ~= nil and note ~= "" and not route.on_page()
-					end,
-					ui.column {
-						id = "chat-team-note",
-						w_full = true,
-						-- As far off the foot as the composer's own footer line keeps it.
-						pb = "$space.6",
-						ds.Callout {
-							tone = "neutral",
-							icon = "eye",
-							title = function(): string
-								return team_note:get() or ""
+					on_file_hover = composer_zone.on_file_hover,
+					on_file_drop = composer_zone.on_file_drop,
+					drop_when = composer_zone.drop_when,
+					on_drag_over = composer_zone.on_drag_over,
+					on_drag_leave = composer_zone.on_drag_leave,
+					on_hover = composer_zone.on_hover,
+					on_drop = composer_zone.on_drop,
+					-- A chat moving to another device says so first, and how it ended (with the way on).
+					ui.show(over_chat, function(): Node
+						return move.Status {
+							chat = function(): string?
+								return session_id:get()
 							end,
-						},
-					}
-				),
+							device = chat_device,
+						}
+					end),
+					-- A fresh worktree being prepared: one quiet line, its steps folded under it. Not beside a move.
+					ui.show(function(): boolean
+						return over_chat() and not moving_box()
+					end, function(): Node
+						return Environment.Line {
+							chat = function(): string?
+								return session_id:get()
+							end,
+							device = chat_device,
+						}
+					end),
+					-- A plan limit, said calmly over the composer. One large card at a time: it waits while the chat moves or asks something.
+					ui.show(function(): boolean
+						return over_chat() and limit_room()
+					end, function(): Node
+						return limit_card.Card(limit_props)
+					end),
+					-- A new chat tried on several models names them (only a new chat: the boxes above are a chat's).
+					ui.show(function(): boolean
+						return new_chat() and not route.needs_project:get() and not route.on_page()
+					end, function(): Node
+						return ComparePick.Chip(compare_props)
+					end),
+					-- The chat's goal: one quiet row, which stays one row while a box stands over it.
+					ui.show(over_chat, function(): Node
+						return Goal.Line {
+							chat = function(): string?
+								return session_id:get()
+							end,
+							device = chat_device,
+							crowded = crowded,
+						}
+					end),
+					-- The composer alone is measured: what stands over it (here, and a plugin's line placed before it) is the frame's height past it.
+					-- The composer itself, measured alone: what stands over it (the rows above, and a plugin's line placed before it, which lands right here) is the frame's height past it.
+					ui.div {
+						id = "chat-composer",
+						hook = "chat.composer",
+						provide = { session = session_id },
+						w_full = true,
+						on_resize = measured(box_h),
+						ui.show(function(): boolean
+							return not route.needs_project:get() and not route.on_page() and team_note:get() == nil
+						end, composer()),
+					},
+					-- A team's chat that is read and not written to says so where the composer would stand.
+					ui.show(
+						function(): boolean
+							local note = team_note:get()
+							return note ~= nil and note ~= "" and not route.on_page()
+						end,
+						ui.column {
+							id = "chat-team-note",
+							w_full = true,
+							-- As far off the foot as the composer's own footer line keeps it.
+							pb = "$space.6",
+							ds.Callout {
+								tone = "neutral",
+								icon = "eye",
+								title = function(): string
+									return team_note:get() or ""
+								end,
+							},
+						}
+					),
+				},
 			},
 		},
 		DropOverlay { shown = shared.carrying, id = "chat-drop" },
+		-- The models a new chat is tried on, ticked here.
+		ComparePick.Dialog(compare_props),
 		DropOverlay { shown = shared.carrying_session, id = "chat-drop-mention", label = ui.t("chat.composer.drop_to_mention") :: any },
 	}
 end

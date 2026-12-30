@@ -1,4 +1,4 @@
-local DIALOG = `role:dialog "Delete session?"`
+local DIALOG = `role:dialog "Delete chat?"`
 local ROW = '#shell-sidebar >> role:button "Tidy the tests"'
 local WILL = "“Tidy the tests” will be permanently deleted. This can’t be undone."
 

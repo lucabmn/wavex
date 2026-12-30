@@ -324,9 +324,55 @@ M.servers = ui.computed(function(): { mcp.Request }
 	return out
 end)
 
+-- Which chats the host has seen stop on a question or an approval (src/chat.rs follow_asks), by id.
+local chat_asks = ui.shared("chat.asks", {} :: { [string]: string })
+
+-- Every other chat stopped on the person, on any device, newest first: a chat of no agent, a subagent's, one no agent's board holds. Answered from Needs you as an agent's is.
+M.asking = ui.computed(function(): { Chat }
+	local now = sessions.now:get()
+	local asked = chat_asks:get()
+	local held: { [string]: boolean } = {}
+	for _, card in cards:get() do
+		held[card.chat.id] = true
+	end
+	local out: { Chat } = {}
+	local seen: { [string]: boolean } = {}
+	local function take(c: Chat)
+		-- An agent's chat is its agent's to count, on its card, even before the team is heard from: never twice.
+		if held[c.id] or seen[c.id] or (c :: any).agent_id then
+			return
+		end
+		if c.status == "input" or asked[c.id] ~= nil then
+			seen[c.id] = true
+			table.insert(out, c)
+		end
+	end
+	for _, c in now.chats do
+		take(c)
+	end
+	for _, children in now.children or {} do
+		for _, c in children do
+			take(c)
+		end
+	end
+	table.sort(out, function(x: Chat, y: Chat): boolean
+		if x.updated ~= y.updated then
+			return (x.updated or 0) > (y.updated or 0)
+		end
+		return x.id < y.id
+	end)
+	return out
+end)
+
+-- Whether the device a chat runs on is off now, so an answer sent to it arrives once it is back.
+function M.chat_offline(c: Chat): boolean
+	local now = sessions.now:get()
+	return now.state == "ready" and not online(now.devices, c.device)
+end
+
 -- How many chats are stopped on the person or went wrong, and how many requests wait for an answer.
 M.needing = ui.computed(function(): number
-	local n = #M.requests:get() + #M.writes:get() + #M.servers:get()
+	local n = #M.requests:get() + #M.writes:get() + #M.servers:get() + #M.asking:get()
 	for _, card in cards:get() do
 		if M.asks(card.chat) or card.chat.status == "failed" then
 			n += 1

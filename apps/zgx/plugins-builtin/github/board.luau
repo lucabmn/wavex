@@ -1,38 +1,24 @@
 --!strict
 
 local git = require("@ds/git")
-local Badge = require("@ds/badge")
-local ListRow = require("@ds/list_row").ListRow
 local Button = require("@ds/button")
 local IconButton = require("@ds/icon_button").IconButton
 local Text = require("@ds/text")
-local Tabs = require("@ds/tabs")
 local Dropdown = require("@ds/dropdown")
 local SearchField = require("@ds/search_field")
-local FadeText = require("@ds/fade_text")
 local EmptyState = require("@ds/empty_state")
 local banner = require("@ds/banner")
 local skeleton = require("@ds/skeleton")
-local people = require("@ds/people")
 local control = require("@ds/control")
+local PrList = require("@ds/pr_list")
 
-export type Item = {
-	number: number,
-	title: string,
-	url: string,
-	repository: string?,
-	author: { login: string?, avatarUrl: string? }?,
-	isDraft: boolean?,
-	reviewDecision: string?,
-	mergeability: string?,
-	ci: { state: string? }?,
-	additions: number?,
-	deletions: number?,
-}
-
-local FILTER_KEYS = { "authored", "reviewing", "all" }
+type Item = PrList.Item
 
 local T: any = nil
+
+local function say(key: string, args: { [string]: any }?): string
+	return T.s(`board.{key}`, args)
+end
 
 local function empty_words(filter: string): { string }
 	return { T.s(`board.empty.{filter}_title`), T.s(`board.empty.{filter}_body`) }
@@ -41,39 +27,6 @@ end
 local FRESH_SECONDS = 5 * 60
 
 local NARROW = 640
-
-local CI: { [string]: string } = { failed = "ci_failing", pending = "ci_pending", passed = "ci_passed" }
-
-local function status(item: Item): string
-	local out = {}
-	if item.isDraft then
-		table.insert(out, T.s("board.status.draft"))
-	end
-	if item.reviewDecision == "changesRequested" then
-		table.insert(out, T.s("board.status.changes"))
-	end
-	if item.mergeability == "conflicting" then
-		table.insert(out, T.s("board.status.conflicts"))
-	end
-	if item.reviewDecision == "approved" then
-		table.insert(out, T.s("board.status.approved"))
-	end
-	local ci = CI[(item.ci and item.ci.state) or ""]
-	if ci then
-		table.insert(out, T.s(`board.status.{ci}`))
-	end
-	return table.concat(out, " · ")
-end
-
-local function matches(item: Item, query: string): boolean
-	local text = string.lower(`{item.title} {item.repository or ""} #{item.number} {status(item)} {(item.author and item.author.login) or ""}`)
-	for word in string.gmatch(string.lower(query), "%S+") do
-		if not string.find(text, word, 1, true) then
-			return false
-		end
-	end
-	return true
-end
 
 local function age(iso: string?): number?
 	local y, mo, d, h, mi, se = string.match(iso or "", "^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
@@ -85,73 +38,16 @@ local function age(iso: string?): number?
 	return utc_now - t
 end
 
-local function who(login: string?, avatar: string?): people.Who
-	local name = login or "someone"
+-- GitHub's own picture when it gave one, else the profile's: only for a login GitHub allows.
+local function face(login: string, avatar: string?): string?
 	local own = if type(avatar) == "string" and string.match(avatar, "^https://avatars%.githubusercontent%.com/") then avatar else nil
-	local src = own or (if login and #login <= 39 and string.match(login, "^%w[%w%-]*$") then `https://github.com/{login}.png?size=96` else nil)
-	return {
-		id = name,
-		name = name,
-		src = if src
-			then function(): string?
-				return src
-			end
-			else nil,
-	}
-end
-
-local function row_body(item: Item): Node
-	local login = item.author and item.author.login
-	local s = status(item)
-	return ui.column {
-		w_full = true,
-		px = "$space.4",
-		py = "$space.3",
-		gap = "$space.1",
-		ui.row {
-			w_full = true,
-			gap = "$space.2",
-			items = "center",
-			FadeText { item.title, grow = 1, min_w = 0, text_size = "$font.size.md", weight = "$font.weight.medium", color = "$text.primary" },
-			Badge.DiffStat { added = item.additions or 0, removed = item.deletions or 0 },
-		},
-		ui.row {
-			w_full = true,
-			gap = "$space.2",
-			items = "center",
-			ui.row {
-				grow = 1,
-				min_w = 0,
-				gap = "$space.1",
-				items = "center",
-				ui.show(login ~= nil, people.face(who(login, item.author and item.author.avatarUrl), 16)),
-				Text { if s ~= "" then `{login or ""} · {s}` else (login or ""), style = "caption", tone = "tertiary", truncate = true, grow = 1, min_w = 0 },
-			},
-			Badge.PullRequest { state = (if item.isDraft then "draft" else "open") :: any, number = item.number },
-		},
-	}
-end
-
-local Row = function(props: { item: Item, chosen: () -> boolean, on_click: () -> () }): Node
-	local item = props.item
-	return ListRow {
-		class = "github-board-row",
-		label = `#{item.number} {item.title}`,
-		selected = props.chosen,
-		on_click = props.on_click,
-		row_body(item),
-	}
+	return own or (if #login <= 39 and string.match(login, "^%w[%w%-]*$") then `https://github.com/{login}.png?size=96` else nil)
 end
 
 return function(wavex: any, pulls: any): (props: { page: any, panel: any? }) -> Node
 	T = wavex
-	local FILTERS = {}
-	for _, f in FILTER_KEYS do
-		table.insert(FILTERS, { value = f, label = wavex.s(`board.filters.{f}`) })
-	end
-	T = wavex
 	return ui.component(function(props: { page: any, panel: any? }): Node
-		local kept = wavex.store("board", { project = nil :: string?, filter = "authored" })
+		local kept = wavex.store("board", { project = nil :: string?, filter = "authored", state = "open", checks = "any", review = "any" })
 		local query = ui.use_state("")
 		local repo = ui.use_state(nil :: string?)
 		local items = ui.use_state({} :: { Item })
@@ -198,9 +94,25 @@ return function(wavex: any, pulls: any): (props: { page: any, panel: any? }) -> 
 			return if row then row.value else id
 		end
 
-		local chosen = { project = speaking_for((kept:peek() or {}).project), filter = (kept:peek() or {}).filter or "authored" }
+		local was = kept:peek() or {}
+		local chosen = {
+			project = speaking_for(was.project),
+			filter = was.filter or "authored",
+			state = was.state or "open",
+			checks = was.checks or "any",
+			review = was.review or "any",
+		}
 		local project_value = ui.use_state(chosen.project :: string?)
 		local filter_value = ui.use_state(chosen.filter)
+		local state_value = ui.use_state(chosen.state :: string?)
+		local checks_value = ui.use_state(chosen.checks :: string?)
+		local review_value = ui.use_state(chosen.review :: string?)
+		local function keep()
+			kept:set({ project = chosen.project, filter = chosen.filter, state = chosen.state, checks = chosen.checks, review = chosen.review })
+		end
+		local function narrowed(): boolean
+			return chosen.state ~= "open" or chosen.checks ~= "any" or chosen.review ~= "any"
+		end
 
 		local function load(how: { refresh: boolean?, more: boolean?, quiet: boolean? }?)
 			local h = how or {}
@@ -215,6 +127,9 @@ return function(wavex: any, pulls: any): (props: { page: any, panel: any? }) -> 
 			end
 			pulls.list(r, {
 				filter = chosen.filter,
+				state = chosen.state,
+				checks = chosen.checks,
+				review = chosen.review,
 				after = if h.more then paging:peek().next else nil,
 				refresh = h.refresh == true,
 				cached = not h.more and not h.refresh,
@@ -289,7 +204,7 @@ return function(wavex: any, pulls: any): (props: { page: any, panel: any? }) -> 
 				return
 			end
 			chosen.project = p
-			kept:set({ project = p, filter = chosen.filter })
+			keep()
 			find_repository()
 		end
 		local function set_filter(f: string)
@@ -297,7 +212,15 @@ return function(wavex: any, pulls: any): (props: { page: any, panel: any? }) -> 
 				return
 			end
 			chosen.filter = f
-			kept:set({ project = chosen.project, filter = f })
+			keep()
+			load()
+		end
+		local function set_narrow(which: string, value: string)
+			if (chosen :: any)[which] == value then
+				return
+			end
+			(chosen :: any)[which] = value
+			keep()
 			load()
 		end
 
@@ -368,22 +291,15 @@ return function(wavex: any, pulls: any): (props: { page: any, panel: any? }) -> 
 		end
 
 		local function filters(): Node
-			local options = {}
-			for _, f in FILTER_KEYS do
-				table.insert(options, { value = f, label = wavex.s(`board.filters.{f}`) })
-			end
-			return ui.div {
-			id = "github-board-filters",
-			w_full = true,
-			Tabs {
-				value = filter_value,
-				options = options,
-				label = wavex.s("board.filter"),
-				on_change = function(f: any)
-					set_filter(f)
-				end,
-			},
-		}
+			return PrList.Filters {
+				say = say,
+				whose = filter_value,
+				state = state_value,
+				checks = checks_value,
+				review = review_value,
+				on_whose = set_filter,
+				on_narrow = set_narrow,
+			}
 		end
 
 		local function search(): Node
@@ -396,58 +312,39 @@ return function(wavex: any, pulls: any): (props: { page: any, panel: any? }) -> 
 		}
 		end
 
-		local function row(item: Item): Node
-			return Row {
-				item = item,
-				chosen = function(): boolean
-					local now = open:get()
-					return now ~= nil and now.url == item.url
-				end,
-				on_click = function()
-					open:set(item)
-					if props.panel then
-						props.panel.open_tab {
-							kind = "github-pr",
-							title = if item.title ~= "" then item.title else `#{item.number}`,
-							icon = "pull-request",
-							data = { url = item.url, number = item.number, project = chosen.project },
-						}
-					end
-				end,
-			}
-		end
-
 		local function rows(): Node
 			return ui.presence(function(): string
 				local q = query:get()
 				local shown = 0
 				for _, item in items:get() do
-					if matches(item, q) then
+					if PrList.matches(item, q, say) then
 						shown += 1
 					end
 				end
-				return `{chosen.filter}:{q}:{shown}:{#items:get()}`
+				return `{chosen.filter}:{chosen.state}:{chosen.checks}:{chosen.review}:{q}:{shown}:{#items:get()}`
 			end, function(_key: string): Node
-				local q = query:peek()
-				local list: { Node } = {}
-				for _, item in items:peek() do
-					if matches(item, q) then
-						if #list > 0 then
-							table.insert(list, git.rule())
+				return PrList.Rows {
+					items = items:peek(),
+					query = query:peek(),
+					say = say,
+					face = face,
+					empty = if narrowed() then { wavex.s("board.empty.filtered_title"), wavex.s("board.empty.filtered_body") } else empty_words(chosen.filter),
+					chosen = function(item: Item): boolean
+						local now = open:get()
+						return now ~= nil and now.url == item.url
+					end,
+					on_open = function(item: Item)
+						open:set(item)
+						if props.panel then
+							props.panel.open_tab {
+								kind = "github-pr",
+								title = if item.title ~= "" then item.title else `#{item.number}`,
+								icon = "pull-request",
+								data = { url = item.url, number = item.number, project = chosen.project },
+							}
 						end
-						table.insert(list, row(item))
-					end
-				end
-				if #list == 0 then
-					local said = if q ~= "" then { wavex.s("board.empty.nomatch_title", { q = q }), wavex.s("board.empty.nomatch_body") } else empty_words(chosen.filter)
-					return ui.column {
-						w_full = true,
-						py = "$space.6",
-						px = "$space.4",
-						EmptyState { icon = if q ~= "" then "search" else "pull-request", title = said[1], body = said[2] },
-					}
-				end
-				return ui.column { w_full = true, table.unpack(list) }
+					end,
+				}
 			end, { w_full = true })
 		end
 

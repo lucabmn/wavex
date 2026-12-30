@@ -21,6 +21,7 @@ local templates = require("@app/screens/templates/state")
 local themes = require("@app/screens/themes/state")
 local keys = require("@app/screens/shell/keys")
 local host = require("@app/screens/settings/host")
+local prs = require("@app/screens/shell/palette_prs")
 
 local recent = ui.persist("shell_palette_recent", {} :: { string })
 
@@ -481,6 +482,18 @@ local function root(): { Item }
 	} do
 		table.insert(out, { id = p.id, label = ui.t(p.key):get(), section = go, icon = p.icon, shortcut = p.shortcut, keywords = p.words, run = p.run })
 	end
+	if #roster.agents:get() > 0 then
+		table.insert(out, {
+			id = "g-routines",
+			label = locale.s("shell.palette.routines"),
+			section = go,
+			icon = "calendar",
+			keywords = "routines schedule automation github trigger every morning cron skipped failed",
+			run = function()
+				route.routines()
+			end,
+		})
+	end
 	for _, a in roster.agents:get() do
 		if not a.archived then
 			local id = a.id
@@ -498,6 +511,20 @@ local function root(): { Item }
 		end
 	end
 	local open = route.current:get()
+	-- A new chat tried on several models (screens/chat/compare_pick), where its device compares.
+	local chat_shared: any = boundary.load("@app/screens/chat/shared")
+	if open.name == "home" and chat_shared and chat_shared.compare_offered:get() then
+		table.insert(out, {
+			id = "a-compare",
+			label = locale.s("shell.palette.compare"),
+			section = locale.s("shell.palette.actions"),
+			icon = "split-columns",
+			keywords = "compare several models side by side try",
+			run = function()
+				chat_shared.compare_ask:set(chat_shared.compare_ask:peek() + 1)
+			end,
+		})
+	end
 	if open.name == "session" and open.session then
 		local id = open.session :: string
 		for _, c in sessions.now:get().chats do
@@ -531,6 +558,47 @@ local function root(): { Item }
 				end
 			end,
 		})
+		-- Your last message, edited where it stands (screens/chat/rewind), where its device can.
+		local rewind: any = boundary.load("@app/screens/chat/rewind")
+		if rewind then
+			local rp = rewind.props_for(function(): string?
+				return id
+			end)
+			if rewind.last(rp) then
+				table.insert(out, {
+					id = "a-edit-last",
+					label = locale.s("shell.palette.edit_last"),
+					section = locale.s("shell.palette.actions"),
+					icon = "pen",
+					shortcut = "shift+up",
+					keywords = "rewind edit change resend undo message",
+					run = function()
+						rewind.edit_last(rp)
+					end,
+				})
+			end
+		end
+		-- Its pull request: review it, look after it or stop (screens/shell/palette_prs).
+		for _, e in prs.actions(id) do
+			table.insert(out, e)
+		end
+		-- "Move chat to Studio", one row for each device the chat can go to.
+		local move: any = boundary.load("@app/screens/chat/move")
+		if move then
+			for _, c in sessions.now:get().chats do
+				if c.id == id then
+					for _, e in move.palette(id, c.device) do
+						e.section = locale.s("shell.palette.actions")
+						table.insert(out, e)
+					end
+					local goal: any = boundary.load("@app/screens/chat/goal")
+					for _, e in (if goal then goal.palette(id, c.device) else {}) do
+						e.section = locale.s("shell.palette.actions")
+						table.insert(out, e)
+					end
+				end
+			end
+		end
 	end
 	local function key_of(id: string): string?
 		local combo = keys.combo(id)
@@ -606,17 +674,63 @@ local function root(): { Item }
 	for _, s in session_items() do
 		table.insert(out, s)
 	end
+	for _, p in prs.items() do
+		table.insert(out, p)
+	end
 	return out
 end
 
+-- What typed words become when nothing else is what they're after, or with Tab: a new chat in the project at hand, the words in its field to send.
+local function new_chat_with(query: string): Item?
+	local words = string.match(query, "^%s*(.-)%s*$") or ""
+	if words == "" then
+		return nil
+	end
+	local project = route.project:peek()
+	return {
+		id = "a-new-with",
+		label = words,
+		said = locale.s("shell.palette.new_chat_with", { words = words }),
+		section = locale.s("shell.palette.new_chat"),
+		icon = "pen-new-square",
+		hint = if project and project.name ~= ""
+			then locale.s("shell.palette.new_chat_in_project", { name = project.name })
+			else locale.s("shell.palette.new_chat_no_project"),
+		shortcut = "tab",
+		verb = locale.s("shell.palette.start"),
+		run = function()
+			if project then
+				route.new_chat(project.id)
+			else
+				route.new_chat()
+			end
+			-- Into the new chat's draft (its key is ""), after what it already holds.
+			local shared: any = boundary.load("@app/screens/chat/shared")
+			if shared and shared.set_draft_of and shared.peek_text_of then
+				local had = shared.peek_text_of("")
+				shared.set_draft_of("", "text", if string.find(had, "%S") then `{had}\n\n{words}` else words)
+			end
+		end,
+	}
+end
+
 return function(): Node
+	-- The pull requests of every device's chats, asked each time the palette opens; it never waits for them.
+	ui.effect(function()
+		if view.palette:get() then
+			prs.load()
+		end
+	end)
 	return ui.div {
 		id = "shell-palette",
 		hook = "shell.palette",
 		CommandPalette {
 			open = view.palette,
 			recent = recent,
-			root = setmetatable({ id = "root", title = "Wavex", items = root, search = search_files, scopes = true }, {
+			start = view.palette_start,
+			root = setmetatable({ id = "root", title = "Wavex", items = root, search = search_files, scopes = true, fallback = function(q: string): any
+				return prs.fallback(q) or new_chat_with(q)
+			end }, {
 				__index = function(_, field: string): any
 					return if field == "placeholder" then locale.s("shell.palette.search") else nil
 				end,

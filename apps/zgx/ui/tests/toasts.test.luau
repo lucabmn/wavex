@@ -1,3 +1,5 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
+local full = require("./state_name")
 local function open(): any
 	local app = mount("reply_pictures_fixture.luau")
 	app:resize(1000, 7000)
@@ -63,7 +65,7 @@ test("in the lightbox, Copy Path's toast shows over the stage, the window's own 
 	expect(zgx_layer(app)).to_be(false)
 	app:key("Escape")
 	app:frames(60)
-	expect(app:state("ds/lightbox.luau::open")).to_be_nil()
+	expect(app:state(full(app, "ds/lightbox.luau::open"))).to_be_nil()
 	expect(app:count('role:status >> "Path copied"')).to_be(1)
 	expect(app:has('role:dialog "Image viewer" >> role:status >> "Path copied"')).to_be(false)
 	expect(app:error()).to_be_nil()

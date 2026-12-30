@@ -200,6 +200,11 @@ return function(wavex: any)
 		end)
 	end
 
+	-- A path's answer as text, as it came (a job's log, a diff by its own path).
+	function M.raw(path: string, background: boolean?): Task
+		return run({ "api", path }, nil, true, background)
+	end
+
 	local MAX_TAGGED = 16
 	local tagged: { [string]: { etag: string, body: string } } = {}
 	local tagged_order: { string } = {}

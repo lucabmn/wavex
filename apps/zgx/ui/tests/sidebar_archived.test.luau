@@ -1,8 +1,9 @@
 local SIDE = "#shell-sidebar"
-local ACTIVITY = "screens/shell/activity.luau::shell_sidebar_activity"
-local SHOWN = "screens/shell/sidebar.luau::shell_sidebar_show_archived"
-local FOLDED = "screens/shell/sidebar.luau::shell_sidebar_folded"
-local COMPACT = "screens/shell/sidebar.luau::shell_sidebar_compact"
+-- States go by their own names: the module part of a full name is spelled with the system's path separator.
+local ACTIVITY = "shell_sidebar_activity"
+local SHOWN = "shell_sidebar_show_archived"
+local FOLDED = "shell_sidebar_folded"
+local COMPACT = "shell_sidebar_compact"
 local OLD = `{SIDE} >> role:button "Old experiment"`
 
 local function open(activity: boolean): any

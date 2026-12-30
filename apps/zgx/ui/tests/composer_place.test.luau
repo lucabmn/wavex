@@ -2,9 +2,33 @@ local function settle(app: any)
 	app:frames(30)
 end
 
+-- Waits as long as before (900 ms), then until the place has come to rest: a loaded machine draws fewer frames in that time,
+-- and a word still easing in ("N" of "No project") is not yet what the test is about.
 local function rested(app: any)
 	app:wait("#never-shown", { timeout_ms = 900 })
 	settle(app)
+	local was = app:tree("#place-shot")
+	for _ = 1, 100 do
+		app:wait("#never-shown", { timeout_ms = 50 })
+		app:frames(5)
+		local now = app:tree("#place-shot")
+		if now == was then
+			return
+		end
+		was = now
+	end
+end
+
+-- Until `ok` holds, frames drawn between tries; false after `ms`.
+local function eventually(app: any, ok: () -> boolean, ms: number): boolean
+	for _ = 1, math.ceil(ms / 50) do
+		if ok() then
+			return true
+		end
+		app:wait("#never-shown", { timeout_ms = 50 })
+		app:frames(2)
+	end
+	return ok()
 end
 
 local function mounted(): any
@@ -286,7 +310,10 @@ test("composer place: hover submenus close after leaving the row and panel", fun
 	expect(showing(app, '"Search projects…"')).to_be(true)
 	app:hover('"Work in"')
 	app:wait("#never-shown", { timeout_ms = 250 })
-	expect(showing(app, '"Search projects…"')).to_be(false)
+	-- Closing is a state to wait for: under load its frames come late.
+	expect(eventually(app, function(): boolean
+		return not showing(app, '"Search projects…"')
+	end, 2000)).to_be(true)
 	app:hover('role:menuitem "Project"')
 	app:hover('"Atlas Platform Monorepo"')
 	app:wait("#never-shown", { timeout_ms = 250 })
@@ -297,8 +324,9 @@ test("composer place: hover submenus close after leaving the row and panel", fun
 	app:hover('"Atlas Platform Monorepo"')
 	app:hover('"Work in"')
 	app:wait("#never-shown", { timeout_ms = 250 })
-	expect(showing(app, '"Search projects…"')).to_be(false)
-	expect(showing(app, '"Search branches…"')).to_be(true)
+	expect(eventually(app, function(): boolean
+		return not showing(app, '"Search projects…"') and showing(app, '"Search branches…"')
+	end, 2000)).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 

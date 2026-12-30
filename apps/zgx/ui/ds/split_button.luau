@@ -12,7 +12,13 @@ export type Item = {
 	shortcut: string?,
 	danger: boolean?,
 	disabled: boolean?,
+	-- A choice among the items: a check at the end of the one chosen, the others' words on the same edge.
+	checked: (() -> boolean)?,
 	on_click: (() -> ())?,
+	-- Words over the items that follow, not an item: the label then is the heading.
+	heading: boolean?,
+	-- What a screen reader says for the item, when its words lean on a heading.
+	name: (string | Message)?,
 }
 export type Props = {
 	[number]: Child,
@@ -78,9 +84,13 @@ return ui.component(function(props: Props): Node
 	local els: { any } = {}
 	local rows: { Node } = {}
 	for i, item in props.items do
+		if item.heading then
+			table.insert(rows, Menu.Heading { item.label, first = i == 1 })
+			continue
+		end
 		local ink = if item.disabled then "$text.disabled" elseif item.danger then "$danger" else "$text.primary"
 		table.insert(rows, ui.menu_item(Menu.lights(Menu.look({
-			label = item.label,
+			label = item.name or item.label,
 			disabled = item.disabled,
 			on_click = item.on_click,
 			if item.icon then Menu.glyph(item.icon, if item.disabled then "$text.disabled" elseif item.danger then "$danger" else nil) else nil,
@@ -94,6 +104,7 @@ return ui.component(function(props: Props): Node
 				}
 				else FadeText { item.label, grow = 1, text_size = "$font.size.md", color = ink },
 			if item.shortcut then Kbd { keys = item.shortcut, look = "plain", size = "md", tone = "quiet" } else nil,
+			if item.checked then Menu.check(item.checked) else nil,
 		}, item.description ~= nil), i, lit, els)))
 	end
 	return ui.row {

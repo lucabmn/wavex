@@ -15,12 +15,36 @@ M.CATALOG = {
 	{ name = "terminal", detail = "Wavex: open a terminal", chat = true },
 	{ name = "rename", detail = "Wavex: rename this conversation", chat = true },
 	{ name = "stop", detail = "Wavex: stop the active run", chat = true },
+	{ name = "goal", detail = "Wavex: keep working until a goal is reached", chat = true },
 } :: { Command }
+
+-- Whether the chat open is on a device that sets goals (account/goals).
+local function goal_here(): boolean
+	local req: any = require
+	local ok, yes = pcall(function(): boolean
+		local open = req("@app/screens/shell/route").current:peek()
+		local id = open and open.session
+		if not id then
+			return false
+		end
+		for _, c in req("@account/sessions").now:peek().chats or {} do
+			if c.id == id then
+				return req("@account/goals").available(c.device)
+			end
+		end
+		return false
+	end)
+	return ok and yes == true
+end
 
 function M.rows(taken: { [string]: boolean }, in_chat: boolean): { any }
 	local out = {}
 	for _, c in M.CATALOG do
 		if c.chat and not in_chat then
+			continue
+		end
+		-- A goal only where the open chat's device sets goals.
+		if c.name == "goal" and not goal_here() then
 			continue
 		end
 		local name = c.name
@@ -68,6 +92,8 @@ function M.run(name: string, session: string?)
 		req("@app/screens/panel").show_terminal()
 	elseif name == "rename" and session then
 		req("@app/screens/shell/sidebar").rename(session)
+	elseif name == "goal" and session then
+		req("@app/screens/chat/goal").open(session)
 	elseif name == "stop" and session then
 		req("@app/screens/chat/store").interrupt(session)
 	end

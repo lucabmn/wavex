@@ -52,10 +52,10 @@ fn beside_the_office_only_a_chat_whose_agent_said_what_it_needs_is_put_away() {
 fn beside_the_office_needs_you_counts_and_lists_what_the_tab_counts() {
     let asked = Rc::new(RefCell::new(Vec::new()));
     let mut app = studio(asked.clone(), "agents_page.studio");
-    // Maya's request, Iris's question and Ruben's failed task; Noor's finished report waits in the tab, not here.
-    assert_eq!(needs_count(&mut app), Some(3));
-    assert_eq!(count_in(&mut app, "#agents-needs"), Some(3), "{}", app.tree());
-    for words in ["Maya asks for a new agent: Scheduler", "Reply to the refund request", "Sync the October invoices"] {
+    // Maya's request, Iris's question, Ruben's failed task and a chat of no agent waiting on the person; Noor's finished report waits in the tab, not here.
+    assert_eq!(needs_count(&mut app), Some(4));
+    assert_eq!(count_in(&mut app, "#agents-needs"), Some(4), "{}", app.tree());
+    for words in ["Maya asks for a new agent: Scheduler", "Reply to the refund request", "Sync the October invoices", "Ship the release"] {
         assert!(app.find(&format!("#agents-needs >> \"{words}\"")).is_some(), "missing {words}: {:?}", app.texts());
     }
     assert!(app.find("#agents-needs >> \"Weekly signups report\"").is_none(), "{}", app.tree());
@@ -87,7 +87,7 @@ fn needs_you_over_a_small_office_closes_when_the_office_goes_or_the_window_chang
     let mut app = studio(Default::default(), "agents_page.studio");
     resize(&mut app, 960., 680.);
     assert!(app.find("#agents-needs-list").is_none(), "{}", app.tree());
-    assert_eq!(count_in(&mut app, "#agents-needs-folded"), Some(3), "{}", app.tree());
+    assert_eq!(count_in(&mut app, "#agents-needs-folded"), Some(4), "{}", app.tree());
 
     // Opened over the office, it goes with the office.
     app.click("role:button \"Show Needs you\"");

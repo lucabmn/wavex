@@ -1,4 +1,4 @@
--- Settings → Archived: the sessions put away, hidden from the sidebar until restored (Wavex's: crates/ui/src/settings/archived.rs).
+-- Settings → Archived: the chats put away, hidden from the sidebar until unarchived (Wavex's: crates/ui/src/settings/archived.rs).
 
 local ds = require("@ds")
 local SessionRow = require("@ds/session_row")

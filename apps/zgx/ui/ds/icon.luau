@@ -94,6 +94,7 @@ export type Name =
 	| "download"
 	| "alt-arrow-up"
 	| "stop"
+	| "pause-circle"
 	| "action-play"
 	| "action-test"
 	| "action-lint"

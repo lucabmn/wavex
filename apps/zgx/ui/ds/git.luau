@@ -212,6 +212,11 @@ function M.frame(props: FrameProps): Node
 	}
 end
 
+-- A fold's chevron points down (0) while open and right (-90) while folded.
+function M.fold_angle(open: boolean): number
+	return if open then 0 else -90
+end
+
 function M.chevron(angle: () -> number, size: number?, duration: number?): Node
 	local d = size or 14
 	local folded = ui.computed(function(): boolean
@@ -775,7 +780,16 @@ function M.diff(f: File, list: { Line }, opts: Diff?): Node
 			id = "diff-lines",
 			ref = room,
 			w_full = true,
-			ui.column { id = "diff-content", min_w = "100%", py = "$space.1", table.unpack(lines) },
+			-- A percentage has nothing to resolve against inside a horizontal scroll, so
+			-- the content took its lines' width unless a comment block stretched it.
+			ui.column {
+				id = "diff-content",
+				min_w = function(): number
+					return room.width or 0
+				end,
+				py = "$space.1",
+				table.unpack(lines),
+			},
 		},
 	}
 	if o.foot then
@@ -910,7 +924,7 @@ function M.checks_block(o: ChecksBlock): Node
 			},
 		},
 		M.chevron(function(): number
-			return if open:get() then 180 else 0
+			return M.fold_angle(open:get())
 		end, 16, 200),
 	}
 	local body = ui.column {

@@ -1,3 +1,4 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
 local BOX = 'role:textbox "Message"'
 local SIDE = "#shell-sidebar"
 
@@ -105,7 +106,7 @@ end)
 
 test("an Activity row gives that chat's composer the keys", function()
 	local app = shell()
-	app:set_state("screens/shell/activity.luau::shell_sidebar_activity", true)
+	app:set_state("shell_sidebar_activity", true)
 	app:frames(40)
 	away(app)
 	app:click(`{SIDE} >> role:button "Tidy the tests"`)

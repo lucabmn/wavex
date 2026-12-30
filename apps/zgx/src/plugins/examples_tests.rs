@@ -1182,9 +1182,18 @@ fn github_s_viewer_merges_closes_and_reviews_a_pull_request() {
     app.frames(10);
     assert_eq!(app.error(), None);
     let tree = app.tree();
-    for text in ["\"Ready to merge\"", "\"Approved by theo, every check passed, no conflicts with", "\"How it goes in\"", "\"The 3 commits become one on main", "\"Merge commit\"", "\"Rebase and merge\"", "\"Delete the branch after\"", "\"wavex/primitives goes from GitHub."] {
+    for text in ["\"Ready to merge\"", "\"Approved by theo, every check passed, no conflicts with", "\"Squash and merge\"", "\"Delete the branch after\"", "\"wavex/primitives goes from GitHub."] {
         assert!(tree.contains(text), "{text}: {tree}");
     }
+    // The other ways in sit in the merge button's menu, each with what it does.
+    app.click("#github-pr-merge >> role:button \"Merge options\"");
+    app.frames(10);
+    let tree = app.tree();
+    for text in ["\"Merge commit\"", "\"Rebase and merge\"", "\"The 3 commits become one on main"] {
+        assert!(tree.contains(text), "{text}: {tree}");
+    }
+    app.click("role:menuitemradio \"Squash and merge\"");
+    app.frames(10);
     app.click("#github-pr-review >> role:button \"Approve\"");
     app.frames(10);
     assert!(runs(&asked).iter().any(|r| ran(r, &["addPullRequestReview", "\"event\":\"APPROVE\"", "PR_1"])), "{:?}", runs(&asked));
@@ -2769,8 +2778,16 @@ fn github_puts_create_pull_request_and_its_pull_request_in_git_s_slot() {
     assert!(app.wait_until(|app| app.find(".git-branch-actions >> #github-git-create-pr").is_some()), "{}", app.tree());
     app.click("#github-git-create-pr");
     app.frames(5);
-    let opened: Vec<String> = heard.borrow().iter().filter(|(k, _)| k == "plugin.github.open_url").map(|(_, v)| v.clone()).collect();
-    assert!(opened.iter().any(|u| u.contains("https://github.com/lucabmn/wavex/compare/main...feature/graph?expand=1")), "{opened:?}");
+    // The form opens beside the chat; nothing goes to the browser, nothing is pushed yet.
+    let (_, tab) = heard.borrow().iter().find(|(k, _)| k == "plugin.github.open_tab").cloned().expect("the form asked for");
+    let tab: serde_json::Value = serde_json::from_str(&tab).unwrap();
+    assert_eq!(
+        (tab["kind"].as_str(), tab["data"]["repo"].as_str(), tab["data"]["head"].as_str(), tab["data"]["base"].as_str(), tab["data"]["session"].as_str()),
+        (Some("github-new-pr"), Some("lucabmn/wavex"), Some("feature/graph"), Some("origin/main"), Some("s1")),
+        "{tab}"
+    );
+    assert!(super::surfaces::tab(&tab).is_ok(), "the host takes it: {tab}");
+    assert!(!heard.borrow().iter().any(|(k, _)| k == "plugin.github.open_url"), "{:?}", heard.borrow());
     let (mut app, heard, _) = git_tab(
         git_world(),
         Some(json!({ "viewer": "ada", "repository": "lucabmn/wavex", "branches": { "feature/graph": branch_pr(77, "OPEN", json!({ "headRefName": "feature/graph", "title": "Graph lanes" })) } })),
@@ -3360,7 +3377,8 @@ fn every_list_row_hovers_by_the_design_system_s_one_recipe() {
     for (file, uses) in [
         ("ui/ds/git.luau", "require(\"@self/list_row\")"),
         ("plugins-builtin/git/history.luau", "require(\"@ds/list_row\")"),
-        ("plugins-builtin/github/board.luau", "require(\"@ds/list_row\")"),
+        // The board's rows moved into ds/pr_list, the list's building block.
+        ("ui/ds/pr_list.luau", "require(\"@self/list_row\")"),
     ] {
         let src = read(file);
         assert!(src.contains(uses), "{file} doesn't use the list row");

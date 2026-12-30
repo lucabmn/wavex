@@ -20,6 +20,9 @@ local pictures = ReplyImages.for_session(function(): any
 	return if s and s.state ~= "missing" then s else nil
 end)
 local sessions = require("@account/sessions")
+local limits = require("@account/limits")
+local seams = require("@app/screens/chat/seams")
+local Rewind = require("@app/screens/chat/rewind")
 local team = require("@account/team")
 local team_bar = require("@app/screens/chat/team_bar")
 local agent_head = require("@app/screens/agents/head")
@@ -184,6 +187,8 @@ local function Session(id: Id?): Node
 		return which()
 	end)
 	local zone = shared.drop_zone("session")
+	-- A message of yours edited where it stands, where the chat's device can (screens/chat/rewind).
+	local edit = Rewind.edit(Rewind.props_for(which))
 	return ui.column {
 		id = "chat-session",
 		provide = { session = session },
@@ -348,9 +353,22 @@ local function Session(id: Id?): Node
 							end
 						end,
 						on_attach = shared.attach_quote,
+						-- An account changed at its limit, or the chat moved: their own line where the engine noted it.
+						seam = seams.of,
+						-- While the limit card stands over the composer, the last reply's error saying the same is left out.
+						hide_error = function(_b: any, m: any): boolean
+							local l = limits.of(which())
+							if not l or (l.state ~= "asking" and l.state ~= "waiting") then
+								return false
+							end
+							local n = store.messages:len()
+							local last = if n > 0 then store.messages:at(n) else nil
+							return last ~= nil and last.id == m.id
+						end,
 						on_reuse = function(m: store.Message)
 							shared.lay { text = ds.AgentMentions.plain(m.copy or m.text or ""), atoms = {}, cargo = {}, quotes = {} }
 						end,
+						edit = edit,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
 						on_open_subagent = function(sub: any)

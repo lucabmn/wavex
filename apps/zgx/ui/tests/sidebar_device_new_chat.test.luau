@@ -1,12 +1,12 @@
 local SIDE = "#shell-sidebar"
-local K = "screens/shell/sidebar.luau::"
+-- States go by their own names: the module part of a full name is spelled with the system's path separator.
 
 local function open(): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 1000)
 	app:frames(30)
-	app:set_state(`{K}shell_sidebar_organize`, { "project", "device" })
-	app:set_state(`{K}shell_sidebar_folded`, {})
+	app:set_state(`shell_sidebar_organize`, { "project", "device" })
+	app:set_state(`shell_sidebar_folded`, {})
 	app:frames(40)
 	return app
 end

@@ -1,8 +1,9 @@
 local SIDE = "#shell-sidebar"
-local FOLDED = "screens/shell/sidebar.luau::shell_sidebar_folded"
-local SHOW = "screens/shell/sidebar.luau::shell_sidebar_show_empty_projects"
-local ARCHIVED = "screens/shell/sidebar.luau::shell_sidebar_show_archived"
-local ORGANIZE = "screens/shell/sidebar.luau::shell_sidebar_organize"
+-- States go by their own names: the module part of a full name is spelled with the system's path separator.
+local FOLDED = "shell_sidebar_folded"
+local SHOW = "shell_sidebar_show_empty_projects"
+local ARCHIVED = "shell_sidebar_show_archived"
+local ORGANIZE = "shell_sidebar_organize"
 
 local function open(): any
 	local app = mount("shell_fixture.luau")
@@ -154,9 +155,9 @@ test("the fold follows the grouping and the filters", function()
 	app:frames(40)
 	expect(shows(app, "2 empty projects")).to_be(true)
 
-	app:set_state("screens/shell/sidebar.luau::shell_sidebar_show_project_filter", true)
+	app:set_state("shell_sidebar_show_project_filter", true)
 	app:frames(20)
-	app:set_state("screens/shell/sidebar.luau::shell_sidebar_project", "cobalt")
+	app:set_state("shell_sidebar_project", "cobalt")
 	app:frames(40)
 	expect(shows(app, "Cobalt")).to_be(true)
 	expect(shows(app, "1 empty project")).to_be(true)

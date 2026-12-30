@@ -1,3 +1,4 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
 local default = require("../screens/shell/project_default")
 
 local HUES = { violet = true, blue = true, emerald = true, sky = true, amber = true, rose = true, lime = true, teal = true, orange = true, indigo = true, pink = true, cyan = true }
@@ -79,7 +80,7 @@ test("project default: both copies of a repository wear the same colour by defau
 	app:resize(1200, 900)
 	app:frames(30)
 	app:command("atlas_cloned_on_box")
-	app:set_state("screens/shell/sidebar.luau::shell_project_editor_used", true)
+	app:set_state("shell_project_editor_used", true)
 	app:frames(20)
 	local here = own_colour(app, "fixture.edit_project_atlas")
 	local there = own_colour(app, "fixture.edit_project_atlas_clone")

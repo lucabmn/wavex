@@ -103,13 +103,14 @@ fn the_switch_opens_the_workspace_and_restores_its_last_page() {
 fn the_agents_segment_says_how_much_needs_the_person() {
     let mut app = full();
     let needing = under(&mut app, "#sidebar-switch-agents");
-    assert!(needing.contains("\"3\""), "{needing}");
+    // Three of the agents, and two chats of no agent stopped on the person ("Fix the flaky login test", "Ship the release").
+    assert!(needing.contains("\"5\""), "{needing}");
     app.click("#sidebar-switch-agents");
     app.frames(30);
-    assert_eq!(needs_count(&mut app), Some(3));
+    assert_eq!(needs_count(&mut app), Some(5));
     let office = under(&mut app, "role:button \"Overview\"");
-    assert!(!office.contains("\"3\""), "no duplicate badge: {office}");
-    assert!(app.find("#sidebar-switch >> role:radio \"Agents, 3 need you\"").is_some(), "{}", app.tree());
+    assert!(!office.contains("\"5\""), "no duplicate badge: {office}");
+    assert!(app.find("#sidebar-switch >> role:radio \"Agents, 5 need you\"").is_some(), "{}", app.tree());
     let chats = under(&mut app, "#sidebar-switch-chats");
     assert!(!(0..1000).any(|n| chats.contains(&format!("text \"{n}\""))), "no number: {chats}");
     assert!(app.find("#sidebar-switch >> role:radio \"Chats\"").is_some());

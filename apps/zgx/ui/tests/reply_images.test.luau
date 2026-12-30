@@ -1,3 +1,5 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
+local full = require("./state_name")
 local function open_reply(): any
 	local app = mount("reply_images_fixture.luau")
 	app:resize(800, 1400)
@@ -42,13 +44,13 @@ test("a picture draws at its own shape, within the column and 420 tall, and open
 	app:click('"Open The transcript"')
 	app:frames(60)
 	expect(app:has('"2 of 3"')).to_be(true)
-	expect(app:state("ds/lightbox.luau::lifted")).to_be("reply:r1:./assets/composer/transcript.png")
+	expect(app:state("lifted")).to_be("reply:r1:./assets/composer/transcript.png")
 	app:key("ArrowLeft")
 	app:frames(30)
 	expect(app:has('"1 of 3"')).to_be(true)
 	app:key("Escape")
 	app:frames(60)
-	expect(app:state("ds/lightbox.luau::open")).to_be_nil()
+	expect(app:state(full(app, "ds/lightbox.luau::open"))).to_be_nil()
 	local focused = ""
 	for line in app:tree():gmatch("[^\n]+") do
 		if line:find("focused", 1, true) then

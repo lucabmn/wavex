@@ -1,3 +1,5 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
+local full = require("./state_name")
 local function work(): any
 	local app = mount("tool_pictures_fixture.luau")
 	app:resize(900, 900)
@@ -34,7 +36,7 @@ test("a read whose result kept a picture opens to a thumbnail of it, and it open
 	expect(math.abs(w / h - 868 / 617) < 0.02).to_be(true)
 	app:click('"Open test.png"')
 	app:frames(60)
-	local open = app:state("ds/lightbox.luau::open")
+	local open = app:state(full(app, "ds/lightbox.luau::open"))
 	expect(open).never.to_be_nil()
 	expect(open.items[open.index].src).to_be("assets/composer/shell.png")
 end)

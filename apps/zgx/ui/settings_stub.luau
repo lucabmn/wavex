@@ -734,6 +734,7 @@ ui.command {
 
 require("./cloud_stub")
 require("./registry_stub")
+require("./pr_care_stub")
 
 -- Host actions a shell fixture doesn't answer: an answer of nothing, so a page shows its empty state instead of a script error.
 -- A fixture that stubs one itself (before or after this) keeps its own: only a call that finds no host action falls through here.

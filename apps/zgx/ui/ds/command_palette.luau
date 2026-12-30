@@ -53,6 +53,13 @@ export type Item = {
 	alt: Alt?,
 	-- A search found it by its name (a file), not by what is in it: what's typed is weighed against the name as for any other row.
 	named: boolean?,
+	-- What a reader hears for it, where its label alone would say less (the row made of what is typed).
+	said: string?,
+	-- Shown only once something is typed that finds it (the shell's pull requests), not in the list before.
+	searched: boolean?,
+	-- Whether its section leads for what is typed; where this says no, the section stands after the others (the shell's
+	-- pull requests lead only for `#42`, `owner/repo#42` or an address, not for a name a chat shares).
+	leads: ((query: string) -> boolean)?,
 }
 export type Note = { title: string, hint: string? }
 export type Page = {
@@ -68,11 +75,15 @@ export type Page = {
 	typed: ((query: string) -> Page?)?,
 	complete: ((query: string) -> string?)?,
 	scopes: boolean?,
+	-- What the typed words become where nothing else is what they're after (the shell's palette: a new chat with them): one more row, last, the only one when nothing matches, and Tab's at any time.
+	fallback: ((query: string) -> Item?)?,
 }
 export type Props = {
 	open: State<boolean>,
 	root: Page,
 	recent: State<{ string }>?,
+	-- Words the field opens with, taken once and emptied (a search handed in from elsewhere).
+	start: State<string>?,
 }
 
 local typing_paths: { () -> boolean }
@@ -510,10 +521,14 @@ end
 
 type Level = { page: Page, query: string, hi: string?, scope: string }
 
-local Body = ui.component(function(props: Props & { recent_state: State<{ string }> }): Node
+local Body = ui.component(function(props: Props & { recent_state: State<{ string }>, start: State<string>? }): Node
 	local open = props.open
 	local recent = props.recent_state
-	local query = ui.use_state("")
+	local started = if props.start then props.start:peek() else ""
+	if started ~= "" then
+		(props.start :: State<string>):set("")
+	end
+	local query = ui.use_state(started)
 	local scope = ui.use_state("all")
 	local stack: { Level } = { { page = props.root, query = "", hi = nil, scope = "all" } }
 	local scoped = props.root.scopes == true
@@ -601,6 +616,8 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 	local last: { page: Page?, q: string, found: { Item }, list: { Item }? } = { page = nil, q = "", found = {}, list = nil }
 	local last_query, last_depth, last_scope = nil :: string?, 0, ""
 	local land: string? = nil
+	-- The row the page's fallback made of what's typed, while there is one.
+	local spare_key: string? = nil
 
 	local function build()
 		local q = query:get()
@@ -736,7 +753,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				end
 			end
 			for _, h in found do
-				if not taken[h.item] then
+				if not taken[h.item] and not h.item.searched then
 					table.insert(section(h.item.section, h.order or 1e9).hits, h)
 				end
 			end
@@ -769,7 +786,18 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					return a.item.label < b.item.label
 				end)
 			end
+			local function behind(s: Section): boolean
+				local lead = s.hits[1] and s.hits[1].item.leads
+				return lead ~= nil and not lead(q)
+			end
+			for _, s in sections do
+				(s :: any).behind = behind(s)
+			end
 			table.sort(sections, function(a: Section, b: Section): boolean
+				local ab, bb = (a :: any).behind, (b :: any).behind
+				if ab ~= bb then
+					return bb
+				end
 				if a.best ~= b.best then
 					return a.best > b.best
 				end
@@ -830,6 +858,12 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			if s.more then
 				add_row({ kind = "more", key = "more:" .. s.title, h = ROW + g, count = s.total, scope = s.more, title = s.title })
 			end
+		end
+		local spare = if at_root and #terms > 0 and not waiting and p.fallback then p.fallback(q) else nil
+		spare_key = if spare then "item:" .. spare.id else nil
+		if spare then
+			add_row({ kind = "head", key = "head:" .. spare.section, h = if #new_rows == 1 then HEAD_FIRST else HEAD, title = spare.section })
+			add_row({ kind = "item", key = "item:" .. spare.id, h = ROW + g, item = spare })
 		end
 		add_row({ kind = "pad", key = "pad:end", h = INSET })
 		if #new_rows == 2 then
@@ -1168,6 +1202,11 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			if to and to ~= q then
 				query:set(to)
 				caret_end()
+				return true
+			end
+			-- Typed words with Tab: what the page makes of them (a new chat), whatever else matched; Shift+Tab still steps through the scopes.
+			if spare_key and by_key[spare_key] and q ~= "" and not e.shift then
+				activate(spare_key, false)
 				return true
 			end
 			local r = by_key[hi:peek() or ""]
@@ -1532,7 +1571,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			table.insert(content, Kbd { keys = "tab", tone = "quiet" })
 		else
 			local item = r.item :: Item
-			label = item.label
+			label = item.said or item.label
 			local s = item.session
 			if s then
 				tall = true
@@ -1854,7 +1893,7 @@ local Palette = ui.component(function(props: Props): Node
 		bg = "#00000000",
 		rounded = "$radius.xl",
 		build = function()
-			return Body { open = props.open, root = props.root, recent_state = recent }
+			return Body { open = props.open, root = props.root, recent_state = recent, start = props.start }
 		end,
 	}
 end)

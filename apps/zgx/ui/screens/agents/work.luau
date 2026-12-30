@@ -212,7 +212,14 @@ local function feed(starters: () -> Node): Node
 				}
 			end)
 		end),
-		ui.show(function() return #list:get() == 0 and #needs.items:get() == 0 end, function()
+		-- Ideas for a team with nothing on its plate: a chat of no agent waiting on the person is not the team's.
+		ui.show(function()
+			if #list:get() > 0 then return false end
+			for _, item in needs.items:get() do
+				if item.kind ~= "chat" or item.agent then return false end
+			end
+			return true
+		end, function()
 			return starters()
 		end),
 	}

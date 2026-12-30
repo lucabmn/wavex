@@ -1,3 +1,4 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
 local function open(): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 800)
@@ -129,7 +130,7 @@ end)
 
 test("the project filter's New project opens it", function()
 	local app = open()
-	app:set_state("screens/shell/sidebar.luau::shell_sidebar_show_project_filter", true)
+	app:set_state("shell_sidebar_show_project_filter", true)
 	app:frames(20)
 	app:click("#sidebar-project-filter >> role:button")
 	app:frames(30)

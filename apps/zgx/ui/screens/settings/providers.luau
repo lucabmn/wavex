@@ -14,6 +14,8 @@ local add_agent = require("@app/screens/settings/add_agent")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
 local cloud = require("@account/cloud")
 local usage_hubs = require("@app/screens/settings/usage_hubs")
+local account_order = require("@app/screens/settings/account_order")
+local limits = require("@account/limits")
 
 local M = {}
 
@@ -22,6 +24,7 @@ M.TITLE = "Providers"
 
 search.index(M.ID, ui.t("settings.providers.title"), ui.t("settings.providers.terms"), {
 	{ key = "agents", title = ui.t("settings.providers.agents.label"), terms = ui.t("settings.providers.agents.terms") },
+	{ key = "agents", title = ui.t("settings.providers.limits.label"), terms = ui.t("settings.providers.limits.terms") },
 	{
 		key = "native_subagents",
 		title = ui.t("settings.providers.native_subagents.label"),
@@ -286,11 +289,22 @@ local function resets_dialog(): Node
 	}
 end
 
-local function card(row: State<agents.Agent>): Node
+-- `ordered`: the device keeps an order and a choice for limits (account/limits), so the accounts move and "At a limit" stands under them.
+local function card(row: State<agents.Agent>, ordered: boolean): Node
 	local first = row:peek()
 	local id = first.id
 	local from_registry = (first :: any).registry == true
 	local cloud_card = on_cloud()
+	local order: account_order.Props = {
+		device = function(): string
+			return now().target or ""
+		end,
+		harness = id,
+		name = first.name,
+		accounts = function(): { any }
+			return row:get().accounts :: any
+		end,
+	}
 	local on = ui.use_state(first.enabled)
 	local engine_said = first.enabled
 	ui.effect(function()
@@ -383,8 +397,10 @@ local function card(row: State<agents.Agent>): Node
 			end)
 		end,
 		accounts = function()
-			return row:get().accounts :: any
+			return account_order.sorted(order) :: any
 		end,
+		reorder = if ordered then account_order.reorder(order) else nil,
+		after = if ordered then account_order.Row(order) else nil,
 		foot = function()
 			return row:get().login
 		end,
@@ -490,19 +506,28 @@ local function card(row: State<agents.Agent>): Node
 end
 
 local function cards(): Node
+	-- The device's order and choice for limits, asked once per device shown; the cards take them once known.
+	ui.effect(function()
+		limits.load(now().target or "")
+	end)
+	local function ordered(): boolean
+		return limits.supported(now().target or "")
+	end
 	return search.anchor(
 		"agents",
-		ui.column {
-			w_full = true,
-			gap = "$space.4",
-			ui.each(ui.computed(installed), function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
-				return card(row)
-			end, {
-				key = function(a: agents.Agent): string
-					return `{now().target or ""}|{a.id}`
-				end,
-			}),
-		}
+		ui.presence(ordered, function(known: boolean): Node
+			return ui.column {
+				w_full = true,
+				gap = "$space.4",
+				ui.each(ui.computed(installed), function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
+					return card(row, known)
+				end, {
+					key = function(a: agents.Agent): string
+						return `{now().target or ""}|{a.id}`
+					end,
+				}),
+			}
+		end, { w_full = true })
 	)
 end
 

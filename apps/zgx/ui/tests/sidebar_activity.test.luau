@@ -1,3 +1,4 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
 local SIDE = "#shell-sidebar"
 local ON = "shell_sidebar_activity"
 local FOLDED = "shell_sidebar_folded"
@@ -216,7 +217,7 @@ end)
 test("Activity: idle chats are archived after the days set, never one waiting on you", function()
 	local app = open()
 	wait_ms(app, 1100)
-	app:set_state("screens/shell/activity.luau::activity_archive_after", 1)
+	app:set_state("activity_archive_after", 1)
 	wait_ms(app, 300)
 	expect(shows(app, "Answer the review")).to_be(false)
 	expect(shows(app, "Archived 2")).to_be(true)

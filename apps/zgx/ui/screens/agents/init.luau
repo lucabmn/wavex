@@ -332,6 +332,16 @@ local function tasks_page(): Node
 	)
 end
 
+local function routines_page(): Node
+	return framed(
+		"routines-page",
+		page_head(ui.t("agents.routines.overview.title")),
+		when_ready(function(): Node
+			return routines.Overview()
+		end)
+	)
+end
+
 local function devices_page(): Node
 	return framed(
 		"devices-page",
@@ -356,6 +366,8 @@ function M.Page(props: { page: string? }?): Node
 		return needs_page()
 	elseif page == "tasks" then
 		return tasks_page()
+	elseif page == "routines" then
+		return routines_page()
 	elseif page == "agent_apps" then
 		return require("@app/screens/agents/catalog").Page(dialogs())
 	elseif page == "devices" then

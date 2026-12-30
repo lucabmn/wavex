@@ -1,4 +1,5 @@
-local CLOCK = "ds/status.luau::ds_status_clock"
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
+local CLOCK = "ds_status_clock"
 
 local function corner(app: any): string
 	return app:tree("#shell-sidebar")
@@ -20,7 +21,7 @@ test("a row's time moves on as the clock does, with nothing else changing", func
 	expect(app:error()).to_be_nil()
 end)
 
-local DUE = "ds/status.luau::ds_status_clock_due"
+local DUE = "ds_status_clock_due"
 
 test("the clock moves as a corner would read otherwise, and no sooner", function()
 	local app = mount("shell_fixture.luau")

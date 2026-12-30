@@ -415,6 +415,90 @@ ui.command { id = "finish", title = "Subagent finishes", run = function()
 	store.messages:set(now)
 end }
 
+-- A side chat's message edited where it stands (screens/chat/rewind), on a stand-in for its device: off until `side_rewind`,
+-- which also gives the side chat a short talk of the person's. `side_rewind_files` makes the next plan send many files back.
+local rewind_stub = require("@account/rewind") :: any
+local side_rewind = ui.state("test_side_rewind", "off")
+local side_before: { any }? = nil
+rewind_stub.devices = function(): { any }
+	local on = side_rewind:get() ~= "off"
+	local out = {}
+	for _, d in sessions.now:get().devices or {} do
+		local c = table.clone(d)
+		c.chat_rewind = on
+		table.insert(out, c)
+	end
+	return out
+end
+local function side_plan(message: string): any
+	local list = lanes.view("tab1").messages:peek()
+	local at, turns = 0, 0
+	for i, m in list do
+		if m.id == message then
+			at = i
+		elseif at > 0 and m.role == "assistant" then
+			turns += 1
+		end
+	end
+	local changed = {}
+	if side_rewind:peek() == "files" then
+		for i = 1, 9 do
+			table.insert(changed, { path = `tests/case{i}.rs`, kind = "restore" })
+		end
+	end
+	return {
+		messages = #list - at + 1,
+		turns = turns,
+		running = false,
+		session = "exact",
+		files = { state = if #changed > 0 then "available" else "none", changed = changed, kept = {} },
+		children = 0,
+		commits = 0,
+		blockers = {},
+	}
+end
+rewind_stub.call = function(action: string, params: { [string]: any }): any
+	note(`rewind:{action}:{params.chat}:{params.message or params.earlier or "-"}:{params.text or "-"}`)
+	local view = lanes.view("tab1")
+	if action == "rewind.plan" then
+		return settled(true, side_plan(params.message))
+	elseif action == "rewind.start" then
+		local list = view.messages:peek()
+		local kept = {}
+		for _, m in list do
+			if m.id == params.message then
+				break
+			end
+			table.insert(kept, m)
+		end
+		side_before = list
+		table.insert(kept, { id = "side-edited", role = "user", text = params.text, attachments = {} })
+		table.insert(kept, { id = "side-edited-r", role = "assistant", text = "Only that test, then. It passes now." })
+		view.messages:set(kept)
+		return settled(true, { earlier = `{params.chat}-before`, restored = 0, kept = 0 })
+	elseif action == "rewind.undo" then
+		if not side_before then
+			return settled(false, { message = "You've sent a message since." })
+		end
+		view.messages:set(side_before)
+		side_before = nil
+		return settled(true, { taken_back = `{params.chat}-taken-back` })
+	end
+	return nil
+end
+ui.command { id = "side_rewind", title = "The side chat's device edits sent messages", run = function()
+	side_rewind:set("on")
+	lanes.view("tab1").messages:set({
+		{ id = "su1", role = "user", text = "Look at why the parser test fails." },
+		{ id = "sa1", role = "assistant", text = "It expects a trailing newline the lexer drops." },
+		{ id = "su2", role = "user", text = "Fix the lexer and run the suite.", copy = "Fix the lexer and run the suite." },
+		{ id = "sa2", role = "assistant", text = "Fixed. The suite passes." },
+	} :: any)
+end }
+ui.command { id = "side_rewind_files", title = "The next side chat edit sends many files back", run = function()
+	side_rewind:set("files")
+end }
+
 route.open_session("chat-1")
 lanes.enabled:set(true)
 lanes.visible:set(true)

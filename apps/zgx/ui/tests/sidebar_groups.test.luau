@@ -1,6 +1,7 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
 local SIDE = "#shell-sidebar"
-local ORGANIZE = "screens/shell/sidebar.luau::shell_sidebar_organize"
-local KEEP = "screens/shell/sidebar.luau::shell_sidebar_keep_active"
+local ORGANIZE = "shell_sidebar_organize"
+local KEEP = "shell_sidebar_keep_active"
 
 local function open(): any
 	local app = mount("shell_fixture.luau")

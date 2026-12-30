@@ -332,7 +332,7 @@ fn a_session_is_renamed_in_its_row() {
     app.click("role:menuitem \"Rename\"");
     app.wait_until(|app| app.find(field).is_some());
     assert!(app.find(field).is_some(), "the menu's Rename opens the field in the row");
-    assert!(app.find("role:dialog \"Rename session\"").is_none(), "not the dialog");
+    assert!(app.find("role:dialog \"Rename chat\"").is_none(), "not the dialog");
 }
 
 fn shift_click(app: &mut TestApp, target: &str) {
@@ -527,12 +527,12 @@ fn deleting_a_session_asks_first() {
     };
     ask(&mut app);
     assert!(app.find("\"“Tidy the tests” will be permanently deleted. This can’t be undone.\"").is_some(), "its title in it:\n{}", app.tree());
-    app.click("role:dialog \"Delete session?\" >> role:button \"Cancel\"");
+    app.click("role:dialog \"Delete chat?\" >> role:button \"Cancel\"");
     app.frames(30);
     assert!(!calls(&app).contains("delete:a3"), "Cancel keeps it");
     let mut app = mount();
     ask(&mut app);
-    app.click("role:dialog \"Delete session?\" >> role:button \"Delete\"");
+    app.click("role:dialog \"Delete chat?\" >> role:button \"Delete\"");
     assert!(app.wait_until(|app| calls(app).contains("delete:a3")), "Delete deletes it: {}", calls(&app));
 }
 

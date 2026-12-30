@@ -106,9 +106,13 @@ end
 
 -- The hubs each device has: "" this computer.
 local hubs: { [string]: { any } } = { [""] = {} }
+-- This computer's id among the devices `hubs.devices` lists.
+local HERE = "pc"
 -- How the next call goes: answered, refused with a reason, or held unanswered.
 local refuse_next: string? = nil
 local hold_next = false
+-- Why chats won't run through the next hub connected for them.
+local chat_error_next: string? = nil
 
 local said: { string } = {}
 local calls = ui.state("usage_hubs_fixture_calls", "")
@@ -169,6 +173,13 @@ usage_hubs.call = function(action: string, p: { [string]: any }): any
 		h.name = p.name or ""
 		h.url = p.url
 		h.use_for_chats = p.use_for_chats == true
+		h.chat_harnesses = if h.use_for_chats then { "claude-code", "codex" } else {}
+		h.chat_error = if h.use_for_chats then chat_error_next else nil
+		chat_error_next = nil
+		if p.via then
+			note(`via:{p.via}`)
+			h.via = p.via
+		end
 		note_chats(p)
 		if not refuse_next and not hold_next then
 			table.insert(list, h)
@@ -183,9 +194,27 @@ usage_hubs.call = function(action: string, p: { [string]: any }): any
 			h.url = p.url or h.url
 			if p.use_for_chats ~= nil then
 				h.use_for_chats = p.use_for_chats == true
+				h.chat_harnesses = if h.use_for_chats then { "claude-code", "codex" } else {}
+				if not h.use_for_chats then
+					h.chat_error = nil
+				end
 			end
 		end
 		return answer(h)
+	elseif action == "usage_hubs.share" then
+		note(`share:{d}:{p.id}:{p.to}`)
+		local h = find(list, p.id)
+		local to = if p.to == HERE then "" else p.to
+		local copy: any = nil
+		if h and not refuse_next then
+			copy = table.clone(h)
+			-- Where it really runs: the device it came from, unless that is where it goes.
+			local origin = h.via or (if d == "" then HERE else d)
+			copy.via = if origin == p.to then nil else origin
+			hubs[to] = hubs[to] or {}
+			table.insert(hubs[to], copy)
+		end
+		return answer(copy)
 	elseif action == "usage_hubs.remove" then
 		note(`remove:{d}:{p.id}`)
 		local _, i = find(list, p.id)
@@ -258,7 +287,63 @@ end }
 ui.command { id = "hubs.chats", title = "hubs.chats", run = function()
 	local h = home()
 	h.use_for_chats = true
+	h.chat_harnesses = { "claude-code", "codex" }
 	publish { h }
+end }
+-- A hub meant for chats that can't run them, and why (`hubs.chat_error_no_client_key`, …); the engine's own words for the last.
+for _, reason in { "no_client_key", "unauthorized", "unreachable", "The hub answered chats with 502." } do
+	local id = if string.find(reason, " ", 1, true) then "words" else reason
+	ui.command { id = `hubs.chat_error_{id}`, title = `hubs.chat_error_{id}`, run = function()
+		local h = home()
+		h.use_for_chats = true
+		h.chat_harnesses = { "claude-code", "codex" }
+		h.chat_error = reason
+		publish { h }
+	end }
+end
+-- The next hub connected for chats won't run them yet: no client key.
+ui.command { id = "hubs.next_no_client_key", title = "hubs.next_no_client_key", run = function()
+	chat_error_next = "no_client_key"
+end }
+-- A hub that runs on the desk and is reached through it.
+ui.command { id = "hubs.via", title = "hubs.via", run = function()
+	local h = home()
+	h.use_for_chats = true
+	h.chat_harnesses = { "claude-code", "codex" }
+	h.via = "desk"
+	publish { h }
+end }
+-- The devices the person has, once a command set them: they stand however often the shell publishes its own.
+local devices_set: { any }? = nil
+local sessions_now = (require("@account/sessions") :: any).now
+local function apply_devices(now: any)
+	local want = devices_set
+	if want and (now.here ~= HERE or #now.devices ~= #want or now.devices[1].id ~= HERE) then
+		local next = table.clone(now)
+		next.here = HERE
+		next.devices = want
+		sessions_now:set(next)
+	end
+end
+ui.effect(function()
+	apply_devices(sessions_now:get())
+end)
+-- The person's devices: this computer, a desk that takes shared hubs, a laptop whose Wavex is too old to, a mini that's offline, and a phone and a cloud machine that never take one.
+ui.command { id = "hubs.devices", title = "hubs.devices", run = function()
+	devices_set = {
+		{ id = HERE, name = "Studio", platform = "windows", here = true, online = true, hubs_share = true },
+		{ id = "desk", name = "Desk", platform = "macos", here = false, online = true, hubs_share = true },
+		{ id = "laptop", name = "Laptop", platform = "linux", here = false, online = true, hubs_share = false },
+		{ id = "mini", name = "Mini", platform = "macos", here = false, online = false, hubs_share = true },
+		{ id = "phone", name = "Phone", platform = "ios", here = false, online = true, hubs_share = true },
+		{ id = "cloud-1", name = "Cloud", platform = "cloud", cloud = true, here = false, online = true },
+	}
+	apply_devices(sessions_now:peek())
+end }
+-- This computer alone.
+ui.command { id = "hubs.alone", title = "hubs.alone", run = function()
+	devices_set = { { id = HERE, name = "Studio", platform = "windows", here = true, online = true, hubs_share = true } }
+	apply_devices(sessions_now:peek())
 end }
 -- The hub's account under Claude Code, as the engine lists it while the hub runs chats; `hubs.chat_accounts_on` has it in use.
 for _, on in { false, true } do
@@ -295,6 +380,15 @@ for _, on in { false, true } do
 		agents.now:set({ state = now.state, list = list, target = now.target })
 	end }
 end
+-- The connect dialog open, for pictures: as it starts, and with a key copied as its hash.
+ui.command { id = "hubs.connect", title = "hubs.connect", run = function()
+	require("@app/screens/settings/usage_hubs").open_add()
+end }
+ui.command { id = "hubs.connect_hash", title = "hubs.connect_hash", run = function()
+	require("@app/screens/settings/usage_hubs").open_add()
+	ui.state("settings_hubs_form_url", ""):set("http://127.0.0.1:8317")
+	ui.state("settings_hubs_form_key", ""):set("$2a$10$3euPcmQFCiblsZeEu5s7p.9OVHgeHWFDk9nhMqZ0m/3pd/lhwZgES")
+end }
 ui.command { id = "hubs.hold", title = "hubs.hold", run = function()
 	hold_next = true
 end }

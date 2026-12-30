@@ -99,6 +99,92 @@ ui.command {
 		roster.routines:set({ agent = "scout", state = "ready", routines = ROUTINES } :: any)
 	end,
 }
+-- Every agent's routines for the overview (route "routines"): Scout's on this computer, Otto's on the box, whose Wavex keeps a run history.
+-- `agents_page.routines_none` leaves everyone without one, `agents_page.routines_box_away` makes the box not answer.
+-- What the page asks is kept in `agents_page.routine_calls`.
+local routine_calls = ui.state("agents_page.routine_calls", {} :: { string })
+local routines_none = ui.state("agents_page.routines_none_on", false)
+local box_away = ui.state("agents_page.routines_box_away_on", false)
+local OTTO_ROUTINES: { any } = {
+	{ id = "r-nightly", agentId = "otto", title = "Nightly build check", prompt = "Build main and say what broke.", target = "task", enabled = true, next = NOW + 7200, schedule = { kind = "daily", hour = 2, minute = 0 } },
+	{ id = "r-triage", agentId = "otto", title = "Triage new pull requests", prompt = "Label each new pull request.", target = "task", enabled = true, schedule = { kind = "every", minutes = 5 },
+		trigger = { kind = "github", repo = "example/atlas", events = { "prOpened", "prReady" }, branch = "main", from = "collaborators" } },
+}
+local LAST_RUNS: { [string]: any } = {
+	["r-nightly"] = { id = "u-n", routineId = "r-nightly", at = NOW - 79200, endedAt = NOW - 78900, cause = "schedule", status = "failed", error = "The build machine ran out of disk" },
+	["r-triage"] = { id = "u-t", routineId = "r-triage", at = NOW - 1800, cause = "github", event = { kind = "prOpened", count = 3 }, status = "skipped", reason = "cap" },
+}
+;(roster :: any).list_routines = function(agent: string): any
+	routine_calls:push(`list:{agent}`)
+	local list: { any } = {}
+	if not routines_none:peek() then
+		if agent == "scout" then
+			list = ROUTINES
+		elseif agent == "otto" then
+			list = OTTO_ROUTINES
+		end
+	end
+	local away = agent == "otto" and box_away:peek()
+	return {
+		after = function(_self: any, done: ((any) -> ())?, failed: ((any) -> ())?)
+			if away then
+				if failed then
+					failed({ message = "offline" })
+				end
+			elseif done then
+				done(list)
+			end
+		end,
+	}
+end
+;(require("@account/routines") :: any).last_run = function(routine: string): any
+	routine_calls:push(`last:{routine}`)
+	return {
+		after = function(_self: any, done: ((any) -> ())?)
+			if done then
+				done(if LAST_RUNS[routine] then { LAST_RUNS[routine] } else {})
+			end
+		end,
+	}
+end
+;(roster :: any).run_routine = function(agent: string, id: string): any
+	routine_calls:push(`run:{agent}:{id}`)
+	return { after = function(_self: any, done: ((any) -> ())?) if done then done(nil) end end }
+end
+ui.command {
+	id = "agents_page.routines_none",
+	title = "agents_page.routines_none",
+	run = function()
+		routines_none:set(true)
+	end,
+}
+ui.command {
+	id = "agents_page.routines_box_away",
+	title = "agents_page.routines_box_away",
+	run = function()
+		box_away:set(true)
+	end,
+}
+ui.command {
+	id = "agents_page.routines_box_history",
+	title = "agents_page.routines_box_history",
+	run = function()
+		local now = table.clone(sessions.now:peek())
+		local devices: { any } = {}
+		for _, d in now.devices do
+			local next = table.clone(d) :: any
+			if d.id == "box" then
+				next.online = true
+				next.routines = true
+				next.routines_v2 = true
+			end
+			table.insert(devices, next)
+		end
+		now.devices = devices
+		sessions.now:set(now)
+	end,
+}
+
 -- Ada asks for a new agent with long instructions, Scout for another role, and one request already answered.
 local LONG = string.rep("Read every message that comes in and sort it by who must answer.\n", 12)
 local REQUESTS: { any } = {
@@ -1042,7 +1128,7 @@ for _, open in { { "theo", "chat" }, { "theo", "tasks" }, { "theo", "routines" }
 		end,
 	}
 end
-for name, go in { office = route.office, tasks = route.tasks, devices = route.devices, needs = route.needs_you } :: { [string]: () -> () } do
+for name, go in { office = route.office, tasks = route.tasks, routines = route.routines, devices = route.devices, needs = route.needs_you } :: { [string]: () -> () } do
 	ui.command {
 		id = `agents_page.nav_page_{name}`,
 		title = `agents_page.nav_page_{name}`,
@@ -1232,6 +1318,119 @@ ui.command {
 		ui.after(1150, function()
 			studio_signal({ { kind = "done", to = "noor" } })
 		end)
+	end,
+}
+
+-- Chats stopped on the person across devices, as the host tells of them (src/chat.rs chat.asks, chat.ask_details): one of no agent here asking two questions, one on the other computer, which is off, asking to run a command, and an agent's task with a plan to approve. Answers are noted, and what is answered is no longer asked.
+local answered = ui.state("agents_page_answered", {} :: { string })
+local asks_shared = ui.shared("chat.asks", {} :: { [string]: string })
+local details_shared = ui.shared("chat.ask_details", {} :: { [string]: any });
+(store :: any).respond_child = function(chat: string, request: string, decision: string, option: string?, more: any?): any
+	local said = `{chat}:{request}:{option or decision}`
+	if more and more.answers then
+		local parts: { string } = {}
+		for _, a in more.answers do
+			table.insert(parts, `{a.question}={table.concat(a.values or {}, "+")}{if a.text and a.text ~= "" then "|" .. a.text else ""}`)
+		end
+		said ..= ":" .. table.concat(parts, ";")
+	elseif more and more.text then
+		said ..= ":" .. more.text
+	end
+	answered:push(said)
+	local all = table.clone(details_shared:peek())
+	local d = all[chat]
+	if d then
+		local left: { any } = {}
+		for _, it in d.items or {} do
+			if it.request ~= request then
+				table.insert(left, it)
+			end
+		end
+		if #left == 0 then
+			all[chat] = nil
+			local asks = table.clone(asks_shared:peek())
+			asks[chat] = nil
+			asks_shared:set(asks)
+			-- And the chat works on, as its host says once it is answered.
+			local now = table.clone(sessions.now:peek())
+			local chats: { any } = {}
+			for _, c in now.chats do
+				local next = table.clone(c) :: any
+				if next.id == chat then
+					next.status = "working"
+				end
+				table.insert(chats, next)
+			end
+			now.chats = chats
+			sessions.now:set(now)
+		else
+			local next = table.clone(d)
+			next.items = left
+			all[chat] = next
+		end
+		details_shared:set(all)
+	end
+	return { after = function(_: any, ok: (any) -> ()) ok(nil) end }
+end
+ui.command {
+	id = "agents_page.asking_everywhere",
+	title = "agents_page.asking_everywhere",
+	run = function()
+		local now = table.clone(sessions.now:peek())
+		local chats = table.clone(now.chats)
+		table.insert(chats, { id = "c-lint", title = "Fix the lint warnings", project = "/work/atlas", device = "mac", status = "input", updated = NOW - 30, created = NOW - 900 })
+		table.insert(chats, { id = "c-far", title = "Rename the config keys", project = "/work/atlas", device = "box", status = "input", updated = NOW - 400, created = NOW - 1200 })
+		now.chats = chats
+		local devices: { any } = {}
+		for _, d in now.devices do
+			local next = table.clone(d) :: any
+			if next.id == "box" then
+				next.online = false
+			end
+			table.insert(devices, next)
+		end
+		now.devices = devices
+		sessions.now:set(now)
+		asks_shared:set({ ["c-lint"] = "question", ["c-far"] = "approval", ["t-report"] = "approval" })
+		details_shared:set({
+			["c-lint"] = {
+				request = "q9",
+				kind = "question",
+				items = {
+					{
+						key = "q9:fix",
+						request = "q9",
+						question_id = "fix",
+						kind = "question",
+						question = {
+							header = "Fix",
+							text = "Fix the warnings, or silence them?",
+							options = {
+								{ value = "Fix them (Recommended)", label = "Fix them", detail = "Changes eleven files.", recommended = true },
+								{ value = "Silence them", label = "Silence them", detail = "One line in the lint config." },
+							},
+						},
+					},
+					{
+						key = "q9:tests",
+						request = "q9",
+						question_id = "tests",
+						kind = "question",
+						question = { header = "Tests", text = "Run the tests after?", options = { { value = "Yes", label = "Yes" }, { value = "No", label = "No" } } },
+					},
+				},
+			},
+			["c-far"] = {
+				request = "r9",
+				kind = "approval",
+				items = { { key = "r9", request = "r9", kind = "approval", approval = { title = "Run this command?", command = "git mv config.toml settings.toml", cwd = "~/atlas" } } },
+			},
+			["t-report"] = {
+				request = "p9",
+				kind = "approval",
+				items = { { key = "p9", request = "p9", kind = "plan", subagent = true, plan = { title = "Start on this plan?", text = "1. Read the report's summary and its tables.\n2. Note the three largest changes from Q2.\n3. Draft a one-page brief for the team." } } },
+			},
+		})
 	end,
 }
 
