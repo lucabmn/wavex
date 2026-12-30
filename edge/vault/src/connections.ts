@@ -1035,8 +1035,11 @@ export class VaultConnections extends DurableObject<Env> {
       const reason = oauthError ?? `HTTP ${response.status}`;
       const isReauth =
         response.status === 401 ||
-        (response.status === 400 &&
-          (oauthError === "invalid_grant" ||
+        // A bare 403 may come from a firewall in between, so it only counts with an OAuth error.
+        ((response.status === 400 || response.status === 403) &&
+          ((oauthError === undefined && response.status === 400) ||
+            oauthError === "invalid_token" ||
+            oauthError === "invalid_grant" ||
             oauthError === "invalid_client" ||
             oauthError === "unauthorized_client" ||
             oauthError === "access_denied"));

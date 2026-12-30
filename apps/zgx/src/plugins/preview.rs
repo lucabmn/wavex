@@ -101,6 +101,13 @@ pub const BLOCKED: &[&str] = &[
     "usage_hubs.remove",
     "usage_hubs.share",
     "usage_hubs.update",
+    "pr_care.set",
+    "pr_care.set_settings",
+    "reviews.start",
+    "reviews.cancel",
+    "reviews.triage",
+    "reviews.send",
+    "reviews.set_settings",
     "usage_hubs.use_reset",
 ];
 

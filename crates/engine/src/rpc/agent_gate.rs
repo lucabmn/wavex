@@ -92,9 +92,40 @@ impl EngineRpc {
     }
 
     pub(super) fn agent_gate(&self, method: &str, mut params: Value) -> Result<Value, RpcError> {
+        if !wavex_rpc::caller().is_person() {
+            let payload = match method {
+                methods::QUEUE_COMMAND | methods::RELAY_COMMAND
+                    if !params.is_object() || params["entry"].is_array() =>
+                {
+                    return Err(refused("Expected a named command."));
+                }
+                methods::QUEUE_COMMAND => Some(&params["command"]),
+                methods::RELAY_COMMAND => Some(&params["entry"]["payload"]),
+                _ => None,
+            };
+            if let Some(payload) = payload {
+                if payload.is_array() || (payload["kind"] == "run" && !payload["request"].is_object())
+                    || payload["answers"].as_array().is_some_and(|a| a.iter().any(|v| !v.is_object()))
+                {
+                    return Err(refused("Expected named command fields."));
+                }
+            }
+            if let Some(payload) = payload
+                && payload["kind"] == "respondInput"
+                && serde_json::from_value::<Vec<wavex_proto::UserInputAnswer>>(payload["answers"].clone())
+                    .is_ok_and(|answers| wavex_proto::contains_always(&answers))
+            {
+                return Err(refused("Only the person can grant permission for the session."));
+            }
+        }
         let Caller::Agent { chat } = wavex_rpc::caller() else {
             return Ok(params);
         };
+        if super::pr_care::handles(method)
+            || chat.as_deref().is_some_and(|id| self.sessions.care().is_some_and(|c| c.reviewing(id)))
+        {
+            return Err(RpcError::Failed("This action requires the person".into()));
+        }
         // On a team's device an agent runs for a member, and is held to
         // that member's thread before anything else is weighed.
         self.member_gate(method, &mut params)?;
@@ -224,6 +255,12 @@ impl EngineRpc {
         }
         let chats = self.workspace.read_chats().unwrap_or_default();
         let calling = chat.as_deref().map(|id| self.calling(id, &chats));
+        if matches!(method, methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE)
+            && !calling.as_ref().is_some_and(|c| c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess))
+        {
+            if !params.is_object() { return Err(refused("Expected named parameters.")) }
+            params["restrictedSetup"] = json!(true);
+        }
         let background = self.sessions.async_delegation().enabled();
         let attributed = |target: &str, text: &str| {
             let delegated = background
@@ -345,6 +382,7 @@ impl EngineRpc {
                 let target = params["chatId"].as_str().unwrap_or_default().to_owned();
                 let text = params["text"].as_str().unwrap_or_default();
                 params["text"] = json!(attributed(&target, text));
+                if let Some(object) = params.as_object_mut() { object.remove("config"); }
                 Ok(params)
             }
             _ => {
@@ -447,6 +485,57 @@ mod tests {
 
     fn agent(chat: &str) -> Caller {
         Caller::Agent { chat: Some(chat.into()) }
+    }
+
+    #[tokio::test]
+    async fn positional_answers_and_requests_are_not_named_fields() {
+        let (_dir,core) = core().await;
+        let rpc = core.rpc_service();
+        for command in [json!({"kind":"run","request":[]}), json!({"kind":"respondInput","answers":[["id",["Yes"]]]})] {
+            let p = json!({"chatId":"chat","command":command});
+            assert!(with_caller(agent("chat"),async { rpc.agent_gate(methods::QUEUE_COMMAND,p) }).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn account_policy_and_limit_resolution_are_for_people_only() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        let change = json!({"harness":"codex","order":["b","a"],"onLimit":"switch"});
+        for (method, args) in [
+            (methods::SET_ACCOUNT_POLICY, change.clone()),
+            (methods::RESOLVE_CHAT_LIMIT, json!({"chatId":"c","action":"cancel"})),
+        ] {
+            let err = with_caller(agent("worker"), rpc.handle(method, args)).await.err().unwrap();
+            assert!(err.to_string().contains("Only the person"));
+        }
+        let wavex_rpc::RpcReply::Value(result) = rpc.handle(methods::SET_ACCOUNT_POLICY, change.clone()).await.unwrap()
+            else { panic!("policy") };
+        assert_eq!(result, change);
+        let wavex_rpc::RpcReply::Value(result) = rpc.handle(methods::GET_ACCOUNT_POLICIES, json!({})).await.unwrap()
+            else { panic!("policies") };
+        assert_eq!(result, json!({"policies":[change]}));
+        assert!(wavex_proto::capabilities::CURRENT.contains(&"chat-limits-v1"));
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_cannot_grant_session_permission_by_queue_or_relay() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        let reply = json!({"kind":"respondInput","requestId":"r",
+            "answers":[{"questionId":"q","labels":["Yes, always"]}]});
+        for (method, params) in [
+            (methods::QUEUE_COMMAND, json!({"command":reply})),
+            (methods::QUEUE_COMMAND, json!(["chat",reply,[]])),
+            (methods::RELAY_COMMAND, json!({"entry":{"payload":reply}})),
+        ] {
+            assert!(with_caller(agent("worker"), async {
+                rpc.agent_gate(method, params.clone())
+            }).await.is_err());
+            assert!(rpc.agent_gate(method, params).is_ok());
+        }
+        core.sessions.shutdown().await;
     }
 
     #[tokio::test]

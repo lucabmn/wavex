@@ -101,6 +101,8 @@ pub(crate) fn enrich_tool_schema(mut tool_json: Value) -> Value {
 }
 
 pub struct Tools {
+    reporter: Option<Reporter>,
+    goal: Option<Reporter>,
     wavex: Arc<Wavex>,
     pool: Option<Arc<dyn crate::pool::ExternalMcpPool>>,
     revocation: std::sync::OnceLock<Arc<crate::pool::GrantRevocation>>,
@@ -113,6 +115,8 @@ pub struct Tools {
     plugins: plugins::PluginState,
     command_state: commands::CommandState,
 }
+
+pub type Reporter = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
 
 fn chat_key_schema(extra: Value) -> Value {
     let mut properties = json!({
@@ -133,6 +137,27 @@ const DEVICE_STATS: &str = "device_stats";
 
 fn device_schema() -> Value {
     json!({ "type": "string", "description": "Host device id or exact name. Omit for the local engine." })
+}
+
+fn guide_tool() -> ToolDef {
+    let line = json!({"type":"object","additionalProperties":false,"required":["start","end","side"],
+        "properties":{"start":{"type":"integer","minimum":1},"end":{"type":"integer","minimum":1},
+            "side":{"enum":["new","old"]}}});
+    let file = json!({"type":"object","additionalProperties":false,"required":["path"],
+        "properties":{"path":{"type":"string","minLength":1},"note":{"type":"string","description":"Aim for at most 200 characters."},
+            "lines":{"type":"array","items":line}}});
+    let chapter = json!({"type":"object","additionalProperties":false,"required":["title","body","files"],
+        "properties":{"title":{"type":"string","minLength":1,"description":"Aim for at most 80 characters."},
+            "body":{"type":"string","description":"Aim for at most 1200 characters."},"risk":{"enum":["low","medium","high"]},
+            "files":{"type":"array","minItems":1,"items":file}}});
+    ToolDef {
+        name: "report_guide",
+        description: "Submit the reading guide once. Cover every changed path once, in reading order. Use plain text with inline code only.",
+        input_schema: json!({"type":"object","required":["summary","chapters"],"additionalProperties":false,
+            "properties":{"summary":{"type":"string","minLength":1,"description":"Explain what changed and why in 1 to 3 sentences, up to 4000 characters."},
+                "chapters":{"type":"array","minItems":1,"maxItems":12,"items":chapter},
+                "checks":{"type":"array","description":"Suggest up to 5 checks, each up to 1200 characters.","items":{"type":"string"}}}}),
+    }
 }
 
 fn catalog() -> Vec<ToolDef> {
@@ -992,6 +1017,8 @@ impl Tools {
             grant_id: std::sync::OnceLock::new(),
             exec_target: std::sync::OnceLock::new(),
             dispatch_gates: std::sync::OnceLock::new(),
+            reporter: None,
+            goal: None,
             wait_observer: None,
             dispatch_observer: None,
             pending_turns: Default::default(),
@@ -1027,6 +1054,16 @@ impl Tools {
             }
             None => crate::pool::SessionScope::from_origin(self.wavex.origin()),
         }
+    }
+
+    pub fn with_goal_reporter(mut self, goal: Option<Reporter>) -> Self {
+        self.goal = goal;
+        self
+    }
+
+    pub fn with_reporter(mut self, reporter: Option<Reporter>) -> Self {
+        self.reporter = reporter;
+        self
     }
 
     pub fn with_wait_observer(mut self, observer: BlockingWaitObserver) -> Self {
@@ -1143,6 +1180,18 @@ impl Tools {
         let waits = self.waits_on_background();
         let has_pool = self.pool.is_some() && self.allows_external_pool_calls();
         let mut tools = catalog();
+        if in_chat && !self.member_thread()
+            && self.goal.as_ref().is_some_and(|g| g("available", Value::Null) == Ok(json!(true)))
+        {
+            tools.push(ToolDef {
+                name: "report_goal",
+                description: "Report progress on this chat's goal before ending the turn.",
+                input_schema: json!({"type":"object","required":["status","note"],"properties":{
+                    "status":{"enum":["done","continue","blocked"],"type":"string"},
+                    "note":{"type":"string","maxLength":2000}
+                }}),
+            });
+        }
         delegation::adapt(&mut tools, self.delegation());
         if self.member_thread() {
             member::adapt(&mut tools);
@@ -1201,6 +1250,14 @@ impl Tools {
         Ok(args)
     }
 
+    fn report_name(&self) -> &'static str {
+        if self.wavex.origin().chat_id.as_deref().is_some_and(|id| id.starts_with("review-guide-")) {
+            "report_guide"
+        } else {
+            "report_review"
+        }
+    }
+
     pub async fn list_for_mcp(&self, full_override: bool) -> Vec<ListedTool> {
         self.list_for_mcp_with_source(full_override, None)
             .await
@@ -1212,6 +1269,32 @@ impl Tools {
         full_override: bool,
         peer_pid: Option<u32>,
     ) -> Result<Vec<ListedTool>, String> {
+        if self.reporter.is_some() {
+            return Ok(vec![ListedTool::from(ToolDef {
+                name: "review_diff",
+                description: "Read a page of the prepared diff. Pass nextOffset as offset to continue.",
+                input_schema: json!({"type":"object","properties":{
+                    "file":{"type":"string"},"offset":{"type":"integer","minimum":0}
+                }}),
+            }), ListedTool::from(if self.report_name() == "report_guide" {
+                guide_tool()
+            } else { ToolDef {
+                name: "report_review",
+                description: "Submit the final review once. Use paths relative to the repository and changed line numbers.",
+                input_schema: json!({"type":"object","required":["summary","findings"],"properties":{
+                    "summary":{"type":"string","maxLength":4000},
+                    "findings":{"type":"array","maxItems":50,"items":{"type":"object",
+                        "required":["file","side","severity","category","confidence","title","body"],
+                        "properties":{
+                            "file":{"type":"string"},"line":{"type":"integer"},"endLine":{"type":"integer"},
+                            "side":{"enum":["new","old"]},"severity":{"enum":["high","medium","low"]},
+                            "category":{"type":"string"},"confidence":{"enum":["confirmed","investigate"]},
+                            "title":{"type":"string"},"body":{"type":"string"},"suggestion":{"type":"string"}
+                        }
+                    }}
+                }}),
+            } })]);
+        }
         if full_override
             && !self.notify_authenticated_dispatch("wavex", "tool.list", None, true, peer_pid)
         {
@@ -1228,6 +1311,7 @@ impl Tools {
         if self.is_compact_bridge() && !full_override {
             return Ok(compact_bridge_catalog()
                 .into_iter()
+                .chain(self.list().into_iter().filter(|t| t.name == "report_goal"))
                 .map(ListedTool::from)
                 .collect());
         }
@@ -1235,6 +1319,7 @@ impl Tools {
     }
 
     pub fn has(&self, name: &str) -> bool {
+        if self.reporter.is_some() { return name == "review_diff" || name == self.report_name() }
         matches!(name, WAVEX_DISCOVER | WAVEX_CALL) || self.list().iter().any(|t| t.name == name)
     }
 
@@ -1249,6 +1334,12 @@ impl Tools {
         from_cli: bool,
         peer_pid: Option<u32>,
     ) -> Result<ToolOutcome, String> {
+        if let Some(report) = &self.reporter {
+            if !self.has(name) || !self.notify_authenticated_dispatch("wavex", name, None, from_cli, peer_pid) {
+                return Err(format!("Only review_diff and {} are available in this review", self.report_name()));
+            }
+            return report(name, args).map(ToolOutcome::Value);
+        }
         let args = self.relayed(name, args).await?;
         match name {
             mcp_servers::MCP_CALL => {
@@ -1290,6 +1381,9 @@ impl Tools {
         let result = match name {
             WAVEX_DISCOVER => return Box::pin(self.wavex_discover(args)).await,
             WAVEX_CALL => return Box::pin(self.wavex_call(args)).await,
+            "report_goal" if self.has(name) => {
+                return self.goal.as_ref().ok_or("Missing goal")?(name, args);
+            }
             "whoami" => self.whoami().await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
@@ -2356,6 +2450,11 @@ impl Tools {
     }
 
     async fn respond_to_input(&self, args: RespondArgs) -> anyhow::Result<Value> {
+        if args.answers.iter().flat_map(|answer| &answer.labels)
+            .any(|label| label.trim().eq_ignore_ascii_case(wavex_proto::ALWAYS_ALLOW))
+        {
+            anyhow::bail!("Only the person can grant permission for the session.");
+        }
         let chat = self.wavex.resolve_chat(&args.chat).await?;
         self.ensure_within_reach(&chat, args.peer).await?;
         let request_id = match args.request_id {
@@ -2894,6 +2993,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guides_expose_only_the_diff_and_their_own_report() {
+        for (chat,allowed,other) in [("review-guide-1","report_guide","report_review"),
+            ("review-1","report_review","report_guide")] {
+            let origin = Origin { chat_id: Some(chat.into()), ..Default::default() };
+            let tools = tools(Arc::new(World::default()), origin)
+                .with_reporter(Some(Arc::new(|name,_| Ok(json!(name)))));
+            let defs = tools.list_for_mcp(true).await;
+            assert_eq!(defs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),["review_diff",allowed]);
+            if allowed == "report_guide" {
+                let schema = &defs[1].input_schema;
+                assert_eq!(schema["properties"]["chapters"]["maxItems"],12);
+                assert!(schema["properties"]["checks"].get("maxItems").is_none());
+                assert!(!schema.to_string().contains("maxLength"));
+                let chapter = &schema["properties"]["chapters"]["items"]["properties"];
+                assert!(chapter["title"]["description"].as_str().unwrap().contains("80"));
+                assert!(chapter["body"]["description"].as_str().unwrap().contains("1200"));
+                assert!(chapter["files"]["items"]["properties"]["note"]["description"].as_str().unwrap().contains("200"));
+            }
+            assert!(tools.call_mcp(allowed,json!({})).await.is_ok());
+            for denied in [other,"report_goal","wavex_call","run_command","mcp_call"] {
+                assert!(!tools.has(denied));
+                assert!(tools.call_mcp(denied,json!({})).await.is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn report_goal_only_in_the_authorized_goal_chat() {
+        let world = Arc::new(World::default());
+        let chat = Origin { chat_id: Some("example".into()), ..Default::default() };
+        let reporter: Reporter = Arc::new(|name,_| Ok(json!(matches!(name, "available" | "report_goal"))));
+        let outside = tools(world.clone(), Origin::default()).with_goal_reporter(Some(reporter.clone()));
+        assert!(!outside.has("report_goal"));
+        let inside = tools(world, chat);
+        assert!(!inside.has("report_goal"));
+        let inside = inside.with_goal_reporter(Some(reporter));
+        assert!(inside.has("report_goal"));
+        assert_eq!(inside.call("report_goal",json!({})).await.unwrap(),true);
+    }
+
+    #[tokio::test]
     async fn catalog_is_well_formed() {
         let defs = catalog();
         let mut names: Vec<&str> = defs.iter().map(|d| d.name).collect();
@@ -3044,6 +3184,15 @@ mod tests {
             let listed = tools.call("list_agents", json!({})).await.unwrap();
             assert_eq!(listed["you"], "reader");
         }
+    }
+
+    #[tokio::test]
+    async fn respond_to_input_cannot_grant_session_permissions() {
+        let tools = tools(Arc::new(World::default()), Origin::default());
+        let reply = tools.call("respond_to_input", json!({
+            "chat": "Beta", "answers": [{"question_id": "q", "labels": ["Yes, always"]}]
+        })).await.unwrap_err();
+        assert!(reply.contains("Only the person"), "{reply}");
     }
 
     #[tokio::test]

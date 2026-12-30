@@ -1451,7 +1451,7 @@ async fn antigravity_full_access_runs_in_yolo_and_allows_every_permission_unaske
         assert_eq!(
             texts,
             [
-                "sets:model=gemini-3.7-flash-medium;mode=yolo; perms:read=always;edit=always;execute=always;"
+                "sets:model=gemini-3.7-flash-medium;mode=yolo; perms:read=once;edit=once;execute=once;"
             ],
             "{access:?} auto_approve {auto_approve}"
         );

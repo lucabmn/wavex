@@ -312,6 +312,19 @@ pub fn launch_project_setup_action(
     )
 }
 
+pub(crate) fn project_environment(
+    project_root: &Path,
+    cwd: &Path,
+    always_include_worktree: bool,
+) -> HashMap<String, String> {
+    let mut environment =
+        HashMap::from([("WAVEX_PROJECT_ROOT".to_string(), root_string(project_root))]);
+    if always_include_worktree || cwd != project_root {
+        environment.insert("WAVEX_WORKTREE_PATH".to_string(), root_string(cwd));
+    }
+    environment
+}
+
 fn launch_project_action_with_environment(
     terminals: &Terminals,
     action: &ProjectAction,
@@ -321,11 +334,7 @@ fn launch_project_action_with_environment(
     rows: u16,
     always_include_worktree: bool,
 ) -> Result<ProjectActionRun, EngineError> {
-    let mut environment =
-        HashMap::from([("WAVEX_PROJECT_ROOT".to_string(), root_string(project_root))]);
-    if always_include_worktree || cwd != project_root {
-        environment.insert("WAVEX_WORKTREE_PATH".to_string(), root_string(cwd));
-    }
+    let environment = project_environment(project_root, cwd, always_include_worktree);
     let session = terminals.open_with_command(
         &root_string(cwd),
         cols,

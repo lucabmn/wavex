@@ -60,10 +60,45 @@ pub struct TurnControl {
     background: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     processes: std::sync::Arc<background::BackgroundWork>,
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    feedback: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    cost_usd: std::sync::Arc<std::sync::Mutex<Option<f64>>>,
+    plan_limit: std::sync::Arc<std::sync::Mutex<Option<PlanLimit>>>,
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
+mod plan_limit;
+pub use plan_limit::PlanLimit;
+
 impl TurnControl {
+    pub fn push_feedback(&self, message: String) {
+        self.feedback.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(message);
+    }
+
+    // The adapter gets first chance to continue in place. If it exits, the
+    // sessions engine can still deliver an unclaimed refusal on resume.
+    pub fn take_feedback(&self) -> Option<String> {
+        let messages = std::mem::take(&mut *self.feedback.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        (!messages.is_empty()).then(|| messages.join("\n"))
+    }
+
+    pub fn set_cost_usd(&self, value: f64) {
+        if value.is_finite() && value >= 0. {
+            *self.cost_usd.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+        }
+    }
+
+    pub fn take_cost_usd(&self) -> Option<f64> {
+        self.cost_usd.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
+    pub fn set_plan_limit(&self, limit: Option<PlanLimit>) {
+        *self.plan_limit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = limit;
+    }
+
+    pub fn take_plan_limit(&self) -> Option<PlanLimit> {
+        self.plan_limit.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
     pub fn enable_generation_scoped_stop(&self) {
         self.generation_scoped_stop
             .store(true, std::sync::atomic::Ordering::Release);
@@ -456,6 +491,7 @@ pub use wavex_proto::redact;
 pub use catalog_failure::{CatalogFailure, CatalogFailureCode};
 pub mod claude;
 pub mod codex;
+pub use codex::catalog::static_models as codex_models;
 pub mod agent_ports;
 pub mod cursor;
 pub(crate) mod executable;

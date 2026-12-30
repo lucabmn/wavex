@@ -31,6 +31,7 @@ pub mod change_requests;
 mod chat2_checkpoint;
 pub mod chat2_host;
 mod chat_persistence;
+mod chat_moves;
 mod cloud_accounts;
 mod cloud_agents;
 pub mod cloud_client;
@@ -45,6 +46,7 @@ pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
 pub mod doc_host;
+mod environment;
 mod fs_watch;
 mod git_tree;
 pub mod harness_updates;
@@ -70,6 +72,9 @@ pub mod registry;
 pub mod remote_terminals;
 pub mod repos;
 pub mod request_rows;
+mod pr_care;
+mod rewind;
+mod goals;
 pub mod routines;
 pub mod rpc;
 pub mod run_journal;
@@ -301,6 +306,10 @@ impl EngineCore {
                 edge: edge.clone(),
             },
         );
+        let terminals = Terminals::new();
+        let project_actions = ProjectActionsStore::open(profile.store_root())?;
+        doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
+        doc_host.set_environments(environment::Environments::open(profile.store_root())?);
         let box_project = wavex_proto::is_sandbox_device(&device_id) && runner::session().is_some();
         if box_project { doc_host.hold_work(); }
         let holds_work = wavex_update::transaction::in_trial() || wake_update::armed();
@@ -406,6 +415,37 @@ impl EngineCore {
         }
         sessions.set_mcp_servers(mcp_servers.clone());
         sessions.set_doc_host(doc_host.clone());
+        if workspace.team_device().is_none() && !box_project {
+            if !wavex_proto::team::is_team_owner(workspace.owner()) {
+                match goals::Goals::open(profile.store_root()) {
+                    Ok(goals) => sessions.set_goals(goals),
+                    Err(error) => tracing::warn!(%error, "chat goals unavailable, leaving their file untouched"),
+                }
+            }
+            pr_care::start(profile.store_root(), &sessions, &doc_host, &workspace);
+        }
+        // Recovery invalidates pending account switches before any turn resumes.
+        let previews = wavex_preview::PreviewService::new(
+            profile.store_root().join("previews.json"),
+            device_id.clone(),
+            local_device_name(&device_id),
+        )
+        .map_err(|e| EngineError::Other(e.to_string()))?;
+        tracing::debug!(target: "wavex_engine::startup", "opening accounts");
+        let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
+        let codex_home = if runner::is_cloud_platform() {
+            credentials::managed_codex_home(data_dir)
+        } else {
+            agent_accounts_config.codex_home.clone()
+        };
+        let agent_accounts =
+            AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
+        if workspace.team_device().is_none() && !wavex_proto::team::is_team_owner(workspace.owner()) {
+            sessions.install_limits(agent_accounts.clone());
+        }
+        crate::rewind::Service {
+            docs: doc_host.clone(), sessions: sessions.clone(), workspace: workspace.clone(),
+        }.recover();
         if let Some(jobs) = after_core {
             // Use the existing authenticated bridge until the path has
             // passed the same ownership checks as a synchronous install.
@@ -445,7 +485,8 @@ impl EngineCore {
                 })
             }),
         );
-        let terminals = Terminals::new();
+
+        if let Some(preparation) = doc_host.preparation() { preparation.follow(&workspace); }
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
         delegation::Supervisor {
             tasks: sessions.delegations(),
@@ -481,14 +522,6 @@ impl EngineCore {
         );
         let commands = commands::Commands::default();
         commands.follow_chats(workspace.watch_chats());
-        let project_actions = ProjectActionsStore::open(profile.store_root())?;
-        doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
-        let previews = wavex_preview::PreviewService::new(
-            profile.store_root().join("previews.json"),
-            device_id.clone(),
-            local_device_name(&device_id),
-        )
-        .map_err(|e| EngineError::Other(e.to_string()))?;
         let keepers = workspace.clone();
         previews.catalog().set_box_keepers(Arc::new(move |device| keepers.box_relay(device)));
         previews.serve_streams(
@@ -506,13 +539,6 @@ impl EngineCore {
             uploads.add_read_only_root(&root);
         }
         doc_host.set_uploads(uploads.clone());
-        tracing::debug!(target: "wavex_engine::startup", "opening accounts");
-        let agent_accounts_config = AgentAccountsConfig::detect(data_dir);
-        let codex_home = if runner::is_cloud_platform() {
-            credentials::managed_codex_home(data_dir)
-        } else {
-            agent_accounts_config.codex_home.clone()
-        };
         sessions.set_generated_images(uploads.clone(), codex_home.join("generated_images"));
         // A team's device imports nothing made here without an account.
         let imports = profile.scope() == WorkspaceScope::Synced && !wavex_proto::team::is_team_owner(profile.user_id());
@@ -528,8 +554,10 @@ impl EngineCore {
                 uploads.clone(),
             )
         });
-        let agent_accounts =
-            AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
+        if let Some(care) = sessions.care() {
+            care.set_accounts(agent_accounts.watch_snapshots());
+        }
+        agent_accounts.install_hub_ports(&workspace, previews.clone());
         let runtime = edge.as_ref().filter(|_| profile.scope() != WorkspaceScope::Local
             && workspace.team_device().is_none() && !wavex_proto::is_chat_machine(&device_id)
             && !wavex_proto::is_enrolled_computer(&device_id)).map(|edge| {
@@ -566,6 +594,12 @@ impl EngineCore {
                 let agents = agents.clone();
                 Box::pin(async move { agents.preparing(harness, &chat).await })
             }));
+        }
+        if let Some(goals) = sessions.goals() {
+            goals::Service {
+                goals: goals.clone(), sessions: sessions.clone(), docs: doc_host.clone(),
+                workspace: workspace.clone(), repos: repos.clone(), commands: commands.clone(),
+            }.start();
         }
         plugins.agents().set_host(Arc::new(plugin_agents::EngineAgentHost {
             accounts: agent_accounts.clone(),
@@ -843,6 +877,7 @@ impl EngineCore {
     }
 
     pub async fn shutdown(&self) {
+        self.workspace.moves().stop.cancel();
         self.cloud
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

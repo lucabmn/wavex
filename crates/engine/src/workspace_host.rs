@@ -152,6 +152,7 @@ pub struct WorkspaceHostConfig {
 }
 
 struct WorkspaceHostInner {
+    moves: crate::chat_moves::Book,
     cloud_agents: tokio::sync::Mutex<()>,
     store: Arc<DocsStore>,
     config: WorkspaceHostConfig,
@@ -343,6 +344,7 @@ impl WorkspaceHost {
         let host = Self {
             inner: Arc::new(WorkspaceHostInner {
                 cloud_agents: Default::default(),
+                moves: crate::chat_moves::Book::open(store.path().parent().unwrap()),
                 store,
                 config,
                 reg: Arc::new(Mutex::new(doc)),
@@ -800,7 +802,18 @@ impl WorkspaceHost {
         self.read(|doc| doc.agent_deleted(agent_id))
     }
 
+    pub(crate) fn moves(&self) -> &crate::chat_moves::Book {
+        &self.inner.moves
+    }
+
+    pub(crate) fn persist_move(&self) -> Result<(), EngineError> {
+        self.inner.persist(true).map(drop)
+    }
+
     pub fn is_host(&self, chat_id: &str) -> bool {
+        if self.moves().blocked(chat_id) {
+            return false;
+        }
         if wavex_proto::is_cloud_agent_device(self.device_id()) {
             // A nudge can arrive before the rows. Unknown chats must wait
             // here, even if a stale snapshot once hosted them.
@@ -823,10 +836,10 @@ impl WorkspaceHost {
                     || !chat.agent_id.as_deref().and_then(|id| self.agent(id))
                         .is_some_and(|agent| agent.place == wavex_proto::AgentPlace::Cloud)
             }
-            Ok(None) => true,
+            Ok(None) => self.moves().available(chat_id) && self.moves().row(chat_id).is_none(),
             Err(err) => {
                 tracing::warn!(chat = %chat_id, error = %err, "registry chat read failed");
-                true
+                self.moves().available(chat_id) && self.moves().row(chat_id).is_none()
             }
         }
     }
@@ -1072,7 +1085,7 @@ impl WorkspaceHost {
                 harness_session_harness: None,
                 space_id: space.as_ref().map(|s| s.id.clone()),
                 last_seen_at: None,
-                child_kind: child_kind.filter(|_| parent.is_some()),
+                child_kind: child_kind.filter(|_| parent.is_some() || chat_id.starts_with("review-")),
                 parent_chat_id: parent,
                 sleep: None,
                 agent_id: None,
@@ -1372,6 +1385,10 @@ impl WorkspaceHost {
 
     pub fn set_chat_checkout(&self, chat_id: &str, checkout_id: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_chat_checkout(chat_id, checkout_id))?)
+    }
+
+    pub(crate) fn persist_registry(&self) -> Result<(), EngineError> {
+        self.inner.persist(false).map(|_| ())
     }
 
     pub fn flush(&self) {

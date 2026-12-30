@@ -160,11 +160,13 @@ async fn entry_task(
         let inputs = tokio::task::spawn_blocking(move || GitInputs::read(&folder))
             .await
             .ok();
+        #[cfg(test)]
+        let mut probed = false;
         let probe = match (&last, &inputs) {
             (Some((seen, probe)), Some(now)) if seen == now => probe.clone(),
             _ => {
                 #[cfg(test)]
-                inner.git_probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                { probed = true; }
                 let in_repository = inputs.as_ref().map(|inputs| inputs.repository);
                 let probe = probe_git(&inner, &space_id, &entry.path, in_repository).await;
                 last = inputs.filter(|_| probe.complete).map(|inputs| (inputs, probe.clone()));
@@ -172,6 +174,12 @@ async fn entry_task(
             }
         };
         apply_probe(&inner, &space_id, probe);
+        // The test reads the resulting space. A probe that just started
+        // may still have several Git subprocesses to run.
+        #[cfg(test)]
+        if probed {
+            inner.git_probes.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
     }
 }
 
@@ -481,7 +489,7 @@ mod tests {
             .create_space("space", "dev", repo.to_str().unwrap(), None, false)
             .unwrap();
         let sync = SpacesSync::start(Repos::new(data.path(), "dev"), workspace.clone(), "dev");
-        let probes = || sync.inner.git_probes.load(std::sync::atomic::Ordering::Relaxed);
+        let probes = || sync.inner.git_probes.load(std::sync::atomic::Ordering::Acquire);
         let settle = || tokio::time::sleep(Duration::from_millis(1_500));
         let kick = || {
             for entry in lock(&sync.inner.entries).values() {
@@ -506,7 +514,6 @@ mod tests {
                 })
                 .await
                 .expect(what);
-                settle().await;
                 assert_eq!(probes(), n, "{what}: one probe");
             }
         };

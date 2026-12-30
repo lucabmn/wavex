@@ -1389,7 +1389,13 @@ async fn sync(member: TeamMember) {
             event = events.recv() => event,
         };
         match event {
-            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => member.refresh_view(),
+            // The edge closes the registry socket on a role change. The new
+            // socket proves membership, but admin rights need a separate probe.
+            Ok(wavex_sync::RegistryEvent::Connected) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                member.refresh_view();
+                member.spawn_probe();
+            }
+            Ok(_) => member.refresh_view(),
             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         }
     }

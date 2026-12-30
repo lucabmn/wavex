@@ -726,6 +726,10 @@ impl Normalizer {
         (prev, self.assistant_message_id.clone())
     }
 
+    pub(super) fn input_parent(&self, agent: Option<&str>) -> Option<String> {
+        self.agent_tasks.get(agent?).cloned()
+    }
+
     fn route<'a>(&'a self, parent: &'a str) -> &'a str {
         match &self.typed_fork {
             Some(fork) if parent.starts_with("forked-command-") => &fork.chip,

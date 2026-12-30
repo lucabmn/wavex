@@ -222,7 +222,7 @@ impl Repos {
         self.inner.data_dir.join("repos.json")
     }
 
-    fn load_paths(&self) -> Vec<String> {
+    pub(crate) fn load_paths(&self) -> Vec<String> {
         std::fs::read_to_string(self.registry_path())
             .ok()
             .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
@@ -611,10 +611,21 @@ impl Repos {
             )));
         }
         std::fs::create_dir_all(repos_dir)?;
-        self.git(&["clone", "--", trimmed, &target.to_string_lossy()], None)
-            .await?;
+        self.clone_at(trimmed, &target, false).await?;
         self.register(&target.to_string_lossy())?;
         self.to_repo(&target).await
+    }
+
+    // A move stages an unregistered bare base. Keep the project's own
+    // checkout, refs and even its object store out of the transaction.
+    pub(crate) async fn clone_at(&self, url: &str, target: &Path, bare: bool) -> Result<(), EngineError> {
+        let path = target.to_string_lossy();
+        let mut args = vec!["clone"];
+        if bare {
+            args.extend(["--bare", "--no-hardlinks", "--no-tags"]);
+        }
+        args.extend(["--", url, &path]);
+        self.git(&args, None).await.map(drop)
     }
 
     pub async fn create(&self, name: &str) -> Result<Repo, EngineError> {

@@ -93,6 +93,7 @@ async fn execution_device_queue_blocks_rotation_then_new_main_keeps_its_machine(
         id: "question".into(),
         role: wavex_doc::MessageRole::Assistant,
         parts: vec![wavex_doc::MessagePart::Input {
+            parent_tool_use_id: None,
             id: "pending".into(), request_id: "pending".into(), questions: vec![], resolved: false, answers: None,
         }],
         created_at: 1, device_id: device.into(), status: Some(wavex_doc::MessageStatus::Complete),

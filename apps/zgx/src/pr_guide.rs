@@ -9,17 +9,15 @@
 //! `{error}` when the watch failed). Start asks in the interface's language.
 //! The bundled GitHub plugin asks the same through its agents call (`handles`,
 //! `ask`), which it polls, as it does `reviews.*`.
-//!
-//! The reviews' host actions (`pr_care.rs`) come with the merge of the PR care
-//! branch; these sit beside them until then and fold into that file after it.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::{Duration, Instant}};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use serde_json::{Map, Value as Json, json};
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{self, rpc::{Rpc, Watch}};
 use crate::plugins::{json_value, value_json};
+use crate::pr_care::{known, poll, rename};
 
 const START: &str = "StartPrGuide";
 const CANCEL: &str = "CancelPrGuide";
@@ -28,37 +26,6 @@ const WATCH: &str = "WatchPrGuide";
 /// What the bundled GitHub plugin may ask through `plugin.github.agents`, and nothing else.
 const CALLS: [(&str, &str); 2] = [("pr_guide.start", START), ("pr_guide.cancel", CANCEL)];
 const WATCHES: [(&str, &str); 1] = [("pr_guide.watch", WATCH)];
-/// A plugin asks again every 30 seconds at most. One that stopped asking no longer looks.
-const FORGOTTEN: Duration = Duration::from_secs(120);
-
-/// The wire is camelCase, the scripts snake_case.
-fn rename(value: Json, snake: bool) -> Json {
-    match value {
-        Json::Array(rows) => Json::Array(rows.into_iter().map(|row| rename(row, snake)).collect()),
-        Json::Object(fields) => Json::Object(fields.into_iter().map(|(key, value)| {
-            let mut out = String::new();
-            let mut upper = false;
-            for c in key.chars() {
-                if snake && c.is_ascii_uppercase() {
-                    out.push('_');
-                    out.push(c.to_ascii_lowercase());
-                } else if !snake && c == '_' {
-                    upper = true;
-                } else {
-                    out.push(if upper { c.to_ascii_uppercase() } else { c });
-                    upper = false;
-                }
-            }
-            (out, rename(value, snake))
-        }).collect()),
-        other => other,
-    }
-}
-
-/// An engine from before the guide answers that it doesn't know the method.
-fn known(error: &str) -> String {
-    if error.to_lowercase().contains("unknown method") { "not supported".into() } else { error.to_owned() }
-}
 
 /// Where a guide is kept: `owner/name#42`.
 fn key_of(params: &Json) -> Option<String> {
@@ -72,7 +39,6 @@ fn key_of(params: &Json) -> Option<String> {
 thread_local! {
     /// The interface's language ("en", "zh-Hans"), which a new guide is written in.
     static LANGUAGE: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
-    static POLLS: RefCell<Polls> = RefCell::default();
 }
 
 fn language() -> Option<String> {
@@ -118,69 +84,6 @@ pub(crate) async fn ask(op: &str, args: &Json) -> Result<Json, String> {
     }
     let (_, method) = CALLS.iter().find(|(name, _)| *name == op).ok_or("not supported")?;
     engine::get().call(method, params).await.map(|said| rename(said, true)).map_err(|error| known(&error))
-}
-
-/// A watch the plugin polls: it has no shared values, so it asks for the latest one.
-struct Polled {
-    asked: Instant,
-    turn: u64,
-    ended: bool,
-    said: Json,
-    _watch: Option<Watch>,
-}
-
-#[derive(Default)]
-struct Polls {
-    turn: u64,
-    held: HashMap<String, Polled>,
-}
-
-fn poll(method: &'static str, params: Json, stop: bool) -> Result<Json, String> {
-    let key = format!("{method} {params}");
-    let now = Instant::now();
-    let mut gone = Vec::new();
-    let start = POLLS.with_borrow_mut(|polls| {
-        let old: Vec<String> = polls.held.iter()
-            .filter(|(at, held)| (stop && **at == key) || now.duration_since(held.asked) > FORGOTTEN)
-            .map(|(at, _)| at.clone()).collect();
-        gone.extend(old.iter().filter_map(|at| polls.held.remove(at)));
-        if stop { return None }
-        if let Some(held) = polls.held.get_mut(&key) {
-            held.asked = now;
-            if !held.ended { return None }
-        }
-        polls.turn += 1;
-        Some(polls.turn)
-    });
-    drop(gone);
-    if stop { return Ok(Json::Null) }
-    // What was last said stays while a watch that ended is taken up again.
-    let said = POLLS.with_borrow(|polls| polls.held.get(&key).map(|held| held.said.clone())).unwrap_or_default();
-    if let (Some(turn), Some(rpc)) = (start, engine::get().current()) {
-        let (item, end) = (key.clone(), key.clone());
-        let watch = rpc.watch_ending(method, params,
-            move |said| hear(&item, turn, Some(said), None),
-            move |error| hear(&end, turn, None, Some(error)));
-        let held = Polled { asked: now, turn, ended: false, said: said.clone(), _watch: Some(watch) };
-        let before = POLLS.with_borrow_mut(|polls| polls.held.insert(key, held));
-        drop(before);
-    }
-    match said["error"].as_str() {
-        Some("not supported") => Err("not supported".into()),
-        _ => Ok(said),
-    }
-}
-
-/// Only the watch that holds the place may speak: one replaced can still end after it.
-fn hear(key: &str, turn: u64, said: Option<Json>, ended: Option<String>) {
-    POLLS.with_borrow_mut(|polls| {
-        let Some(held) = polls.held.get_mut(key).filter(|held| held.turn == turn) else { return };
-        if let Some(said) = said { held.said = said }
-        if let Some(error) = ended {
-            held.ended = true;
-            if !error.is_empty() && error != "closed" { held.said = json!({ "error": known(&error) }) }
-        }
-    });
 }
 
 /// The guides followed for the desktop's own scripts, by `repo#number`.
@@ -307,20 +210,5 @@ mod tests {
         assert_eq!(said["chapters"][0]["files"][0]["lines"][0]["side"], "new");
         assert_eq!(known("unknown method: WatchPrGuide"), "not supported");
         assert_eq!(known("Four reviews are already running"), "Four reviews are already running");
-    }
-
-    #[test]
-    fn a_polled_watch_keeps_its_latest_word_and_an_older_one_is_not_heard() {
-        let held = |turn| Polled { asked: Instant::now(), turn, ended: false, said: Json::Null, _watch: None };
-        let said = |key: &str| POLLS.with_borrow(|polls| polls.held[key].said.clone());
-        POLLS.with_borrow_mut(|polls| polls.held.insert("k".into(), held(2)));
-        hear("k", 1, Some(json!("old")), None);
-        assert_eq!(said("k"), Json::Null);
-        hear("k", 2, Some(json!("new")), None);
-        hear("k", 2, None, Some("closed".into()));
-        assert_eq!(said("k"), json!("new"));
-        hear("k", 2, None, Some("unknown method: WatchPrGuide".into()));
-        assert_eq!(said("k"), json!({ "error": "not supported" }));
-        POLLS.with_borrow_mut(|polls| polls.held.clear());
     }
 }

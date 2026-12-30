@@ -1602,8 +1602,16 @@ impl Chats {
         for id in ids {
             let (me, left) = (self.clone(), left.clone());
             engine::get().spawn(async move {
+                // What is known shows at once; a slow look at the agent replaces it when it's done.
+                if !again
+                    && !me.models.borrow().contains_key(&id)
+                    && let Ok(list) = engine::get().call("ListModels", json!({ "harness": id })).await
+                {
+                    me.models.borrow_mut().insert(id.clone(), list.as_array().cloned().unwrap_or_default());
+                    me.publish_catalog();
+                }
                 match engine::get()
-                    .call("ListModels", json!({ "harness": id, "force": again }))
+                    .call("ListModels", json!({ "harness": id, "force": again, "waitForDiscovery": true }))
                     .await
                 {
                     Ok(list) => {
@@ -1849,7 +1857,7 @@ impl Chats {
             let mut models = HashMap::new();
             let mut whole = true;
             for id in harnesses.iter().filter_map(|h| h["id"].as_str()) {
-                let params = json!({ "harness": id, "targetDeviceId": device });
+                let params = json!({ "harness": id, "targetDeviceId": device, "waitForDiscovery": true });
                 match engine::get().call("ListModels", params).await {
                     Ok(list) => {
                         models.insert(id.to_owned(), list.as_array().cloned().unwrap_or_default());

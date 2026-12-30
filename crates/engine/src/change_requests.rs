@@ -20,6 +20,9 @@ use crate::source_control::{
     CheckoutSourceContext, parse_git_remote,
 };
 
+// One foreground workspace can watch many distinct branches. Bound the
+// number of gh processes across keys, outside each command's timeout.
+const GITHUB_CONCURRENCY: usize = 3;
 const WITH_CHANGE_REQUEST_TTL: Duration = Duration::from_secs(2 * 60);
 const WITHOUT_CHANGE_REQUEST_TTL: Duration = Duration::from_secs(45);
 const FAILURE_INITIAL_BACKOFF: Duration = Duration::from_secs(20);
@@ -93,6 +96,7 @@ struct Inner {
     repos: Repos,
     device_id: String,
     lookup: Arc<dyn CheckoutChangeRequestLookup>,
+    github_slots: tokio::sync::Semaphore,
     entries: Mutex<HashMap<ChangeRequestCacheKey, Arc<CacheEntry>>>,
     inspections: Mutex<HashMap<PathBuf, Inspection>>,
     git_watches: Mutex<HashMap<PathBuf, Weak<GitWatch>>>,
@@ -239,6 +243,7 @@ impl CheckoutChangeRequests {
                 repos,
                 device_id: device_id.to_owned(),
                 lookup,
+                github_slots: tokio::sync::Semaphore::new(GITHUB_CONCURRENCY),
                 entries: Mutex::new(HashMap::new()),
                 inspections: Mutex::new(HashMap::new()),
                 git_watches: Mutex::new(HashMap::new()),
@@ -308,7 +313,8 @@ impl CheckoutChangeRequests {
                     Ok(source) => source,
                     Err(error) => {
                         tracing::debug!(%error, "change request checkout inspection unavailable");
-                        if !state.wait(None).await {
+                        let retry = Instant::now() + state.service.inner.timing.context_poll_interval;
+                        if !state.wait(Some(retry)).await {
                             return None;
                         }
                         continue;
@@ -407,7 +413,8 @@ impl CheckoutChangeRequests {
                 Some(inspection)
                     if inputs.is_some()
                         && inspection.inputs == inputs
-                        && (live || inspection.started.elapsed() < max_age) =>
+                        && (inspection.started.elapsed() < max_age
+                            || (live && !matches!(inspection.run.peek(), Some(Err(_))))) =>
                 {
                     inspection.run.clone()
                 }
@@ -495,6 +502,11 @@ impl CheckoutChangeRequests {
             );
         }
 
+        let _permit = tokio::select! {
+            biased;
+            _ = self.inner.shutdown.cancelled() => return (None, None),
+            permit = self.inner.github_slots.acquire() => permit.expect("semaphore stays open"),
+        };
         match self.inner.lookup.resolve_github_source(source).await {
             Ok(change_request) => {
                 let on_default_branch = source.default_branch.as_deref()
@@ -690,6 +702,7 @@ mod tests {
         results: Mutex<VecDeque<Result<Option<ChangeRequestSummary>, ChangeRequestError>>>,
         resolves: AtomicUsize,
         inspects: AtomicUsize,
+        fail_first_inspection: bool,
     }
 
     impl FakeLookup {
@@ -702,6 +715,7 @@ mod tests {
                 results: Mutex::new(results.into_iter().collect()),
                 resolves: AtomicUsize::new(0),
                 inspects: AtomicUsize::new(0),
+                fail_first_inspection: false,
             })
         }
 
@@ -724,7 +738,9 @@ mod tests {
             &self,
             _cwd: &Path,
         ) -> Result<CheckoutSourceContext, ChangeRequestError> {
-            self.inspects.fetch_add(1, Ordering::AcqRel);
+            if self.inspects.fetch_add(1, Ordering::AcqRel) == 0 && self.fail_first_inspection {
+                return Err(ChangeRequestError::RepositoryUnavailable);
+            }
             tokio::task::yield_now().await;
             Ok(self.source.lock().unwrap().clone())
         }
@@ -798,6 +814,27 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn github_watches_share_a_limit_and_keep_backoff_across_subscribers() {
+        let source = source("feature");
+        let lookup = FakeLookup::new(source.clone(), [Err(ChangeRequestError::Timeout), Ok(None)]);
+        let service = service(lookup.clone(), Timing::default());
+        let key = cache_key("repo", &source);
+        let lease = service.acquire(key.clone());
+        let busy = service.inner.github_slots.acquire_many(GITHUB_CONCURRENCY as u32).await.unwrap();
+        let mut refresh = Box::pin(service.refresh(&key, &source));
+        assert!(futures::poll!(&mut refresh).is_pending());
+        assert_eq!(lookup.resolve_count(), 0);
+        drop(busy);
+        let (_, retry) = refresh.await;
+        drop(lease);
+        let _again = service.acquire(key.clone());
+        assert_eq!(service.refresh(&key, &source).await.1, retry);
+        assert_eq!(lookup.resolve_count(), 1);
+        tokio::time::advance(FAILURE_INITIAL_BACKOFF).await;
+        assert!(service.refresh(&key, &source).await.0.is_some());
+    }
+
     #[tokio::test]
     async fn requested_conversation_branch_overrides_live_checkout_branch() {
         let lookup = FakeLookup::new(source("main"), [Ok(Some(pull_request(90)))]);
@@ -860,7 +897,7 @@ mod tests {
         assert_eq!(lookup.inspect_count(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn branch_change_moves_to_a_new_cache_key() {
         let lookup = FakeLookup::new(
             source("feature/one"),
@@ -882,7 +919,7 @@ mod tests {
         assert_eq!(lookup.resolve_count(), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn successful_none_clears_a_previous_pull_request() {
         let lookup = FakeLookup::new(
             source("feature/status"),
@@ -900,7 +937,7 @@ mod tests {
         assert_eq!(cleared.change_request, None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unchanged_success_is_not_reemitted() {
         let lookup = FakeLookup::new(
             source("feature/status"),
@@ -926,7 +963,7 @@ mod tests {
         assert_eq!(lookup.resolve_count(), 3);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn failure_keeps_the_last_success() {
         let lookup = FakeLookup::new(
             source("feature/status"),
@@ -1123,6 +1160,20 @@ mod tests {
         })
         .await
         .expect("the git dir's watch goes live");
+    }
+
+    #[tokio::test]
+    async fn a_transient_inspection_failure_recovers_without_a_git_edit() {
+        let (_dir, identity) = checkout_on_disk("feature");
+        let mut lookup = FakeLookup::new(source("feature"), [Ok(None)]);
+        Arc::get_mut(&mut lookup).unwrap().fail_first_inspection = true;
+        let service = service(lookup.clone(), fast_timing());
+        let _watch = service.git_watch(&identity.git_dir).await;
+        until_watched(&service).await;
+        let mut stream = service.watch_checkout(identity.root.clone(), identity);
+        let status = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.unwrap().unwrap();
+        assert_eq!(status.branch, "feature");
+        assert_eq!(lookup.inspect_count(), 2);
     }
 
     #[tokio::test]

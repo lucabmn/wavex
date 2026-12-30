@@ -1065,6 +1065,7 @@ impl Actor {
             tokio::select! {
                 _ = tokio::time::sleep_until(until) => return Waited::Elapsed,
                 _ = self.redial_rx.recv() => return Waited::Woke,
+                _ = self.probe_rx.recv() => return Waited::Woke,
                 _ = wake.recv() => return Waited::Woke,
                 nudged = self.nudge_rx.recv(), if !owed => {
                     if nudged.is_none() {
@@ -1110,6 +1111,7 @@ impl Actor {
         tracing::debug!(wait_ms = wait.as_millis() as u64, offline, "chat2 backing off");
         let waited = tokio::select! {
             _ = tokio::time::sleep(wait) => Waited::Elapsed,
+            _ = self.probe_rx.recv(), if floor.is_zero() => Waited::Woke,
             _ = wake.recv() => { tokio::time::sleep(retry_jitter(Duration::from_millis(250))).await; Waited::Woke },
             _ = online.recv() => { tokio::time::sleep(retry_jitter(Duration::from_millis(250))).await; Waited::Woke },
             _ = self.shutdown.changed() => {
@@ -1436,8 +1438,11 @@ impl Actor {
         let mut gap_repairs = 0u32;
         let mut refresh_in_flight: Option<(u64, tokio::time::Instant)> = None;
         let mut refresh_gap_deadline = None;
-        let mut park_wait = lock(&self.shared).park_wait.unwrap_or(RELAY_PARK_RECHECK);
-        let mut park_recheck = tokio::time::Instant::now();
+        // A rejoin already checked for a new checkpoint. Carry the delay
+        // across sockets so an unchanged parked row cannot redial at once.
+        let carried = lock(&self.shared).park_wait;
+        let mut park_wait = carried.unwrap_or(RELAY_PARK_RECHECK);
+        let mut park_recheck = tokio::time::Instant::now() + carried.unwrap_or_default();
         if !self.maybe_repair_gap(&mut pipe, &mut gap_repairs).await {
             return SessionEnd::Reconnect;
         }

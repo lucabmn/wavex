@@ -1148,10 +1148,15 @@ fn a_new_chat_s_page_stays_a_card_as_the_sidebar_folds() {
     sample(&mut app, "coming back");
 }
 
+const PARAGRAPH: &str = "The layout pass runs first and measures each row, then the paint pass draws what changed; a long reply wraps over several lines at the chat's width, as a real one does, with a list and some code after it.";
+
 fn long_chats(app: &TestApp, ids: &[&str], streaming: Option<(&str, usize)>) {
+    chats_with_paragraph(app, ids, streaming, PARAGRAPH);
+}
+
+fn chats_with_paragraph(app: &TestApp, ids: &[&str], streaming: Option<(&str, usize)>, para: &str) {
     use zgx_script::Value;
     let s = |v: &str| Value::from(v);
-    let para = "The layout pass runs first and measures each row, then the paint pass draws what changed; a long reply wraps over several lines at the chat's width, as a real one does, with a list and some code after it.";
     let chats: Vec<(String, Value)> = ids
         .iter()
         .map(|id| {
@@ -1345,12 +1350,15 @@ fn a_dragged_edge_reflows_the_page_live_keeping_the_reading_place() {
 
 #[test]
 fn what_is_being_read_stands_still_at_every_frame_of_a_drag() {
-    for (panes, room) in [(1usize, 1000f32), (2, 1400.), (4, 2000.)] {
+    // The sidebar stops at 32% of the window. Use enough prose for even
+    // that short drag to cross a line break and actually test anchoring.
+    let paragraph = "it is ".repeat(110);
+    for (panes, room) in [(1usize, 1020f32), (2, 1400.), (4, 2000.)] {
         const IDS: [&str; 4] = ["a1", "a2", "a3", "b1"];
         let mut app = mount(&scratch(&format!("edge-frames-{panes}")));
         app.ui.scene.borrow_mut().resize(room, H);
         app.frames(10);
-        long_chats(&app, &IDS, None);
+        chats_with_paragraph(&app, &IDS, None, &paragraph);
         if panes > 1 {
             split_of(&mut app, &IDS[..panes]);
         }

@@ -24,6 +24,15 @@ async fn quiet_acp_prompt_stays_working_until_response() {
     }
     let dir = tempfile::tempdir().unwrap();
     let registry = HarnessRegistry::new();
+    // The Unix Python fixture uses select on stdin (sockets only on Windows).
+    #[cfg(windows)]
+    let fixture = {
+        let shim = dir.path().join("quiet.cmd");
+        std::fs::write(&shim, r#"@node "%~dp0\quiet.cjs" %*"#).unwrap();
+        std::fs::write(dir.path().join("quiet.cjs"), include_str!("fixtures/quiet.cjs")).unwrap();
+        shim
+    };
+    #[cfg(not(windows))]
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../harness/tests/fixtures/acp-lifecycle.py");
     registry.register(Arc::new(AcpHarness::devin().with_executable(fixture)));

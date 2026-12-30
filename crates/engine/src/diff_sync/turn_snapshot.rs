@@ -230,7 +230,8 @@ async fn write_snapshot(
             .collect();
         skipped.extend(inherited);
     }
-    let mut pathspecs = b".\0".to_vec();
+    skipped.extend(crate::environment::private_files(root)?.into_iter().map(String::into_bytes));
+    let mut pathspecs = b".\0:(top,exclude,glob)**/.wavex-copy-*\0".to_vec();
     for path in &skipped {
         pathspecs.extend_from_slice(b":(top,exclude,literal)");
         pathspecs.extend_from_slice(path);

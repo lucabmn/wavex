@@ -935,11 +935,9 @@ impl Room {
 
     pub(crate) fn kick(&self) {
         if let Some(client) = &lock(&self.slot).client {
-            if client.stats().connected {
-                client.probe();
-            } else {
-                client.redial();
-            }
+            // A probe wakes a sleeping dial and is harmless during a join.
+            // A queued redial would immediately close the newly joined socket.
+            client.probe();
         }
     }
 

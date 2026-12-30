@@ -657,6 +657,13 @@ impl Terminals {
             .map_err(|e| EngineError::Other(format!("Terminal resize failed: {e}")))
     }
 
+    #[cfg(windows)]
+    pub(crate) fn running_shell(&self, id: &str) -> Option<u32> {
+        let session = self.session(id).ok()?;
+        let live = lock(&session);
+        live.shell_pid.filter(|_| !live.exited)
+    }
+
     pub fn status(&self, terminal_id: &str) -> Result<TerminalStatus, EngineError> {
         let session = self.session(terminal_id)?;
         let live = lock(&session);
@@ -706,6 +713,14 @@ impl Terminals {
 fn dispose(session: &Arc<Mutex<LiveTerminal>>, kill: bool) -> bool {
     let mut session = lock(session);
     session.subscribers.clear();
+    #[cfg(unix)]
+    if kill && !session.exited {
+        if let Some(group) = session.master.as_ref().and_then(|m| m.process_group_leader())
+            && group > 1 && group != unsafe { libc::getpgrp() }
+        {
+            unsafe { libc::killpg(group, libc::SIGKILL); }
+        }
+    }
     if kill
         && !session.exited
         && let Err(err) = session.killer.kill()
@@ -920,7 +935,8 @@ mod windows_tests {
 
     use super::Terminals;
 
-    const EVENT_TIMEOUT: Duration = Duration::from_secs(15);
+    // A ceiling, not a wait: PowerShell redraws its line for every typed letter, slowly on a busy computer.
+    const EVENT_TIMEOUT: Duration = Duration::from_secs(60);
     const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[test]
@@ -1317,6 +1333,7 @@ mod windows_tests {
                     "Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}' -WindowStyle Hidden | Out-Null"
                 ),
             );
+            // Three PowerShells start one inside the other here, slowly on a busy computer.
             let descendants = tokio::time::timeout(EVENT_TIMEOUT, async {
                 loop {
                     if let Ok(text) = std::fs::read_to_string(&path) {

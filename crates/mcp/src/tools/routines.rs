@@ -21,12 +21,12 @@ pub(super) const NAMES: [&str; 3] = [LIST_ROUTINES, SET_ROUTINE, DELETE_ROUTINE]
 pub(super) fn catalog() -> Vec<ToolDef> {
     let agent = json!({
         "type": "string",
-        "description": "ID or name from list_agents. Defaults to this chat's agent."
+        "description": "Agent ID or name. Default: this chat's agent."
     });
     vec![
         ToolDef {
             name: LIST_ROUTINES,
-            description: "Scheduled prompts with ID, schedule, next and last run and any error from the last run. Omit `agent` to list routines for this chat's agent, or for all agents if the chat has none.",
+            description: "List routines, run times and errors. Without a chat agent, lists all agents.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "agent": agent }
@@ -34,20 +34,32 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: SET_ROUTINE,
-            description: "Schedule a prompt for an agent. Agents manage their own routines. Only the chief may set another's. Create with title, prompt and schedule. With `id`, only supplied fields change. Specify exactly one of every_minutes, daily_at or once_at per schedule. The person pays for each model run. Minimize frequency and include all context in the prompt as nobody can answer questions.",
+            description: "Set your own routine (chief: any agent). Create with title, prompt and one schedule. Supply id for partial edits. Each run costs money. Minimize frequency and include all context.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "agent": agent,
                     "id": { "type": "string", "description": "ID from list_routines. Omit to create." },
-                    "title": { "type": "string", "description": "Visible title, up to 80 characters." },
-                    "prompt": { "type": "string", "description": "Instructions for each run." },
-                    "every_minutes": { "type": "integer", "minimum": 5, "maximum": 10080, "description": "Interval in minutes since the last run." },
+                    "title": { "type": "string", "maxLength":80 },
+                    "prompt": { "type": "string" },
+                    "trigger": {
+                        "type": "object", "description": "GitHub events since saving. Requires every_minutes for polling.",
+                        "required": ["kind", "repo", "events"],
+                        "properties": {
+                            "kind": {"enum":["github"]}, "repo":{"type":"string","description":"owner/name"},
+                            "events":{"type":"array","items":{"enum":wavex_proto::GITHUB_EVENTS}},
+                            "branch":{"type":"string"}, "labels":{"type":"array","items":{"type":"string"}},
+                            "from":{"enum":["collaborators"]}
+                        }
+                    },
+                    "max_runs_per_day":{"type":"integer","minimum":1,"maximum":200},
+                    "overlap":{"enum":["skip","queue"]},
+                    "every_minutes": { "type": "integer", "minimum": 5, "maximum": 10080 },
                     "daily_at": { "type": "string", "description": "24-hour HH:MM on the agent's device." },
-                    "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 7 }, "description": "For daily_at only, 1 (Monday) to 7 (Sunday). Defaults to every day." },
+                    "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 7 }, "description": "daily_at only, Mon=1 to Sun=7." },
                     "once_at": { "type": "string", "description": "Run once with UTC offset, e.g. 2026-03-02T09:00:00+01:00." },
-                    "target": { "type": "string", "enum": ["main", "task"], "description": "main (default) keeps prior runs in the main chat. task creates a new board task each run." },
-                    "enabled": { "type": "boolean", "description": "Set false to pause or true to resume from now." }
+                    "target": { "type": "string", "enum": ["main", "task"], "description": "Main chat (default) or new task per run." },
+                    "enabled": { "type": "boolean" }
                 }
             }),
         },
@@ -77,6 +89,9 @@ struct SetArgs {
     id: Option<String>,
     title: Option<String>,
     prompt: Option<String>,
+    trigger: Option<wavex_proto::GithubTrigger>,
+    max_runs_per_day: Option<u16>,
+    overlap: Option<String>,
     every_minutes: Option<u32>,
     daily_at: Option<String>,
     weekdays: Option<Vec<u8>>,
@@ -147,6 +162,9 @@ fn view(routine: &Routine, agent: &Agent) -> Value {
         "prompt": routine.prompt,
         "schedule": schedule_view(&routine.schedule),
         "target": routine.target,
+        "trigger": routine.trigger,
+        "overlap": routine.overlap,
+        "max_runs_per_day": routine.max_runs_per_day,
         "enabled": routine.enabled,
         "nextRunAt": routine.next_run_at.map(|at| at.to_rfc3339()),
         "lastRunAt": routine.last_run_at.map(|at| at.to_rfc3339()),
@@ -220,7 +238,13 @@ impl Tools {
             None => None,
         };
         let missing = |what: &str| format!("A new routine needs {what}");
-        let draft = match before {
+        let trigger = args.trigger.or_else(|| before.as_ref()?.trigger.clone());
+        if trigger.as_ref().is_some_and(|t| t.from != "collaborators") {
+            return Err("Only the person in the app can set a routine that accepts events from anyone".into());
+        }
+        let overlap = args.overlap.or_else(|| before.as_ref()?.overlap.clone());
+        let cap = args.max_runs_per_day.or_else(|| before.as_ref()?.max_runs_per_day);
+        let mut draft = match before {
             Some(before) => json!({
                 "id": before.id,
                 "agentId": agent.id,
@@ -239,6 +263,9 @@ impl Tools {
                 "enabled": args.enabled.unwrap_or(true),
             }),
         };
+        if let Some(t) = trigger { draft["trigger"] = json!(t); }
+        if let Some(n) = cap { draft["maxRunsPerDay"] = json!(n); }
+        if let Some(s) = overlap { draft["overlap"] = json!(s); }
         let reply = self
             .wavex
             .call(methods::SAVE_ROUTINE, json!({ "routine": draft }))

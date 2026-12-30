@@ -5040,6 +5040,7 @@ fn is_user_question(options: &[Value]) -> bool {
 
 #[derive(Default)]
 struct PendingQuestions {
+    feedback: TurnControl,
     unanswered: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
     tasks: tokio::task::JoinSet<()>,
 }
@@ -5068,6 +5069,7 @@ impl PendingQuestions {
 
     fn cancel_all(&mut self, client: &RpcClient) {
         self.tasks.abort_all();
+        let _ = self.feedback.take_feedback();
         for id in std::mem::take(&mut *self.lock()) {
             client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
         }
@@ -5161,16 +5163,25 @@ fn handle_server_request_live(
             client.respond(&id, permission::outcome(&options, true));
             return Vec::new();
         }
-        let question = permission::question(agent_name, params);
+        let mut question = permission::question(agent_name, params);
+        if held.is_some() {
+            question.can_always = None;
+        }
+        let feedback = questions.feedback.clone();
         let request_input = std::sync::Arc::clone(request_input);
         questions.spawn(client.clone(), id, async move {
             let answers = (request_input)(vec![question.clone()])
                 .await
                 .unwrap_or_default();
-            permission::outcome(&options, crate::approval::approved(&question, &answers))
+            let (response, changes) = permission::answered(&options, &question, &answers);
+            if let Some(changes) = changes {
+                feedback.push_feedback(changes);
+            }
+            response
         });
         return Vec::new();
     }
+    let options: Vec<_> = options.into_iter().filter(|o| o["kind"] != "allow_always").collect();
     let names: Vec<String> = options
         .iter()
         .map(|o| {
@@ -5184,6 +5195,8 @@ fn handle_server_request_live(
         note: None,
         id: new_message_id(),
         header: "Agent question".into(),
+        option_details: crate::approval::details(options.iter()),
+        parent_tool_use_id: crate::approval::parent(params),
         question: params
             .get("toolCall")
             .and_then(|t| t.get("title"))
@@ -5194,6 +5207,7 @@ fn handle_server_request_live(
         prefill: None,
         multiline: false,
         multi_select: false,
+        ..Default::default()
     };
     let request_input = std::sync::Arc::clone(request_input);
     questions.spawn(client.clone(), id, async move {
@@ -6563,7 +6577,8 @@ async fn run_session(session: Session) {
     let mut interrupt_sent = false;
     let mut stopping = false;
     let mut stop_deadline: Option<tokio::time::Instant> = None;
-    let mut questions = PendingQuestions::default();
+    let mut questions = PendingQuestions { feedback: turn_control.clone(), ..Default::default() };
+    let mut usage_cost = None;
     let mut done_current = false;
     let mut done_after_interrupt = false;
     let mut escalation_target = None;
@@ -7065,7 +7080,13 @@ async fn run_session(session: Session) {
                 }
                 let stopped = std::mem::take(&mut stopping);
                 queued_steers.retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
-                let preempted = std::mem::take(&mut preempt_sent)
+                let changes = (res.is_ok() && !interrupted && !stopped)
+                    .then(|| questions.feedback.take_feedback()).flatten();
+                let revising = changes.is_some();
+                if let Some(text) = changes {
+                    queued_steers.push_front(PromptInput::new(text, &[], false, false).await);
+                }
+                let preempted = (std::mem::take(&mut preempt_sent) || revising)
                     && !interrupted
                     && !stopped
                     && (res.is_ok() || res.as_ref().is_err_and(is_cancelled_prompt_error))
@@ -7142,7 +7163,7 @@ async fn run_session(session: Session) {
                         }
                     }
                     let mut prompts = Vec::with_capacity(queued_steers.len() + 1);
-                    if preempted && resend_unstarted && progress_seq != prompt_seq {
+                    if preempted && !revising && resend_unstarted && progress_seq != prompt_seq {
                         prompts.push(std::mem::take(&mut current_prompt));
                     }
                     while let Some(steer) = queued_steers.pop_front() {
@@ -7219,6 +7240,20 @@ async fn run_session(session: Session) {
                         let update_kind = update
                             .and_then(|u| u.get("sessionUpdate"))
                             .and_then(Value::as_str);
+                        if update_kind == Some("usage_update")
+                            && let Some(cost) = update.and_then(|u| u.get("cost"))
+                            && cost["currency"] == "USD"
+                            && let Some(amount) = cost["amount"].as_f64().filter(|v| *v >= 0.)
+                        {
+                            // ACP usage updates give a session total, including previous prompts.
+                            let (generation, base, last) = usage_cost.get_or_insert((turn_gen, 0., 0.));
+                            if *generation != turn_gen {
+                                *generation = turn_gen;
+                                *base = *last;
+                            }
+                            *last = amount;
+                            turn_control.set_cost_usd(amount - *base);
+                        }
                         let tool_call_id = update
                             .and_then(|u| u.get("toolCallId"))
                             .and_then(Value::as_str);

@@ -3038,6 +3038,25 @@ impl BinConnector for HealthyRoom {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_parked_row_keeps_its_backoff_across_a_rejoin() {
+    let sink = Arc::new(CheckpointDoc::default());
+    let relay = crate::chat_relay::RelayHandle::spawn("viewer", sink.clone(), Default::default());
+    let version = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let (fetch, _) = fetcher(b"same checkpoint");
+    let client = ChatClient::connect_full(
+        Arc::new(HealthyRoom { version }), sink, fetch, "viewer", 0,
+        ChatTuning::default(), None, Some(relay),
+    ).await.unwrap();
+    // 0s and 5s recheck the rows. At 15s the new handshake looks for
+    // a newer checkpoint. That handshake must not immediately repeat.
+    tokio::time::sleep(Duration::from_secs(22)).await;
+    assert_eq!(client.stats().disconnects, 1);
+    assert_eq!(client.stats().rejoins, 1);
+    assert!(client.stats().connected);
+    client.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn review_flag_off_parked_row_reads_a_checkpoint_posted_after_it_parked() {
     let sink = Arc::new(NeedsNewerCheckpoint::default());
     let version = Arc::new(std::sync::atomic::AtomicU64::new(1));

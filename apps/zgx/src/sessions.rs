@@ -1213,6 +1213,7 @@ impl Sessions {
                 ];
                 // Whether it keeps and fires its agents' routines, where its row says what it does at all.
                 if d["capabilities"].is_array() {
+                    fields.push(("chat_rewind", Value::Bool(advertises(d, wavex_proto::capabilities::CHAT_REWIND_V1))));
                     fields.push(("routines", Value::Bool(advertises(d, wavex_proto::capabilities::ROUTINES_V1))));
                     // Routines started by GitHub, with their history; and the environment of fresh worktrees.
                     fields.push(("routines_v2", Value::Bool(advertises(d, "routines-v2"))));

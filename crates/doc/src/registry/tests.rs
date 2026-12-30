@@ -2274,6 +2274,22 @@ fn tail_coalescing_preserves_the_overlay_and_the_server_outcome() {
 }
 
 #[test]
+fn an_unsent_parent_must_reach_the_team_room_before_its_child_even_after_a_rename() {
+    let mut doc = RegistryDoc::new("dev-a");
+    let parent = chat("parent", "dev-a");
+    let mut child = chat("child", "dev-a");
+    child.parent_chat_id = Some(parent.id.clone());
+    doc.upsert_chat(&parent).unwrap();
+    doc.upsert_chat(&child).unwrap();
+    doc.rename_chat("parent", "later").unwrap();
+    let ops: Vec<_> = doc.take_pushable().into_iter().flat_map(|b| b.ops).collect();
+    assert_eq!(ops[0].id, "parent");
+    assert_eq!(ops[0].op, OpKind::Upsert);
+    assert_eq!(ops[1].id, "child");
+    assert_eq!(doc.chat("parent").unwrap().unwrap().title.as_deref(), Some("later"));
+}
+
+#[test]
 fn in_flight_batches_are_never_coalesced_and_still_ack() {
     let mut doc = RegistryDoc::new("dev-a");
     doc.upsert_chat(&chat("chat-1", "dev-a")).unwrap();

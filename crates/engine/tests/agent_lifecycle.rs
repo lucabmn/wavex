@@ -226,6 +226,7 @@ impl Harness for Agent {
                     prefill: None,
                     multiline: false,
                     note: None,
+                    ..Default::default()
                 }])
             });
             if !answer(request.prompt.clone()).await {
@@ -1259,7 +1260,7 @@ async fn an_agent_placed_in_a_sandbox_gets_a_machine_of_its_own_that_goes_when_t
     // Tried again it is a new machine, under this computer, for that agent.
     let made = sandboxes.act(workspace, &failed[0].device_id, SandboxAction::Retry).await.unwrap();
     assert!(made.device_id.starts_with("sbx-") && made.device_id != failed[0].device_id, "{made:?}");
-    assert_eq!((made.state, made.agent_id.as_str()), (SandboxState::Running, "boxed"));
+    assert_eq!((made.state, made.agent_id.as_deref()), (SandboxState::Running, Some("boxed")));
     assert_eq!(*edge.issued.lock().unwrap(), [(made.device_id.clone(), here.clone(), "boxed".to_owned())]);
     assert_eq!(*edge.revoked.lock().unwrap(), [failed[0].device_id.clone()]);
     assert_eq!(sandboxes.list(), [made.clone()], "the agent that runs here has none");

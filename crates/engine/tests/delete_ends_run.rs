@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -66,8 +68,15 @@ impl Harness for ChildHarness {
         request: RunRequest,
         mut controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let mut child = tokio::process::Command::new("/bin/sleep")
-            .arg("600")
+        #[cfg(unix)]
+        let mut stand_in = tokio::process::Command::new("/bin/sleep");
+        #[cfg(unix)]
+        stand_in.arg("600");
+        #[cfg(windows)]
+        let mut stand_in = tokio::process::Command::new(std::env::current_exe().unwrap());
+        #[cfg(windows)]
+        stand_in.args(["--exact","sleeping_agent","--ignored"]).env("MOCK_SLEEPING_AGENT","1");
+        let mut child = stand_in
             .kill_on_drop(true)
             .spawn()
             .expect("spawn the agent stand-in");
@@ -191,6 +200,23 @@ fn status(core: &EngineCore, chat: &str) -> Option<SessionStatus> {
     core.sessions.session_status(chat).map(|s| s.status)
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "child process for the mock harness"]
+fn sleeping_agent() {
+    if std::env::var_os("MOCK_SLEEPING_AGENT").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(600));
+    }
+}
+
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use sysinfo::{System, Pid, ProcessesToUpdate};
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)])) == 1
+}
+
+#[cfg(unix)]
 fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }

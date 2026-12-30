@@ -2010,17 +2010,20 @@ impl Bridge {
                 async move {
                     let asked = value_json(&asked);
                     let op = asked["op"].as_str().unwrap_or_default().to_owned();
-                    if crate::pr_guide::handles(&op) {
-                        // Writing a pull request's guide is the bundled GitHub plugin's alone.
+                    let guide = crate::pr_guide::handles(&op);
+                    if guide || crate::pr_care::handles(&op) {
+                        // Waking chats, starting reviews and writing guides is the bundled GitHub plugin's alone.
                         let bundled = plugin == "github"
                             && me.upgrade().and_then(|b| b.item(&plugin)).is_some_and(|i| i.json["builtin"].as_bool() == Some(true));
                         if !bundled {
                             return Err("not supported".to_string());
                         }
-                        if !op.ends_with(".watch") {
+                        if !op.ends_with(".watch") && !op.ends_with(".get_settings") && op != "pr_care.list" {
                             preview::refuse(&op)?;
                         }
-                        return crate::pr_guide::ask(&op, &asked["args"]).await.map(|said| json_value(&said));
+                        let args = &asked["args"];
+                        let said = if guide { crate::pr_guide::ask(&op, args).await } else { crate::pr_care::ask(&op, args).await };
+                        return said.map(|said| json_value(&said));
                     }
                     let mut params = json!({ "plugin": plugin, "op": op, "args": asked["args"] });
                     let device = asked["device"].as_str().filter(|d| !d.is_empty()).map(str::to_owned);

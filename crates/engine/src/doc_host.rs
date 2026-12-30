@@ -367,6 +367,48 @@ fn sidecar_tombstone_body(part_id: &str, content_type: &str) -> Vec<u8> {
     }
 }
 
+// Subagent output is a JSON transcript. Keep whole entries and, for a long
+// reply, a UTF-8 prefix. Never slice the encoded JSON or a tool call.
+fn truncated_transcript(body: &[u8]) -> Option<Vec<u8>> {
+    use wavex_doc::{MessagePart, SessionMessageEntry};
+    let entries: Vec<SessionMessageEntry> = serde_json::from_slice(body).ok()?;
+    let mut kept = Vec::new();
+    let mut remaining = MAX_TOOL_SIDECAR_BYTES - 1024;
+    for mut entry in entries {
+        let size = serde_json::to_vec(&entry).ok()?.len() + 1;
+        if size <= remaining {
+            kept.push(entry);
+            remaining -= size;
+            continue;
+        }
+        if let Some(MessagePart::Text { text, .. }) = entry.parts.first_mut() {
+            // Escaping a byte in JSON can take up to six bytes.
+            text.truncate(text.floor_char_boundary(remaining / 6));
+            text.push_str("\n[Transcript truncated to fit the sync limit]");
+            entry.parts.truncate(1);
+            if serde_json::to_vec(&entry).ok()?.len() <= remaining + 512 {
+                kept.push(entry);
+                return serde_json::to_vec(&kept).ok();
+            }
+        }
+        break;
+    }
+    kept.push(SessionMessageEntry {
+        id: "truncation-note".into(),
+        role: wavex_doc::MessageRole::Assistant,
+        parts: vec![MessagePart::Text {
+            id: "note".into(),
+            text: "[Transcript truncated to fit the sync limit]".into(),
+        }],
+        created_at: 0,
+        device_id: String::new(),
+        status: Some(wavex_doc::MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    });
+    serde_json::to_vec(&kept).ok()
+}
+
 fn bound_sidecar_body(
     part_id: &str,
     content_type: &str,
@@ -375,6 +417,12 @@ fn bound_sidecar_body(
 ) -> Option<(Vec<u8>, bool)> {
     if body.len() <= MAX_TOOL_SIDECAR_BYTES {
         return Some((body, false));
+    }
+    if !durable && part_id.contains("--sub--") && !part_id.ends_with(".diff")
+        && let Some(prefix) = truncated_transcript(&body)
+        && prefix.len() <= MAX_TOOL_SIDECAR_BYTES
+    {
+        return Some((prefix, false));
     }
     if durable {
         tracing::warn!(
@@ -412,6 +460,7 @@ impl Default for SidecarUploadSlot {
 }
 
 struct DocHostInner {
+    rewinds: Arc<crate::rewind::Store>,
     store: Arc<DocsStore>,
     config: DocHostConfig,
     sessions: Mutex<Option<SessionsEngine>>,
@@ -425,6 +474,7 @@ struct DocHostInner {
     workspace: OnceLock<WorkspaceHost>,
     guests: OnceLock<Arc<dyn GuestChats>>,
     repos: OnceLock<crate::repos::Repos>,
+    environments: OnceLock<Arc<crate::environment::Environments>>,
     project_action_runtime: OnceLock<(ProjectActionsStore, Terminals)>,
     shutdown: CancellationToken,
     edge_disconnected: AtomicBool,
@@ -605,7 +655,23 @@ enum QueueSend {
 const ATTACHMENT_ONLY_PROMPT: &str = "See the attached image(s).";
 const ATTACHMENT_PROMPT_HEADER: &str = "Attached images (local files — open them to view):";
 
-fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
+pub(crate) fn previous_attachments(entry: &SessionMessageEntry) -> Vec<String> {
+    let mut files = vec![];
+    for part in &entry.parts {
+        match part {
+            MessagePart::Image { path,.. } => files.push(path.clone()),
+            MessagePart::Text { text,.. } => {
+                if let Some((_,tail)) = text.rsplit_once(ATTACHMENT_PROMPT_HEADER) {
+                    files.extend(tail.lines().filter_map(|line| line.strip_prefix("- ")).map(String::from));
+                }
+            }
+            _ => {}
+        }
+    }
+    files
+}
+
+pub(crate) fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
     if attachments.is_empty() {
         return text.to_string();
     }
@@ -712,8 +778,8 @@ pub struct ChatDocHandle {
     transcript_history: Arc<Mutex<crate::transcript_history::TranscriptHistory>>,
     queue_tx: watch::Sender<Vec<QueuedMessage>>,
     changes: watch::Receiver<u64>,
-    drain_lock: tokio::sync::Mutex<()>,
-    command_drain_lock: tokio::sync::Mutex<()>,
+    pub(crate) drain_lock: tokio::sync::Mutex<()>,
+    pub(crate) command_drain_lock: tokio::sync::Mutex<()>,
     steered_rows: Mutex<Vec<String>>,
     held_sends: Mutex<HashMap<String, wavex_proto::RunRequest>>,
     stopped_by: Mutex<Option<String>>,
@@ -832,13 +898,17 @@ impl Drop for ChatDocHandle {
     }
 }
 
+pub(crate) fn provider_switch_id(id: &str) -> bool {
+    !id.starts_with("move:") && !id.starts_with("limit:")
+}
+
 pub(crate) fn latest_switch(
     entries: &[impl std::borrow::Borrow<SessionMessageEntry>],
 ) -> Option<Option<HarnessId>> {
     for entry in entries.iter().rev().map(std::borrow::Borrow::borrow) {
         for part in &entry.parts {
             match part {
-                MessagePart::Switch { to_harness, .. } => {
+                MessagePart::Switch { id, to_harness, .. } if provider_switch_id(id) => {
                     return Some(to_harness.as_deref().and_then(HarnessId::from_slug));
                 }
                 MessagePart::Fork { .. } => return None,
@@ -919,6 +989,24 @@ impl ChatDocHandle {
         if let Some(client) = &*lock(&self.chat2) {
             client.enqueue_batch(uuid::Uuid::new_v4().to_string(), bytes);
         }
+    }
+
+    pub(crate) fn received(&self, id: &str) -> Result<bool,EngineError> {
+        Ok(self.doc.read_queue()?.iter().any(|q| q.id == id)
+            || self.doc.read_entries_shared()?.iter().any(|entry| entry.id == id))
+    }
+
+    // Do not retire a durable order on an in-memory receipt alone.
+    pub(crate) fn saved_receipt(&self, id: &str) -> bool {
+        if !self.received(id).unwrap_or(false) { return false }
+        let Some(persistence) = self.persistence.as_ref() else { return true };
+        if persistence.saved_generation() >= persistence.generation() { return true }
+        persistence.request_flush();
+        false
+    }
+
+    pub(crate) fn human_pending(&self) -> bool {
+        self.next_queued().is_some_and(|q| !q.id.starts_with("routine-")) || self.continues_with_sent_message()
     }
 
     fn next_queued(&self) -> Option<QueuedMessage> {
@@ -1072,6 +1160,10 @@ impl ChatDocHandle {
             .count();
         steered.push(id.to_string());
         Ok(slot)
+    }
+
+    pub(crate) fn move_held(&self) -> Vec<String> {
+        lock(&self.stopped_rows).iter().cloned().collect()
     }
 
     fn publish_queue(&self) {
@@ -1327,6 +1419,7 @@ impl DocHost {
     pub fn new(store: Arc<DocsStore>, config: DocHostConfig) -> Self {
         let host = Self {
             inner: Arc::new(DocHostInner {
+                rewinds: Arc::new(crate::rewind::Store::new(store.path().with_file_name("rewind"))),
                 store,
                 config,
                 sessions: Mutex::new(None),
@@ -1340,6 +1433,7 @@ impl DocHost {
                 workspace: OnceLock::new(),
                 guests: OnceLock::new(),
                 repos: OnceLock::new(),
+                environments: OnceLock::new(),
                 project_action_runtime: OnceLock::new(),
                 shutdown: CancellationToken::new(),
                 edge_disconnected: AtomicBool::new(false),
@@ -1416,7 +1510,7 @@ impl DocHost {
         );
     }
 
-    fn sessions(&self) -> Option<SessionsEngine> {
+    pub(crate) fn sessions(&self) -> Option<SessionsEngine> {
         lock(&self.inner.sessions).clone()
     }
 
@@ -1728,6 +1822,22 @@ impl DocHost {
         }
     }
 
+    pub(crate) fn set_environments(&self, envs: Arc<crate::environment::Environments>) {
+        let _ = self.inner.environments.set(envs);
+    }
+
+    pub(crate) fn preparation(&self) -> Option<crate::environment::Preparation> {
+        let (actions, terminals) = self.inner.project_action_runtime.get()?;
+        Some(crate::environment::Preparation {
+            actions: actions.clone(), terminals: terminals.clone(),
+            envs: self.inner.environments.get()?.clone(), docs: self.clone(),
+        })
+    }
+
+    pub(crate) fn preparing(&self, chat: &str) -> bool {
+        self.inner.environments.get().is_some_and(|e| e.blocked(chat))
+    }
+
     pub fn set_project_action_runtime(
         &self,
         project_actions: ProjectActionsStore,
@@ -1759,7 +1869,10 @@ impl DocHost {
         // Nobody sits at a cloud machine or reaches a team's device who
         // could send on what a restart left waiting.
         let unattended = wavex_proto::is_chat_machine(&self.inner.config.device_id)
-            || self.is_members_own_chat(&handle.chat_id);
+            || self.is_members_own_chat(&handle.chat_id)
+            || (handle.queue_frozen_by_recovery.load(Ordering::Acquire)
+                && handle.doc.read_queue().is_ok_and(|queue| !queue.is_empty()
+                    && queue.iter().all(|row| row.id.starts_with("routine-"))));
         if !handle.queue_frozen_by_recovery.load(Ordering::Acquire)
             || !unattended
             || !self.inner.boot_recovery_finished.load(Ordering::Acquire)
@@ -4167,6 +4280,21 @@ impl DocHost {
     }
 
     // Only the host needs the stopped IDs. Keep them beside this profile's docs store.
+    pub(crate) fn rewinds(&self) -> &Arc<crate::rewind::Store> {
+        &self.inner.rewinds
+    }
+
+    pub(crate) fn hold_rewind_queue(&self, handle: &ChatDocHandle, queued: &[String]) -> Result<(),EngineError> {
+        let mut stopped = lock(&handle.stopped_rows);
+        stopped.extend(queued.iter().cloned());
+        stopped.extend(handle.doc.read_queue()?.into_iter().map(|q| q.id));
+        self.save_stopped_rows(&handle.chat_id,&stopped)?;
+        drop(stopped);
+        lock(&handle.held_sends).clear();
+        handle.publish_queue();
+        Ok(())
+    }
+
     fn stopped_rows_path(&self, chat_id: &str) -> std::path::PathBuf {
         self.inner.store.path().with_file_name("stopped-queues")
             .join(format!("{:x}.json", Sha256::digest(chat_id.as_bytes())))
@@ -4187,6 +4315,25 @@ impl DocHost {
                 queue.iter().map(|row| row.id.clone()).collect()
             }
         }
+    }
+
+    /// Planning must not open a chat, start sync or wake its queue.
+    pub(crate) fn move_queue(&self, id: &str) -> Result<Vec<QueuedMessage>, EngineError> {
+        if let Some(handle) = lock(&self.inner.handles).get(id).cloned() {
+            return Ok(handle.doc.read_queue()?);
+        }
+        let Some(snapshot) = self.inner.store.load_snapshot(id)? else { return Ok(vec![]); };
+        let doc = SessionDoc::from_doc(loro::LoroDoc::new());
+        doc.import(&snapshot).map_err(|e| EngineError::Other(e.to_string()))?;
+        Ok(doc.read_queue()?)
+    }
+
+    pub(crate) fn install_move_held(&self, id: &str, handle: &ChatDocHandle, held: Vec<String>) -> Result<(), EngineError> {
+        let ids = held.into_iter().collect();
+        self.save_stopped_rows(id, &ids)?;
+        *lock(&handle.stopped_rows) = ids;
+        handle.publish_queue();
+        Ok(())
     }
 
     fn save_stopped_rows(&self, chat_id: &str, ids: &HashSet<String>) -> Result<(), EngineError> {
@@ -4257,6 +4404,12 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        self.queue_command_as(chat_id, payload, transfers, false)
+    }
+
+    pub(crate) fn queue_command_as(&self, chat_id: &str, payload: SessionCommandPayload,
+        transfers: Vec<crate::uploads::AttachmentTransfer>, restricted: bool,
+    ) -> Result<String, EngineError> {
         tracing::debug!(target: "first_word", chat = %chat_id, "queue command");
         let handle = self.open(chat_id)?;
         if matches!(
@@ -4267,7 +4420,7 @@ impl DocHost {
             self.unarchive_on_send(chat_id);
             return Ok(id);
         }
-        let id = new_id();
+        let id = if restricted { format!("restricted-{}",new_id()) } else { new_id() };
         let now = now_ms();
         let based_on = handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
             turn_id: Some(m.id.clone()),
@@ -4369,7 +4522,7 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<wavex_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
-        self.queue_message_as(chat_id, text, attachments, hold_for_turn_end, transfers, config, false)
+        self.queue_message_as(chat_id, text, attachments, hold_for_turn_end, transfers, config, false, false)
     }
 
     /// Queues a message; `typed` says it is one a person typed. In a team's
@@ -4388,9 +4541,10 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<wavex_proto::ChatConfig>,
         typed: bool,
+        restricted: bool,
     ) -> Result<String, EngineError> {
         let handle = self.open(chat_id)?;
-        let id = new_id();
+        let id = if restricted { format!("restricted-{}",new_id()) } else { new_id() };
         let item = QueuedMessage {
             id: id.clone(),
             text: queued_row_text(text, !attachments.is_empty()).to_string(),
@@ -4411,6 +4565,9 @@ impl DocHost {
             // in a chat read as a guest: a chat of one's own says nothing.
             let _typed = (typed && self.is_guest_chat(chat_id)).then(TypedMessage::mark);
             handle.doc.push_queued(&item)?;
+        }
+        if typed && let Some(sessions) = self.sessions() {
+            sessions.clear_limit(chat_id);
         }
         handle.publish_queue();
         self.spawn_row_transfers(chat_id, transfers);
@@ -4819,6 +4976,7 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        if self.preparing(chat_id) { return Ok(false) }
         let Some(candidate) = handle
             .doc
             .read_queue()?
@@ -4861,6 +5019,7 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        if self.preparing(chat_id) { return Ok(false) }
         let Some(candidate) = handle
             .doc
             .read_queue()?
@@ -4926,6 +5085,19 @@ impl DocHost {
             return;
         }
         let _drain = handle.drain_lock.lock().await;
+        if !self.is_host(&handle.chat_id) { return; }
+        if self.inner.environments.get().is_some_and(|e| e.has_fresh())
+            && handle.next_queued().is_some()
+            && let Some(worker) = self.preparation()
+            && let Some(cwd) = self.workspace().and_then(|ws| ws.chat(&handle.chat_id).ok().flatten()).and_then(|c| c.cwd)
+        {
+            match worker.attach(&handle.chat_id, &new_id(), &cwd, handle.next_queued().is_some_and(|q| q.id.starts_with("restricted-"))) {
+                Ok(true) => worker.start(&handle.chat_id),
+                Ok(false) => {}
+                Err(_) => return,
+            }
+        }
+        if self.preparing(&handle.chat_id) { return }
         self.thaw_recovered_queue(handle, &sessions);
         self.resume_for_member(handle);
         if handle.queue_paused.load(Ordering::Acquire) {
@@ -4935,6 +5107,8 @@ impl DocHost {
             let Some(head) = handle.next_queued() else {
                 return;
             };
+            if sessions.pending_limit(&handle.chat_id)
+                || (head.id.starts_with("routine-") && sessions.settling(&handle.chat_id)) { return }
             match &head.delivery_gate {
                 Some(QueueDeliveryGate::Editing {
                     lease_id,
@@ -5007,11 +5181,76 @@ impl DocHost {
         }
     }
 
+    pub(crate) fn queue_candidate(
+        &self,
+        chat: &str,
+        prompt: &str,
+        attachments: &[String],
+        spec: wavex_proto::WorktreeSpec,
+    ) -> Result<(), EngineError> {
+        let prompt = queued_message_prompt(prompt, attachments);
+        let mut request = self.request_from_chat_row(chat, &prompt)
+            .ok_or_else(|| EngineError::Other("Missing comparison chat.".into()))?;
+        request.attachments = attachments.to_vec();
+        request.worktree = Some(spec);
+        self.queue_command(chat, SessionCommandPayload::Run {
+            request, message_id: format!("comparison-{chat}"),
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn candidate_command(&self, chat: &str) -> Result<Option<String>, String> {
+        let handle = self.open(chat).map_err(|e| e.to_string())?;
+        let message = format!("comparison-{chat}");
+        let command = handle.doc.read_commands().map_err(|e| e.to_string())?.into_iter()
+            .find(|c| matches!(&c.payload, SessionCommandPayload::Run { message_id, .. } if message_id == &message))
+            .ok_or("Comparison interrupted before the first command was saved.")?;
+        match command.status {
+            SessionCommandStatus::Pending => {
+                // A crash between the processed ledger and the command outcome
+                // leaves a command that the host must never execute again.
+                if self.inner.store.is_processed(&command.id).unwrap_or(false)
+                    && !lock(&self.inner.executing).contains(&command.id)
+                    && handle.doc.read_commands().is_ok_and(|commands| commands.iter()
+                        .any(|c| c.id == command.id && c.status == SessionCommandStatus::Pending))
+                {
+                    return Err("Worktree creation was interrupted.".into());
+                }
+                Ok(None)
+            }
+            SessionCommandStatus::Applied => Ok(Some(command.id)),
+            _ => Err(command.resolution.unwrap_or_else(|| "The candidate could not start.".into())),
+        }
+    }
+
+    pub(crate) fn resume_routine(&self, handle: &Arc<ChatDocHandle>) {
+        if handle.next_queued().is_some_and(|row| row.id.starts_with("routine-")) {
+            let docs = self.clone();
+            let handle = handle.clone();
+            self.spawn_worker(async move { docs.drain_queue(&handle).await; });
+        }
+    }
+
+    pub(crate) fn queue_routine(&self, chat: &str, id: &str, text: &str) -> Result<String,EngineError> {
+        let handle = self.open(chat)?;
+        let id = format!("routine-{id}");
+        if !handle.received(&id)? {
+            let mut item = QueuedMessage::new(&id, text, self.inner.config.device_id.clone());
+            item.hold_for_turn_end = true;
+            handle.doc.push_queued(&item)?;
+            handle.publish_queue();
+            self.unarchive_on_send(chat);
+            self.nudge_remote_host(chat);
+        }
+        Ok(id)
+    }
+
     pub(crate) async fn deliver_wake(
         &self,
         chat_id: &str,
         message_id: &str,
         text: &str,
+        generation: u64,
     ) -> Result<bool, EngineError> {
         let Some(_dispatch) = self.dispatch_guard() else {
             return Ok(false);
@@ -5025,7 +5264,24 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        if sessions.turn_in_flight(chat_id) {
+        if self.rewinds().generation(chat_id) != generation {
+            return Err(EngineError::Other("The chat was rewound".into()));
+        }
+        if !self.is_host(chat_id) { return Ok(false) }
+        if handle.received(message_id)? { return Ok(true) }
+        if self.preparing(chat_id) || sessions.turn_in_flight(chat_id) { return Ok(false) }
+        let priority = crate::goals::next(
+            handle.human_pending(), sessions.pending_limit(chat_id),
+            sessions.settling(chat_id), sessions.care().is_some_and(|c| c.wants_wake(chat_id)),
+        );
+        match priority {
+            crate::goals::Next::Goal => {}
+            crate::goals::Next::Care if message_id.starts_with("pr-care-") => {}
+            _ => return Ok(false),
+        }
+        if let Some(revision) = message_id.strip_prefix("goal-")
+            && !sessions.goals().is_some_and(|g| g.ready(chat_id, revision))
+        {
             return Ok(false);
         }
         let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
@@ -5203,8 +5459,12 @@ impl DocHost {
             self.request_from_chat_row(chat_id, &prompt)
                 .map(|mut current| {
                     if let Some(previous) = &previous {
-                        current.auto_approve = previous.auto_approve;
-                        current.worktree = previous.worktree.clone();
+                        if !crate::pr_care::automatic(&prompt) {
+                            current.auto_approve = previous.auto_approve;
+                        }
+                        if !message_id.starts_with("goal-") {
+                            current.worktree = previous.worktree.clone();
+                        }
                     }
                     current
                 })
@@ -6112,7 +6372,8 @@ impl DocHost {
         if self.is_guest_chat(chat_id) {
             return false;
         }
-        self.workspace().is_none_or(|ws| ws.is_host(chat_id))
+        self.workspace().is_none_or(|ws| ws.is_host(chat_id)
+            && !ws.moves().outgoing(chat_id))
     }
 
     pub(crate) fn harness_for(&self, chat_id: &str) -> HarnessId {
@@ -6167,6 +6428,7 @@ impl DocHost {
         };
         let mut skipped: HashSet<String> = HashSet::new();
         loop {
+            if !self.is_host(&handle.chat_id) { return; }
             let commands = match handle.doc.read_commands() {
                 Ok(commands) => commands,
                 Err(err) => {
@@ -6223,7 +6485,13 @@ impl DocHost {
             let messages = handle.doc.read_entries_shared().unwrap_or_default();
             let current_turn_id = messages.last().map(|m| m.id.clone());
             let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
-            let disposition = evaluate_command(
+            // An offline device can still be replying to a prompt that
+            // was cut away. Its independent sends remain valid.
+            let removed_turn = matches!(entry.payload, SessionCommandPayload::Interrupt {} | SessionCommandPayload::RespondInput { .. })
+                && handle.doc.rewind_id().is_some()
+                && entry.based_on.as_ref().and_then(|b| b.turn_id.as_deref())
+                    .is_some_and(|id| !turn_is_past(id));
+            let disposition = if removed_turn { CommandDisposition::Superseded } else { evaluate_command(
                 &entry,
                 &EvaluationContext {
                     is_processed: &is_processed,
@@ -6232,7 +6500,7 @@ impl DocHost {
                     current_turn_id: current_turn_id.as_deref(),
                     turn_is_past: &turn_is_past,
                 },
-            );
+            ) };
             if matches!(disposition, CommandDisposition::Execute) {
                 let missing = self.missing_attachments(&entry);
                 if !missing.is_empty() {
@@ -6563,16 +6831,6 @@ impl DocHost {
                         }
                     }
                 }
-                if let Some(spec) = worktree_spec.as_ref()
-                    && spec.space_id.is_some()
-                {
-                    self.complete_worktree_setup_handoff(
-                        &entry.id,
-                        chat_id,
-                        spec,
-                        fresh_worktree.as_ref(),
-                    );
-                }
                 let harness = self.harness_for_request(chat_id, &request);
                 if let Some(ws) = self.workspace()
                     && ws.chat_config(chat_id).is_none()
@@ -6590,6 +6848,28 @@ impl DocHost {
                         tracing::warn!(chat = %chat_id, error = %err, "run-config backfill failed");
                     }
                 }
+                let restricted = entry.id.starts_with("restricted-");
+                let preparation = self.preparation();
+                let mut started = match (&preparation, &fresh_worktree) {
+                    (Some(worker), None) => worker.attach(chat_id, &entry.id, &request.cwd, restricted)?,
+                    _ => false,
+                };
+                if let Some(spec) = worktree_spec.as_ref()
+                    && let Some(space) = spec.space_id.as_deref()
+                {
+                    if let (Some(worker), Some(wt)) = (&preparation, &fresh_worktree) {
+                        started = worker.plan(chat_id, &entry.id, space, &spec.repo_path, &wt.path, restricted)?;
+                    }
+                    if !started && !restricted {
+                        self.complete_worktree_setup_handoff(&entry.id, chat_id, spec, fresh_worktree.as_ref());
+                    }
+                }
+                if self.preparing(chat_id) {
+                    self.hold_until_turn_end(handle, message_id, &request.prompt, entry.issued_at, false, Some(&request))?;
+                    if started && let Some(worker) = preparation { worker.start(chat_id); }
+                    return Ok((SessionCommandStatus::Applied, Some("Waiting for worktree preparation".into())));
+                }
+                if started && let Some(worker) = preparation { worker.start(chat_id); }
                 let other_provider = sessions.live_harness(chat_id).is_some_and(|live| live != harness);
                 let sent_before_turn = sessions
                     .turn_started_ms(chat_id)
@@ -6633,6 +6913,11 @@ impl DocHost {
                 Ok((SessionCommandStatus::Applied, None))
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
+                if self.preparing(chat_id) {
+                    let id = message_id.as_deref().unwrap_or(&entry.id);
+                    self.hold_until_turn_end(handle, id, prompt, entry.issued_at, false, None)?;
+                    return Ok((SessionCommandStatus::Applied, Some("Waiting for worktree preparation".into())));
+                }
                 self.deliver_prompt(
                     sessions,
                     handle,
@@ -6918,7 +7203,7 @@ impl DocHost {
             });
         }
         sessions
-            .dispatch(chat_id, harness, request, message_id)
+            .dispatch_from_doc(chat_id, harness, request, message_id)
             .await
     }
 
@@ -8137,7 +8422,7 @@ mod publication_eviction_tests {
         host.shutdown_workers().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test]
     async fn lru_eviction_replays_unacknowledged_updates_after_reopen() {
         let _budget_guard = SYNC_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
@@ -8150,7 +8435,10 @@ mod publication_eviction_tests {
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
             },
         );
-        let handle = host.open("evicted").unwrap();
+        // On this single-thread runtime there is no yield until after
+        // eviction. Neither sync admission nor persistence can temporarily
+        // pin the document while we are checking the cache boundary.
+        let handle = host.open_local("evicted").unwrap();
         handle
             .doc
             .doc()
@@ -8158,34 +8446,30 @@ mod publication_eviction_tests {
             .insert(0, "unacknowledged cleanup")
             .unwrap();
         handle.doc.doc().commit();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while lock(&handle.chat2).is_none() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(lock(&handle.chat2).as_ref().unwrap().stats().pending_pushes > 0);
-        for i in 0..WARM_DOC_CAP {
-            host.open(&format!("other-{i}")).unwrap();
-        }
-
-        host.stop_sync(&handle).await;
+        let before = store.pending_chat_updates("evicted").unwrap();
+        assert!(!before.is_empty());
         assert!(
             !host.pinned(&handle),
             "durably queued ops need not retain the whole doc in memory"
         );
         drop(handle);
-        host.open("overflow").unwrap();
+        let _others = (0..WARM_DOC_CAP)
+            .map(|i| host.open_local(&format!("other-{i}")).unwrap())
+            .collect::<Vec<_>>();
         host.evict_over_budget();
         assert!(!lock(&host.inner.handles).contains_key("evicted"));
-        let before = store.pending_chat_updates("evicted").unwrap();
         let reopened = host.open("evicted").unwrap();
         assert_eq!(
             reopened.doc.doc().get_text("body").to_string(),
             "unacknowledged cleanup"
         );
         assert_eq!(store.pending_chat_updates("evicted").unwrap(), before);
+        // Check the *new* client's replay, not just the pre-eviction queue.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !lock(&reopened.chat2).as_ref().is_some_and(|c| c.stats().pending_pushes > 0) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("the reopened client replays the durable outbox");
         drop(reopened);
         host.shutdown_workers().await;
     }
@@ -8368,6 +8652,24 @@ mod publication_eviction_tests {
         );
         restarted.shutdown_workers().await;
         srv_task.abort();
+    }
+
+    #[test]
+    fn oversized_subagent_keeps_readable_text_and_a_note() {
+        let mut entries: Vec<wavex_doc::SessionMessageEntry> = serde_json::from_slice(
+            &sidecar_tombstone_body("chat--sub--one", "text/plain")
+        ).unwrap();
+        entries[0].parts = vec![wavex_doc::MessagePart::Text {
+            id: "p".into(), text: "hello 🌍".repeat(MAX_TOOL_SIDECAR_BYTES / 8),
+        }];
+        let (body, tombstone) = bound_sidecar_body(
+            "chat--sub--one", "text/plain", serde_json::to_vec(&entries).unwrap(), false,
+        ).unwrap();
+        assert!(!tombstone);
+        assert!(body.len() <= MAX_TOOL_SIDECAR_BYTES);
+        let entries: Vec<wavex_doc::SessionMessageEntry> = serde_json::from_slice(&body).unwrap();
+        let wavex_doc::MessagePart::Text { text, .. } = &entries[0].parts[0] else { panic!() };
+        assert!(text.starts_with("hello 🌍") && text.contains("truncated"));
     }
 
     #[tokio::test]

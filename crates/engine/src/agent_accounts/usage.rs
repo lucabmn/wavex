@@ -396,7 +396,7 @@ impl AgentAccounts {
             .await
     }
 
-    async fn antigravity_usage_with_token(
+    pub(super) async fn antigravity_usage_with_token(
         &self,
         token: &serde_json::Value,
         access_token: &str,
@@ -413,6 +413,17 @@ impl AgentAccounts {
                 .json(&serde_json::json!({ "metadata": antigravity_client() })),
         )
         .await?;
+        if assist["allowedTiers"].is_array() && assist["ineligibleTiers"].is_array()
+            && assist["isWorkspaceUser"].is_boolean()
+            && assist["currentTier"].is_null() && assist["paidTier"].is_null()
+            && antigravity_project(&assist).is_none()
+        {
+            return Ok(UsageSnapshot {
+                windows: Vec::new(),
+                plan_label: Some("No plan limits".into()),
+                codex_reset_credits: None,
+            });
+        }
         let project = str_field(token, "project_id")
             .or_else(|| antigravity_project(&assist))
             .ok_or_else(|| schema_error("antigravity", &assist))?;

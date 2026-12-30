@@ -158,6 +158,7 @@ impl Harness for TeamHarness {
                     prefill: None,
                     multiline: false,
                     multi_select: false,
+                    ..Default::default()
                 }])
                 .await
                 .unwrap_or_default();
@@ -908,11 +909,14 @@ async fn a_member_whose_place_changes_comes_back_as_what_they_are_now() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(team(&alice).agents[0].can_manage && team(&alice).access == TeamAccess::Member);
 
-    // An admin no more: back as a member, once more.
+    // Two short sessions have already grown the reconnect jitter ceiling
+    // to four seconds. The mock's second close needs a socket to close.
+    edge.team.set_role_kept(Duration::from_secs(6));
     let changed = Instant::now();
     edge.team.set_admin(ALICE, false);
     until("the member back as a member", || team(&alice).agents.first().is_some_and(|agent| !agent.can_manage)).await;
     until("and closed once more", || sockets_since(&edge, &registry, changed) >= 2).await;
+    assert!(changed.elapsed() >= Duration::from_secs(6));
 
     // They leave: closed out, in words, and the room is not knocked at.
     edge.team.drop_member(ALICE);

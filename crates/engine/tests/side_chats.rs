@@ -438,6 +438,7 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
                 chip("running", SubagentStatus::Running),
                 chip("done", SubagentStatus::Done),
                 MessagePart::Input {
+                    parent_tool_use_id: None,
                     id: "a1-input".into(),
                     request_id: "q-1".into(),
                     questions: vec![wavex_proto::UserInputQuestion {
@@ -449,6 +450,7 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
                         prefill: None,
                         multiline: false,
                         multi_select: false,
+                        ..Default::default()
                     }],
                     resolved: false,
                     answers: None,
@@ -1004,12 +1006,19 @@ async fn orphaned_history_steer_still_owes_the_history() {
 async fn a_side_chat_keeps_its_subagent_tools_when_native_subagents_are_off() {
     let dir = tempfile::tempdir().unwrap();
     let registry = Arc::new(HarnessRegistry::new());
-    registry.register(Arc::new(
-        wavex_harness::ClaudeHarness::new().with_executable(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../harness/tests/fixtures/fake-claude.sh"),
-        ),
-    ));
+    let cwd = dir.path().display().to_string();
+    #[cfg(windows)]
+    let fixture = {
+        let shim = dir.path().join("fake-claude.cmd");
+        std::fs::write(&shim, r#"@node "%~dp0\claude.cjs" %*"#).unwrap();
+        std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude.cjs"),
+            dir.path().join("claude.cjs")).unwrap();
+        shim
+    };
+    #[cfg(not(windows))]
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../harness/tests/fixtures/fake-claude.sh");
+    registry.register(Arc::new(wavex_harness::ClaudeHarness::new().with_executable(fixture)));
     let core =
         EngineCore::assemble(dir.path(), registry.clone(), HarnessId::ClaudeCode, None).unwrap();
     core.sessions.set_ipc_port(27699);
@@ -1030,11 +1039,11 @@ async fn a_side_chat_keeps_its_subagent_tools_when_native_subagents_are_off() {
                     None,
                     Some(&core.device_id),
                     None,
-                    Some("/tmp".into()),
+                    Some(cwd.clone()),
                     parent.map(str::to_owned),
                 )
                 .unwrap(),
-            None => core.workspace.claim_chat(chat, Some("/tmp")).unwrap(),
+            None => core.workspace.claim_chat(chat, Some(&cwd)).unwrap(),
         }
         core.workspace.rename_chat(chat, chat).unwrap();
         core.sessions
@@ -1048,7 +1057,7 @@ async fn a_side_chat_keeps_its_subagent_tools_when_native_subagents_are_off() {
                     model: None,
                     reasoning: None,
                     model_options: Default::default(),
-                    cwd: "/tmp".into(),
+                    cwd: cwd.clone(),
                     sandbox: SandboxLevel::WorkspaceWrite,
                     auto_approve: true,
                     access: Default::default(),

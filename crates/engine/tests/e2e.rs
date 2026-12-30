@@ -1562,6 +1562,7 @@ impl Harness for EchoAnswerHarness {
                 prefill: None,
                 multiline: false,
                 multi_select: false,
+                ..Default::default()
             }])
             .await
             .unwrap_or_default();
@@ -1682,6 +1683,7 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
             id: "old-assistant".into(),
             role: MessageRole::Assistant,
             parts: vec![MessagePart::Input {
+                parent_tool_use_id: None,
                 id: "req-dead".into(),
                 request_id: "req-dead".into(),
                 questions: vec![wavex_proto::UserInputQuestion {
@@ -1693,6 +1695,7 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
                     prefill: None,
                     multiline: false,
                     multi_select: false,
+                    ..Default::default()
                 }],
                 resolved: false,
                 answers: None,
@@ -1863,6 +1866,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
                     prefill: None,
                     multiline: false,
                     multi_select: false,
+                    ..Default::default()
                 }])
                 .await
                 .unwrap_or_default();
@@ -2044,6 +2048,7 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
                         prefill: None,
                         multiline: false,
                         multi_select: false,
+                        ..Default::default()
                     }])
                     .await;
                     interrupt.cancelled().await;
@@ -2182,9 +2187,11 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
                     prefill: None,
                     multiline: false,
                     multi_select: false,
+                    ..Default::default()
                 };
                 let _ = tx
                     .send(Ok(AgentEvent::InputRequested {
+                        parent_tool_use_id: None,
                         request_id: "claude-ctrl-1".into(),
                         questions: vec![question.clone()],
                     }))

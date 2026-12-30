@@ -922,6 +922,7 @@ fn open_input(entries: &[Arc<Entry>]) -> Option<InputRequest> {
     for entry in entries.iter().rev() {
         for part in entry.message.parts.iter().rev() {
             if let MessagePart::Input {
+                parent_tool_use_id,
                 request_id,
                 questions,
                 resolved: false,
@@ -930,6 +931,7 @@ fn open_input(entries: &[Arc<Entry>]) -> Option<InputRequest> {
                 && !questions.is_empty()
             {
                 return Some(InputRequest {
+                    parent_tool_use_id: parent_tool_use_id.clone(),
                     entry_id: entry.id.clone(),
                     request_id: request_id.clone(),
                     questions: questions.clone(),

@@ -22,6 +22,10 @@ pub use device_room::{
 pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
 
 pub mod methods {
+    pub const PLAN_CHAT_MOVE: &str = "PlanChatMove";
+    pub const MOVE_CHAT: &str = "MoveChat";
+    pub const CANCEL_CHAT_MOVE: &str = "CancelChatMove";
+    pub const WATCH_CHAT_MOVE: &str = "WatchChatMove";
     pub use wavex_proto::voice::remote::methods::*;
     pub const WATCH_PROJECT_SERVERS: &str = "WatchProjectServers";
     pub const WATCH_PREVIEWS: &str = "WatchPreviews";
@@ -59,6 +63,11 @@ pub mod methods {
     pub const RELAY_COMMAND: &str = "RelayCommand";
     pub const RETRY_DELIVERY: &str = "RetryDelivery";
     pub const FORK_SIDE_CHAT: &str = "ForkSideChat";
+
+    // Person-only edits to sent chat messages, on the chat host.
+    pub const PLAN_CHAT_REWIND: &str = "PlanChatRewind";
+    pub const REWIND_CHAT: &str = "RewindChat";
+    pub const UNDO_CHAT_REWIND: &str = "UndoChatRewind";
     pub const WATCH_DOC_MESSAGES: &str = "WatchDocMessages";
     pub const FOCUS_CHAT: &str = "FocusChat";
     pub const SET_VIEWPORT_FOCUS: &str = "SetViewportFocus";
@@ -86,6 +95,22 @@ pub mod methods {
     pub const WATCH_SPACES: &str = "WatchSpaces";
     /// Streams every agent and group of the workspace (`AgentsState`).
     pub const WATCH_AGENTS: &str = "WatchAgents";
+    /// PR care and read-only agent reviews on the chat host.
+    pub const WATCH_PR_CARE: &str = "WatchPrCare";
+    pub const LIST_PR_CARE: &str = "ListPrCare";
+    pub const SET_PR_CARE: &str = "SetPrCare";
+    pub const GET_PR_CARE_SETTINGS: &str = "GetPrCareSettings";
+    pub const SET_PR_CARE_SETTINGS: &str = "SetPrCareSettings";
+    pub const START_PR_GUIDE: &str = "StartPrGuide";
+    pub const CANCEL_PR_GUIDE: &str = "CancelPrGuide";
+    pub const WATCH_PR_GUIDE: &str = "WatchPrGuide";
+    pub const START_REVIEW: &str = "StartReview";
+    pub const CANCEL_REVIEW: &str = "CancelReview";
+    pub const WATCH_REVIEWS: &str = "WatchReviews";
+    pub const TRIAGE_FINDING: &str = "TriageFinding";
+    pub const SEND_FINDINGS: &str = "SendFindings";
+    pub const GET_REVIEW_SETTINGS: &str = "GetReviewSettings";
+    pub const SET_REVIEW_SETTINGS: &str = "SetReviewSettings";
     /// Streams the routines the answering device keeps (`[Routine]`): all of
     /// them, or one agent's with `agentId`. A call that names an agent goes
     /// to the device its runs happen on, which is the one that keeps them.
@@ -96,6 +121,16 @@ pub mod methods {
     pub const DELETE_ROUTINE: &str = "DeleteRoutine";
     /// Fires a routine now, whatever its schedule says.
     pub const RUN_ROUTINE: &str = "RunRoutine";
+
+    // Routine history, GitHub triggers and device-local worktree preparation.
+    pub const LIST_ROUTINE_RUNS: &str = "ListRoutineRuns";
+    pub const WATCH_ROUTINE_RUNS: &str = "WatchRoutineRuns";
+    pub const CHECK_ROUTINE_TRIGGER: &str = "CheckRoutineTrigger";
+    pub const GET_PROJECT_ENVIRONMENT: &str = "GetProjectEnvironment";
+    pub const SET_PROJECT_ENVIRONMENT: &str = "SetProjectEnvironment";
+    pub const SUGGEST_PROJECT_ENVIRONMENT: &str = "SuggestProjectEnvironment";
+    pub const WATCH_CHAT_ENVIRONMENT: &str = "WatchChatEnvironment";
+    pub const RESOLVE_CHAT_ENVIRONMENT: &str = "ResolveChatEnvironment";
     /// Archives an agent's main chat and starts a new one it carries on in
     /// (`{ agentId }`); answers `{ agent, mainChatId, previousChatId }`. Done
     /// on the agent's home device, asked from any of the person's own; never
@@ -303,7 +338,21 @@ pub mod methods {
     pub const GET_CHECKOUT_DIFF: &str = "GetCheckoutDiff";
     pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
     pub const GET_CHECKOUT_FILE_DIFF_TEXT: &str = "GetCheckoutFileDiffText";
+    pub const GET_ACCOUNT_POLICIES: &str = "GetAccountPolicies";
+    pub const SET_CHAT_GOAL: &str = "SetChatGoal";
+    pub const CONTROL_CHAT_GOAL: &str = "ControlChatGoal";
+    pub const WATCH_CHAT_GOAL: &str = "WatchChatGoal";
+    pub const START_COMPARISON: &str = "StartComparison";
+    pub const LIST_COMPARISONS: &str = "ListComparisons";
+    pub const WATCH_COMPARISON: &str = "WatchComparison";
+    pub const GET_COMPARISON_DIFF: &str = "GetComparisonDiff";
+    pub const JUDGE_COMPARISON: &str = "JudgeComparison";
+    pub const PICK_COMPARISON: &str = "PickComparison";
+    pub const SET_ACCOUNT_POLICY: &str = "SetAccountPolicy";
+    pub const WATCH_CHAT_LIMIT: &str = "WatchChatLimit";
+    pub const RESOLVE_CHAT_LIMIT: &str = "ResolveChatLimit";
     pub const LIST_USAGE_HUBS: &str = "ListUsageHubs";
+    pub const SHARE_USAGE_HUB: &str = "ShareUsageHub";
     pub const ADD_USAGE_HUB: &str = "AddUsageHub";
     pub const UPDATE_USAGE_HUB: &str = "UpdateUsageHub";
     pub const REMOVE_USAGE_HUB: &str = "RemoveUsageHub";
@@ -686,6 +735,16 @@ pub fn memory_client(service: Arc<dyn RpcService>) -> RpcClient {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pr_methods_and_routines_have_separate_doc_comments() {
+        let source = include_str!("lib.rs");
+        for (comment, name) in [("/// PR care and read-only", "WATCH_PR_CARE"),
+            ("/// Streams the routines", "WATCH_ROUTINES")] {
+            let item = source.split_once(comment).unwrap().1.split_once("pub const ").unwrap().1;
+            assert!(item.starts_with(name));
+        }
+    }
+
     use super::*;
     use futures::StreamExt;
     use std::sync::Mutex;

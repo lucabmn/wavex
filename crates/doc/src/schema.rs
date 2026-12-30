@@ -68,6 +68,8 @@ struct DocPartJson {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     questions: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_tool_use_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     resolved: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answers: Option<serde_json::Value>,
@@ -209,6 +211,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             ..Default::default()
         },
         MessagePart::Input {
+            parent_tool_use_id,
             id: _,
             request_id,
             questions,
@@ -217,6 +220,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
         } => DocPartJson {
             id: request_id.clone(),
             kind: "input".into(),
+            parent_tool_use_id: parent_tool_use_id.clone(),
             questions: Some(serde_json::to_value(questions)?),
             resolved: Some(*resolved),
             answers: answers.as_ref().map(serde_json::to_value).transpose()?,
@@ -308,6 +312,7 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             },
         },
         "input" => MessagePart::Input {
+            parent_tool_use_id: p.parent_tool_use_id,
             id: p.id.clone(),
             request_id: p.id,
             questions: p
@@ -453,6 +458,8 @@ impl EntryChanges {
 struct ChangeLock {
     owner: std::sync::Mutex<(Option<std::thread::ThreadId>, usize)>,
     free: std::sync::Condvar,
+    #[cfg(test)]
+    waiting: std::sync::OnceLock<std::sync::mpsc::Sender<()>>,
 }
 
 struct ChangeGuard<'a>(&'a ChangeLock);
@@ -497,7 +504,13 @@ impl ChangeLock {
                     owner.0 = Some(me);
                     break;
                 }
-                Some(_) => owner = self.free.wait(owner).unwrap_or_else(|e| e.into_inner()),
+                Some(_) => {
+                    #[cfg(test)]
+                    if let Some(waiting) = self.waiting.get() {
+                        let _ = waiting.send(());
+                    }
+                    owner = self.free.wait(owner).unwrap_or_else(|e| e.into_inner());
+                }
             }
         }
         owner.1 += 1;
@@ -689,9 +702,15 @@ impl SessionDoc {
         Ok(())
     }
 
+    // A disconnected device may still write the old provider map. Never
+    // use its native session for the history after an edit.
+    fn provider_key(&self) -> String {
+        self.rewind_id().map_or_else(|| "providerSessions".into(), |id| format!("providerSessions:{id}"))
+    }
+
     pub fn provider_sessions(&self) -> BTreeMap<String, ProviderSessionMark> {
         let Some(loro::ValueOrContainer::Value(LoroValue::String(value))) =
-            self.doc.get_map("meta").get("providerSessions")
+            self.doc.get_map("meta").get(&self.provider_key())
         else {
             return BTreeMap::new();
         };
@@ -707,6 +726,7 @@ impl SessionDoc {
         harness: &str,
         mark: &ProviderSessionMark,
     ) -> Result<(), DocError> {
+        let _change = self.change.lock();
         let mut marks = self.provider_sessions();
         if marks.get(harness) == Some(mark) {
             return Ok(());
@@ -714,7 +734,7 @@ impl SessionDoc {
         marks.insert(harness.to_owned(), mark.clone());
         self.doc
             .get_map("meta")
-            .insert("providerSessions", serde_json::to_string(&marks)?)?;
+            .insert(&self.provider_key(), serde_json::to_string(&marks)?)?;
         self.commit();
         Ok(())
     }
@@ -726,7 +746,67 @@ impl SessionDoc {
         }
     }
 
+    pub fn rewind_id(&self) -> Option<String> {
+        match self.doc.get_map("meta").get("rewindId") {
+            Some(loro::ValueOrContainer::Value(LoroValue::String(s))) => Some(s.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Keep the common prefix and delete only the observed Loro list items.
+    /// A concurrent insert at another replica therefore survives. The marker,
+    /// replacement prompt and dispatch command travel in the same commit.
+    pub fn rewind(
+        &self,
+        expected: &[SessionMessageEntry],
+        start: usize,
+        replacement: &[SessionMessageEntry],
+        command: Option<&SessionCommandEntry>,
+        token: &str,
+    ) -> Result<(), DocError> {
+        let maps = replacement.iter().map(|entry| {
+            let map = LoroMap::new();
+            write_entry_scalar_fields(&map, entry)?;
+            let parts = map.insert_container("parts", LoroList::new())?;
+            for part in &entry.parts { push_part(&parts, part)?; }
+            Ok::<_, DocError>(map)
+        }).collect::<Result<Vec<_>, _>>()?;
+        let command = command.map(Self::command_map).transpose()?;
+        let _change = self.change.lock();
+        let messages = self.doc.get_list("messages");
+        if start > expected.len() || messages.len() != expected.len() || self.read_entries_whole()? != expected {
+            return Err(DocError::Schema("The conversation changed. Preview the edit again.".into()));
+        }
+        // An immediate undo can beat the command worker. Cancel only sends
+        // already represented in the removed suffix, never new remote sends.
+        let commands = self.doc.get_list("commands");
+        let removed = &expected[start..];
+        for i in 0..commands.len() {
+            if let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) = commands.get(i)
+                && let Some(loro::ValueOrContainer::Value(payload)) = map.get("payload")
+                && let Some(message) = payload.to_json_value()["messageId"].as_str()
+                && removed.iter().any(|entry| entry.id == message)
+                && matches!(map.get("status"),Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == "pending")
+            {
+                map.insert("status","superseded")?;
+            }
+        }
+        let meta = self.doc.get_map("meta");
+        if start < messages.len() { messages.delete(start, messages.len() - start)?; }
+        for map in maps { messages.push_container(map)?; }
+        if let Some(command) = command { self.doc.get_list("commands").push_container(command)?; }
+        for key in ["contextUsage", self.provider_key().as_str(), "forkHistorySession"] {
+            if meta.get(key).is_some() { meta.delete(key)?; }
+        }
+        meta.insert("providerSwitched", true)?;
+        meta.insert("rewindId", token)?;
+        self.commit();
+        self.drop_read_cache();
+        Ok(())
+    }
+
     pub fn push_message(&self, entry: &SessionMessageEntry) -> Result<(), DocError> {
+        let _change = self.change.lock();
         let messages = self.doc.get_list("messages");
         let map = messages.push_container(LoroMap::new())?;
         write_entry_scalar_fields(&map, entry)?;
@@ -1029,6 +1109,7 @@ impl SessionDoc {
     }
 
     pub fn read_commands(&self) -> Result<Vec<SessionCommandEntry>, DocError> {
+        let _change = self.change.lock();
         let mut cache = self.command_cache.lock().unwrap_or_else(|e| e.into_inner());
         let read = self.read_list_cached("commands", &mut cache, &self.command_changes, true, |value| {
             match serde_json::from_value(value) {
@@ -1044,6 +1125,7 @@ impl SessionDoc {
     }
 
     pub fn read_commands_whole(&self) -> Result<Vec<SessionCommandEntry>, DocError> {
+        let _change = self.change.lock();
         let commands = self
             .doc
             .get_list("commands")
@@ -1062,9 +1144,10 @@ impl SessionDoc {
             .collect())
     }
 
-    pub fn queue_command(&self, entry: &SessionCommandEntry) -> Result<(), DocError> {
-        let commands = self.doc.get_list("commands");
-        let map = commands.push_container(LoroMap::new())?;
+    fn command_map(entry: &SessionCommandEntry) -> Result<LoroMap, DocError> {
+        // Build off-list so a concurrent commit/export cannot publish a
+        // half-filled command and a serialization error leaves no empty row.
+        let map = LoroMap::new();
         map.insert("id", entry.id.as_str())?;
         map.insert(
             "kind",
@@ -1093,6 +1176,16 @@ impl SessionDoc {
                 .as_str()
                 .ok_or_else(|| DocError::Schema("status not a string".into()))?,
         )?;
+        if let Some(resolution) = &entry.resolution {
+            map.insert("resolution", resolution.as_str())?;
+        }
+        Ok(map)
+    }
+
+    pub fn queue_command(&self, entry: &SessionCommandEntry) -> Result<(), DocError> {
+        let map = Self::command_map(entry)?;
+        let _change = self.change.lock();
+        self.doc.get_list("commands").push_container(map)?;
         self.commit();
         Ok(())
     }
@@ -1103,6 +1196,7 @@ impl SessionDoc {
         status: SessionCommandStatus,
         resolution: Option<&str>,
     ) -> Result<(), DocError> {
+        let _change = self.change.lock();
         let commands = self.doc.get_list("commands");
         for i in 0..commands.len() {
             if let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
@@ -1457,6 +1551,7 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         ("path", &doc_part.path),
         ("name", &doc_part.name),
         ("mimeType", &doc_part.mime_type),
+        ("parentToolUseId", &doc_part.parent_tool_use_id),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
@@ -1983,6 +2078,7 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
         ("path", &doc_part.path),
         ("name", &doc_part.name),
         ("mimeType", &doc_part.mime_type),
+        ("parentToolUseId", &doc_part.parent_tool_use_id),
     ] {
         if let Some(value) = value {
             map.insert(key, value.as_str())?;
@@ -2989,6 +3085,7 @@ mod tests {
     #[test]
     fn resolve_input_stamps_the_part_in_place() {
         let input = |id: &str| MessagePart::Input {
+            parent_tool_use_id: None,
             id: id.into(),
             request_id: id.into(),
             questions: vec![],
@@ -3028,9 +3125,16 @@ mod tests {
     #[test]
     fn input_answers_round_trip_and_old_parts_read_as_unrecorded() {
         let answered = MessagePart::Input {
+            parent_tool_use_id: Some("spawn".into()),
             id: "r1".into(),
             request_id: "r1".into(),
-            questions: vec![],
+            questions: vec![wavex_proto::UserInputQuestion {
+                id: "q".into(),
+                options: vec!["Brief".into(), "Deep dive".into()],
+                option_details: Some(vec![None, Some("Details".into())]),
+                plan: Some("# Proposal".into()),
+                ..Default::default()
+            }],
             resolved: true,
             answers: Some(vec![wavex_proto::UserInputAnswer {
                 question_id: "q".into(),
@@ -3510,6 +3614,45 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_command_recovers_when_its_payload_arrives() {
+        let doc = SessionDoc::init("commands").unwrap();
+        let row = doc.doc().get_list("commands").push_container(LoroMap::new()).unwrap();
+        row.insert("id", "pending").unwrap();
+        row.insert("kind", "interrupt").unwrap();
+        row.insert("issuedBy", "peer").unwrap();
+        row.insert("issuedAt", 20_i64).unwrap();
+        row.insert("status", "pending").unwrap();
+        doc.commit();
+        assert!(doc.read_commands().unwrap().is_empty());
+        let payload = crate::commands::SessionCommandPayload::Interrupt {};
+        row.insert("payload", loro_value_from_json(&serde_json::to_value(&payload).unwrap())).unwrap();
+        doc.commit();
+        let recovered = doc.read_commands().unwrap();
+        assert_eq!(recovered, doc.read_commands_whole().unwrap());
+        assert_eq!(recovered[0].payload, payload);
+    }
+
+    #[test]
+    fn copied_command_keeps_its_resolution_and_payload() {
+        let doc = SessionDoc::init("commands").unwrap();
+        let entry = SessionCommandEntry {
+            id: "resolved".into(),
+            payload: crate::commands::SessionCommandPayload::Interrupt {},
+            issued_by: "peer".into(),
+            issued_at: 20,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Applied,
+            resolution: Some("interrupted".into()),
+        };
+        doc.queue_command(&entry).unwrap();
+        let replica = SessionDoc::from_doc(LoroDoc::new());
+        replica.import(&doc.export_snapshot().unwrap()).unwrap();
+        assert_eq!(replica.read_commands().unwrap(), vec![entry.clone()]);
+        assert_eq!(replica.read_commands_whole().unwrap(), vec![entry]);
+    }
+
+    #[test]
     fn command_queue_and_outcome_round_trip() {
         use crate::commands::{SessionCommandPayload, SessionCommandStatus};
         let doc = SessionDoc::init("chat-1").unwrap();
@@ -3526,12 +3669,26 @@ mod tests {
             status: SessionCommandStatus::Pending,
             resolution: None,
         };
-        doc.queue_command(&entry).unwrap();
-        doc.set_command_status("c1", SessionCommandStatus::Applied, None)
-            .unwrap();
+        // Stop the writer at its first change lock. Before the fix a
+        // concurrent export could already see writes awaiting commit.
+        let (tx, waiting) = std::sync::mpsc::channel();
+        doc.change.waiting.set(tx).unwrap();
+        std::thread::scope(|scope| {
+            let _export = doc.change.lock();
+            scope.spawn(|| doc.queue_command(&entry).unwrap());
+            waiting.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert!(doc.read_commands_whole().unwrap().is_empty());
+        });
+        std::thread::scope(|scope| {
+            let _export = doc.change.lock();
+            scope.spawn(|| doc.set_command_status("c1", SessionCommandStatus::Applied, Some("done")).unwrap());
+            waiting.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert_eq!(doc.read_commands_whole().unwrap(), vec![entry.clone()]);
+        });
         let commands = doc.read_commands().unwrap();
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].status, SessionCommandStatus::Applied);
+        assert_eq!(commands[0].resolution.as_deref(), Some("done"));
         assert_eq!(commands[0].payload, entry.payload);
     }
 
@@ -3636,5 +3793,57 @@ mod context_usage_tests {
         assert_eq!(rebuilt.context_usage(), host.context_usage());
         rebuilt.clear_context_usage().unwrap();
         assert_eq!(rebuilt.context_usage(), None);
+    }
+}
+
+#[cfg(test)]
+mod rewind_tests {
+    use super::*;
+
+    fn entry(id: &str) -> SessionMessageEntry {
+        SessionMessageEntry {
+            id:id.into(), role:MessageRole::User,
+            parts:vec![MessagePart::Text { id:"t0".into(),text:id.into() }],
+            device_id:"device".into(),created_at:1,status:Some(MessageStatus::Complete),
+            continuation_of:None,duration_ms:None,
+        }
+    }
+
+    #[test]
+    fn rewind_survives_old_replica_and_keeps_concurrent_message() {
+        let a = SessionDoc::init("chat").unwrap();
+        let initial = [entry("keep"),entry("old"),entry("later")];
+        for e in &initial { a.push_message(e).unwrap(); }
+        let old = a.export_snapshot().unwrap();
+        let b = SessionDoc::from_doc(LoroDoc::new());
+        b.import(&old).unwrap();
+        b.push_message(&entry("concurrent")).unwrap();
+        b.set_provider_session("codex",&ProviderSessionMark {
+            session_id:"old-session".into(),cwd:"folder".into(),seen:None,
+        }).unwrap();
+        a.rewind(&initial,1,&[entry("edited")],None,"edit").unwrap();
+        let cut = a.export_snapshot().unwrap();
+        a.import(&b.export_snapshot().unwrap()).unwrap();
+        b.import(&cut).unwrap();
+        a.import(&old).unwrap();
+        b.import(&old).unwrap();
+        assert_eq!(a.read_entries().unwrap(),b.read_entries().unwrap());
+        let messages = a.read_entries_whole().unwrap();
+        assert_eq!(messages.len(),3);
+        for id in ["keep","edited","concurrent"] { assert!(messages.contains(&entry(id))); }
+        assert_eq!(b.rewind_id().as_deref(),Some("edit"));
+        assert!(a.provider_session("codex").is_none());
+        assert!(b.provider_session("codex").is_none());
+    }
+
+    #[test]
+    fn rewind_refuses_a_moved_boundary() {
+        let doc = SessionDoc::init("chat").unwrap();
+        doc.push_message(&entry("before")).unwrap();
+        let expected = doc.read_entries().unwrap();
+        doc.push_message(&entry("new")).unwrap();
+        assert!(doc.rewind(&expected,0,&[],None,"edit").is_err());
+        assert_eq!(doc.read_entries().unwrap().len(),2);
+        assert!(doc.rewind_id().is_none());
     }
 }

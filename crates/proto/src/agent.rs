@@ -925,9 +925,18 @@ pub struct ToolDiff {
     pub total_deletions: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserInputQuestion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_details: Option<Vec<Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_always: Option<bool>,
+    // Carried through RunControls, then lifted onto the input request.
+    #[serde(skip)]
+    pub parent_tool_use_id: Option<String>,
     pub id: String,
     pub header: String,
     pub question: String,
@@ -940,6 +949,13 @@ pub struct UserInputQuestion {
     pub multiline: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+pub const ALWAYS_ALLOW: &str = "Yes, always";
+
+pub fn contains_always(answers: &[UserInputAnswer]) -> bool {
+    answers.iter().flat_map(|a| &a.labels)
+        .any(|label| label.trim().eq_ignore_ascii_case(ALWAYS_ALLOW))
 }
 
 pub fn is_approval(questions: &[UserInputQuestion]) -> bool {
@@ -1045,6 +1061,8 @@ pub enum AgentEvent {
     },
     #[serde(rename_all = "camelCase")]
     InputRequested {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_tool_use_id: Option<String>,
         request_id: String,
         questions: Vec<UserInputQuestion>,
     },

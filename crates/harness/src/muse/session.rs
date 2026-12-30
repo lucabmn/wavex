@@ -711,7 +711,8 @@ impl Runner {
                 })
                 .cloned()
         };
-        let once = pick("approved", Some("once")).or_else(|| pick("approved", None));
+        let once = pick("approved", Some("once"))
+            .or_else(|| pick("approved", None).filter(|c| c["scope"].is_null()));
         let deny = pick("denied", None).or_else(|| pick("abort", None));
         let decide = {
             let client = self.client.clone();
@@ -744,19 +745,23 @@ impl Runner {
             let choice = if refused || self.read_only || ask {
                 deny
             } else {
-                once.or_else(|| pick("approvedForSession", None))
-                    .or_else(|| pick("approvedPolicyAmendment", Some("session")))
+                once.or(deny)
             };
             if let Some(id) = decide(choice)? {
                 self.pending.insert(id, Pending::Other("approval/decide"));
             }
             return Ok(());
         };
-        let question = approval_question(params, stage);
+        let mut question = approval_question(params, stage);
+        let session = session_choice(&choices).filter(|_| !crate::approval::held(&self.request));
+        question.can_always = session.as_ref().map(|_| true);
+        question.parent_tool_use_id = crate::approval::parent(params);
         let answers = (input)(vec![question.clone()]);
         let task = self.dialogs.spawn(async move {
             let answers = answers.await.unwrap_or_default();
-            let choice = if crate::approval::approved(&question, &answers) {
+            let choice = if crate::approval::always(&question, &answers) {
+                session
+            } else if crate::approval::approved(&question, &answers) {
                 once
             } else {
                 deny
@@ -786,6 +791,9 @@ impl Runner {
             .iter()
             .map(|q| UserInputQuestion {
                 note: None,
+                parent_tool_use_id: crate::approval::parent(params),
+                option_details: crate::approval::details(q["options"].as_array().into_iter()
+                    .flatten().filter(|o| o["label"].is_string())),
                 id: string(q, "id").into(),
                 header: string(q, "header").into(),
                 question: string(q, "question").into(),
@@ -798,6 +806,7 @@ impl Runner {
                 multi_select: q["selection"]["mode"] == "multiple",
                 prefill: None,
                 multiline: false,
+                ..Default::default()
             })
             .collect();
         let answers = (input)(questions.clone());
@@ -841,6 +850,14 @@ fn held_refuses(cwd: &str, params: &Value) -> bool {
     }
     let path = subject["path"].as_str().or_else(|| subject["filePath"].as_str());
     path.is_some_and(|path| !crate::approval::inside(cwd, path))
+}
+
+fn session_choice(choices: &[Value]) -> Option<Value> {
+    choices.iter().find(|c| match string(c, "decision") {
+        "approvedForSession" => c["scope"].is_null() || c["scope"] == "session",
+        "approved" => c["scope"] == "session",
+        _ => false,
+    }).cloned()
 }
 
 fn approval_question(params: &Value, stage: Option<&Value>) -> UserInputQuestion {
@@ -980,6 +997,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn session_permission_never_selects_a_policy_amendment() {
+        let options = [
+            json!({"decision":"approvedPolicyAmendment","scope":"localPersistent"}),
+            json!({"decision":"approved","scope":"once"}),
+            json!({"decision":"approvedForSession","scope":"session"}),
+        ];
+        assert_eq!(session_choice(&options[..2]), None);
+        assert_eq!(session_choice(&options).as_ref(), Some(&options[2]));
+    }
+
+    #[test]
     fn a_held_run_is_refused_a_change_outside_its_folder() {
         let cwd = if cfg!(windows) { "C:/data/members/m-1" } else { "/data/members/m-1" };
         let write = |key: &str, path: &str| json!({"subject": {"kind": "fileWrite", key: path}});
@@ -1001,6 +1029,7 @@ mod tests {
             multi_select: multi,
             prefill: None,
             multiline: false,
+            ..Default::default()
         }
     }
 
