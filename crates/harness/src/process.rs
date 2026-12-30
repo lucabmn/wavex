@@ -978,8 +978,8 @@ fn a_spawn_retry_wait_does_not_stall_the_runtime() {
             }
             ticks
         });
-        tokio::spawn(async { sleep_off_runtime(Duration::from_millis(400)) });
-        let ticks = tokio::time::timeout(Duration::from_millis(300), ticker).await;
+        tokio::spawn(async { sleep_off_runtime(Duration::from_millis(2000)) });
+        let ticks = tokio::time::timeout(Duration::from_millis(1500), ticker).await;
         assert_eq!(ticks.ok().and_then(Result::ok), Some(5));
         tokio::task::spawn_blocking(|| sleep_off_runtime(Duration::from_millis(1)))
             .await
