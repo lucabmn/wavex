@@ -492,7 +492,12 @@ Task
             let row = data.running_mut(id).ok_or("No running review")?;
             row["state"] = json!("cancelled");
             row["finishedAt"] = json!(now());
-            Ok(string(row,"chatId").to_owned())
+            let chat = string(row,"chatId").to_owned();
+            let finished = row.clone();
+            if let Some(project) = data.locations.get(id).and_then(|v| v["projectId"].as_str()) {
+                data.record_review(&project.to_owned(),&finished);
+            }
+            Ok(chat)
         })?;
         let _ = self.sessions.interrupt(&chat).await;
         self.archive_reviewer(&chat);
@@ -510,7 +515,7 @@ Task
             let mode = string(settings,"auto");
             if mode == "off" || data.reviewed.get(&key).is_some_and(|last| mode=="once" || last==head) { return }
             if data.reviews.iter().any(|r| r["target"]==target && r["state"]=="running" && r["trigger"]=="auto") { return }
-            if data.review_given_up(&target,head,mode=="once",now()) { return }
+            if data.review_given_up(&link.project,&target,head,mode=="once",now()) { return }
         }
         let _ = self.start_review(json!({"target":target,"cwd":chat.cwd,"projectId":link.project}),true);
         let mut state = self.care.lock();

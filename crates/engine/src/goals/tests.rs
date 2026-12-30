@@ -233,7 +233,7 @@ async fn rewind_pauses_a_removed_goal_round_and_cancels_the_scheduled_wake() {
     job.set(State::Working,None);
     let revision = job.revision.clone();
     s.goals.update(|d| { d.jobs.insert("a".into(),job); Ok(()) }).unwrap();
-    let rewind = crate::rewind::Service { docs:s.docs.clone(),sessions:s.sessions.clone(),workspace:s.workspace.clone() };
+    let rewind = crate::rewind::Service { routines:None,docs:s.docs.clone(),sessions:s.sessions.clone(),workspace:s.workspace.clone() };
     let plan = rewind.handle(wavex_rpc::methods::PLAN_CHAT_REWIND,json!({"chatId":"a","messageId":"goal-old"})).await.unwrap();
     assert_eq!(plan["blockers"],json!(["notUserMessage"]));
     rewind.handle(wavex_rpc::methods::REWIND_CHAT,json!({"chatId":"a","messageId":"human","text":"edited","files":"keep"})).await.unwrap();

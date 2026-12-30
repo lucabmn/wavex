@@ -343,7 +343,20 @@ async fn cuts_and_both_restarts_replay_only_the_durable_decision() {
         rpc.move_peer = Some(b.rpc_service());
         let pending = a.workspace.moves().pending().pop().unwrap();
         assert_eq!(pending.phase,if committed { Phase::Committed } else { Phase::Aborting });
+        if cut == "commit" {
+            // B committed and moved on while the receipt for A was lost.
+            assert!(a.workspace.request_transaction(|doc|
+                doc.move_chat("thread","second","third","elsewhere","main","other")).unwrap());
+            rpc.move_peer = Some(Arc::new(Cut { peer:b.rpc_service(), after:"commit" }));
+            assert!(rpc.deliver_once(&pending).await.is_err());
+            assert_eq!(a.workspace.moves().row("thread").unwrap().phase,Phase::Committed);
+            rpc.move_peer = Some(b.rpc_service());
+        }
         rpc.deliver_once(&pending).await.unwrap();
+        if cut == "commit" {
+            assert_eq!(a.workspace.moves().row("thread").unwrap().phase,Phase::Away);
+            assert_eq!(a.workspace.chat("thread").unwrap().unwrap().device_id,"third");
+        }
         assert_eq!(a.workspace.is_host("thread"),!committed,"{cut}");
         assert_eq!(b.workspace.is_host("thread"),committed,"{cut}");
         let (owner, other) = if committed { (&b, &a) } else { (&a, &b) };

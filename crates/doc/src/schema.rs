@@ -801,6 +801,7 @@ impl SessionDoc {
         meta.insert("providerSwitched", true)?;
         meta.insert("rewindId", token)?;
         self.commit();
+        drop(_change);
         self.drop_read_cache();
         Ok(())
     }
@@ -871,6 +872,9 @@ impl SessionDoc {
     }
 
     pub fn drop_read_cache(&self) {
+        // Readers may already hold entry_cache while waiting for change.
+        #[cfg(test)]
+        assert_ne!(self.change.owner.lock().unwrap().0, Some(std::thread::current().id()));
         self.forget_cached_entries();
     }
 
@@ -3807,6 +3811,17 @@ mod rewind_tests {
             device_id:"device".into(),created_at:1,status:Some(MessageStatus::Complete),
             continuation_of:None,duration_ms:None,
         }
+    }
+
+    #[test]
+    fn rewind_releases_change_before_cache_eviction() {
+        let doc = SessionDoc::init("chat").unwrap();
+        doc.set_keep_read_cache(true);
+        doc.push_message(&entry("old")).unwrap();
+        doc.read_entries_shared().unwrap();
+        assert_eq!(doc.entries_cached(),1);
+        doc.rewind(&[entry("old")],0,&[entry("edited")],None,"edit").unwrap();
+        assert_eq!(doc.entries_cached(),0);
     }
 
     #[test]

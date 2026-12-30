@@ -635,7 +635,9 @@ impl GitHubCli {
         self.graphql(query,variables,false).await
     }
 
-    async fn graphql(&self, query: &str, variables: serde_json::Value, poll: bool) -> PrResult {
+    async fn graphql_output(&self, query: &str, variables: serde_json::Value, poll: bool)
+        -> Result<ProcessOutput, ChangeRequestError>
+    {
         let mut args = vec!["api".into(), "graphql".into(), "--input".into(), "-".into()];
         if poll { args.push("--include".into()); }
         let output = self
@@ -652,6 +654,35 @@ impl GitHubCli {
             .await
             .map_err(classify_run_error)?;
         if poll { note_limit(&output); }
+        Ok(output)
+    }
+
+    pub(crate) async fn poll_collaborators(&self, query: &str, variables: serde_json::Value)
+        -> Result<Option<serde_json::Value>, ChangeRequestError>
+    {
+        if self.polling_paused() { return Err(ChangeRequestError::RateLimited) }
+        let output = self.graphql_output(query,variables,true).await?;
+        // gh can exit nonzero for a GraphQL error even on HTTP 200. Only
+        // an explicit denial of this field permits the association fallback.
+        let (headers,body) = split_headers(&output.stdout);
+        if !output.stdout_truncated && !self.polling_paused()
+            && matches!(headers.split_whitespace().nth(1),None | Some("200" | "403"))
+            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(body)
+            && let Some(errors) = value["errors"].as_array()
+            && !errors.is_empty() && errors.iter().all(|e|
+                e["path"][0] == "repository" && e["path"][1] == "collaborators"
+                && (e["type"] == "FORBIDDEN" || e["extensions"]["code"] == "FORBIDDEN"))
+        {
+            return Ok(None);
+        }
+        self.graphql_result(output,true).map(Some)
+    }
+
+    async fn graphql(&self, query: &str, variables: serde_json::Value, poll: bool) -> PrResult {
+        self.graphql_result(self.graphql_output(query,variables,poll).await?,poll)
+    }
+
+    fn graphql_result(&self, output: ProcessOutput, poll: bool) -> PrResult {
         if !output.success {
             if poll && self.polling_paused() { return Err(ChangeRequestError::RateLimited) }
             return Err(classify_github_failure(&output.stderr));

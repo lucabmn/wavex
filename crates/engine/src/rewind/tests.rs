@@ -16,6 +16,7 @@ fn fixture() -> (tempfile::TempDir, crate::EngineCore, Service, Arc<ChatDocHandl
         .unwrap();
     let service = Service {
         docs: core.doc_host.clone(),
+        routines: Some(core.routines.clone()),
         sessions: core.sessions.clone(),
         workspace: core.workspace.clone(),
     };
@@ -168,6 +169,16 @@ async fn rewind_keeps_attachments_unless_the_person_replaces_them() {
 async fn rewind_restart_reopens_durable_decision_and_undo_record() {
     for committed in [false, true] {
         let (tmp, core, s, h) = fixture();
+        let routine = serde_json::from_value(json!({
+            "id":"daily","agentId":"worker","title":"Check","prompt":"Report",
+            "schedule":{"kind":"every","minutes":5},"createdAt":"2026-01-01T00:00:00Z"
+        })).unwrap();
+        let routine = core.routines.save(routine,&chrono::Utc::now()).unwrap();
+        core.routines.fire_manual(&routine.id,|_,id| {
+            let message = format!("routine-{id}");
+            h.write_user_message(&message,"run",3).unwrap();
+            Ok(Some(("chat".into(),message)))
+        }).unwrap();
         let root = tmp.path().join("repo");
         fs::create_dir(&root).unwrap();
         let intent = Intent {
@@ -177,7 +188,7 @@ async fn rewind_restart_reopens_durable_decision_and_undo_record() {
             start: 1,
             edited: id(),
             undo: false,
-            removed: vec![],
+            removed: vec![read(&h).unwrap()[2].id.clone()],
             frontier: vec![],
             taken_back: None,
             at: now(),
@@ -206,10 +217,16 @@ async fn rewind_restart_reopens_durable_decision_and_undo_record() {
         .unwrap();
         let s = Service {
             docs: next.doc_host.clone(),
+            routines: Some(next.routines.clone()),
             sessions: next.sessions.clone(),
             workspace: next.workspace.clone(),
         };
         let h = s.docs.open("chat").unwrap();
+        if committed {
+            // Recover must retire the order even when the process stopped
+            // immediately after persisting the cut and before complete().
+            assert_eq!(next.routines.runs(&routine.id,None,1)[0]["status"],"done");
+        }
         assert_eq!(root.join("added").exists(), !committed);
         assert!(!s.docs.rewinds().path("chat", "pending").exists());
         if committed {

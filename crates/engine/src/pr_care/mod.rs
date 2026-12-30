@@ -74,7 +74,7 @@ pub(crate) struct Link {
     seen: BTreeSet<String>,
     pending: Vec<Event>,
     wake_id: Option<String>,
-    wake_count: usize,
+    wake_events: Vec<String>,
     recheck: bool,
     first_failure: Option<i64>,
     due: i64,
@@ -85,12 +85,16 @@ pub(crate) struct Link {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Event {
+    #[serde(default = "event_id")]
+    id: String,
     reason: String,
     body: String,
     at: i64,
     context: bool,
     head: String,
 }
+
+fn event_id() -> String { uuid::Uuid::new_v4().to_string() }
 
 impl Link {
     fn mode(&self, defaults: &Value) -> &str {
@@ -130,13 +134,13 @@ impl Link {
         };
         if self.pending.len() >= 500 {
             if self.pending.len() == 500 {
-                self.pending.push(Event { reason:reason.into(), body:"More events exceeded the local backlog. Check the PR for remaining changes.".into(),
+                self.pending.push(Event { id:event_id(), reason:reason.into(), body:"More events exceeded the local backlog. Check the PR for remaining changes.".into(),
                     at, context, head:String::new() });
             }
             return;
         }
         self.pending.push(Event {
-            reason: reason.into(), body: cap(&body, 3500), at, context,
+            id: event_id(), reason: reason.into(), body: cap(&body, 3500), at, context,
             head: string(&self.pr,"headSha").to_owned(),
         });
     }
@@ -157,15 +161,37 @@ impl Link {
         });
     }
 
+    fn claimed(&self) -> bool {
+        self.wake_id.is_some() && self.pending.iter().any(|e| !e.context && self.wake_events.contains(&e.id))
+    }
+
+    fn claim(&mut self) -> String {
+        if !self.claimed() {
+            self.wake_events = self.pending.iter().filter(|e| !e.context)
+                .take(self.batch_size(false)).map(|e| e.id.clone()).collect();
+            self.wake_id = Some(format!("pr-care-{}",uuid::Uuid::new_v4()));
+        }
+        self.wake_id.clone().unwrap()
+    }
+
+    fn acknowledge(&mut self, message: &str) -> bool {
+        if self.wake_id.as_deref() != Some(message) { return false }
+        self.pending.retain(|e| !self.wake_events.contains(&e.id));
+        self.wake_id = None;
+        self.wake_events.clear();
+        true
+    }
+
     fn message(&self, context: bool) -> Option<String> {
+        let claimed = !context && self.claimed();
         let events: Vec<_> = self.pending.iter().filter(|e| e.context == context).collect();
-        let first = events.first()?;
+        let first = events.iter().find(|e| !claimed || self.wake_events.contains(&e.id))?;
         let repo = string(&self.pr,"repo");
         let number = self.pr["number"].as_u64()?;
-        let n = if !context && self.wake_id.is_some() && self.wake_count != 0 {
-            self.wake_count.min(events.len())
-        } else { self.batch_size(context) };
-        let mut data = events.iter().take(n).map(|e| format!("{}: {}", e.reason, e.body)).collect::<Vec<_>>().join("\n");
+        let page: Vec<_> = events.iter().filter(|e| !claimed || self.wake_events.contains(&e.id))
+            .take(if claimed { events.len() } else { self.batch_size(context) }).collect();
+        let n = page.len();
+        let mut data = page.iter().map(|e| format!("{}: {}", e.reason, e.body)).collect::<Vec<_>>().join("\n");
         if events.len() > n { data.push_str(&format!("\n{} more events follow.",events.len()-n)); }
         let branch = string(&self.pr,"headRef");
         let body = quote(&format!("PR branch: {branch}\n{data}"));
@@ -187,12 +213,13 @@ struct Data {
     guides: Vec<Value>,
     locations: HashMap<String,Value>,
     reviewed: HashMap<String,String>,
+    review_stops: Vec<Value>,
 }
 
 impl Default for Data {
     fn default() -> Self {
         Self { defaults: settings(), links: Default::default(), projects: Default::default(),
-            reviews: vec![], guides: vec![], locations: Default::default(), reviewed: Default::default() }
+            reviews: vec![], guides: vec![], locations: Default::default(), reviewed: Default::default(), review_stops: vec![] }
     }
 }
 
@@ -201,18 +228,28 @@ impl Data {
         let head = string(row,"headSha");
         if row["state"] == "done" && !head.is_empty() {
             self.reviewed.insert(format!("{project}:{}",row["target"]),head.into());
+        } else if row["trigger"] == "auto" && matches!(string(row,"state"),"failed"|"cancelled") {
+            // Keep only the retry decision, independently of the 80 full reports.
+            if self.review_stops.iter().any(|r| r["id"] == row["id"]) { return }
+            self.review_stops.insert(0,json!({
+                "id":row["id"],"project":project,"target":row["target"],"headSha":head,
+                "state":row["state"],"startedAt":row["startedAt"]
+            }));
+            self.review_stops.truncate(2048);
         }
     }
 
     /// Whether an automatic review of this commit should not start again: the
     /// person cancelled it, or it failed three times. Without this, a reviewer
     /// that can't run would be started every few minutes for good.
-    fn review_given_up(&self, target: &Value, head: &str, once: bool, at: i64) -> bool {
+    fn review_given_up(&self, project: &str, target: &Value, head: &str, once: bool, at: i64) -> bool {
         let mut failed = 0;
-        for r in self.reviews.iter().filter(|r| r["trigger"] == "auto" && r["target"] == *target) {
+        for r in self.review_stops.iter().filter(|r| r["project"] == project && r["target"] == *target) {
             let seen = string(r,"headSha");
             // One that ended before it knew its commit counts for a day.
-            let same = seen == head || (seen.is_empty() && at-r["startedAt"].as_i64().unwrap_or(0) < 86_400_000);
+            let same = if seen.is_empty() {
+                at.saturating_sub(r["startedAt"].as_i64().unwrap_or(0)) < 86_400_000
+            } else { seen == head };
             match string(r,"state") {
                 "cancelled" if same || once => return true,
                 "failed" if same => failed += 1,
@@ -331,6 +368,15 @@ impl Care {
                 row["finishedAt"] = json!(now());
             }
         }
+        // Also seed older stores and interrupted reviews.
+        for i in (0..data.reviews.len()).rev() {
+            let row = &data.reviews[i];
+            if row["trigger"] == "auto" && matches!(string(row,"state"),"failed"|"cancelled")
+                && let Some(project) = data.locations.get(string(row,"id")).and_then(|v| v["projectId"].as_str())
+            {
+                data.record_review(&project.to_owned(),&row.clone());
+            }
+        }
         let care = Self { file, changes: watch::channel(0).0, inner: Arc::new(Mutex::new(Runtime { data, ..Default::default() })) };
         if interrupted { care.update(|_| Ok(())).map_err(std::io::Error::other)?; }
         Ok(care)
@@ -352,16 +398,14 @@ impl Care {
         Ok(result)
     }
 
-    pub(crate) fn rewind(&self, id: &str) -> Result<()> {
+    pub(crate) fn rewind(&self, id: &str, removed: &[String]) -> Result<()> {
         if !self.lock().data.links.contains_key(id) { return Ok(()) }
         self.update(|data| {
             if let Some(link) = data.links.get_mut(id) {
-                link.pending.clear();
-                link.wake_id = None;
+                for message in removed {
+                    if link.acknowledge(message) { break }
+                }
                 link.wakes = 0;
-                link.first_failure = None;
-                link.catch_up = false;
-                link.since = now();
             }
             Ok(())
         })

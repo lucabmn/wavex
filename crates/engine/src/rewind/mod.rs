@@ -207,6 +207,7 @@ fn check_undo(intent: &Intent, entries: &[Entry], earlier: &str, token: Option<S
 #[derive(Clone)]
 pub(crate) struct Service {
     pub docs: DocHost,
+    pub routines: Option<crate::routines::Routines>,
     pub sessions: SessionsEngine,
     pub workspace: WorkspaceHost,
 }
@@ -549,9 +550,12 @@ impl Service {
         *lock(&store.generations).entry(chat.clone()).or_default() += 1;
         // Invalidate queued continuations even when a disk write fails.
         let goal = self.sessions.goals().map_or(Ok(()), |g| g.rewind(chat, &intent.removed));
-        let forgotten = self.sessions.forget_rewound_turn(chat, &intent.children);
+        let forgotten = self.sessions.forget_rewound_turn(chat, &intent.children, &intent.removed);
         let held = self.docs.hold_rewind_queue(handle, &intent.queued).map_err(error);
         self.docs.persist_fork(handle).map_err(error)?;
+        if let Some(routines) = &self.routines {
+            routines.rewind(chat, &intent.removed)?;
+        }
         goal?;
         forgotten?;
         held?;

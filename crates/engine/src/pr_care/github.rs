@@ -71,6 +71,8 @@ pub(crate) async fn query_repository(gh: &GitHubCli, repo: &str, fields: &str, f
 mod pages;
 
 type Writers = HashMap<String,bool>;
+// Whoever stands beyond the last page read counts as unable to write.
+const PAGES: usize = 20;
 
 async fn permissions(gh:&GitHubCli, repo:&str) -> std::result::Result<Option<Writers>,ChangeRequestError> {
     type Cache = Mutex<HashMap<String,(std::time::Instant,Option<Writers>)>>;
@@ -82,26 +84,33 @@ async fn permissions(gh:&GitHubCli, repo:&str) -> std::result::Result<Option<Wri
     let (owner,name) = repo.split_once('/').ok_or(ChangeRequestError::UnsupportedRepository)?;
     let mut cursor = Value::Null;
     let mut rights = None;
-    for _ in 0..5 {
-        let page = gh.poll_request("query($owner:String!,$name:String!,$cursor:String) {
+    for page_index in 0..PAGES {
+        let page = gh.poll_collaborators("query($owner:String!,$name:String!,$cursor:String) {
             repository(owner:$owner,name:$name) { collaborators(first:100,after:$cursor) {
             edges { permission node { id } } pageInfo { endCursor hasNextPage } } } }",
-            json!({"owner":owner,"name":name,"cursor":cursor})).await;
-        let page = match page {
-            Err(ChangeRequestError::RateLimited) => return Err(ChangeRequestError::RateLimited),
-            Err(_) => break,
-            Ok(v) => v,
+            json!({"owner":owner,"name":name,"cursor":cursor})).await
+            .map_err(|_| ChangeRequestError::RateLimited)?;
+        let Some(page) = page else {
+            if page_index == 0 { break }
+            return Err(ChangeRequestError::RateLimited);
         };
         let list = &page["data"]["repository"]["collaborators"];
-        let Some(edges) = list["edges"].as_array() else { break };
+        let edges = list["edges"].as_array().ok_or(ChangeRequestError::RateLimited)?;
         let map = rights.get_or_insert_with(Writers::new);
         for edge in edges {
-            if let Some(id) = edge["node"]["id"].as_str() {
-                map.insert(id.into(),matches!(string(edge,"permission"),"ADMIN"|"MAINTAIN"|"WRITE"));
-            }
+            let id = edge["node"]["id"].as_str().ok_or(ChangeRequestError::RateLimited)?;
+            let permission = edge["permission"].as_str().ok_or(ChangeRequestError::RateLimited)?;
+            map.insert(id.into(),matches!(permission,"ADMIN"|"MAINTAIN"|"WRITE"));
         }
-        if list["pageInfo"]["hasNextPage"] != true { break }
-        cursor = list["pageInfo"]["endCursor"].clone();
+        match list["pageInfo"]["hasNextPage"].as_bool() {
+            Some(false) => break,
+            Some(true) => {
+                let next = string(&list["pageInfo"],"endCursor");
+                if next.is_empty() { return Err(ChangeRequestError::RateLimited) }
+                cursor = json!(next);
+            }
+            _ => return Err(ChangeRequestError::RateLimited),
+        }
     }
     let mut cache = CACHE.lock().unwrap();
     cache.retain(|_,(t,_)| t.elapsed().as_secs()<600);
@@ -123,6 +132,26 @@ fn annotate(value: &mut Value, writers: Option<&Writers>) {
         }
         _ => {}
     }
+}
+
+#[tokio::test]
+async fn incomplete_permissions_never_enable_or_cache_the_association_fallback() {
+    let repo = "example/retry";
+    for response in [
+        json!({"errors":[{"type":"INTERNAL"}]}),
+        json!({"data":{"repository":{"collaborators":{"edges":[],"pageInfo":{"hasNextPage":true}}}}}),
+    ] {
+        let gh = GitHubCli::for_test_response(response);
+        assert!(matches!(permissions(&gh,repo).await,Err(ChangeRequestError::RateLimited)));
+    }
+    let gh = GitHubCli::for_test_response(json!({"data":{"repository":{"collaborators":{
+        "edges":[],"pageInfo":{"hasNextPage":false}
+    }}}}));
+    assert!(permissions(&gh,repo).await.unwrap().unwrap().is_empty());
+    let gh = GitHubCli::for_test_response(json!({"errors":[{
+        "type":"FORBIDDEN","path":["repository","collaborators","edges",0,"permission"]
+    }]}));
+    assert!(permissions(&gh,"example/denied").await.unwrap().is_none());
 }
 
 #[test]
@@ -580,25 +609,22 @@ impl Service {
             if l.recheck || l.pr != *expected || l.mode(&data.defaults) != "on" || l.reason(&data.defaults).is_some() {
                 return Err("Paused".into());
             }
-            let first = l.pending.iter().find(|e| !e.context).ok_or("Empty")?;
+            let message = l.claim();
+            let first = l.pending.iter().find(|e| !e.context && l.wake_events.contains(&e.id)).ok_or("Empty")?;
             if at - first.at < 12_000 { return Err("Settling".into()) }
             let reason = first.reason.clone();
             let body = l.message(false).ok_or("Empty")?;
-            if l.wake_id.is_none() || l.wake_count == 0 { l.wake_count = l.batch_size(false); }
-            let message = l.wake_id.get_or_insert_with(|| format!("pr-care-{}",uuid::Uuid::new_v4())).clone();
-            Ok((message,body,reason,l.wake_count))
+            Ok((message,body,reason))
         };
-        let existing = self.care.lock().data.links.get(id).is_some_and(|l| l.wake_id.is_some());
+        let existing = self.care.lock().data.links.get(id).is_some_and(Link::claimed);
         let order = if existing { claim(&mut self.care.lock().data) } else { self.care.update(claim) };
-        let Ok((message,body,reason,count)) = order else { return };
+        let Ok((message,body,reason)) = order else { return };
         if matches!(self.docs.deliver_wake(id,&message,&body,generation).await,Ok(true))
             && self.docs.open(id).is_ok_and(|handle| handle.saved_receipt(&message))
         {
             let _ = self.care.update(|data| {
                 let l = data.links.get_mut(id).ok_or("No link")?;
-                if l.wake_id.as_ref() == Some(&message) {
-                    l.wake_id = None;
-                    l.consume(false,count);
+                if l.acknowledge(&message) {
                     l.wakes += 1;
                     l.last = json!({"at":at,"reason":reason});
                 }

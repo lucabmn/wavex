@@ -3909,6 +3909,7 @@ impl RpcService for EngineRpc {
         }
         if crate::rewind::handles(method) {
             let service = crate::rewind::Service {
+                routines: self.routines.clone(),
                 docs:self.doc_host.clone(), workspace:self.workspace.clone(), sessions:self.sessions.clone(),
             };
             let method = method.to_owned();

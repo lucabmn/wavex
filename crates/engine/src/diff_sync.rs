@@ -1259,6 +1259,8 @@ pub async fn capture_diff_against(
         let mut args: Vec<&str> = options.into_iter().collect();
         args.push(base);
         args.push("--");
+        args.push(":(exclude,glob)**/.wavex-copy-*");
+        args.push(":(exclude,glob)**/.wavex-copy-*/**");
         args.extend(exclude.iter().map(String::as_str));
         args
     };
@@ -1436,7 +1438,7 @@ pub async fn capture_diff_against(
     })
 }
 
-fn status_paths(status: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+fn status_paths(status: &[u8], private: &[String]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let records: Vec<&[u8]> = status
         .split(|byte| *byte == 0)
         .filter(|record| !record.is_empty())
@@ -1465,6 +1467,11 @@ fn status_paths(status: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
             i += 1;
         }
     }
+    // A rename has two independent paths, either of which may be private.
+    let visible = |path: &Vec<u8>| std::str::from_utf8(path)
+        .is_ok_and(|p| !crate::environment::excluded(private, p));
+    tracked.retain(visible);
+    untracked.retain(visible);
     tracked.sort();
     tracked.dedup();
     untracked.sort();
@@ -1596,7 +1603,7 @@ pub async fn discard_working_tree(
             "cannot safely discard a truncated working-tree status".into(),
         ));
     }
-    let (tracked, untracked) = status_paths(&status.stdout);
+    let (tracked, untracked) = status_paths(&status.stdout, &crate::environment::private_files(root)?);
     let is_directory = |path: &Vec<u8>| {
         std::fs::symlink_metadata(root.join(PathBuf::from(path_argument(path))))
             .is_ok_and(|metadata| metadata.is_dir())
@@ -1936,6 +1943,47 @@ mod watch_budget_tests {
         ] {
             assert!(is_checkout_change(&notify::Event::new(kind)), "{kind:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn discard_preserves_hidden_files_and_their_parent() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        fs::create_dir_all(root.join("dir")).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init","-q"]);
+        for name in ["tracked","dir/.wavex-copy-temp","visible"] {
+            fs::write(root.join(name),"original").unwrap();
+        }
+        git(&["add","."]);
+        git(&["-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","initial"]);
+        fs::write(root.join(".git/wavex-private-files"),r#"["tracked","dir/private"]"#).unwrap();
+        for name in ["tracked","dir/.wavex-copy-temp","dir/private","dir/.wavex-copy-new","visible","dir/extra"] {
+            fs::write(root.join(name),"changed").unwrap();
+        }
+        let repos = super::Repos::with_worktrees_root(temp.path(),"test",temp.path().join("trees"));
+        let diff = super::capture_diff(&repos,&root).await.unwrap();
+        assert_eq!(diff.files.len(),2);
+        super::discard_working_tree(&repos,&root,&diff.checksum).await.unwrap();
+        assert_eq!(fs::read_to_string(root.join("visible")).unwrap(),"original");
+        assert!(!root.join("dir/extra").exists());
+        for name in ["tracked","dir/.wavex-copy-temp","dir/private","dir/.wavex-copy-new"] {
+            assert_eq!(fs::read_to_string(root.join(name)).unwrap(),"changed");
+        }
+    }
+
+    #[test]
+    fn discard_filters_private_paths_on_both_sides_of_renames_and_before_clean() {
+        let (tracked, untracked) = super::status_paths(
+            b"R  visible\0.env\0R  token\0old\0 M .ENV\0 M .wavex-copy-1\0?? dir/.wavex-copy-2/a\0?? token\0?? ok\0",
+            &[".env".into(), "token".into()],
+        );
+        assert_eq!(tracked, [b"old".to_vec(), b"visible".to_vec()]);
+        assert_eq!(untracked, [b"ok".to_vec()]);
     }
 
     #[test]
