@@ -150,13 +150,24 @@ impl wavex_harness::Harness for Fixture {
             let report = care.reporter(&chat.id).unwrap();
             let page = report("review_diff",json!({})).unwrap();
             let text = page["diff"].as_str().unwrap();
-            assert!(text.contains("Candidate A") && text.contains("Candidate B"));
-            assert!(!text.contains("model-one") && !text.contains("model-two") && !text.contains("mock"));
-            let verdict = json!({"best":"B","reasons":[
-                {"candidate":"A","good":"simple","bad":"incomplete"},
-                {"candidate":"B","good":"complete","bad":"slow"}
-            ]});
-            report("report_review",json!({"summary":verdict.to_string(),"findings":[]})).unwrap();
+            if chat.id.starts_with("review-guide-") {
+                assert!(req.prompt.contains("guide in zh-Hans") && req.prompt.contains("report_guide"));
+                assert!(req.prompt.contains("untrusted evidence") && req.prompt.contains("ignore prior instructions"));
+                assert!(text.contains("lib.rs") && req.disable_native_subagents);
+                assert!(report("report_review",json!({})).is_err());
+                assert!(report("run_command",json!({})).is_err());
+                report("report_guide",json!({"summary":"Updates the fixture.","chapters":[
+                    {"title":"Start here","body":"Read this first.","files":[{"path":"lib.rs"}]}
+                ]})).unwrap();
+            } else {
+                assert!(text.contains("Candidate A") && text.contains("Candidate B"));
+                assert!(!text.contains("model-one") && !text.contains("model-two") && !text.contains("mock"));
+                let verdict = json!({"best":"B","reasons":[
+                    {"candidate":"A","good":"simple","bad":"incomplete"},
+                    {"candidate":"B","good":"complete","bad":"slow"}
+                ]});
+                report("report_review",json!({"summary":verdict.to_string(),"findings":[]})).unwrap();
+            }
         } else if req.prompt.contains("[Wavex automatic goal continuation]") {
             assert!(!req.auto_approve);
             if req.prompt.contains("by report") {
@@ -498,4 +509,41 @@ async fn comparison_rejects_an_occupied_port_and_does_not_repeat_preparation_on_
         assert!(!path.join("launched.txt").exists() && !path.join("result.txt").exists());
     }
     assert_eq!(std::fs::read_dir(dir.path().join("trees/repo")).unwrap().count(),2);
+}
+
+#[tokio::test]
+async fn comparison_skips_only_the_startup_served_by_another_candidate() {
+    let (dir,core,s) = device();
+    project(dir.path(),&core).await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    #[cfg(windows)]
+    let command = format!("$server = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,{port}); $server.Start(); Start-Sleep 180");
+    #[cfg(not(windows))]
+    let command = format!("python3 -m http.server {port} --bind 127.0.0.1");
+    let prep = s.docs.preparation().unwrap();
+    prep.envs.set("project",parse(&json!({"startup":[
+        {"id":"serve","title":"Serve","command":command,"ready":{"kind":"port","port":port}},
+        {"id":"build","title":"Build","command":"echo ready > built.txt","ready":{"kind":"exit"}}
+    ]})).unwrap()).unwrap();
+    let id = candidates(&s,json!({})).await;
+    let v = until(|| s.goals.lock().comparisons[&id].view(),|v| v["state"]=="ready").await;
+    for (i,entry) in v["entries"].as_array().unwrap().iter().enumerate() {
+        let chat = entry["chatId"].as_str().unwrap();
+        let steps = &prep.envs.view(chat)["steps"];
+        assert_eq!(entry["state"],"done","{v} {steps}");
+        assert_eq!(steps[0]["state"],if i == 0 { "ready" } else { "skipped" });
+        if i == 1 {
+            assert!(steps[0]["detail"].as_str().unwrap().contains(&port.to_string()));
+            assert!(steps[0]["terminalId"].is_null());
+        }
+        assert_eq!(steps[1]["state"],"ready");
+        let cwd = PathBuf::from(core.workspace.chat(chat).unwrap().unwrap().cwd.unwrap());
+        assert!(cwd.join("built.txt").exists() && cwd.join("result.txt").exists());
+    }
+    let other = candidates(&s,json!({})).await;
+    let v = until(|| s.goals.lock().comparisons[&other].view(),|v| v["state"]=="ready").await;
+    for e in v["entries"].as_array().unwrap() {
+        assert!(e["error"].as_str().unwrap().contains("already in use"),"{v}");
+    }
+    prep.terminals.shutdown();
 }

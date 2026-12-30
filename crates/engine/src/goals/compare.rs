@@ -188,6 +188,13 @@ impl Comparison {
 }
 
 impl Goals {
+    pub(crate) fn other_candidates(&self, chat: &str) -> Vec<String> {
+        let data = self.lock();
+        let Some(row) = data.comparisons.values().find(|r| r.entries.iter().any(|e| e.chat == chat))
+            else { return Vec::new() };
+        row.entries.iter().filter(|e| e.chat != chat).map(|e| e.chat.clone()).collect()
+    }
+
     fn comparison(&self, id: &str) -> Result<Comparison> {
         self.lock().comparisons.get(id).cloned().ok_or("Unknown comparison.".into())
     }
