@@ -45,6 +45,7 @@ pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
 pub mod doc_host;
+mod environment;
 mod fs_watch;
 mod git_tree;
 pub mod harness_updates;
@@ -302,6 +303,10 @@ impl EngineCore {
                 edge: edge.clone(),
             },
         );
+        let terminals = Terminals::new();
+        let project_actions = ProjectActionsStore::open(profile.store_root())?;
+        doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
+        doc_host.set_environments(environment::Environments::open(profile.store_root())?);
         let box_project = wavex_proto::is_sandbox_device(&device_id) && runner::session().is_some();
         if box_project { doc_host.hold_work(); }
         let holds_work = wavex_update::transaction::in_trial() || wake_update::armed();
@@ -449,7 +454,8 @@ impl EngineCore {
                 })
             }),
         );
-        let terminals = Terminals::new();
+
+        if let Some(preparation) = doc_host.preparation() { preparation.follow(&workspace); }
         sessions.track_terminal_activity(terminals.clone(), workspace.clone());
         delegation::Supervisor {
             tasks: sessions.delegations(),
@@ -485,8 +491,7 @@ impl EngineCore {
         );
         let commands = commands::Commands::default();
         commands.follow_chats(workspace.watch_chats());
-        let project_actions = ProjectActionsStore::open(profile.store_root())?;
-        doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
+
         let previews = wavex_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
             device_id.clone(),

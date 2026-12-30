@@ -108,6 +108,16 @@ pub mod methods {
     pub const DELETE_ROUTINE: &str = "DeleteRoutine";
     /// Fires a routine now, whatever its schedule says.
     pub const RUN_ROUTINE: &str = "RunRoutine";
+
+    // Routine history, GitHub triggers and device-local worktree preparation.
+    pub const LIST_ROUTINE_RUNS: &str = "ListRoutineRuns";
+    pub const WATCH_ROUTINE_RUNS: &str = "WatchRoutineRuns";
+    pub const CHECK_ROUTINE_TRIGGER: &str = "CheckRoutineTrigger";
+    pub const GET_PROJECT_ENVIRONMENT: &str = "GetProjectEnvironment";
+    pub const SET_PROJECT_ENVIRONMENT: &str = "SetProjectEnvironment";
+    pub const SUGGEST_PROJECT_ENVIRONMENT: &str = "SuggestProjectEnvironment";
+    pub const WATCH_CHAT_ENVIRONMENT: &str = "WatchChatEnvironment";
+    pub const RESOLVE_CHAT_ENVIRONMENT: &str = "ResolveChatEnvironment";
     /// Archives an agent's main chat and starts a new one it carries on in
     /// (`{ agentId }`); answers `{ agent, mainChatId, previousChatId }`. Done
     /// on the agent's home device, asked from any of the person's own; never
