@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod capabilities {
+    pub const CHAT_MOVE_V1: &str = "chat-move-v1";
     pub const COMPOSER_REFERENCES_V1: &str = "composer-references-v1";
     pub const MESSAGE_QUEUE_V1: &str = "message-queue-v1";
     pub const MESSAGE_QUEUE_ACTIONS_V1: &str = "message-queue-actions-v1";
@@ -59,6 +60,7 @@ pub mod capabilities {
     pub const DEVICE_PORTS_V1: &str = "device-ports-v1";
 
     pub const CURRENT: &[&str] = &[
+        CHAT_MOVE_V1,
         COMPOSER_REFERENCES_V1,
         MESSAGE_QUEUE_V1,
         MESSAGE_QUEUE_ACTIONS_V1,

@@ -760,8 +760,8 @@ pub struct ChatDocHandle {
     transcript_history: Arc<Mutex<crate::transcript_history::TranscriptHistory>>,
     queue_tx: watch::Sender<Vec<QueuedMessage>>,
     changes: watch::Receiver<u64>,
-    drain_lock: tokio::sync::Mutex<()>,
-    command_drain_lock: tokio::sync::Mutex<()>,
+    pub(crate) drain_lock: tokio::sync::Mutex<()>,
+    pub(crate) command_drain_lock: tokio::sync::Mutex<()>,
     steered_rows: Mutex<Vec<String>>,
     held_sends: Mutex<HashMap<String, wavex_proto::RunRequest>>,
     stopped_by: Mutex<Option<String>>,
@@ -880,13 +880,17 @@ impl Drop for ChatDocHandle {
     }
 }
 
+pub(crate) fn provider_switch_id(id: &str) -> bool {
+    !id.starts_with("move:") && !id.starts_with("limit:")
+}
+
 pub(crate) fn latest_switch(
     entries: &[impl std::borrow::Borrow<SessionMessageEntry>],
 ) -> Option<Option<HarnessId>> {
     for entry in entries.iter().rev().map(std::borrow::Borrow::borrow) {
         for part in &entry.parts {
             match part {
-                MessagePart::Switch { to_harness, .. } => {
+                MessagePart::Switch { id, to_harness, .. } if provider_switch_id(id) => {
                     return Some(to_harness.as_deref().and_then(HarnessId::from_slug));
                 }
                 MessagePart::Fork { .. } => return None,
@@ -1120,6 +1124,10 @@ impl ChatDocHandle {
             .count();
         steered.push(id.to_string());
         Ok(slot)
+    }
+
+    pub(crate) fn move_held(&self) -> Vec<String> {
+        lock(&self.stopped_rows).iter().cloned().collect()
     }
 
     fn publish_queue(&self) {
@@ -4237,6 +4245,25 @@ impl DocHost {
         }
     }
 
+    /// Planning must not open a chat, start sync or wake its queue.
+    pub(crate) fn move_queue(&self, id: &str) -> Result<Vec<QueuedMessage>, EngineError> {
+        if let Some(handle) = lock(&self.inner.handles).get(id).cloned() {
+            return Ok(handle.doc.read_queue()?);
+        }
+        let Some(snapshot) = self.inner.store.load_snapshot(id)? else { return Ok(vec![]); };
+        let doc = SessionDoc::from_doc(loro::LoroDoc::new());
+        doc.import(&snapshot).map_err(|e| EngineError::Other(e.to_string()))?;
+        Ok(doc.read_queue()?)
+    }
+
+    pub(crate) fn install_move_held(&self, id: &str, handle: &ChatDocHandle, held: Vec<String>) -> Result<(), EngineError> {
+        let ids = held.into_iter().collect();
+        self.save_stopped_rows(id, &ids)?;
+        *lock(&handle.stopped_rows) = ids;
+        handle.publish_queue();
+        Ok(())
+    }
+
     fn save_stopped_rows(&self, chat_id: &str, ids: &HashSet<String>) -> Result<(), EngineError> {
         let path = self.stopped_rows_path(chat_id);
         if ids.is_empty() {
@@ -4974,6 +5001,7 @@ impl DocHost {
             return;
         }
         let _drain = handle.drain_lock.lock().await;
+        if !self.is_host(&handle.chat_id) { return; }
         self.thaw_recovered_queue(handle, &sessions);
         self.resume_for_member(handle);
         if handle.queue_paused.load(Ordering::Acquire) {
@@ -6160,7 +6188,9 @@ impl DocHost {
         if self.is_guest_chat(chat_id) {
             return false;
         }
-        self.workspace().is_none_or(|ws| ws.is_host(chat_id))
+        self.workspace().is_none_or(|ws| ws.is_host(chat_id)
+            && !ws.moves().row(chat_id).is_some_and(|r| matches!(r.phase,
+                crate::chat_moves::Phase::Outgoing | crate::chat_moves::Phase::Cancelling)))
     }
 
     pub(crate) fn harness_for(&self, chat_id: &str) -> HarnessId {
@@ -6215,6 +6245,7 @@ impl DocHost {
         };
         let mut skipped: HashSet<String> = HashSet::new();
         loop {
+            if !self.is_host(&handle.chat_id) { return; }
             let commands = match handle.doc.read_commands() {
                 Ok(commands) => commands,
                 Err(err) => {

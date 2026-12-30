@@ -74,6 +74,11 @@ struct Saved {
     catalog: Vec<Model>,
 }
 
+pub(crate) fn known(root: &Path, harness: &dyn Harness) -> Option<Vec<Model>> {
+    let context = harness.model_context().ok()??;
+    read(&location(root, harness, &context), &context)
+}
+
 fn location(root: &Path, harness: &dyn Harness, context: &ModelContext) -> PathBuf {
     let id = serde_json::to_value(harness.id()).unwrap();
     root.join("model-catalogs")

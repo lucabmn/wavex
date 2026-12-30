@@ -94,7 +94,7 @@ fn is_upload_name(name: &str) -> bool {
 }
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
-const READ_CHUNK_BYTES: u64 = 45_000;
+pub(crate) const READ_CHUNK_BYTES: u64 = 45_000;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

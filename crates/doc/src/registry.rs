@@ -1843,6 +1843,26 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// Publish routing and its checkout in one registry operation. Leave
+    /// concurrently edited settings, title, read markers and project intact.
+    pub fn move_chat(&mut self, chat_id: &str, from: &str, to: &str, cwd: &str,
+                     branch: &str, checkout: &str) -> Result<bool, DocError> {
+        let Some(chat) = self.chat(chat_id)? else { return Ok(false); };
+        if chat.device_id == to {
+            return Ok(chat.cwd.as_deref() == Some(cwd) && chat.checkout_id.as_deref() == Some(checkout));
+        }
+        if chat.device_id != from || chat.agent_id.is_some() || chat.member_id.is_some() || self.guest.is_some() {
+            return Ok(false);
+        }
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([
+            ("deviceId", json!(to)), ("cwd", json!(cwd)), ("branch", json!(branch)),
+            ("checkoutId", json!(checkout)), ("sourceContext", Value::Null),
+            ("harnessSessionId", json!("")), ("harnessSessionCwd", json!(cwd)),
+            ("harnessSessionHarness", Value::Null),
+        ]))?;
+        Ok(true)
+    }
+
     pub fn set_chat_host(&mut self, chat_id: &str, device_id: &str) -> Result<bool, DocError> {
         if !self.row_exists(KIND_CHATS, chat_id) {
             return Ok(false);

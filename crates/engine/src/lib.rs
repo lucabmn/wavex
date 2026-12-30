@@ -31,6 +31,7 @@ pub mod change_requests;
 mod chat2_checkpoint;
 pub mod chat2_host;
 mod chat_persistence;
+mod chat_moves;
 mod cloud_accounts;
 mod cloud_agents;
 pub mod cloud_client;
@@ -843,6 +844,7 @@ impl EngineCore {
     }
 
     pub async fn shutdown(&self) {
+        self.workspace.moves().stop.cancel();
         self.cloud
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
