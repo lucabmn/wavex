@@ -96,6 +96,9 @@ pub mod methods {
     pub const SET_PR_CARE: &str = "SetPrCare";
     pub const GET_PR_CARE_SETTINGS: &str = "GetPrCareSettings";
     pub const SET_PR_CARE_SETTINGS: &str = "SetPrCareSettings";
+    pub const START_PR_GUIDE: &str = "StartPrGuide";
+    pub const CANCEL_PR_GUIDE: &str = "CancelPrGuide";
+    pub const WATCH_PR_GUIDE: &str = "WatchPrGuide";
     pub const START_REVIEW: &str = "StartReview";
     pub const CANCEL_REVIEW: &str = "CancelReview";
     pub const WATCH_REVIEWS: &str = "WatchReviews";

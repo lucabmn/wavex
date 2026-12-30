@@ -7073,7 +7073,8 @@ async fn drive_run(
     let reviewing = inner.care.get().is_some_and(|care| care.reviewing(&chat_id));
     if reviewing {
         if harness_id == HarnessId::ClaudeCode {
-            request.env.insert(wavex_harness::claude::REVIEW_ENV.into(), "1".into());
+            let mode = if chat_id.starts_with("review-guide-") { "guide" } else { "1" };
+            request.env.insert(wavex_harness::claude::REVIEW_ENV.into(), mode.into());
         }
         request.extra_mcp.clear();
         _extra_mcp_grants.clear();

@@ -139,6 +139,27 @@ fn device_schema() -> Value {
     json!({ "type": "string", "description": "Host device id or exact name. Omit for the local engine." })
 }
 
+fn guide_tool() -> ToolDef {
+    let line = json!({"type":"object","additionalProperties":false,"required":["start","end","side"],
+        "properties":{"start":{"type":"integer","minimum":1},"end":{"type":"integer","minimum":1},
+            "side":{"enum":["new","old"]}}});
+    let file = json!({"type":"object","additionalProperties":false,"required":["path"],
+        "properties":{"path":{"type":"string","minLength":1},"note":{"type":"string","description":"Aim for at most 200 characters."},
+            "lines":{"type":"array","items":line}}});
+    let chapter = json!({"type":"object","additionalProperties":false,"required":["title","body","files"],
+        "properties":{"title":{"type":"string","minLength":1,"description":"Aim for at most 80 characters."},
+            "body":{"type":"string","description":"Aim for at most 1200 characters."},"risk":{"enum":["low","medium","high"]},
+            "files":{"type":"array","minItems":1,"items":file}}});
+    ToolDef {
+        name: "report_guide",
+        description: "Submit the reading guide once. Cover every changed path once, in reading order. Use plain text with inline code only.",
+        input_schema: json!({"type":"object","required":["summary","chapters"],"additionalProperties":false,
+            "properties":{"summary":{"type":"string","minLength":1,"description":"Explain what changed and why in 1 to 3 sentences, up to 4000 characters."},
+                "chapters":{"type":"array","minItems":1,"maxItems":12,"items":chapter},
+                "checks":{"type":"array","description":"Suggest up to 5 checks, each up to 1200 characters.","items":{"type":"string"}}}}),
+    }
+}
+
 fn catalog() -> Vec<ToolDef> {
     let mut tools = vec![
         ToolDef {
@@ -1229,6 +1250,14 @@ impl Tools {
         Ok(args)
     }
 
+    fn report_name(&self) -> &'static str {
+        if self.wavex.origin().chat_id.as_deref().is_some_and(|id| id.starts_with("review-guide-")) {
+            "report_guide"
+        } else {
+            "report_review"
+        }
+    }
+
     pub async fn list_for_mcp(&self, full_override: bool) -> Vec<ListedTool> {
         self.list_for_mcp_with_source(full_override, None)
             .await
@@ -1247,7 +1276,9 @@ impl Tools {
                 input_schema: json!({"type":"object","properties":{
                     "file":{"type":"string"},"offset":{"type":"integer","minimum":0}
                 }}),
-            }), ListedTool::from(ToolDef {
+            }), ListedTool::from(if self.report_name() == "report_guide" {
+                guide_tool()
+            } else { ToolDef {
                 name: "report_review",
                 description: "Submit the final review once. Use paths relative to the repository and changed line numbers.",
                 input_schema: json!({"type":"object","required":["summary","findings"],"properties":{
@@ -1262,7 +1293,7 @@ impl Tools {
                         }
                     }}
                 }}),
-            })]);
+            } })]);
         }
         if full_override
             && !self.notify_authenticated_dispatch("wavex", "tool.list", None, true, peer_pid)
@@ -1288,7 +1319,7 @@ impl Tools {
     }
 
     pub fn has(&self, name: &str) -> bool {
-        if self.reporter.is_some() { return matches!(name, "report_review" | "review_diff") }
+        if self.reporter.is_some() { return name == "review_diff" || name == self.report_name() }
         matches!(name, WAVEX_DISCOVER | WAVEX_CALL) || self.list().iter().any(|t| t.name == name)
     }
 
@@ -1304,8 +1335,8 @@ impl Tools {
         peer_pid: Option<u32>,
     ) -> Result<ToolOutcome, String> {
         if let Some(report) = &self.reporter {
-            if !matches!(name, "report_review" | "review_diff") || !self.notify_authenticated_dispatch("wavex", name, None, from_cli, peer_pid) {
-                return Err("Only review_diff and report_review are available in this review".into());
+            if !self.has(name) || !self.notify_authenticated_dispatch("wavex", name, None, from_cli, peer_pid) {
+                return Err(format!("Only review_diff and {} are available in this review", self.report_name()));
             }
             return report(name, args).map(ToolOutcome::Value);
         }
@@ -2959,6 +2990,33 @@ mod tests {
     fn tools(world: Arc<World>, origin: Origin) -> Tools {
         let client = memory_client(world);
         Tools::new(Arc::new(Wavex::with_client(client, origin)))
+    }
+
+    #[tokio::test]
+    async fn guides_expose_only_the_diff_and_their_own_report() {
+        for (chat,allowed,other) in [("review-guide-1","report_guide","report_review"),
+            ("review-1","report_review","report_guide")] {
+            let origin = Origin { chat_id: Some(chat.into()), ..Default::default() };
+            let tools = tools(Arc::new(World::default()), origin)
+                .with_reporter(Some(Arc::new(|name,_| Ok(json!(name)))));
+            let defs = tools.list_for_mcp(true).await;
+            assert_eq!(defs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),["review_diff",allowed]);
+            if allowed == "report_guide" {
+                let schema = &defs[1].input_schema;
+                assert_eq!(schema["properties"]["chapters"]["maxItems"],12);
+                assert!(schema["properties"]["checks"].get("maxItems").is_none());
+                assert!(!schema.to_string().contains("maxLength"));
+                let chapter = &schema["properties"]["chapters"]["items"]["properties"];
+                assert!(chapter["title"]["description"].as_str().unwrap().contains("80"));
+                assert!(chapter["body"]["description"].as_str().unwrap().contains("1200"));
+                assert!(chapter["files"]["items"]["properties"]["note"]["description"].as_str().unwrap().contains("200"));
+            }
+            assert!(tools.call_mcp(allowed,json!({})).await.is_ok());
+            for denied in [other,"report_goal","wavex_call","run_command","mcp_call"] {
+                assert!(!tools.has(denied));
+                assert!(tools.call_mcp(denied,json!({})).await.is_err());
+            }
+        }
     }
 
     #[tokio::test]
