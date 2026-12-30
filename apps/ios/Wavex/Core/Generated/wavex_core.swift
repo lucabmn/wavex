@@ -11683,6 +11683,7 @@ public func FfiConverterTypeHostInfo_lower(_ value: HostInfo) -> RustBuffer {
 
 
 public struct InputRequest: Equatable, Hashable {
+    public var parentToolUseId: String?
     public var entryId: String
     public var requestId: String
     public var questions: [UserInputQuestion]
@@ -11690,7 +11691,8 @@ public struct InputRequest: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(entryId: String, requestId: String, questions: [UserInputQuestion], isApproval: Bool) {
+    public init(parentToolUseId: String?, entryId: String, requestId: String, questions: [UserInputQuestion], isApproval: Bool) {
+        self.parentToolUseId = parentToolUseId
         self.entryId = entryId
         self.requestId = requestId
         self.questions = questions
@@ -11713,6 +11715,7 @@ public struct FfiConverterTypeInputRequest: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InputRequest {
         return
             try InputRequest(
+                parentToolUseId: FfiConverterOptionString.read(from: &buf), 
                 entryId: FfiConverterString.read(from: &buf), 
                 requestId: FfiConverterString.read(from: &buf), 
                 questions: FfiConverterSequenceTypeUserInputQuestion.read(from: &buf), 
@@ -11721,6 +11724,7 @@ public struct FfiConverterTypeInputRequest: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: InputRequest, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.parentToolUseId, into: &buf)
         FfiConverterString.write(value.entryId, into: &buf)
         FfiConverterString.write(value.requestId, into: &buf)
         FfiConverterSequenceTypeUserInputQuestion.write(value.questions, into: &buf)
@@ -16363,6 +16367,9 @@ public func FfiConverterTypeUserInputAnswer_lower(_ value: UserInputAnswer) -> R
 
 
 public struct UserInputQuestion: Equatable, Hashable {
+    public var optionDetails: [String?]?
+    public var plan: String?
+    public var canAlways: Bool?
     public var id: String
     public var header: String
     public var question: String
@@ -16373,7 +16380,10 @@ public struct UserInputQuestion: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, header: String, question: String, options: [String], multiSelect: Bool, prefill: String?, multiline: Bool) {
+    public init(optionDetails: [String?]?, plan: String?, canAlways: Bool?, id: String, header: String, question: String, options: [String], multiSelect: Bool, prefill: String?, multiline: Bool) {
+        self.optionDetails = optionDetails
+        self.plan = plan
+        self.canAlways = canAlways
         self.id = id
         self.header = header
         self.question = question
@@ -16399,6 +16409,9 @@ public struct FfiConverterTypeUserInputQuestion: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UserInputQuestion {
         return
             try UserInputQuestion(
+                optionDetails: FfiConverterOptionSequenceOptionString.read(from: &buf), 
+                plan: FfiConverterOptionString.read(from: &buf), 
+                canAlways: FfiConverterOptionBool.read(from: &buf), 
                 id: FfiConverterString.read(from: &buf), 
                 header: FfiConverterString.read(from: &buf), 
                 question: FfiConverterString.read(from: &buf), 
@@ -16410,6 +16423,9 @@ public struct FfiConverterTypeUserInputQuestion: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: UserInputQuestion, into buf: inout [UInt8]) {
+        FfiConverterOptionSequenceOptionString.write(value.optionDetails, into: &buf)
+        FfiConverterOptionString.write(value.plan, into: &buf)
+        FfiConverterOptionBool.write(value.canAlways, into: &buf)
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.header, into: &buf)
         FfiConverterString.write(value.question, into: &buf)
@@ -25666,6 +25682,30 @@ fileprivate struct FfiConverterOptionSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceOptionString: FfiConverterRustBuffer {
+    typealias SwiftType = [String?]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceOptionString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceOptionString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
     typealias SwiftType = [UInt32]
 
@@ -27308,6 +27348,31 @@ fileprivate struct FfiConverterSequenceTypeVisualShape: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeVisualShape.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceOptionString: FfiConverterRustBuffer {
+    typealias SwiftType = [String?]
+
+    public static func write(_ value: [String?], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterOptionString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String?] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String?]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterOptionString.read(from: &buf))
         }
         return seq
     }

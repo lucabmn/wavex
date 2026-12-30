@@ -64,11 +64,11 @@ class CompanionsTest {
     }
 
     private fun question(options: List<String>, multi: Boolean = false) =
-        UserInputQuestion(id = "q", header = "", question = "Which branch?", options = options, multiSelect = multi, prefill = null, multiline = false)
+        UserInputQuestion(optionDetails = null, plan = null, canAlways = null, id = "q", header = "", question = "Which branch?", options = options, multiSelect = multi, prefill = null, multiline = false)
 
     @Test
     fun only_a_short_single_pick_answers_in_place() {
-        fun input(vararg q: UserInputQuestion, approval: Boolean = false) = InputRequest("e", "r", q.toList(), approval)
+        fun input(vararg q: UserInputQuestion, approval: Boolean = false) = InputRequest(parentToolUseId = null, entryId = "e", requestId = "r", questions = q.toList(), isApproval = approval)
         assertTrue(answersInPlace(input(question(listOf("main", "release/1.9", "next")))))
         assertFalse(answersInPlace(input(question(listOf("a", "b", "c", "d", "e", "f")))))
         assertFalse(answersInPlace(input(question(listOf("a", "b"), multi = true))))
