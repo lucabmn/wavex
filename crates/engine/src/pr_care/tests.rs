@@ -328,18 +328,45 @@ fn failed_review_does_not_consume_the_actual_head() {
 fn automatic_review_stops_after_three_failures_or_a_cancel() {
     let target = json!({"kind":"pr","repo":"example/project","number":7});
     let at = 10*86_400_000;
-    let row = |head:&str,state:&str,ago:i64| json!({"target":target,"trigger":"auto","headSha":head,"state":state,"startedAt":at-ago});
+    let row = |head:&str,state:&str,ago:i64| json!({"id":uuid::Uuid::new_v4().to_string(),
+        "target":target,"trigger":"auto","headSha":head,"state":state,"startedAt":at-ago});
     let mut data = Data::default();
-    data.reviews = vec![row("a","failed",0),row("","failed",0),row("old","failed",0),row("","failed",2*86_400_000)];
-    assert!(!data.review_given_up(&target,"a",false,at));
-    data.reviews.push(row("a","failed",0));
-    assert!(data.review_given_up(&target,"a",false,at));
-    data.reviews = vec![row("a","cancelled",0)];
-    assert!(data.review_given_up(&target,"a",false,at));
-    assert!(!data.review_given_up(&target,"b",false,at));
-    assert!(data.review_given_up(&target,"b",true,at));
-    data.reviews[0]["trigger"] = json!("manual");
-    assert!(!data.review_given_up(&target,"a",true,at));
+    for r in [row("a","failed",0),row("","failed",0),row("old","failed",0),row("","failed",2*86_400_000)] {
+        data.record_review("p",&r);
+    }
+    assert!(!data.review_given_up("p",&target,"a",false,at));
+    let failure = row("a","failed",0);
+    data.record_review("p",&failure);
+    data.record_review("p",&failure);
+    assert!(data.review_given_up("p",&target,"a",false,at));
+    assert!(!data.review_given_up("p",&target,"a",false,at+86_400_000));
+    let mut cancel = row("a","cancelled",0);
+    data.record_review("q",&cancel);
+    assert!(data.review_given_up("q",&target,"a",false,at));
+    assert!(!data.review_given_up("q",&target,"b",false,at));
+    assert!(data.review_given_up("q",&target,"b",true,at));
+    cancel["trigger"] = json!("manual");
+    data.record_review("other",&cancel);
+    assert!(!data.review_given_up("other",&target,"a",true,at));
+}
+
+#[test]
+fn retry_stop_survives_report_eviction_and_restart_per_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let care = Care::open(dir.path()).unwrap();
+    let target = json!({"kind":"pr","number":1,"repo":"org/repo"});
+    care.update(|data| {
+        for id in 0..3 {
+            data.record_review("p",&json!({"id":id,"trigger":"auto","target":target,"headSha":"a","state":"failed"}));
+        }
+        data.reviews = vec![json!({"trigger":"manual"});80];
+        Ok(())
+    }).unwrap();
+    let care = Care::open(dir.path()).unwrap();
+    let data = &care.lock().data;
+    assert!(data.review_given_up("p",&target,"a",false,now()));
+    assert!(!data.review_given_up("other",&target,"a",false,now()));
+    assert!(!data.review_given_up("p",&target,"b",false,now()));
 }
 
 #[test]
@@ -348,15 +375,54 @@ fn interrupted_wake_keeps_id_and_only_consumes_the_sent_page() {
     let care = Care::open(dir.path()).unwrap();
     let mut l = link();
     for _ in 0..45 { l.add(&settings(),"reviews","x".repeat(3000),1); }
-    l.wake_id = Some("pr-care-run".into());
+    let message = l.claim();
     care.update(|d| { d.links.insert("chat".into(),l); Ok(()) }).unwrap();
     let care = Care::open(dir.path()).unwrap();
     let mut state = care.lock();
     let l = state.data.links.get_mut("chat").unwrap();
-    assert_eq!(l.wake_id.as_deref(),Some("pr-care-run"));
+    assert_eq!(l.claim(),message);
     assert!(l.message(false).unwrap().contains("41 more events follow"));
-    l.consume(false,l.batch_size(false));
+    assert!(l.acknowledge(&message));
     assert_eq!(l.pending.len(),41);
+}
+
+#[test]
+fn stale_wake_receipt_cannot_eat_the_next_heads_failure() {
+    let mut l = link();
+    l.add(&settings(),"checks","old".into(),1);
+    l.add(&settings(),"reviews","review".into(),2);
+    let old = l.claim();
+    let mut pr = sample();
+    pr["headRefOid"] = json!("b");
+    poll(&mut l,&pr,3);
+    l.add(&settings(),"checks","new".into(),4);
+    assert!(!l.message(false).unwrap().contains("checks: new"));
+    assert!(l.acknowledge(&old));
+    assert_eq!(l.pending.len(),1);
+    assert_eq!(l.pending[0].body,"new");
+    assert_ne!(l.claim(),old);
+    let legacy: Link = serde_json::from_value(json!({"wake_id":"old","wake_count":1,
+        "pending":[{"reason":"checks","body":"old","at":1,"context":false,"head":"a"}]})).unwrap();
+    assert!(!legacy.claimed());
+}
+
+#[test]
+fn rewind_preserves_unsent_events_and_only_retires_removed_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let care = Care::open(dir.path()).unwrap();
+    let mut l = link();
+    l.add(&settings(),"checks","sent".into(),1);
+    let message = l.claim();
+    l.add(&settings(),"reviews","not sent".into(),2);
+    l.first_failure = Some(42);
+    care.update(|d| { d.links.insert("chat".into(),l); Ok(()) }).unwrap();
+    care.rewind("chat",&["other".into()]).unwrap();
+    assert_eq!(care.lock().data.links["chat"].pending.len(),2);
+    care.rewind("chat",&[message]).unwrap();
+    let l = &care.lock().data.links["chat"];
+    assert_eq!(l.pending.len(),1);
+    assert_eq!(l.pending[0].body,"not sent");
+    assert_eq!(l.first_failure,Some(42));
 }
 
 fn broken() -> Value {

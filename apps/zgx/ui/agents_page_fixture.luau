@@ -137,8 +137,8 @@ local LAST_RUNS: { [string]: any } = {
 		end,
 	}
 end
-;(require("@account/routines") :: any).last_run = function(routine: string): any
-	routine_calls:push(`last:{routine}`)
+;(require("@account/routines") :: any).last_run = function(routine: string, agent: string): any
+	routine_calls:push(`last:{routine}:{agent}`)
 	return {
 		after = function(_self: any, done: ((any) -> ())?)
 			if done then

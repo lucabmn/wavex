@@ -2475,7 +2475,7 @@ impl SessionsEngine {
         }
     }
 
-    pub(crate) fn forget_rewound_turn(&self, chat: &str, tasks: &[String]) -> Result<(),String> {
+    pub(crate) fn forget_rewound_turn(&self, chat: &str, tasks: &[String], removed: &[String]) -> Result<(),String> {
         *lock(&self.inner.user_stops).entry(chat.into()).or_default() += 1;
         lock(&self.inner.revivals).remove(chat);
         lock(&self.inner.last_requests).remove(chat);
@@ -2485,7 +2485,7 @@ impl SessionsEngine {
         self.inner.journal.clear_shutdown_interrupt(chat);
         self.inner.journal.clear_resume_attempts(chat);
         self.inner.journal.note_user_stop(chat);
-        if let Some(care) = self.care() { care.rewind(chat)?; }
+        if let Some(care) = self.care() { care.rewind(chat,removed)?; }
         if let Some(accounts) = self.inner.limits.get().and_then(|w| w.upgrade()) {
             accounts.hold_after_rewind(chat)?;
         }
@@ -11018,7 +11018,7 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         }).await.unwrap();
-        let service = crate::rewind::Service { docs:core.doc_host.clone(),
+        let service = crate::rewind::Service { docs:core.doc_host.clone(), routines:Some(core.routines.clone()),
             sessions:core.sessions.clone(),workspace:core.workspace.clone() };
         let params = serde_json::json!({"chatId":chat,"messageId":"old","text":"edited","files":"keep"});
         let reply = service.handle(wavex_rpc::methods::REWIND_CHAT,params).await.unwrap();

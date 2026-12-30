@@ -531,15 +531,11 @@ impl Rpc {
                 }
             }
             Some(Pending::Watch(watching)) => {
-                if frame.get("done").is_some() || frame.get("err").is_some() {
+                if let Some(why) = watch_end(&frame) {
                     let on_end = watching.on_end.take();
                     pending.remove(&id);
                     drop(pending);
                     if let Some(on_end) = on_end {
-                        let why = match frame.get("err") {
-                            Some(error) => error.as_str().unwrap_or("error").to_owned(),
-                            None => "done".to_owned(),
-                        };
                         on_end(why);
                     }
                     return;
@@ -611,6 +607,20 @@ fn set_up_watch(
             }));
         },
     )
+}
+
+fn watch_end(frame: &Value) -> Option<String> {
+    if let Some(error) = frame.get("err") {
+        return Some(error.as_str().unwrap_or("error").to_owned());
+    }
+    frame.get("done").map(|_| String::new())
+}
+
+#[test]
+fn normal_watch_completion_has_no_error_text() {
+    assert_eq!(watch_end(&json!({"done": true})), Some(String::new()));
+    assert_eq!(watch_end(&json!({"err": "denied"})).as_deref(), Some("denied"));
+    assert_eq!(watch_end(&json!({"item": "done"})), None);
 }
 
 pub struct Watch {

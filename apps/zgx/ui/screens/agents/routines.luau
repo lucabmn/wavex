@@ -432,7 +432,7 @@ local Check = ui.component(function(): Node
 		asked += 1
 		local mine = asked
 		checked:set({ key = k, state = "checking" })
-		routines.check_trigger(trigger_now()):after(function(result: any)
+		routines.check_trigger(trigger_now(), for_agent:peek()):after(function(result: any)
 			if mine == asked then
 				checked:set({ key = k, state = "done", result = result })
 			end
@@ -852,9 +852,9 @@ local History = ui.component(function(props: { routine: roster.Routine }): Node
 	local id = props.routine.id
 	local older = ui.use_state({} :: { routines.Run })
 	local more = ui.use_state("idle")
-	routines.watch_runs(id)
+	routines.watch_runs(id, props.routine.agentId)
 	ui.on_cleanup(function()
-		routines.watch_runs(id, true)
+		routines.watch_runs(id, props.routine.agentId, true)
 	end)
 	local function now(): routines.Runs
 		local r = routines.runs_now:get()
@@ -874,7 +874,7 @@ local History = ui.component(function(props: { routine: roster.Routine }): Node
 			return
 		end
 		more:set("loading")
-		routines.older(id, last.at):after(function(got: any)
+		routines.older(id, last.at, props.routine.agentId):after(function(got: any)
 			local next = table.clone(older:peek())
 			for _, r in got or {} do
 				table.insert(next, r)
@@ -964,7 +964,7 @@ local function history_dialog(): Node
 		cancel = ui.t("common.close") :: any,
 		ui.presence(function(): string
 			local r = history_of:get()
-			return if r and history_open:get() then r.id else ""
+			return if r and history_open:get() then `{r.agentId}:{r.id}` else ""
 		end, function(key: string): Node
 			local r = history_of:peek()
 			if key == "" or not r then
@@ -1353,7 +1353,7 @@ M.Overview = ui.component(function(): Node
 						end
 					end
 					if routines.can_trigger(a.id) then
-						routines.last_run(r.id):after(function(runs: any)
+						routines.last_run(r.id, a.id):after(function(runs: any)
 							put(if type(runs) == "table" and type(runs[1]) == "table" then runs[1] else nil)
 						end, function()
 							put(nil)

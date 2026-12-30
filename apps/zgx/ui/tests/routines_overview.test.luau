@@ -23,6 +23,7 @@ test("routines overview: every live agent's routines, failed and skipped apart f
 	expect(app:has("#routines-overview")).to_be(true)
 	expect(calls(app)).to_contain("list:scout")
 	expect(calls(app)).to_contain("list:otto")
+	expect(calls(app)).to_contain("last:r-nightly:otto")
 	expect(calls(app)).to_contain("list:ada")
 	-- The put-away agent isn't asked.
 	expect(calls(app):find("list:old", 1, true)).to_be(nil)

@@ -209,6 +209,22 @@ impl Routines {
         })?
     }
 
+    // The rewind intent outlives the transcript cut. Retire only orders whose
+    // receipts were cut, before recovery or the scheduler can deliver them again.
+    pub(crate) fn rewind(&self, chat: &str, removed: &[String]) -> Result<(),String> {
+        let ids: Vec<_> = removed.iter().filter_map(|s| s.strip_prefix("routine-")).collect();
+        if ids.is_empty() { return Ok(()) }
+        for r in self.list() {
+            let history = self.history(&r.id)?;
+            for id in &ids {
+                if history.runs.iter().any(|run| run["id"] == *id && run["chatId"] == chat && run["status"] == "running") {
+                    self.record(&r.id, |h| h.finish(id,None))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn history(&self, id: &str) -> Result<History, String> {
         let mut cache = lock(&self.inner.history);
         if let Some(h) = cache.get(id) { return Ok(h.clone()) }
@@ -313,6 +329,9 @@ impl Scheduler {
                                 if !handle.saved_receipt(&format!("routine-{id}")) { continue }
                             }
                             Ok(false) if !h.delivered.contains(id) => {
+                                // The snapshot above may predate a concurrent rewind.
+                                if self.doc_host.rewinds().blocks_move(chat)
+                                    || !self.routines.history(&r.id).is_ok_and(|h| h.orders.contains_key(id)) { continue }
                                 let _ = self.routines.ack(&r,id.into(),self.deliver(order,id));
                                 continue;
                             }

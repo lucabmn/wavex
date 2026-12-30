@@ -443,7 +443,9 @@ impl EngineCore {
         if workspace.team_device().is_none() && !wavex_proto::team::is_team_owner(workspace.owner()) {
             sessions.install_limits(agent_accounts.clone());
         }
+        let routines = routines::Routines::open(profile.store_root());
         crate::rewind::Service {
+            routines: Some(routines.clone()),
             docs: doc_host.clone(), sessions: sessions.clone(), workspace: workspace.clone(),
         }.recover();
         if let Some(jobs) = after_core {
@@ -505,7 +507,6 @@ impl EngineCore {
                 }
             });
         }
-        let routines = routines::Routines::open(profile.store_root());
         routines::Scheduler {
             routines: routines.clone(),
             workspace: workspace.clone(),

@@ -505,8 +505,8 @@ impl Ledger {
         expired
     }
 
-    // Treat the original restore as the first transition of the edited
-    // history. A -> B (edit), B -> C (agent) becomes C -> A on undo.
+    // Undo owns only our restore writes. A later turn can also contain
+    // unrelated edits made by the person in the same checkout.
     pub fn plan(
         &self,
         chat: &str,
@@ -517,11 +517,11 @@ impl Ledger {
         let mut plan = Plan::default();
         let mut missing: BTreeSet<_> = messages.iter().copied().collect();
         let mut changes = BTreeMap::<(PathBuf, String), (Change, i64, Option<&str>)>::new();
-        let mut originals = BTreeSet::new();
+        let undoing = undo.is_some();
+        let mut kept = BTreeSet::new();
         if let Some((at, previous)) = undo {
             for mut c in previous {
                 let key = (c.root.clone(), c.path.clone());
-                originals.insert(key.clone());
                 c.reverse();
                 changes.insert(key, (c, at, None));
             }
@@ -536,7 +536,12 @@ impl Ledger {
             plan.commits += t.commits;
             for c in &t.changes {
                 let key = (c.root.clone(), c.path.clone());
-                originals.remove(&key);
+                if undoing {
+                    if !changes.contains_key(&key) && kept.insert(key) {
+                        plan.kept.push(json!({"path":c.path,"reason":"changedSince"}));
+                    }
+                    continue;
+                }
                 let (merged, _, reason) = changes.entry(key).or_insert_with(|| {
                     let mut initial = c.clone();
                     initial.after = initial.before.clone();
@@ -555,7 +560,7 @@ impl Ledger {
             }
         }
         plan.unavailable = !missing.is_empty();
-        for (key, (change, at, mut reason)) in changes {
+        for (change, at, mut reason) in changes.into_values() {
             let root = &change.root;
             if active(root)
                 || self.turns.iter().any(|(_, _, t)| {
@@ -566,7 +571,7 @@ impl Ledger {
             {
                 reason = Some("otherChat");
             }
-            if plan.unavailable && !originals.contains(&key) {
+            if plan.unavailable && !undoing {
                 reason = reason.or(Some("notRecorded"));
             }
             if reason.is_none() && !change.matches(&change.after) {
@@ -781,12 +786,14 @@ mod tests {
     }
 
     #[test]
-    fn undo_composes_the_edit_with_the_response_and_preserves_outside_writes() {
+    fn undo_only_reverses_unchanged_restore_writes() {
         let tmp = repo();
         let root = tmp.path();
         fs::write(root.join("both"), "base").unwrap();
+        fs::write(root.join("untouched"),"before").unwrap();
         let first = Start::capture(root, "old".into()).unwrap();
         fs::write(root.join("both"), "original").unwrap();
+        fs::write(root.join("untouched"),"original").unwrap();
         let old = first.finish("chat").unwrap();
         apply(&old.changes).unwrap();
         let edit = Start::capture(root, "edit".into()).unwrap();
@@ -795,18 +802,17 @@ mod tests {
         let turn = edit.finish("chat").unwrap();
         let mut ledger = Ledger::default();
         ledger.turns.push((PathBuf::new(), 0, Arc::new(turn)));
-        let plan = || ledger.plan("chat", &["edit"], |_| false, Some((old.at, old.changes.clone())));
-        let undo = plan();
-        assert_eq!(undo.changes.len(), 2);
+        let keep = ledger.plan("chat", &["edit"], |_| false, Some((old.at, vec![])));
+        assert!(keep.changes.is_empty());
+        assert_eq!(keep.kept.len(), 2);
+        let undo = ledger.plan("chat", &["edit"], |_| false, Some((old.at, old.changes)));
+        assert_eq!(undo.changes.len(), 1);
+        assert_eq!(undo.kept.len(), 2);
+        assert!(undo.kept.iter().all(|k| k["reason"] == "changedSince"));
         apply(&undo.changes).unwrap();
-        assert!(!root.join("new").exists());
-        assert_eq!(fs::read(root.join("both")).unwrap(), b"original");
-        rollback(&undo.changes).unwrap();
-        fs::write(root.join("both"), "outside").unwrap();
-        let guarded = plan();
-        assert_eq!(guarded.kept[0]["reason"], "changedSince");
-        apply(&guarded.changes).unwrap();
-        assert_eq!(fs::read(root.join("both")).unwrap(), b"outside");
+        assert_eq!(fs::read(root.join("new")).unwrap(), b"response");
+        assert_eq!(fs::read(root.join("both")).unwrap(), b"changed");
+        assert_eq!(fs::read(root.join("untouched")).unwrap(), b"original");
     }
 
     #[test]

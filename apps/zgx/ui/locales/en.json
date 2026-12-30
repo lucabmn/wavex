@@ -4055,6 +4055,7 @@
         "gitOperation": "A merge, rebase or similar is under way in the project here. Finish or abort it, then check again.",
         "unmerged": "The project here has unresolved conflicts. Resolve them, then check again.",
         "submodule": "The project uses submodules, which can't be moved yet.",
+        "comparison": "Choose a result from the comparison first.",
         "noCommonCommit": "The project on {device} shares no history with this branch. Push the branch, then check again.",
         "tooLarge": "The changes are too large to move. Commit and push some of them, then check again.",
         "tooLarge_path": "{path} is too large to move. Commit it or set it aside, then check again.",

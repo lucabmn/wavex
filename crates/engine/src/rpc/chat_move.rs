@@ -519,7 +519,16 @@ impl EngineRpc {
             // Also covers restart immediately after the durable decision.
             self.doc_host.rewinds().discard_recording(&row.status.chat_id);
             self.install_automation(&row.status.chat_id, Automation::default(), "")?;
-            self.publish_move(row, self.workspace.device_id())?;
+            // The receiver may already have moved the chat on. Never publish
+            // over a third host, but still require the original commit receipt.
+            let here = self.workspace.device_id();
+            if self.workspace.chat(&row.status.chat_id)?
+                .is_some_and(|c| c.device_id != here && c.device_id != row.peer)
+            {
+                self.sessions.forget_moved_session(&row.status.chat_id);
+            } else {
+                self.publish_move(row, here)?;
+            }
         }
         let step = if commit { "commit" } else { "abort" };
         self.peer_call(&row.peer, json!({"step":step,"chat":row.status.chat_id,"id":row.id})).await?;
