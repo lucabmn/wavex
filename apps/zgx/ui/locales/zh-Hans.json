@@ -984,7 +984,9 @@
       "add_key": "添加 {name} API 密钥",
       "hub": "中枢",
       "loading_hub": "正在读取中枢的模型…",
-      "use_own": "使用自己的账户"
+      "use_own": "使用自己的账户",
+      "show_older": "显示旧模型",
+      "hide_older": "隐藏旧模型"
     },
     "effort_slider": {
       "reasoning": "推理强度"

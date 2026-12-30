@@ -229,6 +229,15 @@ fn family_and_version(id: &str) -> (usize, Vec<u32>) {
     (family, version)
 }
 
+/// "claude-opus-5-6" → "Opus 5.6"; nothing for an id that isn't Claude's own.
+fn name_of(id: &str) -> Option<String> {
+    let (family, version) = family_and_version(id);
+    let family = FAMILIES.get(family).filter(|_| id.starts_with("claude-") && !version.is_empty())?;
+    let version: Vec<String> = version.iter().map(u32::to_string).collect();
+    let long = if id.ends_with("[1m]") { " (1M)" } else { "" };
+    Some(format!("{}{} {}{long}", family[..1].to_ascii_uppercase(), &family[1..], version.join(".")))
+}
+
 fn sort_best_first(models: &mut [Model]) {
     models.sort_by_cached_key(|model| {
         let (family, version) = family_and_version(&model.id);
@@ -305,26 +314,42 @@ pub(super) fn with_discovered_models_for(
             concrete_labels.entry(id).or_insert(label);
         }
     }
+    // The newest models come under their aliases alone. "default" names the
+    // choice, not the model, so any other entry of the model speaks for it.
+    let mut speaks_for = std::collections::HashMap::new();
+    for entry in entries {
+        if let Some(id) = entry_text(entry, "resolvedModel")
+            && entry_text(entry, "value") != Some("default")
+        {
+            speaks_for.entry(id).or_insert(entry);
+        }
+    }
     let mut default = None;
     let mut valid = false;
     let mut reported = std::collections::HashSet::new();
     for entry in entries {
-        let text = |key: &str| entry_text(entry, key);
-        let Some(id) = text("resolvedModel").or_else(|| text("value")) else {
+        let is_default = entry_text(entry, "value") == Some("default");
+        let Some(id) = entry_text(entry, "resolvedModel").or_else(|| entry_text(entry, "value")) else {
             continue;
         };
-        let label = concrete_labels
-            .get(id)
-            .copied()
-            .or_else(|| text("displayName"));
         if is_alias(id) {
             continue;
         }
+        let entry = speaks_for.get(id).copied().unwrap_or(entry);
+        let text = |key: &str| entry_text(entry, key);
+        let versioned = |label: &&str| label.bytes().any(|b| b.is_ascii_digit());
+        let label = concrete_labels
+            .get(id)
+            .copied()
+            .or_else(|| text("displayName").filter(versioned))
+            .map(str::to_owned)
+            .or_else(|| name_of(id))
+            .or_else(|| text("displayName").map(str::to_owned));
         valid = true;
         let id = snapshot_base(id)
             .filter(|base| models.iter().any(|model| model.id == *base))
             .unwrap_or(id);
-        if text("value") == Some("default") {
+        if is_default {
             default = Some(id.to_owned());
         }
         reported.insert(id.strip_suffix("[1m]").unwrap_or(id).to_owned());
@@ -332,7 +357,7 @@ pub(super) fn with_discovered_models_for(
             if model.label == model.id
                 && let Some(label) = label
             {
-                model.label = label.into();
+                model.label = label;
             }
             continue;
         }
@@ -362,11 +387,15 @@ pub(super) fn with_discovered_models_for(
         models.push(Model {
             default: false,
             id: id.into(),
-            label: label.unwrap_or(id).into(),
+            label: label.unwrap_or_else(|| id.into()),
             provider: None,
             description: text("description").map(str::to_owned),
             reasoning_levels: ladder,
-            options: vec![],
+            options: if entry.get("supportsFastMode").and_then(serde_json::Value::as_bool) == Some(true) {
+                vec![toggle("fastMode", "Fast Mode")]
+            } else {
+                vec![]
+            },
         });
     }
     if !valid {
@@ -567,6 +596,39 @@ mod tests {
         ]}});
         let models = with_discovered_models(vec![], &response).unwrap();
         assert_eq!(models[0].label, "Default (recommended)");
+    }
+
+    #[test]
+    fn a_new_model_listed_only_by_its_aliases_has_its_own_name_and_options() {
+        // As CLI 2.1.356 answers.
+        let default = serde_json::json!({
+            "value":"default", "resolvedModel":"claude-opus-7-1", "displayName":"Default (recommended)",
+            "description":"Opus 7.1 · For complex work", "supportedEffortLevels":["low","high"], "supportsFastMode":true
+        });
+        let alias = |name: &str| serde_json::json!({
+            "value":"opus", "resolvedModel":"claude-opus-7-1", "displayName":name,
+            "description":"For complex work", "supportedEffortLevels":["low","high"], "supportsFastMode":true
+        });
+        for (entries, description) in [
+            (vec![default.clone(), alias("Opus 7.1")], "For complex work"),
+            (vec![alias("Opus 7.1"), default.clone()], "For complex work"),
+            (vec![default.clone(), alias("Opus")], "For complex work"),
+            (vec![default], "Opus 7.1 · For complex work"),
+        ] {
+            let response = serde_json::json!({"response":{"models":entries}});
+            let models = with_discovered_models(static_models(), &response).unwrap();
+            let new = models.iter().find(|m| m.id == "claude-opus-7-1").unwrap();
+            assert_eq!(new.label, "Opus 7.1");
+            assert_eq!(new.description.as_deref(), Some(description));
+            assert_eq!(new.reasoning_levels, [ReasoningLevel::Low, ReasoningLevel::High]);
+            assert_eq!(ids_of_options(new), ["fastMode"]);
+            assert!(new.default);
+        }
+        assert_eq!(name_of("claude-opus-5-5[1m]").as_deref(), Some("Opus 5.5 (1M)"));
+        assert_eq!(name_of("claude-haiku-9-20990101").as_deref(), Some("Haiku 9"));
+        for id in ["gateway/opus-5", "claude-nova-1", "claude-opus"] {
+            assert_eq!(name_of(id), None, "{id}");
+        }
     }
 
     #[test]

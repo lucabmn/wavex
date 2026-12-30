@@ -2,6 +2,7 @@
 
 local host = require("@app/screens/settings/host")
 local ds = require("@ds")
+local older = require("@ds/older_models")
 local toast = require("@ds/toast")
 local prefs = require("@app/screens/settings/prefs")
 local search = require("@app/screens/settings/search")
@@ -177,8 +178,11 @@ local function naming(): Node
 		for _, h in catalog.harnesses do
 			names[h.id] = h.label
 		end
+		local chosen = title_value()
 		for _, m in catalog.models do
-			table.insert(out, { value = m.value, label = m.label, description = names[m.harness] })
+			if older.visible(m, m.value == chosen) then
+				table.insert(out, { value = m.value, label = m.label, description = names[m.harness] })
+			end
 		end
 		return out
 	end

@@ -49,6 +49,18 @@ model responses. Only staging enabled the v1 hosted overlay for Claude.
   block replaces obsolete bundled fallback IDs. Empty blocks such as fx wait
   for actual agent IDs. Cloud preserves separate Claude and Codex entries
   and augments them from the hosted list.
+* A changed agent version (an update that finished, in Wavex or outside it)
+  lists that agent's models again at once.
+* Claude Code reports its newest models through aliases only (`default`,
+  `opus`). The alias other than `default` names and describes the model; an
+  alias without a version in its name yields to the one in the ID.
+* The desktop hides models a newer one of the same list has replaced
+  (`wavex_proto::model_age`, told from the IDs: same line, higher version). An
+  agent's default is never hidden. "Show older models" at the foot of the list
+  brings them back per agent and is remembered; a search, a star or being the
+  chosen model shows one too. The phones list everything.
+* A new chat whose model nobody chose follows the agent's default when that
+  changes. A model the person picked stays.
 * New launch protocols, effort semantics or SDK requirements still need
   adapter work. Discovery cannot grant access to a model.
 

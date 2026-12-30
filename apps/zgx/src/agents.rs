@@ -1062,6 +1062,15 @@ impl Agents {
                 updates.insert(id.to_string(), Update::from(status));
             }
         }
+        // An agent of another version can have other models: the pickers ask it again.
+        let updated: Vec<String> = {
+            let before = self.versions.borrow();
+            versions.iter().filter(|(id, now)| before.get(*id).is_some_and(|was| was != *now)).map(|(id, _)| id.clone()).collect()
+        };
+        for harness in updated {
+            let target = self.target.borrow().clone();
+            crate::chat::accounts_changed(target.as_deref().unwrap_or_default(), &harness);
+        }
         if *self.versions.borrow() != versions || *self.update_status.borrow() != updates {
             *self.versions.borrow_mut() = versions;
             *self.update_status.borrow_mut() = updates;

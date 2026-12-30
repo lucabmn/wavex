@@ -790,6 +790,8 @@ return {
 	["ds.model_picker.where_models"] = "models",
 	["ds.model_picker.add_key"] = "Add {name} API key",
 	["ds.model_picker.use_own"] = "Use own account",
+	["ds.model_picker.show_older"] = "Show older models",
+	["ds.model_picker.hide_older"] = "Hide older models",
 	["ds.effort_slider.reasoning"] = "Reasoning",
 	["ds.provider_card.resets_at"] = "resets {when}",
 	["ds.provider_card.usage"] = "{label} usage",

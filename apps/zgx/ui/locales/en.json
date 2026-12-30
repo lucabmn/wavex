@@ -984,7 +984,9 @@
       "add_key": "Add {name} API key",
       "hub": "Hub",
       "loading_hub": "Loading the hub's models…",
-      "use_own": "Use own account"
+      "use_own": "Use own account",
+      "show_older": "Show older models",
+      "hide_older": "Hide older models"
     },
     "effort_slider": {
       "reasoning": "Reasoning"

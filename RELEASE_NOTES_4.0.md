@@ -1,5 +1,11 @@
 # Wavex 4.0
 
+## 4.6.1
+
+**The newest models.** The model list leaves out models a newer one has replaced. **Show older models** at the foot of the list brings them back, for each agent, and a search still finds them. One you starred or have chosen stays. Claude's newest model now shows its own name and options. After Claude Code or Codex updates, its models are listed again at once, and a new chat you chose no model for uses the newest default.
+
+**Voice with Codex 0.178 or later.** Voice calls on a computer start again. Codex changed how its audio helper takes a call, and Wavex now follows.
+
 ## 4.6.0
 
 Each of these needs 4.6.0 or later on the computer the chat or project runs on. Where a computer has an older one, Wavex doesn't offer the feature there.

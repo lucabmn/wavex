@@ -14,6 +14,7 @@ local Tooltip = require("@self/tooltip")
 local PrivateText = require("@self/private_text")
 local context_usage = require("@self/context_usage")
 local locale = require("@self/locale")
+local older = require("@self/older_models")
 
 export type Harness = { id: string, label: string, mark: Mark.Name, icon: string?, auto: boolean? }
 export type Choice = { id: string, label: string }
@@ -29,6 +30,8 @@ export type Model = {
 	fast: boolean?,
 	options: { Option }?,
 	default: boolean?,
+	-- A newer model of the agent has replaced it: listed once asked for.
+	old: boolean?,
 	-- Another provider's model the agent runs (through a hub): its provider's mark in place of the agent's.
 	mark: Mark.Name?,
 	-- Its name says its provider already: the provider is a word to find it by, not one shown.
@@ -100,8 +103,6 @@ local function ordered(m: Model): { Option }
 	return out
 end
 local STARRED = "*starred"
-
-local FAVORITES = ui.persist("model_favorites", {} :: { [string]: boolean })
 
 local function read(given: any): any
 	if type(given) == "function" then
@@ -205,7 +206,7 @@ return ui.component(function(props: Props): Node
 		now[opt.id] = if choice == opt.default then nil else choice
 		props.options:set(now)
 	end
-	local favorites: State<{ [string]: boolean }> = props.favorites or FAVORITES
+	local favorites: State<{ [string]: boolean }> = props.favorites or older.favorites
 	local function starred(value: string): boolean
 		return favorites:get()[value] == true
 	end
@@ -227,6 +228,19 @@ return ui.component(function(props: Props): Node
 		end
 		local first = harness_list()[1]
 		return if first then first.id else STARRED
+	end
+	local function pinned(m: Model): boolean
+		return starred(m.value) or m.value == shown_id()
+	end
+	-- Whether the agent looked at has models to bring out, or put away again.
+	local function has_older(): boolean
+		local v = viewed()
+		for _, m in read(props.models) :: { Model } do
+			if m.old and m.harness == v and (older.shown(v) or not pinned(m)) then
+				return true
+			end
+		end
+		return false
 	end
 	local function refreshing(): boolean
 		local v = viewed()
@@ -851,13 +865,32 @@ return ui.component(function(props: Props): Node
 			local agent = agents:get()[viewed()]
 			return if agent then locale.s("ds.model_picker.search_agent", { agent = agent.label }) else locale.s("ds.model_picker.search_all")
 		end,
-		filter = function(item: Dropdown.Item): boolean
+		filter = function(item: Dropdown.Item, q: string): boolean
 			if viewed() == STARRED then
 				return starred(item.value)
 			end
 			local m = by_id:get()[item.value]
-			return m ~= nil and m.harness == viewed()
+			if not m or m.harness ~= viewed() then
+				return false
+			end
+			-- Looked for by name, an older one is found.
+			return not m.old or q ~= "" or older.shown(m.harness) or pinned(m)
 		end,
+		actions = {
+			{
+				label = function(): string
+					return locale.s(if older.shown(viewed()) then "ds.model_picker.hide_older" else "ds.model_picker.show_older")
+				end,
+				icon = function(): Icon.Name
+					return if older.shown(viewed()) then "eye-closed" else "eye"
+				end,
+				shown = has_older,
+				keep_open = true,
+				on_click = function()
+					older.toggle(viewed())
+				end,
+			},
+		},
 		trailing_item = star,
 		empty = function(q: string): Dropdown.Empty
 			local agent = agents:get()[viewed()]

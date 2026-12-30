@@ -14,6 +14,7 @@ pub mod file_mentions;
 pub mod integrations;
 pub mod invocation;
 pub mod mcp;
+pub mod model_age;
 pub mod motion;
 pub mod plan_usage;
 pub mod preview;

@@ -44,7 +44,8 @@ export type Menu = {
 	on_pointer_move: ((ev: PointerEvent) -> ())?,
 	on_click: (() -> ())?,
 }
-export type Action = { label: string | Message | () -> string, icon: Icon.Name, on_click: (() -> ())?, shown: (() -> boolean)? }
+-- `keep_open`: it changes the list itself, which stays open to show it.
+export type Action = { label: string | Message | () -> string, icon: Icon.Name | () -> Icon.Name, on_click: (() -> ())?, shown: (() -> boolean)?, keep_open: boolean? }
 export type Empty = { title: string | Message, hint: (string | Message)? }
 -- "field" draws the trigger as ds/select's: a field's well and edge, its
 -- words where a field's start, a chevron at its end. Use it where a
@@ -62,7 +63,7 @@ export type Props = {
 	trail: Node?,
 	roll_in_panel: boolean?,
 	search: (string | Message | boolean | () -> string)?,
-	filter: ((item: Item) -> boolean)?,
+	filter: ((item: Item, query: string) -> boolean)?,
 	on_open: (() -> ())?,
 	open_with: State<number>?,
 	showing: State<boolean>?,
@@ -244,7 +245,7 @@ local TRIGGER = {
 
 local CHIP_LABEL, CHIP_FADE = 160, 24
 
-local function folding(open: () -> boolean, height: number, ...: Node): Node
+local function folding(open: () -> boolean, height: number | () -> number, ...: Node): Node
 	return ui.column {
 		class = "dropdown-fold",
 		w_full = true,
@@ -252,7 +253,10 @@ local function folding(open: () -> boolean, height: number, ...: Node): Node
 		shrink = 0,
 		overflow = "hidden",
 		h = function(): number
-			return if open() then height else 0
+			if not open() then
+				return 0
+			end
+			return if type(height) == "function" then height() else height
 		end,
 		opacity = function(): number
 			return if open() then 1 else 0
@@ -419,7 +423,7 @@ return ui.component(function(props: Props): Node
 		local out: { Item } = {}
 		local keep = props.filter
 		for _, item in items() do
-			if (keep == nil or keep(item)) and found(item, q) then
+			if (keep == nil or keep(item, q)) and found(item, q) then
 				table.insert(out, item)
 			end
 		end
@@ -522,10 +526,15 @@ return ui.component(function(props: Props): Node
 		reveal(math.min(i, math.max(n, 1)))
 	end
 	local function run(n: number)
-		open:set(false)
 		local action = actions[n]
+		if not (action and action.keep_open) then
+			open:set(false)
+		end
 		if action and action.on_click then
 			action.on_click()
+		end
+		if action and action.keep_open then
+			hi:set(`action:{n}`)
 		end
 	end
 	local function choose(v: string)
@@ -1433,13 +1442,17 @@ return ui.component(function(props: Props): Node
 				end
 				if props.actions and #props.actions > 0 then
 					local all = props.actions
-					local function any_shown(): boolean
+					local function count_shown(): number
+						local n = 0
 						for _, action in all do
 							if not action.shown or action.shown() then
-								return true
+								n += 1
 							end
 						end
-						return false
+						return n
+					end
+					local function any_shown(): boolean
+						return count_shown() > 0
 					end
 					local acts: { Node } = {}
 					for n, action in props.actions do
@@ -1462,18 +1475,23 @@ return ui.component(function(props: Props): Node
 						}, false)
 						table.insert(acts, if action.shown then ui.show(action.shown, made) else made)
 					end
-					table.insert(
-						rows,
-						ui.show(
-							any_shown,
-							ui.column {
-								w_full = true,
-								gap = 0,
-								rule(),
-								ui.column { w_full = true, p = "$space.1", gap = "$wavex.list.gap", table.unpack(acts) },
-							}
-						)
-					)
+					local block = ui.column {
+						w_full = true,
+						gap = 0,
+						rule(),
+						ui.column { w_full = true, p = "$space.1", gap = "$wavex.list.gap", table.unpack(acts) },
+					}
+					local expanded = props.expanded
+					if expanded then
+						-- Folded away with the rest of the list's own controls.
+						table.insert(rows, folding(function(): boolean
+							return expanded() and any_shown()
+						end, function(): number
+							return 1 + list_h(count_shown())
+						end, block))
+					else
+						table.insert(rows, ui.show(any_shown, block))
+					end
 				end
 				if bottom_up then
 					place_top()

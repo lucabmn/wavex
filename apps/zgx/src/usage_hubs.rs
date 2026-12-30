@@ -2,7 +2,7 @@
 use serde_json::{Value as Json, json};
 use zgx_script::{ScriptHost, Value};
 
-use crate::{agents::hub_account_fields, auth::text, chat::model_value, engine};
+use crate::{agents::hub_account_fields, auth::text, chat::model_values, engine};
 
 pub fn install(host: &ScriptHost) {
     // A hub account's models as whole rows, the same as an agent's own in the picker: name, reasoning levels, options, provider, the one default.
@@ -113,7 +113,7 @@ fn models(harness: &str, data: &Json) -> Value {
             _ => None,
         })
         .collect();
-    Value::List(rows.iter().map(|m| model_value(harness, m)).collect::<Vec<_>>().into())
+    Value::List(model_values(harness, &rows).into())
 }
 
 fn hub(data: &Json) -> Value {

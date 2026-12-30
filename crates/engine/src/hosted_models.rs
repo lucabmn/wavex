@@ -276,8 +276,11 @@ pub fn apply(
             if model.reasoning_levels.is_empty() {
                 model.reasoning_levels = hosted.efforts.iter().filter_map(|e| effort(e)).collect();
             }
-            if model.options.is_empty() {
-                model.options = hosted.options.iter().filter_map(|o| option(o)).collect();
+            // What the CLI says of an option stands; the list adds the ones it doesn't tell of.
+            for added in hosted.options.iter().filter_map(|o| option(o)) {
+                if !model.options.iter().any(|o| o.id == added.id) {
+                    model.options.push(added);
+                }
             }
             if let Some(description) = &hosted.description
                 && (source == Source::BuiltIn || model.description.is_none())

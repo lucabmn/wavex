@@ -62,12 +62,15 @@ local defaults = ui.persist("chat_new_defaults", {
 local NONE: { [string]: any } = { fast = false, options = {}, plan = false }
 
 local plugin_default_seen = ui.persist("chat_new_defaults_plugin", 0)
+-- The model a new chat has because its agent recommends it, not because the person chose it: it moves on with the recommendation.
+local recommended = ui.persist("chat_new_model_recommended", nil :: string?)
 
 local FIELDS = { "model", "effort", "fast", "options", "access", "plan" }
 local WHERE = { "checkout", "device", "project", "branch" }
 local DRAFTED: { [string]: boolean } = { model = true, effort = true, fast = true, options = true }
 local function default_of(models: { any }, harness: string?): any
 	local first = nil
+	local newest = nil
 	for _, m in models do
 		local h = harness or m.harness
 		harness = h
@@ -76,9 +79,10 @@ local function default_of(models: { any }, harness: string?): any
 				return m
 			end
 			first = first or m
+			newest = newest or (if m.old then nil else m)
 		end
 	end
-	return first
+	return newest or first
 end
 local function equal(a: any, b: any): boolean
 	if type(a) == "table" or type(b) == "table" then
@@ -243,6 +247,7 @@ local function Composer(): Node
 		d.model = asked.model
 		d.effort = asked.effort
 		defaults:set(d)
+		recommended:set(nil)
 		if session_id:peek() == nil then
 			ui.batch(function()
 				locals.model:set(asked.model)
@@ -311,6 +316,9 @@ local function Composer(): Node
 			end
 			if changed then
 				defaults:set(d)
+			end
+			if recommended:peek() ~= nil and recommended:peek() ~= picked.model then
+				recommended:set(nil)
 			end
 			return
 		end
@@ -400,15 +408,28 @@ local function Composer(): Node
 		local picked = model:peek()
 		for _, m in cat.models do
 			if m.value == picked then
+				local now = if recommended:peek() == picked then default_of(cat.models, m.harness) else m
+				if now.value ~= picked then
+					ui.batch(function()
+						recommended:set(now.value)
+						model:set(now.value)
+						if now.effort and effort:peek() == m.effort then
+							effort:set(now.effort)
+						end
+					end)
+				end
 				return
 			end
 		end
 		local first = default_of(cat.models)
 		if first then
-			model:set(first.value)
-			if first.effort then
-				effort:set(first.effort)
-			end
+			ui.batch(function()
+				recommended:set(first.value)
+				model:set(first.value)
+				if first.effort then
+					effort:set(first.effort)
+				end
+			end)
 		end
 	end)
 	local where = Where.bind {
@@ -816,8 +837,11 @@ local function Composer(): Node
 		local c = store.catalog:get()
 		if session_id:get() == nil and c.state == "ready" and model:get() == nil and #c.models > 0 then
 			local first = default_of(c.models)
-			model:set(first.value)
-			effort:set(first.effort)
+			ui.batch(function()
+				recommended:set(first.value)
+				model:set(first.value)
+				effort:set(first.effort)
+			end)
 		end
 	end)
 

@@ -5,6 +5,7 @@
 local ds = require("@ds")
 local compare = require("@account/compare")
 local material = require("@ds/material")
+local older = require("@ds/older_models")
 
 local M = {}
 
@@ -192,7 +193,7 @@ function M.Dialog(p: Props): Node
 				for _, h in p.harnesses() do
 					local rows: { Node } = {}
 					for _, m in models do
-						if m.harness == h.id then
+						if m.harness == h.id and older.visible(m, ticked(m.value)) then
 							table.insert(rows, ds.Checkbox {
 								value = function(): boolean
 									return ticked(m.value)

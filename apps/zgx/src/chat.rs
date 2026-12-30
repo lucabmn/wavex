@@ -2079,9 +2079,7 @@ fn catalog_of(listed: &[Json], by: &HashMap<String, Vec<Json>>, done: bool, devi
                 Value::Bool(h["accessModes"].as_array().is_some_and(|m| m.iter().any(|x| x == "auto"))),
             ),
         ]));
-        for m in list {
-            models.push(model_value(id, m));
-        }
+        models.extend(model_values(id, list));
     }
     let mut fields = vec![
         ("state", Value::from(state)),
@@ -2095,7 +2093,14 @@ fn catalog_of(listed: &[Json], by: &HashMap<String, Vec<Json>>, done: bool, devi
     Value::record(fields)
 }
 
-pub(crate) fn model_value(harness: &str, m: &Json) -> Value {
+/// One agent's models as the pickers take them. One a newer model of the list has replaced says so (`old`), and stays out of the way until asked for; never the agent's default.
+pub(crate) fn model_values(harness: &str, list: &[Json]) -> Vec<Value> {
+    let ids: Vec<&str> = list.iter().map(|m| m["id"].as_str().unwrap_or_default()).collect();
+    let older = wavex_proto::model_age::older(&ids);
+    list.iter().zip(older).map(|(m, old)| model_value(harness, m, old)).collect()
+}
+
+fn model_value(harness: &str, m: &Json, old: bool) -> Value {
     let id = m["id"].as_str().unwrap_or_default();
     let levels: Vec<&str> = m["reasoningLevels"]
         .as_array()
@@ -2167,6 +2172,8 @@ pub(crate) fn model_value(harness: &str, m: &Json) -> Value {
     }
     if m["default"].as_bool() == Some(true) {
         fields.push(("default", Value::Bool(true)));
+    } else if old {
+        fields.push(("old", Value::Bool(true)));
     }
     let provider = &m["provider"];
     if let (Some(pid), Some(name)) = (provider["id"].as_str(), provider["name"].as_str())
@@ -8061,6 +8068,19 @@ mod tests {
     }
 
     #[test]
+    fn a_model_a_newer_one_replaced_says_so_unless_it_is_the_default() {
+        let list = [
+            json!({ "id": "claude-opus-5-6" }),
+            json!({ "id": "claude-opus-5-5" }),
+            json!({ "id": "claude-sonnet-5-6" }),
+            json!({ "id": "claude-sonnet-5-5", "default": true }),
+        ];
+        let old: Vec<bool> =
+            model_values("claude-code", &list).iter().map(|m| matches!(m.field("old"), Some(Value::Bool(true)))).collect();
+        assert_eq!(old, [false, true, false, false]);
+    }
+
+    #[test]
     fn a_models_options_reach_the_picker_but_fast_is_its_own() {
         let m = json!({
             "id": "fusion", "label": "Fusion", "reasoningLevels": ["low", "high"],
@@ -8071,7 +8091,7 @@ mod tests {
             ]
         });
         assert_eq!(fast_option(&m), Some(("speed".into(), "fast".into(), "standard".into())));
-        let v = model_value("devin", &m);
+        let v = model_value("devin", &m, false);
         assert!(matches!(v.field("fast"), Some(Value::Bool(true))));
         let options = v.field("options").map(Value::list).unwrap_or_default();
         assert_eq!(options.len(), 1);
@@ -8083,13 +8103,13 @@ mod tests {
         assert_eq!(options_value(&config), Value::record([("lead", Value::from("b")), ("speed", Value::from("fast"))]));
         let claude = json!({ "id": "opus", "options": [{ "id": "fastMode", "label": "Fast", "defaultChoice": "off", "choices": [{ "id": "off", "label": "Off" }, { "id": "on", "label": "On" }] }] });
         assert_eq!(fast_option(&claude), Some(("fastMode".into(), "on".into(), "off".into())));
-        assert!(model_value("claude-code", &claude).field("options").is_none());
-        assert!(model_value("claude-code", &claude).field("default").is_none());
+        assert!(model_value("claude-code", &claude, false).field("options").is_none());
+        assert!(model_value("claude-code", &claude, false).field("default").is_none());
         let marked = json!({ "id": "claude-opus-5-5", "default": true });
-        assert!(matches!(model_value("claude-code", &marked).field("default"), Some(Value::Bool(true))));
-        assert!(model_value("claude-code", &marked).field("provider").is_none());
+        assert!(matches!(model_value("claude-code", &marked, false).field("default"), Some(Value::Bool(true))));
+        assert!(model_value("claude-code", &marked, false).field("provider").is_none());
         let pi = json!({ "id": "openai-codex/gpt-5.5", "label": "GPT-5.5", "provider": { "id": "openai-codex", "name": "Codex" } });
-        let provider = model_value("pi", &pi).field("provider").cloned().expect("a provider");
+        let provider = model_value("pi", &pi, false).field("provider").cloned().expect("a provider");
         assert_eq!(provider.field("id").map(text).as_deref(), Some("openai-codex"));
         assert_eq!(provider.field("name").map(text).as_deref(), Some("Codex"));
     }
