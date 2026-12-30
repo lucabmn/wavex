@@ -1469,6 +1469,38 @@ impl SessionsEngine {
         idle: bool,
     ) -> Result<String, EngineError> {
         self.wait_for_recovery(chat_id).await;
+        // A move takes the write side before checking for a live turn. Keep
+        // dispatch inside the read side until the run is visible to stop().
+        let _admission = if let Some(ws) = self.inner.workspace() {
+            let guard = ws.moves().gate(chat_id).try_read_owned()
+                .map_err(|_| EngineError::Other("Chat is moving".into()))?;
+            if !ws.moves().available(chat_id) && !ws.is_host(chat_id) {
+                return Err(EngineError::Other("Chat ownership is not confirmed on this device".into()));
+            }
+            if self.inner.doc_host().is_some_and(|host| host.preparing(chat_id)) {
+                return Err(EngineError::Other("Worktree preparation pending".into()));
+            }
+            if let Some(row) = ws.moves().row(chat_id) {
+                if !ws.is_host(chat_id) || matches!(row.phase,
+                    crate::chat_moves::Phase::Outgoing | crate::chat_moves::Phase::Cancelling) {
+                    return Err(EngineError::Other("Chat is moving or runs on another device".into()));
+                }
+                if let Some(chat) = ws.chat(chat_id)? && row.location.is_some() {
+                    if let Some(cwd) = chat.cwd { request.cwd = cwd; }
+                    request.worktree = None;
+                    if row.unavailable_model.is_some() && row.unavailable_model == request.model {
+                        // The original choice stays in the chat's settings.
+                        request.model = None;
+                        request.reasoning = None;
+                        request.model_options.clear();
+                    }
+                    if chat.harness_session_id.as_deref().is_none_or(str::is_empty) {
+                        request.resume = None;
+                    }
+                }
+            }
+            Some(guard)
+        } else { None };
         let scratch_root = self
             .inner
             .scratch_root
@@ -2468,8 +2500,10 @@ impl SessionsEngine {
     }
 
     fn note_user_stop(&self, chat_id: &str) {
-        if let Some(goals) = self.goals() { goals.stop(chat_id); }
-        self.clear_limit(chat_id);
+        if !self.inner.workspace().is_some_and(|ws| ws.moves().outgoing(chat_id)) {
+            if let Some(goals) = self.goals() { goals.stop(chat_id); }
+            self.clear_limit(chat_id);
+        }
         *lock(&self.inner.user_stops)
             .entry(chat_id.to_string())
             .or_default() += 1;
@@ -2599,6 +2633,11 @@ impl SessionsEngine {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         Ok(true)
+    }
+
+    pub(crate) fn forget_moved_session(&self, chat_id: &str) {
+        lock(&self.inner.harness_sessions).remove(chat_id);
+        lock(&self.inner.last_requests).remove(chat_id);
     }
 
     pub fn has_run(&self, chat_id: &str) -> bool {
@@ -4899,6 +4938,11 @@ impl Inner {
             .and_then(|ws| ws.chat(chat_id).ok().flatten())
             .is_some_and(|chat| chat.parent_chat_id.is_some());
         let switched = doc.provider_switched();
+        if matches!(provider, ProviderSession::Fresh)
+            && self.workspace().is_some_and(|ws| ws.moves().row(chat_id).is_some_and(|r| r.location.is_some()))
+        {
+            return self.recovery_history_prompt(doc, harness_id, prompt, current);
+        }
         if native_command(prompt, harness_id) || !(side_chat || switched) {
             return None;
         }
@@ -4928,11 +4972,11 @@ impl Inner {
                 }
                 entries.iter().rposition(|entry| {
                     entry.parts.iter().any(|part| {
-                        matches!(
-                            part,
-                            wavex_doc::MessagePart::Fork { .. }
-                                | wavex_doc::MessagePart::Switch { .. }
-                        )
+                        match part {
+                            wavex_doc::MessagePart::Fork { .. } => true,
+                            wavex_doc::MessagePart::Switch { id, .. } => crate::doc_host::provider_switch_id(id),
+                            _ => false,
+                        }
                     })
                 })?
             }
@@ -8805,9 +8849,10 @@ async fn drive_run(
             if turn_was_active && !inner.shutting_down.load(std::sync::atomic::Ordering::Acquire)
                 && let Some(goals) = inner.goals.get()
             {
-                goals.finish(&chat_id, crate::goals::End {
+                let moving = inner.workspace().is_some_and(|ws| ws.moves().outgoing(&chat_id));
+                goals.finish_turn(&chat_id, crate::goals::End {
                     status: *status, cost, limit: plan_limit.is_some(), feedback: feedback.is_some(),
-                });
+                }, moving);
             }
         }
 
@@ -9567,6 +9612,24 @@ async fn drive_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_and_limit_notes_are_neither_provider_changes_nor_prompt_text() {
+        let marker = |id: &str, harness: Option<HarnessId>| wavex_doc::SessionMessageEntry {
+            id: id.into(), role: wavex_doc::MessageRole::System,
+            parts: vec![wavex_doc::MessagePart::Switch {
+                id: id.into(), from: "Source".into(), to: "Destination".into(),
+                from_harness: None, to_harness: harness.map(|h| h.as_str().into()),
+            }],
+            created_at: 1, device_id: "target".into(), status: None,
+            continuation_of: None, duration_ms: None,
+        };
+        let entries = [marker("switch:1", Some(HarnessId::Codex)), marker("limit:2", None),
+                       marker("move:target:3", None)];
+        assert_eq!(crate::doc_host::latest_switch(&entries), Some(Some(HarnessId::Codex)));
+        assert_eq!(crate::doc_host::latest_switch(&entries[1..]), None);
+        assert!(format_history_prompt(&entries[1..], "continue", "history").is_none());
+    }
 
     fn session_at(status: SessionStatus, updated_at: chrono::DateTime<Utc>) -> Session {
         Session {

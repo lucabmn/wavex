@@ -35,7 +35,7 @@ impl SessionsEngine {
                 for pending in accounts.wake_due(now_ms()) {
                     let chat = &pending.view.chat_id;
                     sessions.wait_for_recovery(chat).await;
-                    if sessions.has_run(chat) {
+                    if sessions.has_run(chat) || !sessions.inner.doc_host().is_some_and(|h| h.hosts(chat)) {
                         continue;
                     }
                     if sessions.continue_limit(&pending, None).await.is_err() {
@@ -50,6 +50,13 @@ impl SessionsEngine {
         self.inner.limits.get().and_then(|w| w.upgrade())
             .and_then(|accounts| accounts.limit(chat))
             .is_some_and(|p| p.view.state != LimitState::Switched)
+    }
+
+    pub(crate) fn forget_moved_limit(&self, chat: &str) -> Result<(), String> {
+        if let Some(accounts) = self.inner.limits.get().and_then(|w| w.upgrade()) {
+            accounts.forget_limit(chat)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn clear_limit(&self, chat: &str) {
@@ -87,7 +94,10 @@ impl SessionsEngine {
     pub(super) async fn finish_limit(&self, pending: Pending, stops: u64) {
         let Some(accounts) = self.inner.limits.get().and_then(|w| w.upgrade()) else { return };
         let chat = &pending.view.chat_id;
-        if self.has_run(chat) || self.inner.user_stop_count(chat) != stops
+        let Ok(_guard) = self.inner.workspace().map(|ws|
+            ws.moves().background(chat).try_read_owned()).transpose() else { return };
+        if self.inner.doc_host().is_some_and(|h| !h.hosts(chat))
+            || self.has_run(chat) || self.inner.user_stop_count(chat) != stops
             || self.inner.shutting_down.load(std::sync::atomic::Ordering::Acquire)
         {
             return;
@@ -138,7 +148,9 @@ impl SessionsEngine {
         let chat = &view.chat_id;
         let accounts = self.inner.limits.get().and_then(|w| w.upgrade()).ok_or(CHANGED)?;
         let host = self.inner.doc_host().ok_or(CHANGED)?;
-        if !host.hosts(chat) || self.has_run(chat)
+        let _guard = self.inner.workspace().map(|ws|
+            ws.moves().background(chat).try_read_owned()).transpose().map_err(|_| CHANGED)?;
+        if !host.hosts(chat) || host.preparing(chat) || self.has_run(chat)
             || self.inner.shutting_down.load(std::sync::atomic::Ordering::Acquire)
         {
             return Err(CHANGED.into());

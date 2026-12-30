@@ -22,6 +22,10 @@ pub use device_room::{
 pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
 
 pub mod methods {
+    pub const PLAN_CHAT_MOVE: &str = "PlanChatMove";
+    pub const MOVE_CHAT: &str = "MoveChat";
+    pub const CANCEL_CHAT_MOVE: &str = "CancelChatMove";
+    pub const WATCH_CHAT_MOVE: &str = "WatchChatMove";
     pub use wavex_proto::voice::remote::methods::*;
     pub const WATCH_PROJECT_SERVERS: &str = "WatchProjectServers";
     pub const WATCH_PREVIEWS: &str = "WatchPreviews";

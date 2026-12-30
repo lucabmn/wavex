@@ -1169,6 +1169,14 @@ impl RegistryDoc {
                 };
                 let here = (bi, oi);
                 let key = (op.kind.clone(), op.id.clone());
+                // The team room derives a child's owner from its parent at
+                // insertion. Folding a later rename into the parent's upsert
+                // must never move that upsert behind this child.
+                if op.kind == KIND_CHATS
+                    && let Some(parent) = op.set.as_ref().and_then(|s| s.get("parentChatId")).and_then(Value::as_str)
+                {
+                    last.remove(&(KIND_CHATS.to_owned(), parent.to_owned()));
+                }
                 let prev = last
                     .get(&key)
                     .and_then(|&(at, head)| Some((at, head, tail[at.0].1[at.1].as_ref()?)));
@@ -1840,6 +1848,26 @@ impl RegistryDoc {
         if !set.is_empty() {
             self.write(KIND_CHATS, chat_id, OpKind::Update, set)?;
         }
+        Ok(true)
+    }
+
+    /// Publish routing and its checkout in one registry operation. Leave
+    /// concurrently edited settings, title, read markers and project intact.
+    pub fn move_chat(&mut self, chat_id: &str, from: &str, to: &str, cwd: &str,
+                     branch: &str, checkout: &str) -> Result<bool, DocError> {
+        let Some(chat) = self.chat(chat_id)? else { return Ok(false); };
+        if chat.device_id == to {
+            return Ok(chat.cwd.as_deref() == Some(cwd) && chat.checkout_id.as_deref() == Some(checkout));
+        }
+        if chat.device_id != from || chat.agent_id.is_some() || chat.member_id.is_some() || self.guest.is_some() {
+            return Ok(false);
+        }
+        self.write(KIND_CHATS, chat_id, OpKind::Update, fields([
+            ("deviceId", json!(to)), ("cwd", json!(cwd)), ("branch", json!(branch)),
+            ("checkoutId", json!(checkout)), ("sourceContext", Value::Null),
+            ("harnessSessionId", json!("")), ("harnessSessionCwd", json!(cwd)),
+            ("harnessSessionHarness", Value::Null),
+        ]))?;
         Ok(true)
     }
 

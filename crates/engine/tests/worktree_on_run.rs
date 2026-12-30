@@ -223,7 +223,11 @@ async fn check_worktree_setup_and_reuse(use_project_symlink: bool, test_setup: b
                 "spaceId": "space-worktree-run",
                 "action": ProjectActionDraft {
                     name: "Setup".into(),
-                    command: "printf '%s' \"$WAVEX_PROJECT_ROOT\" > setup-project-root; printf '%s' \"$WAVEX_WORKTREE_PATH\" > setup-worktree-path; printf setup > setup-marker".into(),
+                    command: if cfg!(windows) {
+                        "[IO.File]::WriteAllText((Join-Path $PWD setup-project-root),$env:WAVEX_PROJECT_ROOT); [IO.File]::WriteAllText((Join-Path $PWD setup-worktree-path),$env:WAVEX_WORKTREE_PATH); Set-Content setup-marker setup"
+                    } else {
+                        "printf '%s' \"$WAVEX_PROJECT_ROOT\" > setup-project-root; printf '%s' \"$WAVEX_WORKTREE_PATH\" > setup-worktree-path; printf setup > setup-marker"
+                    }.into(),
                     icon: ProjectActionIcon::Configure,
                     run_on_worktree_create: true,
                 }

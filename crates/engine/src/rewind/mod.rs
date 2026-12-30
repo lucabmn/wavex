@@ -106,6 +106,10 @@ impl Store {
         lock(&self.cutting).contains(chat)
     }
 
+    pub fn blocks_move(&self, chat: &str) -> bool {
+        self.editing(chat) || self.path(chat, "pending").try_exists().unwrap_or(true)
+    }
+
     pub fn generation(&self, chat: &str) -> u64 {
         lock(&self.generations).get(chat).copied().unwrap_or_default()
     }
@@ -138,6 +142,11 @@ pub(crate) fn handles(method: &str) -> bool {
 
 fn automatic_id(id: &str) -> bool {
     ["goal-", "delegated-", "pr-care-", "review-wake-"].iter().any(|prefix| id.starts_with(prefix))
+}
+
+fn move_marker(e: &Entry) -> bool {
+    e.role == MessageRole::System && e.parts.iter().any(|part|
+        matches!(part, MessagePart::Switch { id, .. } if id.starts_with("move:")))
 }
 
 fn user(e: &Entry) -> bool {
@@ -243,6 +252,11 @@ impl Service {
         stopped: bool,
         undo: Option<Intent>,
     ) -> Result<files::Plan> {
+        // The archive and file history belong to the previous checkout.
+        // Never mix its changes with captures made after arrival.
+        if suffix.iter().any(move_marker) {
+            return Ok(files::Plan { unavailable: true, ..Default::default() });
+        }
         let ids = suffix.iter().filter(|e| e.role == MessageRole::User).map(|e| e.id.clone()).collect();
         self.docs.rewinds().plan(chat, ids, stopped, undo.map(|i| (i.at, i.changes))).await
     }
@@ -335,6 +349,8 @@ impl Service {
         let row = self.chat(chat)?;
         let host = self.docs.hosts(chat) && row.device_id == self.docs.device_id();
         let store = self.docs.rewinds();
+        let moves = self.workspace.moves();
+        let moving = || moves.outgoing(chat) || moves.blocked(chat);
         if method == methods::PLAN_CHAT_REWIND {
             let mut blockers = vec![];
             let entries = if host {
@@ -347,7 +363,7 @@ impl Service {
             if host && index.is_none() {
                 blockers.push("notUserMessage");
             }
-            if store.editing(chat) || self.sessions.revival_pending(chat) {
+            if moving() || store.editing(chat) || self.sessions.revival_pending(chat) {
                 blockers.push("moving");
             }
             let suffix = &entries[index.unwrap_or(entries.len())..];
@@ -359,6 +375,7 @@ impl Service {
                 "children":self.children(chat,suffix).0,"blockers":blockers
             }));
         }
+        if moving() { return Err("This chat is moving or has moved to another device.".into()); }
         if !host {
             return Err("Not the chat host".into());
         }
@@ -371,6 +388,9 @@ impl Service {
         }
         let _edits = store.edits.lock().await;
         self.sessions.wait_for_recovery(chat).await;
+        let _background = moves.background(chat).try_write_owned()
+            .map_err(|_| "The chat is busy. Try editing again shortly.")?;
+        if moving() || !self.docs.hosts(chat) { return Err("This chat is moving.".into()); }
         let handle = self.docs.open(chat).map_err(error)?;
         let _commands = handle.command_drain_lock.lock().await;
         let _queue = handle.drain_lock.lock().await;
@@ -385,8 +405,13 @@ impl Service {
         let mut command = None;
         let (archive, start, replacement) = if undo {
             let earlier = params["earlierChatId"].as_str().ok_or("Missing earlierChatId")?;
-            let saved = fs::read(store.path(chat, "undo")).map_err(|_| "No edit to undo")?;
+            let moved = "Undo is unavailable after a move. Open the archived chat on the previous device.";
+            let boundary = before.iter().rposition(move_marker);
+            let saved = fs::read(store.path(chat, "undo")).map_err(|_| {
+                if boundary.is_some() { moved } else { "No edit to undo" }
+            })?;
             let last: Intent = serde_json::from_slice(&saved).map_err(error)?;
+            if boundary.is_some_and(|at| last.start <= at) { return Err(moved.into()); }
             if last.chat != chat {
                 return Err("Wrong conversation".into());
             }

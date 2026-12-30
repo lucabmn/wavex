@@ -321,7 +321,7 @@ async fn repository_identity_spans_worktrees_and_clones() {
     .await;
     assert_eq!(
         repos.repository_identity(&shallow).await.unwrap(),
-        "github.com/lucabmn/wavex"
+        "github.com/wavexsh/wavex"
     );
 
     let empty = temp.path().join("empty");
@@ -723,7 +723,9 @@ async fn discard_working_tree_restores_tracked_staged_and_untracked_only() {
     std::fs::write(repo_dir.join("untracked.txt"), "untracked\n").expect("untracked");
     std::fs::create_dir(repo_dir.join("untracked-dir")).expect("untracked dir");
     std::fs::write(repo_dir.join("untracked-dir/file.txt"), "nested\n").expect("nested file");
-    std::fs::write(repo_dir.join(":(glob)*"), "literal pathspec\n").expect("magic path");
+    // '*' and ':' are illegal in Windows filenames. This glob also matches a.txt.
+    let magic = if cfg!(windows) { "[ab].txt" } else { ":(glob)*" };
+    std::fs::write(repo_dir.join(magic), "literal pathspec\n").expect("magic path");
     std::fs::write(repo_dir.join("ignored.log"), "keep me\n").expect("ignored");
 
     let head_before = git_stdout(&repo_dir, &["rev-parse", "HEAD"]).await;
@@ -755,7 +757,7 @@ async fn discard_working_tree_restores_tracked_staged_and_untracked_only() {
     assert!(!repo_dir.join("staged-new.txt").exists());
     assert!(!repo_dir.join("untracked.txt").exists());
     assert!(!repo_dir.join("untracked-dir").exists());
-    assert!(!repo_dir.join(":(glob)*").exists());
+    assert!(!repo_dir.join(magic).exists());
     assert_eq!(
         std::fs::read_to_string(repo_dir.join("ignored.log")).unwrap(),
         "keep me\n"
@@ -1713,20 +1715,29 @@ async fn checkout_file_diff_text_rpc_reads_pinned_commit_sources() {
     core.shutdown().await;
 }
 
+// PowerShell prints the normal drive path, canonicalize uses the verbatim prefix.
+fn terminal_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().trim_start_matches(r"\\?\").to_owned()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_e2e_replay_live_resize_exit() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let terminals = Terminals::new();
     let session = terminals
-        .open_with_shell(&tmp.path().to_string_lossy(), 80, 24, Some("/bin/sh"))
-        .expect("open sh");
-    assert_eq!(session.shell, "sh");
+        .open_with_shell(&tmp.path().to_string_lossy(), 80, 24, cfg!(unix).then_some("/bin/sh"))
+        .expect("open terminal");
+    if cfg!(windows) {
+        assert!(matches!(session.shell.as_str(), "powershell.exe" | "pwsh.exe"));
+    } else {
+        assert_eq!(session.shell, "sh");
+    }
     assert_eq!(session.cwd, tmp.path().to_string_lossy());
 
     let mut rx = terminals.subscribe(&session.id, None).expect("subscribe");
     let mut events = Vec::new();
     terminals
-        .write(&session.id, &BASE64.encode("echo m4rk3r-$((40+2))\n"))
+        .write(&session.id, &BASE64.encode(if cfg!(windows) { "'m4rk3r-' + (40+2)\r" } else { "echo m4rk3r-$((40+2))\n" }))
         .expect("write echo");
     drain_until(&mut rx, &mut events, |events| {
         decoded(events).contains("m4rk3r-42")
@@ -1738,9 +1749,11 @@ async fn terminal_e2e_replay_live_resize_exit() {
         .resize(&session.id, 1, 1000)
         .expect("clamped resize");
 
+    // Restore space for a complete line after checking size clamping.
+    terminals.resize(&session.id, 132, 40).expect("restore");
     drop(rx);
     terminals
-        .write(&session.id, &BASE64.encode("echo aft3r-$((10+1))\n"))
+        .write(&session.id, &BASE64.encode(if cfg!(windows) { "'aft3r-' + (10+1)\r" } else { "echo aft3r-$((10+1))\n" }))
         .expect("write");
     let mut rx2 = terminals
         .subscribe(&session.id, None)
@@ -1764,7 +1777,7 @@ async fn terminal_e2e_replay_live_resize_exit() {
         .expect("resume");
 
     terminals
-        .write(&session.id, &BASE64.encode("exit 3\n"))
+        .write(&session.id, &BASE64.encode(if cfg!(windows) { "exit 3\r" } else { "exit 3\n" }))
         .expect("write exit");
     let mut events3 = Vec::new();
     drain_until(&mut rx3, &mut events3, |events| {
@@ -1810,13 +1823,13 @@ async fn terminal_guards_input_size_and_cwd() {
     let terminals = Terminals::new();
     assert!(
         terminals
-            .open_with_shell("/definitely/not/a/dir", 80, 24, Some("/bin/sh"))
+            .open_with_shell("/definitely/not/a/dir", 80, 24, cfg!(unix).then_some("/bin/sh"))
             .is_err(),
         "bad cwd rejected"
     );
     let session = terminals
-        .open_with_shell(&tmp.path().to_string_lossy(), 80, 24, Some("/bin/sh"))
-        .expect("open sh");
+        .open_with_shell(&tmp.path().to_string_lossy(), 80, 24, cfg!(unix).then_some("/bin/sh"))
+        .expect("open terminal");
     let huge = BASE64.encode(vec![b'x'; 65 * 1024]);
     assert!(
         terminals.write(&session.id, &huge).is_err(),
@@ -1951,12 +1964,16 @@ async fn project_actions_run_in_fresh_host_resolved_terminals() {
             None,
             ProjectActionDraft {
                 name: "Environment".into(),
-                command: concat!(
-                    "printf 'ROOT=%s|WT=%s|CWD=%s\\n' ",
-                    "\"$WAVEX_PROJECT_ROOT\" ",
-                    "\"${WAVEX_WORKTREE_PATH-unset}\" ",
-                    "\"$PWD\""
-                )
+                command: if cfg!(windows) {
+                    r#"$w=$env:WAVEX_WORKTREE_PATH; if (!$w) { $w='unset' }; "ROOT=$env:WAVEX_PROJECT_ROOT|WT=$w|CWD=$PWD""#
+                } else {
+                    concat!(
+                        "printf 'ROOT=%s|WT=%s|CWD=%s\\n' ",
+                        "\"$WAVEX_PROJECT_ROOT\" ",
+                        "\"${WAVEX_WORKTREE_PATH-unset}\" ",
+                        "\"$PWD\""
+                    )
+                }
                 .into(),
                 icon: ProjectActionIcon::Debug,
                 run_on_worktree_create: false,
@@ -1973,7 +1990,7 @@ async fn project_actions_run_in_fresh_host_resolved_terminals() {
                 "spaceId": "space-actions",
                 "chatId": "chat-main",
                 "actionId": action_id,
-                "cols": 80,
+                "cols": 512,
                 "rows": 24,
             }),
         )
@@ -1988,9 +2005,9 @@ async fn project_actions_run_in_fresh_host_resolved_terminals() {
         decoded(events).contains("|WT=unset|")
     })
     .await;
-    let main_output = decoded(&main_events);
-    assert!(main_output.contains(&format!("ROOT={}", canonical_repo.display())));
-    assert!(main_output.contains(&format!("CWD={}", canonical_repo.display())));
+    let main_output = decoded(&main_events).replace(r"\\?\", "");
+    assert!(main_output.contains(&format!("ROOT={}", terminal_path(&canonical_repo))));
+    assert!(main_output.contains(&format!("CWD={}", terminal_path(&canonical_repo))));
 
     let second = client
         .call_as::<ProjectActionRun>(
@@ -1999,7 +2016,7 @@ async fn project_actions_run_in_fresh_host_resolved_terminals() {
                 "spaceId": "space-actions",
                 "chatId": "chat-main",
                 "actionId": action_id,
-                "cols": 80,
+                "cols": 512,
                 "rows": 24,
             }),
         )
@@ -2014,7 +2031,7 @@ async fn project_actions_run_in_fresh_host_resolved_terminals() {
                 "spaceId": "space-actions",
                 "chatId": "chat-worktree",
                 "actionId": action_id,
-                "cols": 80,
+                "cols": 512,
                 "rows": 24,
             }),
         )
@@ -2026,12 +2043,12 @@ async fn project_actions_run_in_fresh_host_resolved_terminals() {
         .expect("worktree replay");
     let mut worktree_events = Vec::new();
     drain_until(&mut worktree_rx, &mut worktree_events, |events| {
-        decoded(events).contains(&format!("WT={}", canonical_worktree.display()))
+        decoded(events).replace(r"\\?\", "").contains(&format!("WT={}", terminal_path(&canonical_worktree)))
     })
     .await;
-    let worktree_output = decoded(&worktree_events);
-    assert!(worktree_output.contains(&format!("ROOT={}", canonical_repo.display())));
-    assert!(worktree_output.contains(&format!("CWD={}", canonical_worktree.display())));
+    let worktree_output = decoded(&worktree_events).replace(r"\\?\", "");
+    assert!(worktree_output.contains(&format!("ROOT={}", terminal_path(&canonical_repo))));
+    assert!(worktree_output.contains(&format!("CWD={}", terminal_path(&canonical_worktree))));
 
     core.workspace
         .create_space(
@@ -2235,12 +2252,16 @@ async fn rpc_dispatch_for_m5_methods() {
             None,
             ProjectActionDraft {
                 name: "Setup".into(),
-                command: concat!(
-                    "sleep 2; ",
-                    "printf 'ROOT=%s\\nWT=%s\\nCWD=%s\\n' ",
-                    "\"$WAVEX_PROJECT_ROOT\" \"$WAVEX_WORKTREE_PATH\" \"$PWD\" ",
-                    "| tee .wavex-setup-env"
-                )
+                command: if cfg!(windows) {
+                    r#"while (!(Test-Path .setup-go)) { Start-Sleep -Milliseconds 50 }; $s="ROOT=$env:WAVEX_PROJECT_ROOT`nWT=$env:WAVEX_WORKTREE_PATH`nCWD=$PWD"; [IO.File]::WriteAllText((Join-Path $PWD .wavex-setup-env),$s); $s"#
+                } else {
+                    concat!(
+                        "while [ ! -f .setup-go ]; do sleep 0.05; done; ",
+                        "printf 'ROOT=%s\\nWT=%s\\nCWD=%s\\n' ",
+                        "\"$WAVEX_PROJECT_ROOT\" \"$WAVEX_WORKTREE_PATH\" \"$PWD\" ",
+                        "| tee .wavex-setup-env"
+                    )
+                }
                 .into(),
                 icon: ProjectActionIcon::Configure,
                 run_on_worktree_create: true,
@@ -2307,8 +2328,9 @@ async fn rpc_dispatch_for_m5_methods() {
             .contains("does not match")
     );
 
-    let started = tokio::time::Instant::now();
-    let outcome = client
+    // The setup command waits for our signal. A synchronous implementation
+    // would deadlock, independent of how long Git takes to create the tree.
+    let outcome = tokio::time::timeout(Duration::from_secs(30), client
         .call_as::<CreateWorktreeOutcome>(
             methods::CREATE_WORKTREE,
             serde_json::json!({
@@ -2317,12 +2339,9 @@ async fn rpc_dispatch_for_m5_methods() {
                 "spaceId": "space-term",
             }),
         )
-        .await
+    ).await.expect("CreateWorktree waited for the setup command")
         .expect("CreateWorktree with setup");
-    assert!(
-        started.elapsed() < Duration::from_millis(1500),
-        "CreateWorktree waited for the setup command"
-    );
+    std::fs::write(std::path::Path::new(&outcome.worktree.path).join(".setup-go"), "").unwrap();
     assert!(outcome.setup_error.is_none());
     let setup = outcome.setup_action.expect("setup terminal");
     let mut setup_rx = core
@@ -2334,13 +2353,13 @@ async fn rpc_dispatch_for_m5_methods() {
     let canonical_worktree =
         std::fs::canonicalize(&outcome.worktree.path).expect("canonical setup worktree");
     drain_until(&mut setup_rx, &mut setup_events, |events| {
-        decoded(events).contains(&format!("ROOT={}", canonical_repo.display()))
+        decoded(events).replace(r"\\?\", "").contains(&format!("CWD={}", terminal_path(&canonical_worktree)))
     })
     .await;
-    let setup_output = decoded(&setup_events);
-    assert!(setup_output.contains(&format!("ROOT={}", canonical_repo.display())));
-    assert!(setup_output.contains(&format!("WT={}", canonical_worktree.display())));
-    assert!(setup_output.contains(&format!("CWD={}", canonical_worktree.display())));
+    let setup_output = decoded(&setup_events).replace(r"\\?\", "");
+    assert!(setup_output.contains(&format!("ROOT={}", terminal_path(&canonical_repo))));
+    assert!(setup_output.contains(&format!("WT={}", terminal_path(&canonical_worktree))));
+    assert!(setup_output.contains(&format!("CWD={}", terminal_path(&canonical_worktree))));
     assert!(canonical_worktree.join(".wavex-setup-env").exists());
     core.terminals
         .close(&setup.terminal.id)
@@ -2535,7 +2554,7 @@ async fn rpc_dispatch_for_m5_methods() {
             methods::WRITE_TERMINAL,
             serde_json::json!({
                 "terminalId": terminal_id,
-                "data": BASE64.encode("echo rpc-t3st-$((5+4))\n"),
+                "data": BASE64.encode(if cfg!(windows) { "'rpc-t3st-' + (5+4)\r" } else { "echo rpc-t3st-$((5+4))\n" }),
             }),
         )
         .await

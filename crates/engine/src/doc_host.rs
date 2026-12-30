@@ -898,14 +898,17 @@ impl Drop for ChatDocHandle {
     }
 }
 
+pub(crate) fn provider_switch_id(id: &str) -> bool {
+    !id.starts_with("move:") && !id.starts_with("limit:")
+}
+
 pub(crate) fn latest_switch(
     entries: &[impl std::borrow::Borrow<SessionMessageEntry>],
 ) -> Option<Option<HarnessId>> {
     for entry in entries.iter().rev().map(std::borrow::Borrow::borrow) {
         for part in &entry.parts {
             match part {
-                MessagePart::Switch { id, .. } if id.starts_with("limit:") => continue,
-                MessagePart::Switch { to_harness, .. } => {
+                MessagePart::Switch { id, to_harness, .. } if provider_switch_id(id) => {
                     return Some(to_harness.as_deref().and_then(HarnessId::from_slug));
                 }
                 MessagePart::Fork { .. } => return None,
@@ -1157,6 +1160,10 @@ impl ChatDocHandle {
             .count();
         steered.push(id.to_string());
         Ok(slot)
+    }
+
+    pub(crate) fn move_held(&self) -> Vec<String> {
+        lock(&self.stopped_rows).iter().cloned().collect()
     }
 
     fn publish_queue(&self) {
@@ -1827,7 +1834,7 @@ impl DocHost {
         })
     }
 
-    fn preparing(&self, chat: &str) -> bool {
+    pub(crate) fn preparing(&self, chat: &str) -> bool {
         self.inner.environments.get().is_some_and(|e| e.blocked(chat))
     }
 
@@ -4310,6 +4317,25 @@ impl DocHost {
         }
     }
 
+    /// Planning must not open a chat, start sync or wake its queue.
+    pub(crate) fn move_queue(&self, id: &str) -> Result<Vec<QueuedMessage>, EngineError> {
+        if let Some(handle) = lock(&self.inner.handles).get(id).cloned() {
+            return Ok(handle.doc.read_queue()?);
+        }
+        let Some(snapshot) = self.inner.store.load_snapshot(id)? else { return Ok(vec![]); };
+        let doc = SessionDoc::from_doc(loro::LoroDoc::new());
+        doc.import(&snapshot).map_err(|e| EngineError::Other(e.to_string()))?;
+        Ok(doc.read_queue()?)
+    }
+
+    pub(crate) fn install_move_held(&self, id: &str, handle: &ChatDocHandle, held: Vec<String>) -> Result<(), EngineError> {
+        let ids = held.into_iter().collect();
+        self.save_stopped_rows(id, &ids)?;
+        *lock(&handle.stopped_rows) = ids;
+        handle.publish_queue();
+        Ok(())
+    }
+
     fn save_stopped_rows(&self, chat_id: &str, ids: &HashSet<String>) -> Result<(), EngineError> {
         let path = self.stopped_rows_path(chat_id);
         if ids.is_empty() {
@@ -5059,6 +5085,7 @@ impl DocHost {
             return;
         }
         let _drain = handle.drain_lock.lock().await;
+        if !self.is_host(&handle.chat_id) { return; }
         if self.inner.environments.get().is_some_and(|e| e.has_fresh())
             && handle.next_queued().is_some()
             && let Some(worker) = self.preparation()
@@ -5240,6 +5267,7 @@ impl DocHost {
         if self.rewinds().generation(chat_id) != generation {
             return Err(EngineError::Other("The chat was rewound".into()));
         }
+        if !self.is_host(chat_id) { return Ok(false) }
         if handle.received(message_id)? { return Ok(true) }
         if self.preparing(chat_id) || sessions.turn_in_flight(chat_id) { return Ok(false) }
         let priority = crate::goals::next(
@@ -6344,7 +6372,8 @@ impl DocHost {
         if self.is_guest_chat(chat_id) {
             return false;
         }
-        self.workspace().is_none_or(|ws| ws.is_host(chat_id))
+        self.workspace().is_none_or(|ws| ws.is_host(chat_id)
+            && !ws.moves().outgoing(chat_id))
     }
 
     pub(crate) fn harness_for(&self, chat_id: &str) -> HarnessId {
@@ -6399,6 +6428,7 @@ impl DocHost {
         };
         let mut skipped: HashSet<String> = HashSet::new();
         loop {
+            if !self.is_host(&handle.chat_id) { return; }
             let commands = match handle.doc.read_commands() {
                 Ok(commands) => commands,
                 Err(err) => {
@@ -8392,7 +8422,7 @@ mod publication_eviction_tests {
         host.shutdown_workers().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test]
     async fn lru_eviction_replays_unacknowledged_updates_after_reopen() {
         let _budget_guard = SYNC_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
@@ -8405,7 +8435,10 @@ mod publication_eviction_tests {
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
             },
         );
-        let handle = host.open("evicted").unwrap();
+        // On this single-thread runtime there is no yield until after
+        // eviction. Neither sync admission nor persistence can temporarily
+        // pin the document while we are checking the cache boundary.
+        let handle = host.open_local("evicted").unwrap();
         handle
             .doc
             .doc()
@@ -8413,34 +8446,30 @@ mod publication_eviction_tests {
             .insert(0, "unacknowledged cleanup")
             .unwrap();
         handle.doc.doc().commit();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while lock(&handle.chat2).is_none() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(lock(&handle.chat2).as_ref().unwrap().stats().pending_pushes > 0);
-        for i in 0..WARM_DOC_CAP {
-            host.open(&format!("other-{i}")).unwrap();
-        }
-
-        host.stop_sync(&handle).await;
+        let before = store.pending_chat_updates("evicted").unwrap();
+        assert!(!before.is_empty());
         assert!(
             !host.pinned(&handle),
             "durably queued ops need not retain the whole doc in memory"
         );
         drop(handle);
-        host.open("overflow").unwrap();
+        let _others = (0..WARM_DOC_CAP)
+            .map(|i| host.open_local(&format!("other-{i}")).unwrap())
+            .collect::<Vec<_>>();
         host.evict_over_budget();
         assert!(!lock(&host.inner.handles).contains_key("evicted"));
-        let before = store.pending_chat_updates("evicted").unwrap();
         let reopened = host.open("evicted").unwrap();
         assert_eq!(
             reopened.doc.doc().get_text("body").to_string(),
             "unacknowledged cleanup"
         );
         assert_eq!(store.pending_chat_updates("evicted").unwrap(), before);
+        // Check the *new* client's replay, not just the pre-eviction queue.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !lock(&reopened.chat2).as_ref().is_some_and(|c| c.stats().pending_pushes > 0) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("the reopened client replays the durable outbox");
         drop(reopened);
         host.shutdown_workers().await;
     }

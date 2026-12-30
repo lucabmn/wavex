@@ -935,7 +935,8 @@ mod windows_tests {
 
     use super::Terminals;
 
-    const EVENT_TIMEOUT: Duration = Duration::from_secs(15);
+    // A ceiling, not a wait: PowerShell redraws its line for every typed letter, slowly on a busy computer.
+    const EVENT_TIMEOUT: Duration = Duration::from_secs(60);
     const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[test]
@@ -1333,7 +1334,7 @@ mod windows_tests {
                 ),
             );
             // Three PowerShells start one inside the other here, slowly on a busy computer.
-            let descendants = tokio::time::timeout(4 * EVENT_TIMEOUT, async {
+            let descendants = tokio::time::timeout(EVENT_TIMEOUT, async {
                 loop {
                     if let Ok(text) = std::fs::read_to_string(&path) {
                         if let Ok(pids) = text

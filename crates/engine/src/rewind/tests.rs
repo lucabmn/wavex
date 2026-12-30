@@ -311,3 +311,23 @@ async fn undo_recovery_preserves_the_right_archive_on_each_side_of_the_cut() {
         assert_eq!(read(&h).unwrap(), if committed { original } else { before });
     }
 }
+
+#[tokio::test]
+async fn edits_and_moves_exclude_each_other_even_during_recovery() {
+    let (_tmp, core, s, _) = fixture();
+    let store = s.docs.rewinds();
+    assert!(!store.blocks_move("chat"));
+    lock(&store.cutting).insert("chat".into());
+    assert!(store.blocks_move("chat"));
+    lock(&store.cutting).remove("chat");
+    let pending = store.path("chat", "pending");
+    std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    std::fs::write(&pending, b"incomplete").unwrap();
+    assert!(store.blocks_move("chat"));
+    assert!(!store.blocks_move("other"));
+    std::fs::remove_file(pending).unwrap();
+    let _hold = core.workspace.moves().background("chat").read_owned().await;
+    for method in [methods::REWIND_CHAT, methods::UNDO_CHAT_REWIND] {
+        assert!(s.handle(method, edit()).await.unwrap_err().contains("busy"));
+    }
+}

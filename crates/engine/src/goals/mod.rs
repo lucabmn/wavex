@@ -156,7 +156,7 @@ struct Flight {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Job {
+pub(crate) struct Job {
     goal: Goal,
     state: State,
     spent: Spent,
@@ -181,6 +181,14 @@ struct Job {
 }
 
 impl Job {
+    pub(crate) fn verify_move(&self) -> Result<()> {
+        self.goal.validate()?;
+        if self.ended.is_some() || self.checking || !self.active.is_empty() || !self.reservations.is_empty() {
+            return Err("The goal is still active on the other computer.".into());
+        }
+        Ok(())
+    }
+
     fn new(goal: Goal, stamp: u64) -> Self {
         Self {
             goal, stamp, state: State::Working, spent: Spent::default(), started: now_ms(),
@@ -490,6 +498,33 @@ impl Goals {
             && job.questions.is_empty() && job.helpers(chat) == 0)
     }
 
+    pub(crate) fn comparing(&self, chat: &str) -> bool {
+        self.lock().comparisons.values().any(|c| c.awaiting_pick(chat))
+    }
+
+    pub(crate) fn move_busy(&self, chat: &str) -> bool {
+        self.lock().jobs.get(chat).is_some_and(|j| j.checking || j.helpers(chat) > 0)
+    }
+
+    pub(crate) fn export_move(&self, chat: &str) -> Result<Option<Job>> {
+        let Some(mut job) = self.job(chat).filter(|j| j.ended.is_none()) else { return Ok(None); };
+        job.reservations.retain(|_, until| *until > now_ms());
+        job.verify_move()?;
+        Ok(Some(job))
+    }
+
+    pub(crate) fn install_move(&self, chat: &str, job: Option<Job>) -> Result<()> {
+        if job.is_none() && self.lock().jobs.get(chat).is_none_or(|j| j.ended.is_some()) { return Ok(()); }
+        self.update(|data| {
+            if let Some(job) = job {
+                data.jobs.insert(chat.into(), job);
+            } else {
+                data.jobs.remove(chat);
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn has_goal(&self, id: &str) -> bool {
         self.lock().owner(id).is_some()
     }
@@ -529,10 +564,20 @@ impl Goals {
     }
 
     pub(crate) fn finish(&self, chat: &str, end: End) {
+        self.finish_turn(chat, end, false);
+    }
+
+    pub(crate) fn finish_turn(&self, chat: &str, end: End, moving: bool) {
         if !self.tracks(chat) { return }
         let _ = self.update(|data| {
             for (id, job) in &mut data.jobs {
+                let carry = moving && chat == id && end.status == DoneStatus::Interrupted
+                    && job.active.contains_key(chat) && job.state == State::Working;
                 job.finish(id, chat, end);
+                if carry && job.paused.as_deref() == Some("person") {
+                    job.set(State::Working, None);
+                    job.resume = true;
+                }
             }
             for row in data.comparisons.values_mut() { row.finish(chat, end); }
             Ok(())
@@ -636,6 +681,8 @@ impl Service {
             return self.comparison(method, p).await;
         }
         let id = required(&p, "chatId")?;
+        let _admission = self.workspace.moves().background(id).try_read_owned()
+            .map_err(|_| "Chat is moving")?;
         let chat = self.chat(id)?;
         match method {
             WATCH_CHAT_GOAL => return Ok(self.goals.watch(id.into(), false)),

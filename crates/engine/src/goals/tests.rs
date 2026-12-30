@@ -403,6 +403,51 @@ fn an_interrupted_check_requires_a_new_decision() {
     assert_eq!(v["pausedBy"],"restart");
 }
 
+impl Goals {
+    pub(crate) fn seed_move_goal(&self, chat: &str, busy: &str) {
+        let mut job = Job::new(parse(&json!({"text":"Finish","helpers":2,"budget":{"turns":4}})).unwrap(), 1);
+        job.spent.turns = 3;
+        job.spent.charge(now_ms() - 1500, Some(0.25));
+        job.last_check = Some(json!({"passed":false,"output":"retry"}));
+        job.note = Some("Almost there".into());
+        job.pause("person");
+        match busy {
+            "check" => job.checking = true,
+            "helper" => { job.reservations.insert("helper".into(), now_ms() + 120_000); }
+            _ => {}
+        }
+        self.install_move(chat, Some(job)).unwrap();
+    }
+
+    pub(crate) fn moved_goal_view(&self, chat: &str) -> Value {
+        self.job(chat).map(|job| job.view(chat)).unwrap_or_default()
+    }
+
+    pub(crate) fn seed_candidate(&self, chat: &str, picked: bool) {
+        let row = serde_json::from_value(json!({
+            "id":"compare","space":"project","prompt":"Compare","attachments":[],
+            "base":"main","created":1,"picked":picked.then_some(chat),
+            "entries":[{"chat":chat,"target":{},"state":"done","spent":Spent::default(),
+                "closing":false,"stats":[0,0,0]}]
+        })).unwrap();
+        self.update(|d| { d.comparisons.insert("compare".into(), row); Ok(()) }).unwrap();
+    }
+}
+
+#[test]
+fn moving_an_interrupted_goal_keeps_the_turn_charge_and_resumes_only_once() {
+    let (_dir, g) = setup(json!({"text":"Finish","budget":{"turns":2}}));
+    g.edit("a", |j| { j.begin("a", "a", "original"); Ok(()) }).unwrap();
+    g.finish_turn("a", End { status: DoneStatus::Interrupted, ..completed() }, true);
+    let mut job = g.export_move("a").unwrap().unwrap();
+    assert!(job.state == State::Working && job.resume);
+    job.begin("a", "a", "resume");
+    assert_eq!(job.spent.turns, 1);
+    job.finish("a", "a", completed());
+    job.begin("a", "a", "next");
+    assert_eq!(job.spent.turns, 2);
+}
+
 #[test]
 fn damaged_goals_are_preserved_before_starting_empty() {
     let dir = tempfile::tempdir().unwrap();

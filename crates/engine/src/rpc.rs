@@ -1,4 +1,5 @@
 mod agent_gate;
+mod chat_move;
 mod member_gate;
 mod peer_gate;
 mod device_stats;
@@ -865,6 +866,8 @@ enum MutateParams {
 
 #[derive(Clone)]
 pub struct EngineRpc {
+    #[cfg(test)]
+    move_peer: Option<std::sync::Arc<dyn RpcService>>,
     voice: crate::voice::VoiceManager,
     sessions: SessionsEngine,
     doc_host: DocHost,
@@ -938,6 +941,8 @@ impl EngineRpc {
         };
         let github = GitHubCli::new().with_store(repos.data_dir());
         Self {
+            #[cfg(test)]
+            move_peer: None,
             voice: sessions.voice_manager(),
             sessions,
             doc_host,
@@ -1048,6 +1053,7 @@ impl EngineRpc {
 
     pub fn with_links(mut self, links: std::sync::Arc<LinkCache>) -> Self {
         self.links = Some(links);
+        self.recover_moves();
         self
     }
 
@@ -2337,11 +2343,11 @@ impl EngineRpc {
                 .map_err(failed)
                 .map(drop),
             MutateParams::SetChatHost { chat_id, device_id } => {
-                self.voice.retire_chat(&chat_id);
-                self.workspace
-                    .set_chat_host(&chat_id, &device_id)
-                    .map_err(failed)
-                    .map(drop)
+                if self.workspace.chat(&chat_id).map_err(failed)?.is_some_and(|c| c.device_id == device_id) {
+                    Ok(())
+                } else {
+                    Err(RpcError::Failed("Use MoveChat to change the chat's computer".into()))
+                }
             }
             MutateParams::SetChatArchived { chat_id, archived } => self
                 .workspace
@@ -2725,6 +2731,7 @@ pub(crate) fn warm_signed_out(
 }
 
 fn forwardable(method: &str) -> bool {
+    if chat_move::public(method) { return true; }
     // A computer's sandboxes are looked at, started and stopped from any of
     // the person's devices.
     if wavex_proto::box_methods::ALL.contains(&method) || voice_remote::handles(method) || crate::goals::handles(method) || pr_care::handles(method) || routines::handles(method) || environment::handles(method) || sandboxes::handles(method) {
@@ -2952,6 +2959,7 @@ where
 }
 
 fn is_stream_method(method: &str) -> bool {
+    if method == methods::WATCH_CHAT_MOVE { return true; }
     if method == methods::OWN_VOICE_V2 {
         return true;
     }
@@ -3638,6 +3646,9 @@ impl RpcService for EngineRpc {
         // On a team's device, another device is answered a short list.
         box_gate(&wavex_rpc::caller(),method,&params)?;
         self.peer_gate(method, &params)?;
+        if chat_move::public(method) || method == chat_move::PEER {
+            self.check_move_caller(method)?;
+        }
         if crate::rewind::handles(method) {
             let owner = match wavex_rpc::caller() {
                 wavex_rpc::Caller::Local => true,
@@ -3891,6 +3902,10 @@ impl RpcService for EngineRpc {
                 | methods::FORGET_AGENT_ACCOUNT
         ) {
             self.voice.retire();
+        }
+        if chat_move::public(method) || method == chat_move::PEER
+            || matches!(method, "WatchMovedDrafts" | "AcceptMovedDraft") && wavex_rpc::caller().is_local() {
+            return Box::pin(self.chat_move(method, params)).await;
         }
         if crate::rewind::handles(method) {
             let service = crate::rewind::Service {

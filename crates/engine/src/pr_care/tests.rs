@@ -538,6 +538,32 @@ async fn empty_review_skips_run_and_eviction_cleans_up_archived_reviewer() {
     assert_eq!(row["harness"],"codex");
 }
 
+#[test]
+fn moving_freezes_inherited_care_without_resetting_the_budget() {
+    let source = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let from = Care::open(source.path()).unwrap();
+    let to = Care::open(target.path()).unwrap();
+    to.update(|d| { d.defaults["default"] = json!("off"); Ok(()) }).unwrap();
+    for (default, mode) in [("ask","ask"), ("always","on"), ("off","off")] {
+        from.update(|d| {
+            d.defaults["default"] = json!(default);
+            d.links.insert("chat".into(), Link {
+                opened: true, wakes: 5, cwd: "old".into(),
+                pr: json!({"repo":"test/project","number":42}), ..Default::default()
+            });
+            Ok(())
+        }).unwrap();
+        to.install_move("chat", from.export_move("chat"), "new").unwrap();
+        let data = &to.lock().data;
+        assert_eq!(data.links["chat"].cwd, "new");
+        let view = data.view("chat");
+        assert_eq!(view["care"], mode);
+        assert_eq!(view["pr"]["number"], 42);
+        assert_eq!(view["paused"], "limit");
+    }
+}
+
 impl Care {
     pub(crate) fn pending_for_test(&self, parent: &str, wakes: u64, paused: bool) {
         let mut l = link();
@@ -775,4 +801,25 @@ async fn guide_uses_read_only_reviewer_on_untrusted_pr_and_streams_result() {
     assert!(chat.archived && !Path::new(&chat.cwd.unwrap()).exists());
     assert!(care.lock().active.is_empty());
     assert!(care.lock().data.reviews.is_empty());
+}
+
+#[tokio::test]
+async fn moving_the_author_leaves_reviews_and_guides_local_but_closes_the_queue() {
+    let (_dir, service) = crate::rpc::pr_care_test_service();
+    service.workspace.create_chat("author", None, Some("other"), None, None).unwrap();
+    service.care.update(|data| {
+        data.links.insert("author".into(), link());
+        data.guides.push(saved_guide(1, "running"));
+        data.reviews.push(json!({"id":"review","chatId":"review-local","state":"running",
+            "target":{"kind":"chat","chatId":"author"},"findings":[{"id":"finding","state":"open"}]}));
+        Ok(())
+    }).unwrap();
+    service.care.install_move("author", None, "").unwrap();
+    let result = service.handle(wavex_rpc::methods::SEND_FINDINGS,
+        json!({"reviewId":"review","findingIds":["finding"]})).await;
+    assert!(matches!(result, Err(e) if e.contains("local author")));
+    let state = service.care.lock();
+    assert_eq!(state.data.guides[0]["state"], "running");
+    assert_eq!(state.data.reviews[0]["state"], "running");
+    assert_eq!(state.data.reviews[0]["findings"][0]["state"], "open");
 }

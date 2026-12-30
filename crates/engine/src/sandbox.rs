@@ -53,6 +53,8 @@ impl std::fmt::Debug for SandboxSpec {
 /// error is a sentence the person can read.
 #[async_trait]
 pub trait SandboxProvider: Send + Sync {
+    /// A permanent reason this provider is unavailable, even before the first check.
+    fn unsupported(&self) -> Option<&'static str> { None }
     /// Whether this computer can run a machine now, and if not, why.
     async fn check(&self) -> Result<(), String>;
     /// Makes the machine and starts it.
@@ -71,8 +73,11 @@ pub struct NoProvider;
 
 #[async_trait]
 impl SandboxProvider for NoProvider {
+    fn unsupported(&self) -> Option<&'static str> {
+        Some("This version of Wavex can't run sandboxes on this computer yet")
+    }
     async fn check(&self) -> Result<(), String> {
-        Err("This version of Wavex can't run sandboxes on this computer yet".into())
+        Err(self.unsupported().unwrap().into())
     }
     async fn create(&self, _spec: &SandboxSpec) -> Result<(), String> {
         self.check().await
@@ -340,6 +345,7 @@ impl Sandboxes {
                 record.state = SandboxState::Stopped;
             }
         }
+        let unavailable = provider.unsupported().map(str::to_owned);
         Self {
             inner: Arc::new(Inner {
                 path,
@@ -347,9 +353,9 @@ impl Sandboxes {
                 device_id: device_id.to_owned(),
                 provider,
                 edge,
-                changed: watch::channel(SandboxesState { unavailable: None, sandboxes: records.clone() }).0,
+                changed: watch::channel(SandboxesState { unavailable: unavailable.clone(), sandboxes: records.clone() }).0,
                 records: Mutex::new(records),
-                unavailable: Mutex::new(None),
+                unavailable: Mutex::new(unavailable),
                 locks: Default::default(),
                 runtime: Default::default(),
                 idle: Default::default(),

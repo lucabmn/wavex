@@ -208,7 +208,8 @@ impl Service {
             to = Some(chat);
         }
         let chat = to.ok_or("No target chat")?;
-        if !self.workspace.is_host(&chat) || self.care.reviewing(&chat) { return Err("Choose a local author chat".into()) }
+        let _guard = self.workspace.moves().background(&chat).try_read_owned().map_err(|_| "Chat is moving")?;
+        if !self.docs.hosts(&chat) || self.care.reviewing(&chat) { return Err("Choose a local author chat".into()) }
         let body = format!("[Wavex review findings]\nPlease verify and fix the selected issues.\n{}",quote(&content));
         self.docs.queue_message_with_behavior(&chat,&body,vec![],true).map_err(|e| e.to_string())?;
         self.care.update(|data| {
@@ -225,7 +226,8 @@ impl Service {
         let result = match method {
             WATCH_PR_CARE | SET_PR_CARE => {
                 let id = required(&p,"chatId")?;
-                if !self.workspace.is_host(id) || care.reviewing(id) { return Err("Expected local author chat".into()) }
+                let _guard = self.workspace.moves().background(id).try_read_owned().map_err(|_| "Chat is moving")?;
+                if !self.docs.hosts(id) || care.reviewing(id) { return Err("Expected local author chat".into()) }
                 if method == WATCH_PR_CARE { return Ok(care.watch(Some(id.into()),Value::Null,false)) }
                 care.set(id,&p)?
             }

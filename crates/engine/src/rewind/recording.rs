@@ -110,6 +110,7 @@ impl Store {
                 let mut start = files::bounded(|| capture_start(&cwd, message)).ok()?;
                 start.at = at;
                 let mut slots = lock(&capture.recording.slots);
+                if !slots.contains_key(&key) { return None }
                 let mut shared = false;
                 for other in
                     slots.values_mut().filter(|s| s.chat != chat && !s.finished && s.covers(&start.root))
@@ -164,6 +165,11 @@ impl Store {
                 let _ = fs::remove_file(path);
             }
         }
+    }
+
+    pub(crate) fn discard_recording(&self, chat: &str) {
+        lock(&self.recording.slots).retain(|_, slot| slot.chat != chat);
+        self.recording.changed.notify_waiters();
     }
 
     pub fn finish(&self, chat: &str) {
@@ -254,6 +260,25 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn move_discards_in_flight_recordings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(tmp.path().into()));
+        let (release, wait) = std::sync::mpsc::channel();
+        let (entered, started) = oneshot::channel();
+        store.start_with("moving", "folder", "first", false, move |_, _| {
+            let _ = entered.send(());
+            wait.recv_timeout(Duration::from_secs(8)).unwrap();
+            Err("no git".into())
+        });
+        started.await.unwrap();
+        store.discard_recording("another");
+        assert_eq!(lock(&store.recording.slots).len(), 1);
+        store.discard_recording("moving");
+        assert!(lock(&store.recording.slots).is_empty());
+        release.send(()).unwrap();
     }
 
     #[tokio::test]

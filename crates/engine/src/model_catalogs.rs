@@ -74,6 +74,11 @@ struct Saved {
     catalog: Vec<Model>,
 }
 
+pub(crate) fn known(root: &Path, harness: &dyn Harness) -> Option<Vec<Model>> {
+    let context = harness.model_context().ok()??;
+    read(&location(root, harness, &context), &context)
+}
+
 // Hubs only borrow picker metadata. A live CLI session and a matching
 // account fingerprint are unnecessary because the hub supplies the IDs.
 pub(crate) fn last_live(root: &Path, harness: HarnessId) -> Vec<Model> {

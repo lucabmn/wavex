@@ -1261,7 +1261,19 @@ async fn cursor_login_flow_spawns_shim_and_auto_activates() {
     let dir = tempfile::tempdir().expect("tmp");
     let (accounts, config) = test_accounts(dir.path());
 
-    let shim = dir.path().join("fake-cursor-shim.sh");
+    accounts.override_installer(wavex_engine::agent_accounts::SignInInstaller {
+        installed: std::sync::Arc::new(|_| true),
+        install: std::sync::Arc::new(|_| Box::pin(async { Err("offline".to_owned()) })),
+    });
+    let shim = dir.path().join("fake-cursor-shim").with_extension(if cfg!(windows) { "cmd" } else { "sh" });
+    #[cfg(windows)]
+    std::fs::write(&shim, r#"@echo off
+if not "%~1"=="login" exit /b 1
+echo {"ev":"auth-url","url":"https://cursor.com/loginDeepControl?challenge=fake"}
+>"%~2" echo {"version":1,"backendUrl":"https://api2.cursor.sh","apiKey":"key-minted","apiKeyExpiresAtMs":99999999999999,"email":"grace@example.com","createdAtMs":1}
+echo {"ev":"logged-in","email":"grace@example.com"}
+"#.replace('\n', "\r\n")).unwrap();
+    #[cfg(not(windows))]
     std::fs::write(
         &shim,
         r#"#!/bin/sh
@@ -1371,8 +1383,18 @@ async fn login_until_done(accounts: &AgentAccounts, harness: HarnessId) {
 async fn codex_relogin_revives_the_live_account_and_live_is_removable() {
     let dir = tempfile::tempdir().expect("tmp");
     let (accounts, config) = test_accounts(dir.path());
-    let codex = dir.path().join("fake-codex.sh");
+    accounts.override_installer(wavex_engine::agent_accounts::SignInInstaller {
+        installed: std::sync::Arc::new(|_| true),
+        install: std::sync::Arc::new(|_| Box::pin(async { Err("offline".to_owned()) })),
+    });
+    let codex = dir.path().join("fake-codex").with_extension(if cfg!(windows) { "cmd" } else { "sh" });
     let next_auth = dir.path().join("next-auth.json");
+    #[cfg(windows)]
+    std::fs::write(&codex, r#"@echo off
+if not "%~1"=="login" exit /b 1
+copy /Y "%~dp0next-auth.json" "%CODEX_HOME%\auth.json" >nul
+"#.replace('\n', "\r\n")).unwrap();
+    #[cfg(not(windows))]
     std::fs::write(
         &codex,
         format!(
