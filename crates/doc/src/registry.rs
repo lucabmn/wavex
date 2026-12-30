@@ -1169,6 +1169,14 @@ impl RegistryDoc {
                 };
                 let here = (bi, oi);
                 let key = (op.kind.clone(), op.id.clone());
+                // The team room derives a child's owner from its parent at
+                // insertion. Folding a later rename into the parent's upsert
+                // must never move that upsert behind this child.
+                if op.kind == KIND_CHATS
+                    && let Some(parent) = op.set.as_ref().and_then(|s| s.get("parentChatId")).and_then(Value::as_str)
+                {
+                    last.remove(&(KIND_CHATS.to_owned(), parent.to_owned()));
+                }
                 let prev = last
                     .get(&key)
                     .and_then(|&(at, head)| Some((at, head, tail[at.0].1[at.1].as_ref()?)));

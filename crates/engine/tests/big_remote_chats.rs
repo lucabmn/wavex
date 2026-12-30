@@ -242,6 +242,11 @@ async fn agents_reach_a_huge_chat_on_another_device() {
         .unwrap();
     host.workspace.rename_chat(CHAT, "Whale").unwrap();
     seed(&host);
+    // Finish checkpointing the 40 MiB fixture and keep it resident across
+    // the two calls. The LRU may evict it when the first subscription ends,
+    // in which case the second call measures a cold reopen instead.
+    let resident = host.doc_host.open(CHAT).unwrap();
+    host.doc_host.flush_all();
     let _relay_host = host.start_host_relay(&relay);
 
     let reader = assemble(&dirs.path().join("a"), "device-a");
@@ -282,6 +287,7 @@ async fn agents_reach_a_huge_chat_on_another_device() {
     let started = Instant::now();
     read_one().await.expect("a second read");
     let warm = started.elapsed();
+    drop(resident);
     eprintln!("read_chat limit 1 of {MESSAGES} messages: cold {cold:?}, warm {warm:?}");
     assert!(warm < Duration::from_secs(2), "took {warm:?}");
     let window_message = counters.largest_host_message.load(Ordering::SeqCst);

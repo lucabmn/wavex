@@ -1039,7 +1039,11 @@ async fn target_device_id_routes_over_the_relay() {
                 "targetDeviceId": "device-b",
                 "action": {
                     "name": "Lint",
-                    "command": "printf 'remote-action\\n' > action-marker; if [ -n \"$WAVEX_WORKTREE_PATH\" ]; then printf 'ROOT=%s\\nWT=%s\\nCWD=%s\\n' \"$WAVEX_PROJECT_ROOT\" \"$WAVEX_WORKTREE_PATH\" \"$PWD\" > setup-marker; fi; printf 'remote-action\\n'",
+                    "command": if cfg!(windows) {
+                        r#"[IO.File]::WriteAllText((Join-Path $PWD action-marker),"remote-action`n"); if ($env:WAVEX_WORKTREE_PATH) { [IO.File]::WriteAllText((Join-Path $PWD setup-marker),"ROOT=$env:WAVEX_PROJECT_ROOT`nWT=$env:WAVEX_WORKTREE_PATH`nCWD=$PWD") }; 'remote-action'"#
+                    } else {
+                        "printf 'remote-action\\n' > action-marker; if [ -n \"$WAVEX_WORKTREE_PATH\" ]; then printf 'ROOT=%s\\nWT=%s\\nCWD=%s\\n' \"$WAVEX_PROJECT_ROOT\" \"$WAVEX_WORKTREE_PATH\" \"$PWD\" > setup-marker; fi; printf 'remote-action\\n'"
+                    },
                     "icon": "lint",
                     "runOnWorktreeCreate": true,
                 },
@@ -1194,7 +1198,8 @@ async fn target_device_id_routes_over_the_relay() {
         std::fs::read_to_string(setup_worktree.join("setup-marker")).expect("setup marker on B");
     assert!(setup_marker.contains(&format!("ROOT={}", canonical_project.display())));
     assert!(setup_marker.contains(&format!("WT={}", canonical_worktree.display())));
-    assert!(setup_marker.contains(&format!("CWD={}", canonical_worktree.display())));
+    let cwd = setup_marker.lines().find_map(|line| line.strip_prefix("CWD=")).unwrap();
+    assert_eq!(std::fs::canonicalize(cwd).unwrap(), canonical_worktree);
     assert!(!dirs.path().join("a").join("setup-marker").exists());
     client
         .call(
@@ -1432,7 +1437,7 @@ async fn exercise_terminal_relay(projectless: bool) {
             methods::WRITE_TERMINAL,
             serde_json::json!({
                 "terminalId": terminal_id,
-                "data": BASE64.encode("echo r3lay-$((20+2))\n"),
+                "data": BASE64.encode(if cfg!(windows) { "'r3lay-' + (20+2)\r" } else { "echo r3lay-$((20+2))\n" }),
                 "targetDeviceId": "device-b",
             }),
         )
@@ -1938,7 +1943,10 @@ async fn files_with_no_words_queued_on_another_device_reach_the_host() {
             .expect("B transcript")
             .into_iter()
             .find(|e| e.role == wavex_doc::MessageRole::User)
-            .map(|e| format!("{:?}", e.parts));
+            .map(|e| e.parts.into_iter().filter_map(|part| match part {
+                wavex_doc::MessagePart::Text { text, .. } => Some(text),
+                _ => None,
+            }).collect::<String>());
         if let Some(prompt) = prompt {
             assert!(
                 prompt.contains("See the attached image(s)."),

@@ -30,7 +30,7 @@ fn fake_codex(dir: &Path) -> PathBuf {
         std::fs::write(
             &path,
             format!(
-                "@echo off\r\necho open {FAKE_URL} in your browser\r\nping -n 30 127.0.0.1 >nul\r\n"
+                "@echo off\r\necho open {FAKE_URL} in your browser\r\n%SystemRoot%\\System32\\ping.exe -n 30 127.0.0.1 >nul\r\n"
             ),
         )
         .expect("fake codex shim");
@@ -58,6 +58,8 @@ async fn login_child() {
     std::fs::create_dir_all(&root).unwrap();
     let accounts = test_accounts(&root);
     if expected == "true" {
+        let fake = wavex_harness::codex::resolve_codex_executable().expect("local test shim");
+        assert_eq!(fake.parent().unwrap(), Path::new(&std::env::var_os("PATH").unwrap()));
         let start = accounts.start_login(HarnessId::Codex).await.expect("login starts");
         assert_eq!(start.mode, AgentLoginMode::Browser);
         assert_eq!(start.url, FAKE_URL);

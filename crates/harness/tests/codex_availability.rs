@@ -40,6 +40,7 @@ fn probe_with_extra(
         command.env_remove(key);
     }
     command
+        .env("WAVEX_NO_LOGIN_SHELL", "1")
         .env("PATH", path)
         .env("CODEX_AVAILABILITY_EXPECTED", expected.to_string());
     if let Some(nvm) = nvm {

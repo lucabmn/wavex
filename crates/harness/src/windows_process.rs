@@ -157,6 +157,11 @@ impl Job {
 const MACHINE_ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
 pub(crate) fn registry_path() -> Option<std::ffi::OsString> {
+    // Match Unix shell isolation. An explicit process PATH must be sufficient
+    // to run a fixture without discovering a user's installed CLI.
+    if std::env::var_os("WAVEX_NO_LOGIN_SHELL").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     let machine = read_registry_string(HKEY_LOCAL_MACHINE, MACHINE_ENVIRONMENT, "Path");
     let user = read_registry_string(HKEY_CURRENT_USER, "Environment", "Path");
