@@ -328,6 +328,14 @@ impl PreviewService {
         .is_ok()
     }
 
+    /// Reopen a direct device stream for every connection, including after a
+    /// peer reconnects. A private tunnel never goes through a Box or its keeper.
+    pub async fn open_device_port(&self, device: &str, port: u16) -> anyhow::Result<BoxIo> {
+        anyhow::ensure!(ports::owners_device(Some(device)) && port != 0, "Invalid device port");
+        let peers = self.0.peers.get().ok_or_else(|| anyhow::anyhow!("No direct connections"))?;
+        Ok(Box::new(peers.open(device, &ports::service_id(port), false).await?))
+    }
+
     /// Opens what listens on `port` at another device's loopback on this
     /// computer, for as long as the answer is held. It connects there once
     /// first, so a port nothing listens on is said rather than opened.

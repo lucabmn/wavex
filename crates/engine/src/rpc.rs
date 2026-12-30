@@ -2679,7 +2679,8 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::APPLY_HARNESS_UPDATE => crate::harness_updates::APPLY_REPLY_DEADLINE,
         methods::CREATE_WORKTREE | methods::RUN_PROJECT_ACTION => Duration::from_secs(120),
         methods::RUN_COMMAND => crate::commands::MAX_TIMEOUT + Duration::from_secs(30),
-        methods::LIST_MODELS | methods::LIST_COMMANDS => Duration::from_secs(100),
+        methods::LIST_MODELS | methods::LIST_COMMANDS | methods::SHARE_USAGE_HUB
+        | methods::ADD_USAGE_HUB | methods::UPDATE_USAGE_HUB => Duration::from_secs(100),
         _ => Duration::from_secs(30),
     }
 }
@@ -2843,6 +2844,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_BACKGROUND_COMMANDS
             | methods::WATCH_BACKGROUND_COMMANDS
             | methods::LIST_USAGE_HUBS
+            | methods::SHARE_USAGE_HUB
             | methods::ADD_USAGE_HUB
             | methods::UPDATE_USAGE_HUB
             | methods::REMOVE_USAGE_HUB
@@ -3597,6 +3599,42 @@ impl RpcService for EngineRpc {
         // On a team's device, another device is answered a short list.
         box_gate(&wavex_rpc::caller(),method,&params)?;
         self.peer_gate(method, &params)?;
+        if method == methods::SHARE_USAGE_HUB
+            || (method == methods::ADD_USAGE_HUB && !params["viaDeviceId"].is_null())
+        {
+            use crate::agent_accounts::usage_hubs::tunnel;
+            use wavex_proto::capabilities::USAGE_HUBS_SHARE_V1;
+            let devices = self.workspace.watch_devices();
+            let devices = devices.borrow();
+            let here = self.workspace.device_id();
+            let via = params["viaDeviceId"].as_str();
+            let failed = |e: &str| {
+                if method == methods::ADD_USAGE_HUB {
+                    RpcError::Failed("unsupported".into())
+                } else {
+                    RpcError::Failed(e.into())
+                }
+            };
+            if self.workspace.team_device().is_some() {
+                return Err(failed(tunnel::PRIVATE));
+            }
+            tunnel::authorize(self.workspace.owner(), here, &devices, &wavex_rpc::caller(), via)
+                .map_err(failed)?;
+            let target = params["targetDeviceId"].as_str().filter(|id| *id != here);
+            let destination = params["toDeviceId"].as_str().filter(|id| *id != here || target.is_none());
+            for id in target.into_iter().chain(destination) {
+                let peer = tunnel::peer(&devices, here, id).map_err(failed)?;
+                if !peer.supports(USAGE_HUBS_SHARE_V1) {
+                    return Err(failed("Update Wavex on the other computer to share hubs."));
+                }
+            }
+            if method == methods::ADD_USAGE_HUB {
+                let id = via.ok_or_else(|| failed(tunnel::PRIVATE))?;
+                if id != here || target.is_none() {
+                    tunnel::peer(&devices, here, id).map_err(failed)?;
+                }
+            }
+        }
         // Before retiring voice sessions or the plugin signing key.
         AuthRpc::check_caller(method)?;
         let params = self.agent_gate(method, params)?;
@@ -6318,6 +6356,13 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&status)
             }
+            methods::SHARE_USAGE_HUB => {
+                let p: wavex_proto::ShareUsageHubParams = parse_params(params)?;
+                Box::pin(crate::agent_accounts::usage_hubs::share(
+                    &self.agent_accounts, &p.id, self.workspace.device_id(),
+                    async |payload| self.forward(&p.to_device_id, methods::ADD_USAGE_HUB, payload).await,
+                )).await
+            }
             methods::LIST_USAGE_HUBS
             | methods::ADD_USAGE_HUB
             | methods::UPDATE_USAGE_HUB
@@ -7342,7 +7387,7 @@ mod tests {
     fn usage_hubs_route_between_devices_but_are_not_exposed_to_agents() {
         for method in [
             methods::LIST_USAGE_HUBS, methods::ADD_USAGE_HUB, methods::UPDATE_USAGE_HUB,
-            methods::REMOVE_USAGE_HUB, methods::USE_USAGE_HUB_RESET,
+            methods::REMOVE_USAGE_HUB, methods::USE_USAGE_HUB_RESET, methods::SHARE_USAGE_HUB,
         ] {
             assert!(forwardable(method));
             assert!(!wavex_rpc::peer_refused(method, &serde_json::json!({})));

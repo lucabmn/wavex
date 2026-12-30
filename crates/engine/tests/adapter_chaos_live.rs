@@ -706,6 +706,7 @@ async fn scenario(suite: &Suite, name: &str, round: usize) -> Vec<String> {
             {
                 let asked = chat.events().into_iter().rev().find_map(|e| match e {
                     AgentEvent::InputRequested {
+                        parent_tool_use_id: _,
                         request_id,
                         questions,
                     } => Some((request_id, questions)),
@@ -907,6 +908,7 @@ async fn scenario(suite: &Suite, name: &str, round: usize) -> Vec<String> {
                     .into_iter()
                     .filter_map(|e| match e {
                         AgentEvent::InputRequested {
+                            parent_tool_use_id: _,
                             request_id,
                             questions,
                         } => Some((request_id, questions)),

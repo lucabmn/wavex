@@ -92,6 +92,25 @@ impl EngineRpc {
     }
 
     pub(super) fn agent_gate(&self, method: &str, mut params: Value) -> Result<Value, RpcError> {
+        if !wavex_rpc::caller().is_person() {
+            let payload = match method {
+                methods::QUEUE_COMMAND | methods::RELAY_COMMAND
+                    if !params.is_object() || params["entry"].is_array() =>
+                {
+                    return Err(refused("Expected a named command."));
+                }
+                methods::QUEUE_COMMAND => Some(&params["command"]),
+                methods::RELAY_COMMAND => Some(&params["entry"]["payload"]),
+                _ => None,
+            };
+            if let Some(payload) = payload
+                && payload["kind"] == "respondInput"
+                && serde_json::from_value::<Vec<wavex_proto::UserInputAnswer>>(payload["answers"].clone())
+                    .is_ok_and(|answers| wavex_proto::contains_always(&answers))
+            {
+                return Err(refused("Only the person can grant permission for the session."));
+            }
+        }
         let Caller::Agent { chat } = wavex_rpc::caller() else {
             return Ok(params);
         };
@@ -452,6 +471,25 @@ mod tests {
 
     fn agent(chat: &str) -> Caller {
         Caller::Agent { chat: Some(chat.into()) }
+    }
+
+    #[tokio::test]
+    async fn an_agent_cannot_grant_session_permission_by_queue_or_relay() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        let reply = json!({"kind":"respondInput","requestId":"r",
+            "answers":[{"questionId":"q","labels":["Yes, always"]}]});
+        for (method, params) in [
+            (methods::QUEUE_COMMAND, json!({"command":reply})),
+            (methods::QUEUE_COMMAND, json!(["chat",reply,[]])),
+            (methods::RELAY_COMMAND, json!({"entry":{"payload":reply}})),
+        ] {
+            assert!(with_caller(agent("worker"), async {
+                rpc.agent_gate(method, params.clone())
+            }).await.is_err());
+            assert!(rpc.agent_gate(method, params).is_ok());
+        }
+        core.sessions.shutdown().await;
     }
 
     #[tokio::test]

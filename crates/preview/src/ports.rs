@@ -105,6 +105,16 @@ impl Forward {
         self.port
     }
 
+    /// A private consumer needs neither the browser's origin nor a second address.
+    pub fn private(open: Opener) -> std::io::Result<Self> {
+        let listener = listen(Ipv4Addr::LOCALHOST.into(), 0)?;
+        let port = listener.local_addr()?.port();
+        let stop = CancellationToken::new();
+        let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+        tokio::spawn(serve(listener, open, slots, stop.clone()));
+        Ok(Self { port, stop })
+    }
+
     pub async fn bind(wanted: u16, open: Opener) -> std::io::Result<Self> {
         let (port, listeners) = match (!served_on_every_address(wanted)).then(|| loopback(wanted)) {
             Some(Ok(bound)) => bound,

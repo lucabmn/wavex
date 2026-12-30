@@ -2396,6 +2396,11 @@ impl Tools {
     }
 
     async fn respond_to_input(&self, args: RespondArgs) -> anyhow::Result<Value> {
+        if args.answers.iter().flat_map(|answer| &answer.labels)
+            .any(|label| label.trim().eq_ignore_ascii_case(wavex_proto::ALWAYS_ALLOW))
+        {
+            anyhow::bail!("Only the person can grant permission for the session.");
+        }
         let chat = self.wavex.resolve_chat(&args.chat).await?;
         self.ensure_within_reach(&chat, args.peer).await?;
         let request_id = match args.request_id {
@@ -3084,6 +3089,15 @@ mod tests {
             let listed = tools.call("list_agents", json!({})).await.unwrap();
             assert_eq!(listed["you"], "reader");
         }
+    }
+
+    #[tokio::test]
+    async fn respond_to_input_cannot_grant_session_permissions() {
+        let tools = tools(Arc::new(World::default()), Origin::default());
+        let reply = tools.call("respond_to_input", json!({
+            "chat": "Beta", "answers": [{"question_id": "q", "labels": ["Yes, always"]}]
+        })).await.unwrap_err();
+        assert!(reply.contains("Only the person"), "{reply}");
     }
 
     #[tokio::test]

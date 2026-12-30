@@ -325,10 +325,12 @@ fn approval_question(
 ) -> Option<UserInputQuestion> {
     if tool == "ExitPlanMode" {
         return (!access.is_full_access()).then(|| {
-            approval::question(
+            let mut question = approval::question(
                 "Approve plan",
                 "Claude wants to start implementing its plan. Allow it?",
-            )
+            );
+            question.plan = approval::plan(&input["plan"]);
+            question
         });
     }
     let edit = EDIT_TOOLS.contains(&tool);
@@ -1413,6 +1415,7 @@ async fn run_session(session: Session) {
     let mut pending_steers = std::collections::VecDeque::new();
     let mut reconfigures = 0u64;
     let mut mode_switches = 0u64;
+    let mut input_parents = std::collections::HashMap::<String, String>::new();
     let mut open_tools = std::collections::HashSet::new();
     let mut steering_open = true;
     let mut interrupted = false;
@@ -1592,7 +1595,13 @@ async fn run_session(session: Session) {
                             _ => {}
                         }
                     }
-                    if let Frame::ControlRequest(req) = frame {
+                    if let Frame::ControlRequest(mut req) = frame {
+                        if req.request.parent_tool_use_id.is_none() {
+                            req.request.parent_tool_use_id = req.parent_tool_use_id.take()
+                                .or_else(|| norm.input_parent(req.request.agent_id.as_deref()))
+                                .or_else(|| req.request.tool_use_id.as_ref()
+                                    .and_then(|id| input_parents.remove(id)));
+                        }
                         handle_control_request(req, title_only, &config, &request_input, &stdin.tx);
                         continue;
                     }
@@ -1651,6 +1660,15 @@ async fn run_session(session: Session) {
                         stdin.replay = None;
                     }
                     for ev in events {
+                        if let AgentEvent::Subagent { parent_tool_use_id, event } = &ev {
+                            match event.as_ref() {
+                                AgentEvent::ToolCall { id, .. } => {
+                                    input_parents.insert(id.clone(), parent_tool_use_id.clone());
+                                }
+                                AgentEvent::ToolResult { id, .. } => { input_parents.remove(id); }
+                                _ => {}
+                            }
+                        }
                         match &ev {
                             AgentEvent::ToolCall { id, .. } => {
                                 open_tools.insert(id.clone());
@@ -2015,6 +2033,42 @@ type RequestInputFn = Box<
         + Sync,
 >;
 
+// Never forward a settings destination, a mode change, or a rule for another tool.
+fn session_rules(body: &wire::ControlRequestBody) -> Vec<Value> {
+    if matches!(body.tool_name.as_str(), "ExitPlanMode" | "EnterPlanMode" | "AskUserQuestion") {
+        return vec![];
+    }
+    body.permission_suggestions.as_array().into_iter().flatten().filter_map(|update| {
+        if update["type"] != "addRules" || update["behavior"] != "allow" {
+            return None;
+        }
+        let rules: Vec<_> = update["rules"].as_array()?.iter()
+            .filter(|rule| rule["toolName"] == body.tool_name && !body.tool_name.is_empty())
+            .collect();
+        (!rules.is_empty()).then(|| serde_json::json!({
+            "type":"addRules", "behavior":"allow", "rules":rules, "destination":"session"
+        }))
+    }).collect()
+}
+
+fn permission_reply(
+    question: &UserInputQuestion, answers: &[UserInputAnswer], input: Value,
+    rules: Vec<Value>, after_plan: &str, exit: bool,
+) -> Value {
+    if !exit && !rules.is_empty() && approval::always(question, answers) {
+        let mut response = allow_response(input);
+        response["updatedPermissions"] = Value::Array(rules);
+        return response;
+    }
+    if exit && let Some(message) = approval::feedback(question, answers) {
+        return deny_response(message);
+    }
+    if !approval::approved(question, answers) {
+        return deny_response(APPROVAL_DENIED);
+    }
+    if exit { wire::exit_plan_response(input, after_plan) } else { allow_response(input) }
+}
+
 fn handle_control_request(
     req: ControlRequestFrame,
     title_only: bool,
@@ -2060,17 +2114,8 @@ fn handle_control_request(
             let _ = stdin_tx.send(StdinMsg::Line(line));
             return;
         }
-        let allow = {
-            let after_plan = access_permission_mode(config);
-            let exit_plan = body.tool_name == "ExitPlanMode";
-            move |input: Value| {
-                if exit_plan {
-                    wire::exit_plan_response(input, after_plan)
-                } else {
-                    allow_response(input)
-                }
-            }
-        };
+        let after_plan = access_permission_mode(config);
+        let exit = body.tool_name == "ExitPlanMode";
         let question = approval_question(
             &body.tool_name,
             body.display_name.as_deref(),
@@ -2078,20 +2123,21 @@ fn handle_control_request(
             &body.input,
             access(config),
         );
-        let Some(question) = question else {
-            let line = control_response_line(&req.request_id, allow(body.input));
+        let Some(mut question) = question else {
+            let response = if exit { wire::exit_plan_response(body.input, after_plan) }
+                else { allow_response(body.input) };
+            let line = control_response_line(&req.request_id, response);
             let _ = stdin_tx.send(StdinMsg::Line(line));
             return;
         };
+        let rules = if approval::held(config) { vec![] } else { session_rules(&body) };
+        question.can_always = (!rules.is_empty()).then_some(true);
+        question.parent_tool_use_id = body.parent_tool_use_id;
         let answers = (request_input)(vec![question.clone()]);
         let stdin_tx = stdin_tx.clone();
         tokio::spawn(async move {
             let answers = answers.await.unwrap_or_default();
-            let response = if approval::approved(&question, &answers) {
-                allow(body.input)
-            } else {
-                deny_response(APPROVAL_DENIED)
-            };
+            let response = permission_reply(&question, &answers, body.input, rules, after_plan, exit);
             let line = control_response_line(&req.request_id, response);
             let _ = stdin_tx.send(StdinMsg::Line(line));
         });
@@ -2102,7 +2148,10 @@ fn handle_control_request(
     tokio::spawn(async move {
         let request_id = req.request_id;
         let input = req.request.input;
-        let questions = parse_questions(&input);
+        let mut questions = parse_questions(&input);
+        if let Some(first) = questions.first_mut() {
+            first.parent_tool_use_id = req.request.parent_tool_use_id;
+        }
         let answers = (request_input)(questions.clone()).await.unwrap_or_default();
         let response = if answers.is_empty() {
             serde_json::json!({ "behavior": "deny", "message": QUESTIONS_DISMISSED })
@@ -2127,6 +2176,7 @@ fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
             UserInputQuestion {
                 note: None,
                 id: uuid::Uuid::new_v4().to_string(),
+                option_details: approval::details(q["options"].as_array().into_iter().flatten()),
                 header: field(["header", "title"]).unwrap_or("Question").into(),
                 question: field(["question", "prompt"]).unwrap_or("").into(),
                 prefill: None,
@@ -2151,6 +2201,7 @@ fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
                             .into(),
                     })
                     .collect(),
+                ..Default::default()
             }
         })
         .collect()
@@ -2468,6 +2519,49 @@ mod access_tests {
         assert!(args.windows(2).any(|w| w == ["--setting-sources", ""]));
         assert!(!args.join(" ").contains("fixture-secret"));
         assert!(cmd.as_std().get_envs().any(|(k, v)| k == "ANTHROPIC_AUTH_TOKEN" && v.unwrap() == "fixture-secret"));
+    }
+
+    #[test]
+    fn rich_claude_questions_and_plan_feedback_preserve_scope() {
+        let qs = parse_questions(&json!({"questions":[{"options":[
+            {"label":"A","description":"Detail"}, "B", {"label":"C"}
+        ]}]}));
+        assert_eq!(json!(qs[0])["optionDetails"], json!(["Detail",null,null]));
+        let plan = json!({"plan":"# Steps\n1. Review"});
+        let q = approval_question("ExitPlanMode", None, None, &plan, AccessMode::Supervised).unwrap();
+        assert_eq!(q.plan.as_deref(), plan["plan"].as_str());
+        assert_eq!(q.can_always, None);
+        let answers = [UserInputAnswer { question_id:q.id.clone(), labels:vec!["No".into(), "Review first".into()] }];
+        let reply = permission_reply(&q, &answers, plan, vec![], "default", true);
+        assert_eq!(reply, json!({"behavior":"deny","message":"Review first"}));
+        assert!(approval::plan(&json!("é".repeat(40000))).unwrap().len() <= 32768);
+    }
+
+    #[tokio::test]
+    async fn rich_claude_session_grant_uses_only_the_requested_tool_and_session() {
+        let frame: ControlRequestFrame = serde_json::from_value(json!({
+            "request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash",
+            "parent_tool_use_id":"parent","input":{"command":"ls"},
+            "permission_suggestions":[{"type":"addRules","behavior":"allow","destination":"localSettings",
+                "rules":[{"toolName":"Bash","ruleContent":"ls"},{"toolName":"Edit"}]},
+                {"type":"setMode","mode":"bypassPermissions"}]}
+        })).unwrap();
+        let ask: Arc<RequestInputFn> = Arc::new(Box::new(|questions| {
+            let q = &questions[0];
+            assert_eq!(q.parent_tool_use_id.as_deref(), Some("parent"));
+            assert_eq!(q.can_always, Some(true));
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tx.send(vec![UserInputAnswer { question_id:q.id.clone(), labels:vec!["Yes, always".into()] }]).unwrap();
+            rx
+        }));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        handle_control_request(frame, false, &request(AccessMode::Supervised, false, false), &ask, &tx);
+        let Some(StdinMsg::Line(line)) = rx.recv().await else { panic!("no response") };
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["response"]["response"]["updatedPermissions"], json!([{
+            "type":"addRules","behavior":"allow","destination":"session",
+            "rules":[{"toolName":"Bash","ruleContent":"ls"}]
+        }]));
     }
 
     fn request(access: AccessMode, auto_approve: bool, plan: bool) -> RunRequest {

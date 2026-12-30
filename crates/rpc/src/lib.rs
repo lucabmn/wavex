@@ -316,6 +316,7 @@ pub mod methods {
     pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
     pub const GET_CHECKOUT_FILE_DIFF_TEXT: &str = "GetCheckoutFileDiffText";
     pub const LIST_USAGE_HUBS: &str = "ListUsageHubs";
+    pub const SHARE_USAGE_HUB: &str = "ShareUsageHub";
     pub const ADD_USAGE_HUB: &str = "AddUsageHub";
     pub const UPDATE_USAGE_HUB: &str = "UpdateUsageHub";
     pub const REMOVE_USAGE_HUB: &str = "RemoveUsageHub";

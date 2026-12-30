@@ -1821,6 +1821,7 @@ async fn stop_turn_never_cancels_preserved_post_stop_turn_input_request() {
                     prefill: None,
                     multiline: false,
                     note: None,
+                    ..Default::default()
                 }]);
                 q1_registered.notify_one();
 
@@ -1857,6 +1858,7 @@ async fn stop_turn_never_cancels_preserved_post_stop_turn_input_request() {
                     prefill: None,
                     multiline: false,
                     note: None,
+                    ..Default::default()
                 }]);
                 let ans = q2_rx.await.unwrap_or_default();
                 *q2_answer.lock().unwrap() = Some(ans);
@@ -1935,6 +1937,7 @@ async fn stop_turn_never_cancels_preserved_post_stop_turn_input_request() {
         loop {
             let je = live_rx.recv().await.unwrap();
             if let AgentEvent::InputRequested {
+                parent_tool_use_id: _,
                 request_id,
                 questions,
             } = je.event

@@ -48,6 +48,7 @@ impl Dialogs {
             multi_select: false,
             prefill: frame["prefill"].as_str().map(str::to_owned),
             multiline: method == "editor",
+            ..Default::default()
         };
         let timeout = match frame["timeout"].as_f64() {
             Some(ms) if ms < 0.0 => {

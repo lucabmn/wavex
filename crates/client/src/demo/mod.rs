@@ -766,6 +766,7 @@ impl DemoHost {
                 Step::Question(questions) => {
                     let request_id = crate::new_id();
                     parts.push(MessagePart::Input {
+                        parent_tool_use_id: None,
                         id: request_id.clone(),
                         request_id,
                         questions,
