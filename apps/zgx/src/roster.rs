@@ -814,7 +814,7 @@ pub(crate) fn check_shown(reply: &Json) -> Json {
 /// The one routine whose history is open, and its runs as they arrive.
 #[derive(Default)]
 struct RunsFollow {
-    routine: Option<String>,
+    target: Option<(String, String)>,
     runs: Vec<Json>,
     watch: Option<Watch>,
 }
@@ -824,27 +824,27 @@ fn runs_value(routine: Option<&str>, state: &str, runs: &[Json], error: Option<&
 }
 
 fn follow_runs(follow: &Rc<RefCell<RunsFollow>>, shared: &Rc<Shared>, rpc: &Rpc) {
-    let Some(routine) = follow.borrow().routine.clone() else { return };
+    let Some(target) = follow.borrow().target.clone() else { return };
     let (heard, ended) = (Rc::downgrade(follow), Rc::downgrade(follow));
     let (to, to_end) = (shared.clone(), shared.clone());
-    let (watched, lost) = (routine.clone(), routine.clone());
+    let (watched, lost) = (target.clone(), target.clone());
     let watch = rpc.watch_ending(
         "WatchRoutineRuns",
-        json!({ "routineId": routine }),
+        json!({ "agentId": target.0, "routineId": target.1 }),
         move |item| {
             let Some(follow) = heard.upgrade() else { return };
             let mut f = follow.borrow_mut();
-            if f.routine.as_deref() != Some(watched.as_str()) {
+            if f.target.as_ref() != Some(&watched) {
                 return;
             }
             f.runs = runs_merged(&f.runs, &item);
-            to.set(runs_value(Some(&watched), "ready", &f.runs, None));
+            to.set(runs_value(Some(&watched.1), "ready", &f.runs, None));
         },
         move |why| {
             let Some(follow) = ended.upgrade() else { return };
             let f = follow.borrow();
-            if f.routine.as_deref() == Some(lost.as_str()) && !why.is_empty() && f.runs.is_empty() {
-                to_end.set(runs_value(Some(&lost), "failed", &[], Some(&why)));
+            if f.target.as_ref() == Some(&lost) && !why.is_empty() && f.runs.is_empty() {
+                to_end.set(runs_value(Some(&lost.1), "failed", &[], Some(&why)));
             }
         },
     );
@@ -855,17 +855,19 @@ fn follow_runs(follow: &Rc<RefCell<RunsFollow>>, shared: &Rc<Shared>, rpc: &Rpc)
 /// (target/polish/VERTRAG-ROUTINEN.md, part A). Both only read.
 fn install_routine_runs(host: &ScriptHost) {
     host.async_action("routines.check_trigger", |args| {
+        let agent = id_of(&args, "agent");
         let trigger = args.field("trigger").map(value_json).unwrap_or(Json::Null);
         async move {
             if !trigger.is_object() {
                 return Err("Say what on GitHub starts it".into());
             }
-            let reply = engine::get().call("CheckRoutineTrigger", json!({ "trigger": trigger })).await?;
+            let reply = engine::get().call("CheckRoutineTrigger", json!({ "agentId": agent, "trigger": trigger })).await?;
             Ok(json_value(&check_shown(&reply)))
         }
     });
     // Older runs than those shown, `before` the oldest's moment in seconds.
     host.async_action("routines.runs", |args| {
+        let agent = id_of(&args, "agent");
         let routine = id_of(&args, "routine");
         let before = args.field("before").and_then(|b| b.as_f64());
         let limit = args.field("limit").and_then(|l| l.as_f64()).map_or(50, |l| (l as u64).clamp(1, 50));
@@ -873,7 +875,7 @@ fn install_routine_runs(host: &ScriptHost) {
             if routine.is_empty() {
                 return Err("no routine".into());
             }
-            let mut params = json!({ "routineId": routine, "limit": limit });
+            let mut params = json!({ "agentId": agent, "routineId": routine, "limit": limit });
             if let Some(before) = before.and_then(|b| chrono::DateTime::from_timestamp(b as i64, 0)) {
                 params["before"] = json!(before.to_rfc3339());
             }
@@ -893,24 +895,24 @@ fn install_routine_runs(host: &ScriptHost) {
         });
     }
     host.action("routines.watch_runs", move |args| {
-        let mut routine = Some(id_of(&args, "routine")).filter(|r| !r.is_empty());
+        let mut target = Some((id_of(&args, "agent"), id_of(&args, "routine"))).filter(|(_, r)| !r.is_empty());
         // A history that closes stops only its own routine's: the next may have asked already.
         if args.field("stop").is_some_and(|stop| stop.truthy()) {
-            if follow.borrow().routine != routine {
+            if follow.borrow().target != target {
                 return;
             }
-            routine = None;
+            target = None;
         }
         {
             let mut f = follow.borrow_mut();
-            if f.routine == routine && (routine.is_none() || f.watch.is_some()) {
+            if f.target == target && (target.is_none() || f.watch.is_some()) {
                 return;
             }
             f.watch = None;
             f.runs.clear();
-            f.routine = routine.clone();
+            f.target = target.clone();
         }
-        shared.set(runs_value(routine.as_deref(), if routine.is_some() { "loading" } else { "idle" }, &[], None));
+        shared.set(runs_value(target.as_ref().map(|(_, r)| r.as_str()), if target.is_some() { "loading" } else { "idle" }, &[], None));
         if let Some(rpc) = engine::get().current() {
             follow_runs(&follow, &shared, &rpc);
         }

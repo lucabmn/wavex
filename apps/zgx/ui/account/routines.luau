@@ -65,22 +65,22 @@ local function call(name: string, arg: any): any
 	}
 end
 
-function M.check_trigger(trigger: Trigger): any
-	return call("routines.check_trigger", { trigger = trigger })
+function M.check_trigger(trigger: Trigger, agent: string): any
+	return call("routines.check_trigger", { trigger = trigger, agent = agent })
 end
 
 -- Runs older than `before` (seconds), newest first.
-function M.older(routine: string, before: number?): any
-	return call("routines.runs", { routine = routine, before = before })
+function M.older(routine: string, before: number?, agent: string): any
+	return call("routines.runs", { routine = routine, agent = agent, before = before })
 end
 
 -- The newest run of `routine`, or nil where it has none or its computer keeps no history.
-function M.last_run(routine: string): any
-	return call("routines.runs", { routine = routine, limit = 1 })
+function M.last_run(routine: string, agent: string): any
+	return call("routines.runs", { routine = routine, agent = agent, limit = 1 })
 end
 
-function M.watch_runs(routine: string, stop: boolean?)
-	pcall(ui.invoke, "routines.watch_runs", { routine = routine, stop = stop })
+function M.watch_runs(routine: string, agent: string, stop: boolean?)
+	pcall(ui.invoke, "routines.watch_runs", { routine = routine, agent = agent, stop = stop })
 end
 
 -- The computer that keeps `agent`'s routines.

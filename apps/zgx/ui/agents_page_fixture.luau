@@ -137,8 +137,8 @@ local LAST_RUNS: { [string]: any } = {
 		end,
 	}
 end
-;(require("@account/routines") :: any).last_run = function(routine: string): any
-	routine_calls:push(`last:{routine}`)
+;(require("@account/routines") :: any).last_run = function(routine: string, agent: string): any
+	routine_calls:push(`last:{routine}:{agent}`)
 	return {
 		after = function(_self: any, done: ((any) -> ())?)
 			if done then
@@ -147,7 +147,11 @@ end
 		end,
 	}
 end
+local run_routine = roster.run_routine
 ;(roster :: any).run_routine = function(agent: string, id: string): any
+	if route.current:peek().name ~= "routines" then
+		return run_routine(agent, id)
+	end
 	routine_calls:push(`run:{agent}:{id}`)
 	return { after = function(_self: any, done: ((any) -> ())?) if done then done(nil) end end }
 end

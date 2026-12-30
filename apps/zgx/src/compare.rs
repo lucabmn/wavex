@@ -71,11 +71,10 @@ pub fn install(host: &ScriptHost) {
         ("compare.pick", "PickComparison"),
     ] {
         host.async_action(action, move |args| {
-            let params = params(method, &args);
             let allowed = if WRITING.contains(&action) { crate::plugins::preview::refuse(action) } else { Ok(()) };
             async move {
                 allowed?;
-                let params = params?;
+                let params = request(method, &args).await?;
                 let data = engine::get().call(method, params).await?;
                 Ok(match method {
                     "StartComparison" => Value::record([("id", Value::from(data["id"].as_str().unwrap_or_default()))]),
@@ -211,6 +210,17 @@ fn model_of(v: &Value) -> Option<Json> {
     Some(m)
 }
 
+async fn request(method: &str, args: &Value) -> Result<Json, String> {
+    let mut params = params(method, args)?;
+    if method == "StartComparison" && let Some(list) = args.field("attachments") {
+        let paths = crate::rewind::attachments(list, params["targetDeviceId"].as_str()).await?;
+        if !paths.is_empty() {
+            params["attachments"] = json!(paths);
+        }
+    }
+    Ok(params)
+}
+
 fn params(method: &str, args: &Value) -> Result<Json, String> {
     let arg = |key| args.field(key).map(text).filter(|v| !v.is_empty());
     let mut params = match method {
@@ -224,17 +234,11 @@ fn params(method: &str, args: &Value) -> Result<Json, String> {
                 "prompt": arg("prompt").ok_or("nothing to ask")?,
                 "entries": entries,
             });
-            let attachments: Vec<String> = args.field("attachments").map(Value::list).unwrap_or_default().iter().map(text).filter(|a| !a.is_empty()).collect();
-            if !attachments.is_empty() {
-                p["attachments"] = json!(attachments);
-            }
             if let Some(base) = arg("base") {
                 p["base"] = json!(base);
             }
-            // Each provider takes the nearest access it allows, never a wider one; a word not known stays out.
-            if let Some(access) = arg("access").and_then(|a| ACCESS.iter().find(|(ours, theirs)| a == *ours || a == *theirs)) {
-                p["access"] = json!(access.1);
-            }
+            let access = arg("access").and_then(|a| ACCESS.iter().find(|(ours, theirs)| a == *ours || a == *theirs));
+            p["access"] = json!(access.map_or("supervised", |(_, wire)| *wire));
             p
         }
         "ListComparisons" => match arg("space") {
@@ -397,12 +401,30 @@ mod tests {
     }
 
     #[test]
+    fn comparison_never_sends_a_local_path_to_the_project_device() {
+        let start = |file: Value| {
+            let args = Value::record([
+                ("space", Value::from("atlas")),
+                ("prompt", Value::from("x")),
+                ("device", Value::from("desk")),
+                ("entries", Value::List(vec![model("claude-code", "opus"), model("codex", "gpt-5")].into())),
+                ("attachments", Value::List(vec![file].into())),
+            ]);
+            futures::executor::block_on(request("StartComparison", &args))
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.png");
+        assert!(start(Value::from(missing.to_string_lossy().as_ref())).is_err());
+        let present = Value::record([("path", Value::from("on-host.png")), ("on_host", Value::Bool(true))]);
+        assert_eq!(start(present).unwrap()["attachments"], json!(["on-host.png"]));
+    }
+
+    #[test]
     fn a_comparison_starts_with_two_to_four_models_on_the_projects_device() {
         let args = Value::record([
             ("space", Value::from("atlas")),
             ("prompt", Value::from("Make the tests pass")),
             ("entries", Value::List(vec![model("claude-code", "opus"), model("codex", "gpt-5"), Value::record([("harness", Value::from("x"))])].into())),
-            ("attachments", Value::List(vec![Value::from("/tmp/a.png"), Value::from("")].into())),
             ("device", Value::from("desk")),
         ]);
         assert_eq!(
@@ -410,7 +432,7 @@ mod tests {
             json!({
                 "spaceId": "atlas", "prompt": "Make the tests pass", "targetDeviceId": "desk",
                 "entries": [{ "harness": "claude-code", "model": "opus" }, { "harness": "codex", "model": "gpt-5" }],
-                "attachments": ["/tmp/a.png"],
+                "access": "supervised",
             })
         );
         let one = Value::record([
@@ -487,8 +509,8 @@ mod tests {
         assert_eq!(start("auto")["access"], "auto");
         assert_eq!(start("full")["access"], "full-access");
         assert_eq!(start("full-access")["access"], "full-access");
-        assert_eq!(start("root").get("access"), None);
-        assert_eq!(start("").get("access"), None);
+        assert_eq!(start("root")["access"], "supervised");
+        assert_eq!(start("")["access"], "supervised");
     }
 
     /// `GetComparisonDiff` answers with `CheckoutDiff` from crates/proto, as it serializes.

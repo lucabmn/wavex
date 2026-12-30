@@ -1910,11 +1910,10 @@ impl EngineRpc {
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
         let rpc = self.clone();
-        let stream = follow_status(move || {
+        follow_status(false, move || {
             let (rpc, target, params) = (rpc.clone(), target.clone(), params.clone());
             async move { rpc.forward(&target, methods::UPDATE_STATUS, params).await }
-        });
-        Ok(RpcReply::Stream(stream))
+        }).await
     }
 
     async fn forward_apply_update(
@@ -1946,7 +1945,7 @@ impl EngineRpc {
         };
         let client = links.client(target).await?;
         if is_stream_method(method) {
-            if matches!(
+            if follows_snapshots(method) || matches!(
                 method,
                 methods::OWN_VOICE_V2
                     | methods::WATCH_CHECKOUT_CHANGE_REQUEST
@@ -2922,13 +2921,31 @@ pub(crate) fn retry_delay(base: Duration, cap: Duration, failures: u32) -> Durat
     delay.min(cap - spread) + Duration::from_millis(sample as u64)
 }
 
-fn follow_status<F, Fut>(connect: F) -> BoxStream<'static, serde_json::Value>
+// Only watches whose first item replaces the entire state can be resumed this way.
+fn follows_snapshots(method: &str) -> bool {
+    matches!(method,
+        methods::WATCH_CHAT_LIMIT | methods::WATCH_CHAT_GOAL | methods::WATCH_COMPARISON
+        | methods::WATCH_CHAT_MOVE | methods::WATCH_PR_CARE | methods::WATCH_REVIEWS
+        | methods::WATCH_PR_GUIDE | methods::WATCH_ROUTINES | methods::WATCH_ROUTINE_RUNS
+        | methods::WATCH_CHAT_ENVIRONMENT)
+}
+
+async fn follow_status<F, Fut>(checked: bool, connect: F) -> Result<RpcReply, RpcError>
 where
     F: Fn() -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<RpcReply, RpcError>> + Send + 'static,
 {
-    let state = (connect, None::<BoxStream<'static, serde_json::Value>>, None, 0u32);
-    futures::stream::unfold(state, |(connect, mut current, mut last, mut failures)| async move {
+    // The first refusal can still be returned as an RPC error. Later refusals end the stream.
+    let first = if checked {
+        match connect().await {
+            Ok(RpcReply::Stream(stream)) => Some(stream),
+            Ok(value) => return Ok(value),
+            Err(err) if should_invalidate_link(&err) => None,
+            Err(err) => return Err(err),
+        }
+    } else { None };
+    let state = (connect, first, None, u32::from(checked));
+    let stream = futures::stream::unfold(state, move |(connect, mut current, mut last, mut failures)| async move {
         loop {
             if current.is_none() {
                 if failures > 0 {
@@ -2940,6 +2957,7 @@ where
                 match connect().await {
                     Ok(RpcReply::Stream(stream)) => current = Some(stream),
                     Ok(RpcReply::Value(value)) => current = Some(futures::stream::iter([value]).boxed()),
+                    Err(err) if checked && !should_invalidate_link(&err) => return None,
                     Err(_) => continue,
                 }
             }
@@ -2948,18 +2966,19 @@ where
                 current = None;
                 continue;
             };
+            failures = 1;
             if last.as_ref() == Some(&item) {
                 continue;
             }
-            failures = 1;
             last = Some(item.clone());
             return Some((item, (connect, current, last, failures)));
         }
-    }).boxed()
+    }).boxed();
+    Ok(RpcReply::Stream(stream))
 }
 
 fn is_stream_method(method: &str) -> bool {
-    if method == methods::WATCH_CHAT_MOVE { return true; }
+    if follows_snapshots(method) { return true; }
     if method == methods::OWN_VOICE_V2 {
         return true;
     }
@@ -2977,14 +2996,6 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_HARNESS_UPDATES
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
-            | methods::WATCH_CHAT_GOAL
-            | methods::WATCH_COMPARISON
-            | methods::WATCH_PR_CARE
-            | methods::WATCH_REVIEWS
-            | methods::WATCH_PR_GUIDE
-            | methods::WATCH_ROUTINES
-            | methods::WATCH_ROUTINE_RUNS
-            | methods::WATCH_CHAT_ENVIRONMENT
             | methods::WATCH_AGENT_REQUESTS
             | wavex_proto::box_methods::WATCH_BOXES
             | methods::WATCH_SANDBOXES
@@ -3880,6 +3891,20 @@ impl RpcService for EngineRpc {
             }
             if method == methods::UPDATE_STATUS {
                 return self.follow_update_status(target, params).await;
+            }
+            if follows_snapshots(method) {
+                // Opened by hand: a device out of reach is said at once, not waited for.
+                if matches!(method, methods::WATCH_ROUTINE_RUNS | methods::WATCH_PR_GUIDE | methods::WATCH_REVIEWS)
+                    && let Some(links) = &self.links
+                {
+                    links.client(&target).await?;
+                }
+                let rpc = self.clone();
+                let method = method.to_owned();
+                return follow_status(true, move || {
+                    let (rpc, target, method, params) = (rpc.clone(), target.clone(), method.clone(), params.clone());
+                    async move { rpc.forward(&target, &method, params).await }
+                }).await;
             }
             if method == methods::APPLY_UPDATE {
                 return self.forward_apply_update(&target, params).await;
@@ -6883,7 +6908,7 @@ mod tests {
 
         let attempts = Arc::new(AtomicUsize::new(0));
         let count = attempts.clone();
-        let mut stream = super::follow_status(move || {
+        let RpcReply::Stream(mut stream) = super::follow_status(false, move || {
             let n = count.fetch_add(1, Ordering::SeqCst);
             async move {
                 if n < 3 {
@@ -6892,7 +6917,7 @@ mod tests {
                 Ok(wavex_rpc::RpcReply::Stream(futures::stream::iter([serde_json::json!(1)])
                     .chain(futures::stream::pending()).boxed()))
             }
-        });
+        }).await.unwrap() else { panic!() };
         let start = tokio::time::Instant::now();
         assert_eq!(stream.next().await, Some(serde_json::json!(1)));
         assert!(start.elapsed() >= Duration::from_secs(7));
@@ -7595,6 +7620,58 @@ mod tests {
             MutateParams::ChangeSidebarPin { change: wavex_proto::SidebarPinChange::Move { session_id, before, .. } }
                 if session_id == "chat-b" && before.as_deref() == Some("chat-a")
         ));
+    }
+
+    #[test]
+    fn every_forwardable_watch_is_a_stream() {
+        let mut found = false;
+        for line in include_str!("../../rpc/src/lib.rs").lines() {
+            let Some(name) = line.trim().strip_prefix("pub const ") else { continue };
+            if !name.starts_with("WATCH_") && !name.starts_with("SUBSCRIBE") { continue }
+            let method = name.split('"').nth(1).expect("RPC method name");
+            found |= method == methods::WATCH_CHAT_LIMIT;
+            assert!(!forwardable(method) || is_stream_method(method), "{method}");
+        }
+        assert!(found);
+        for &method in wavex_proto::box_methods::ALL {
+            if method.starts_with("Watch") || method.starts_with("Subscribe") {
+                assert!(!forwardable(method) || is_stream_method(method), "{method}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn snapshots_retry_disconnects_but_stop_on_refusal_or_drop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        assert!(follows_snapshots(methods::WATCH_CHAT_LIMIT));
+        assert!(!follows_snapshots(methods::SUBSCRIBE_TERMINAL));
+        let unknown = follow_status(true, || async { Err(RpcError::UnknownMethod("old".into())) }).await;
+        assert!(matches!(unknown, Err(RpcError::UnknownMethod(_))));
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let RpcReply::Stream(mut watch) = follow_status(true, move || {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match n {
+                    1 => Err(RpcError::Closed),
+                    3 => Err(RpcError::Failed("not allowed".into())),
+                    0 | 2 => Ok(RpcReply::Stream(futures::stream::iter([serde_json::json!(n)]).boxed())),
+                    _ => panic!("retried a refusal"),
+                }
+            }
+        }).await.unwrap() else { panic!() };
+        assert_eq!(watch.next().await, Some(serde_json::json!(0)));
+        assert_eq!(watch.next().await, Some(serde_json::json!(2)));
+        assert_eq!(watch.next().await, None);
+        let count = calls.clone();
+        let RpcReply::Stream(mut watch) = follow_status(true, move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            async { Err(RpcError::Closed) }
+        }).await.unwrap() else { panic!() };
+        assert!(futures::poll!(watch.next()).is_pending());
+        drop(watch);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
     }
 
     #[test]
@@ -8430,6 +8507,35 @@ mod cold_open_tests {
             .save_snapshot_with_cursor(chat_id, &bytes, 0, crate::chat2_host::CHAT2_DOC_EPOCH)
             .unwrap();
         bytes.len()
+    }
+
+    #[tokio::test]
+    async fn immediate_queue_commands_wait_for_sync_but_not_for_delivered_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(wavex_sync::DocsStore::open(dir.path()).unwrap());
+        let host = new_host(&store);
+        let handle = host.open("queue").unwrap();
+        for id in ["steer", "send"] {
+            let invoke = || async {
+                if id == "steer" { host.steer_queued_now("queue", id).await }
+                else { host.send_queued_now("queue", id).await }
+            };
+            let mut pending = std::pin::pin!(invoke());
+            assert!(futures::poll!(&mut pending).is_pending());
+            let mut row = wavex_doc::QueuedMessage::new(id, "message", "peer");
+            row.delivery_gate = Some(wavex_doc::QueueDeliveryGate::ReviewRequired {
+                previous_lease_id: "lease".into(), owner_device_id: "peer".into(),
+                since_ms: 0, base_text_hash: String::new(),
+            });
+            handle.doc().push_queued(&row).unwrap();
+            let _queue = handle.watch_queue();
+            assert!(pending.await.unwrap_err().to_string().contains("blocked for editing"));
+            assert!(handle.doc().remove_queued(id).unwrap());
+            let mut delivered = synthetic_entry(2, &mut Words(7));
+            delivered.id = id.into();
+            handle.doc().push_message(&delivered).unwrap();
+            assert!(!tokio::time::timeout(std::time::Duration::from_secs(1), invoke()).await.unwrap().unwrap());
+        }
     }
 
     fn new_host(store: &Arc<wavex_sync::DocsStore>) -> DocHost {

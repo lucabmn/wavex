@@ -689,7 +689,7 @@ pub struct ServerFrame {
     pub ok: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub err: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present_value", skip_serializing_if = "Option::is_none")]
     pub item: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub done: bool,
@@ -804,6 +804,11 @@ mod tests {
         ) -> Result<RpcReply, RpcError> {
             match method {
                 "Echo" => Ok(RpcReply::Value(params)),
+                "Limits" => Ok(RpcReply::Stream(futures::stream::iter([
+                    serde_json::Value::Null,
+                    serde_json::json!({"state": "asking"}),
+                    serde_json::Value::Null,
+                ]).boxed())),
                 "Count" => {
                     let n = params.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
                     Ok(RpcReply::Stream(
@@ -961,6 +966,16 @@ mod tests {
             RpcError::Capability(code)
                 if code == capability_errors::PULL_REQUESTS_AUTHENTICATION
         ));
+    }
+
+    #[tokio::test]
+    async fn an_empty_snapshot_is_an_item_even_when_it_clears_a_previous_limit() {
+        let client = memory_client(Arc::new(TestService));
+        let mut items = client.subscribe_checked("Limits", serde_json::Value::Null).await.unwrap();
+        assert_eq!(items.recv().await, Some(serde_json::Value::Null));
+        assert_eq!(items.recv().await, Some(serde_json::json!({"state": "asking"})));
+        assert_eq!(items.recv().await, Some(serde_json::Value::Null));
+        assert_eq!(items.recv().await, None);
     }
 
     #[tokio::test]

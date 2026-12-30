@@ -121,8 +121,8 @@ end
 	end
 	return settled(CHECKS[which] or CHECKS.ok)
 end
-;(routines_api :: any).watch_runs = function(routine: string, stop: boolean?)
-	hear(if stop then `unwatch:{routine}` else `watch:{routine}`)
+;(routines_api :: any).watch_runs = function(routine: string, agent: string, stop: boolean?)
+	hear(if stop then `unwatch:{routine}` else `watch:{routine}:{agent}`)
 	if not stop then
 		routines_api.runs_now:set({ routine = routine, state = "ready", runs = if runs_shown:peek() == "empty" then {} else RUNS } :: any)
 	end

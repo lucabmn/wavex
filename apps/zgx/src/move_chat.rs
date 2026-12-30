@@ -29,7 +29,8 @@ use crate::{
 const FOLDER: [&str; 4] = ["same", "found", "clone", "none"];
 const AGENT: [&str; 4] = ["ready", "missing", "signedOut", "modelMissing"];
 const STATE: [&str; 6] = ["preparing", "sending", "applying", "done", "failed", "cancelled"];
-const REASON: [&str; 11] = [
+const REASON: [&str; 12] = [
+    "comparison",
     "detachedHead",
     "gitOperation",
     "unmerged",
@@ -519,6 +520,11 @@ mod tests {
         assert!(params("MoveChat", &unsaid).unwrap().get("confirmTurnStop").is_none());
         let no = Value::record(base.into_iter().chain([("confirm_turn_stop", Value::Bool(false))]));
         assert!(params("MoveChat", &no).unwrap().get("confirmTurnStop").is_none());
+    }
+
+    #[test]
+    fn a_comparison_must_be_picked_before_moving() {
+        assert_eq!(reasons(&json!([{"code":"comparison"}]))[0]["code"], "comparison");
     }
 
     #[test]

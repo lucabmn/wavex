@@ -53,6 +53,7 @@ local PLANS: { [string]: { [string]: any } } = {
 	missing = { agent = { state = "missing", label = "Claude Code" }, blockers = { "agentMissing" } },
 	dirty = { blockers = { "targetDirty" } },
 	conflict = { blockers = { "conflict" } },
+	comparison = { blockers = { "conflict" }, reasons = { { code = "comparison" } } },
 	children = { blockers = { "childChats" } },
 	not_yours = { blockers = { "notYours" } },
 	offline = { blockers = { "offline" } },

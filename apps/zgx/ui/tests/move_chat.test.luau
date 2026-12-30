@@ -221,6 +221,13 @@ test("move chat: an agent signed out there says so, offers to sign in, and movin
 	expect(app:has("#settings-nav")).to_be(true)
 end)
 
+test("move chat: an unpicked comparison is not a project conflict", function()
+	local app = dialog("comparison")
+	expect(shows(app, "#chat-move-reason-comparison", "Choose a result from the comparison first.")).to_be(true)
+	expect(app:has("#chat-move-blocker-conflict")).to_be(false)
+	expect(disabled(app, CONFIRM)).to_be(true)
+end)
+
 test("move chat: every blocker says what to do, in words of its own", function()
 	local said: { [string]: string } = {
 		missing = "Claude Code isn't set up on Studio.",

@@ -91,7 +91,7 @@ test("routines: the history shows each run, skipped ones quietly with their reas
 	local app = page()
 	app:command("routines.history")
 	app:frames(20)
-	expect(heard(app)).to_contain("watch:r-triage")
+	expect(heard(app)).to_contain("watch:r-triage:mira")
 	expect(app:has('~"Pull request opened: Sync settings across devices"')).to_be(true)
 	expect(app:has('~"Skipped 4 times: the daily limit was reached"')).to_be(true)
 	expect(app:has('~"Skipped: the last run was still working"')).to_be(true)

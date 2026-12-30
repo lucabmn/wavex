@@ -142,7 +142,16 @@ local function blockers(p: move_chat.Plan?): { string }
 		return {}
 	end
 	local out: { string } = {}
+	local comparison = false
+	for _, reason in p.reasons or {} do
+		if reason.code == "comparison" then
+			comparison = true
+		end
+	end
 	for _, b in p.blockers do
+		if comparison and b == "conflict" then
+			continue
+		end
 		-- A folder typed in answers "no folder".
 		if not (b == "noFolder" and string.match(folder:get(), "%S") ~= nil) then
 			table.insert(out, b)
@@ -176,6 +185,7 @@ local function stops_turn(p: move_chat.Plan?): boolean
 end
 
 local REASON_CODES: { [string]: boolean } = {
+	comparison = true,
 	detachedHead = true,
 	gitOperation = true,
 	unmerged = true,

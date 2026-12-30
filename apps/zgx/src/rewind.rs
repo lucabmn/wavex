@@ -72,10 +72,10 @@ fn params(method: &str, args: &Value) -> Result<Json, String> {
 
 /// The edited message's attachments as the chat's device names them: those it has already stay as
 /// they are, files of this computer are sent there first.
-async fn attachments(list: &Value, target: Option<&str>) -> Result<Vec<String>, String> {
+pub(crate) async fn attachments(list: &Value, target: Option<&str>) -> Result<Vec<String>, String> {
     let mut paths = Vec::new();
     for a in list.list() {
-        let path = a.field("path").map(text).unwrap_or_default();
+        let path = a.field("path").map(text).unwrap_or_else(|| text(a));
         if path.is_empty() {
             continue;
         }
