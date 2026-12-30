@@ -448,7 +448,9 @@ async fn live_turn_requires_confirmation_then_continues_from_history_with_change
     assert_eq!(row.phase,Phase::Away,"{row:?}");
     assert!(!a.sessions.has_run("thread"));
     let work = PathBuf::from(b.workspace.chat("thread").unwrap().unwrap().cwd.unwrap());
-    assert!(git(&work,&["status","--porcelain"]).is_empty());
+    // With this computer's own settings: line endings are checked out by them.
+    let status = std::process::Command::new("git").args(["status","--porcelain"]).current_dir(&work).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&status.stdout),"");
     assert_eq!(git(&work,&["rev-parse","HEAD"]),git(&source,&["rev-parse","HEAD"]));
     assert_eq!(fs::read(source.join("edit")).unwrap(),b"unstaged");
     let handle = b.doc_host.open_local("thread").unwrap();
