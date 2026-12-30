@@ -619,6 +619,7 @@ async fn carry(call: Placed, port: u16, token: Option<String>) {
     };
     let _ = presenter.await;
     let over = result.err().map(|reason| {
+        eprintln!("wavex-zgx: voice: the call ended: {reason:?}");
         if reason == VoiceRejection::Unsupported && link.update_host.load(Ordering::Acquire) {
             "updateHost"
         } else {

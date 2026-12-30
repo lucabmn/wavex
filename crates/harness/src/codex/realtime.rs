@@ -453,15 +453,8 @@ async fn start(
         return Err(VoiceRejection::Unsupported);
     }
     let mut host = host::NativeHost::open(&host::helper_path(&executable)?, abort).await?;
-    let offer = host.exchange(json!({"type":"startTransport"}), 20).await?;
-    let sdp = offer["sdp"]
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 64 * 1024)
-        .ok_or(VoiceRejection::Protocol)?;
-    if offer["type"] != "offer" {
-        return Err(VoiceRejection::Protocol);
-    }
-    let params = start_params(&thread, sdp, &session_id, voice, instructions.as_deref());
+    let sdp = host.start_transport().await?;
+    let params = start_params(&thread, &sdp, &session_id, voice, instructions.as_deref());
     server_live.store(true, Ordering::Release);
     tokio::time::timeout(
         Duration::from_secs(30),

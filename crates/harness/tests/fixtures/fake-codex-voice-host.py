@@ -13,19 +13,23 @@ def receive():
     return json.loads(sys.stdin.buffer.read(length))
 def send(value):
     payload=json.dumps(value).encode();sys.stdout.buffer.write(struct.pack('>I',len(payload))+payload);sys.stdout.buffer.flush()
+manifest=pathlib.Path(__file__).resolve().parents[1]/'manifest.json'
+version=tuple(map(int,json.loads(manifest.read_text())['appVersion'].split('.'))) if manifest.exists() else (0,159,0)
+claimed=version<(0,178,0)
 try:
     while (frame:=receive()) is not None:
         with log.open('a') as out:out.write(json.dumps(frame)+'\n')
         kind=frame['type']
         if kind=='hello':assert frame=={'type':'hello','protocol':1,'buildCommit':'fixture-build'};send({'type':'ready'})
         elif kind=='initializeRuntime':send({'type':'runtimeReady'})
-        elif kind=='startTransport':send({'type':'offer','sdp':'fixture-offer'})
+        elif kind=='claimVoice':
+            assert not claimed and bytes(frame['lockPath']['Unix']).endswith(b'/com.openai.codex/voice.lock')
+            claimed=True;send({'type':'voiceClaimed'})
+        elif kind=='startTransport':assert claimed;send({'type':'offer','sdp':'fixture-offer'})
         elif kind=='applyAnswer':assert frame['sdp']=='fixture-answer';send({'type':'transportReady'})
         elif kind=='openDevices':
-            manifest=pathlib.Path(__file__).resolve().parents[1]/'manifest.json'
-            version=json.loads(manifest.read_text())['appVersion'] if manifest.exists() else '0.159.0'
             expected={'type':'openDevices'}
-            if tuple(map(int,version.split('.'))) >= (0,161,0):expected['selection']={}
+            if version >= (0,161,0):expected['selection']={}
             assert frame==expected
             if (root/'helper-mode').exists() and (root/'helper-mode').read_text().strip()=='exit-open':sys.exit(25)
             send({'type':'devicesOpened'})

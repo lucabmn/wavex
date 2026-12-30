@@ -16,6 +16,7 @@ pub struct NativeHost {
     input: ChildStdin,
     output: ChildStdout,
     device_selection: bool,
+    claims_voice: bool,
 }
 impl Drop for NativeHost {
     fn drop(&mut self) {
@@ -92,7 +93,9 @@ impl NativeHost {
         path: &Path,
         stop: tokio_util::sync::CancellationToken,
     ) -> Result<Self, VoiceRejection> {
-        let device_selection = helper_device_selection(path)?;
+        let version = helper_version(path)?;
+        let since = |minor| version.as_ref().is_some_and(|v| *v >= semver::Version::new(0, minor, 0));
+        let (device_selection, claims_voice) = (since(161), since(178));
         let result = tokio::time::timeout(
             Duration::from_secs(5),
             Self::command(path).arg("--build-commit").output(),
@@ -125,6 +128,7 @@ impl NativeHost {
             input,
             output,
             device_selection,
+            claims_voice,
         };
         let unavailable = |reason| match reason {
             VoiceRejection::Protocol => VoiceRejection::NativeRuntimeUnavailable,
@@ -210,6 +214,30 @@ impl NativeHost {
         }
         Ok(())
     }
+    /// Gathers the helper's offer. Since 0.178 a helper offers nothing before it has claimed voice for its call,
+    /// on the lock Codex's own calls claim, and quits at an offer asked for without it.
+    pub async fn start_transport(&mut self) -> Result<String, VoiceRejection> {
+        if self.claims_voice {
+            let lock = voice_lock().ok_or(VoiceRejection::NativeRuntimeUnavailable)?;
+            self.claim_voice(&lock, Duration::from_secs(5)).await?;
+        }
+        let offer = self.exchange(json!({"type":"startTransport"}), 20).await?;
+        if offer["type"] != "offer" {
+            return Err(VoiceRejection::Protocol);
+        }
+        offer["sdp"]
+            .as_str()
+            .filter(|sdp| !sdp.is_empty() && sdp.len() <= 64 * 1024)
+            .map(str::to_owned)
+            .ok_or(VoiceRejection::Protocol)
+    }
+    /// The helper answers once it has the lock: silence is another call holding it.
+    async fn claim_voice(&mut self, lock: &Path, wait: Duration) -> Result<(), VoiceRejection> {
+        let claim = json!({"type":"claimVoice","lockPath":wire_path(lock)});
+        tokio::time::timeout(wait, self.expect(claim, "voiceClaimed", 60))
+            .await
+            .map_err(|_| VoiceRejection::Busy)?
+    }
     pub async fn controls(&mut self, muted: bool) -> Result<(), VoiceRejection> {
         self.expect(json!({"type":"setAudioControls","controls":{"microphoneMuted":muted,"speakerSuppressed":false}}),"audioControlsApplied",5).await
     }
@@ -250,23 +278,53 @@ fn devices_failed(reason: VoiceRejection) -> VoiceRejection {
     }
 }
 
-fn helper_device_selection(path: &Path) -> Result<bool, VoiceRejection> {
+/// The lock Codex holds for the length of a spoken call, on any of its terminals.
+fn voice_lock() -> Option<PathBuf> {
+    let named = |key: &str| std::env::var_os(key).map(PathBuf::from).filter(|dir| dir.is_absolute());
+    let directory = if cfg!(windows) {
+        named("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        named("HOME").map(|home| home.join("Library/Application Support"))
+    } else {
+        named("XDG_RUNTIME_DIR")
+            .or_else(|| named("XDG_DATA_HOME"))
+            .or_else(|| named("HOME").map(|home| home.join(".local/share")))
+    }?;
+    Some(directory.join("com.openai.codex").join("voice.lock"))
+}
+
+/// A path as the helper reads one: an `OsString` in serde's own form, by its units.
+fn wire_path(path: &Path) -> Value {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        json!({"Windows": path.as_os_str().encode_wide().collect::<Vec<u16>>()})
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        json!({"Unix": path.as_os_str().as_bytes()})
+    }
+}
+
+/// The Codex release a helper is from; none for the first ones, which don't say.
+fn helper_version(path: &Path) -> Result<Option<semver::Version>, VoiceRejection> {
     let root = path
         .parent()
         .and_then(Path::parent)
         .ok_or(VoiceRejection::NativeRuntimeUnavailable)?;
     let bytes = match std::fs::read(root.join("manifest.json")) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(VoiceRejection::NativeRuntimeUnavailable),
     };
     let manifest: Value =
         serde_json::from_slice(&bytes).map_err(|_| VoiceRejection::NativeRuntimeUnavailable)?;
-    let version = manifest["appVersion"]
+    manifest["appVersion"]
         .as_str()
         .and_then(|v| semver::Version::parse(v).ok())
-        .ok_or(VoiceRejection::Unsupported)?;
-    Ok(version >= semver::Version::new(0, 161, 0))
+        .map(Some)
+        .ok_or(VoiceRejection::Unsupported)
 }
 
 fn runtime_target() -> Result<&'static str, VoiceRejection> {
@@ -520,7 +578,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use wavex_voice_session::VoiceMediaEndpoint;
 
-        for version in [None, Some("0.159.0"), Some("0.160.0"), Some("0.161.0")] {
+        for version in [None, Some("0.159.0"), Some("0.160.0"), Some("0.161.0"), Some("0.177.3"), Some("0.178.0")] {
             let dir = tempfile::tempdir().unwrap();
             let codex = codex_package(dir.path(), version.unwrap_or("0.160.0"), true);
             let helper = installed_helper(&codex).unwrap();
@@ -590,21 +648,51 @@ mod tests {
         assert_eq!(package_root(&codex.canonicalize().unwrap(), None), Some(release.canonicalize().unwrap()));
     }
 
-    /// The Codex this computer has installed, through the launcher on PATH: `cargo test -p wavex-voice-media -- --ignored installed_codex`.
-    #[tokio::test]
-    #[ignore = "initializes the installed Codex voice host without opening audio devices"]
-    async fn installed_codex_launcher_resolves_its_voice_helper() {
-        let launcher = std::env::var_os("CODEX_EXECUTABLE").map(PathBuf::from).unwrap_or_else(|| {
+    #[test]
+    fn the_lock_is_named_as_codex_names_it() {
+        assert!(voice_lock().unwrap().ends_with("com.openai.codex/voice.lock"));
+        #[cfg(windows)]
+        assert_eq!(wire_path(Path::new("C:\\ä")), json!({"Windows":[67, 58, 92, 228]}));
+        #[cfg(unix)]
+        assert_eq!(wire_path(Path::new("/ä")), json!({"Unix":[47, 195, 164]}));
+    }
+
+    fn installed_launcher() -> PathBuf {
+        std::env::var_os("CODEX_EXECUTABLE").map(PathBuf::from).unwrap_or_else(|| {
             let name = if cfg!(windows) { "codex.exe" } else { "codex" };
             std::env::split_paths(&std::env::var_os("PATH").unwrap())
                 .map(|dir| dir.join(name))
                 .find(|path| path.is_file())
                 .expect("a codex launcher on PATH")
-        });
-        let helper = installed_helper(&launcher).unwrap();
+        })
+    }
+
+    /// The Codex this computer has installed, through the launcher on PATH: `cargo test -p wavex-voice-media -- --ignored installed_codex`.
+    #[tokio::test]
+    #[ignore = "initializes the installed Codex voice host without opening audio devices"]
+    async fn installed_codex_launcher_resolves_its_voice_helper() {
+        let helper = installed_helper(&installed_launcher()).unwrap();
         assert!(helper.is_file(), "{}", helper.display());
         let host = NativeHost::open(&helper, Default::default()).await.unwrap();
         host.close();
+    }
+
+    /// As far as a call gets before the provider: the offer, and one call at a time.
+    #[tokio::test]
+    #[ignore = "gathers an offer from the installed Codex voice host without opening audio devices"]
+    async fn installed_codex_voice_host_offers_a_call_and_one_at_a_time() {
+        let helper = installed_helper(&installed_launcher()).unwrap();
+        let mut first = NativeHost::open(&helper, Default::default()).await.unwrap();
+        assert!(first.start_transport().await.unwrap().starts_with("v=0"));
+        if !first.claims_voice {
+            return;
+        }
+        let mut second = NativeHost::open(&helper, Default::default()).await.unwrap();
+        assert_eq!(second.start_transport().await, Err(VoiceRejection::Busy));
+        first.close();
+        let mut third = NativeHost::open(&helper, Default::default()).await.unwrap();
+        assert!(third.start_transport().await.unwrap().starts_with("v=0"));
+        third.close();
     }
 
     #[test]
@@ -630,7 +718,7 @@ mod tests {
             .join("manifest.json");
         for contents in ["{", "{}", r#"{"appVersion":"invalid"}"#] {
             std::fs::write(&manifest, contents).unwrap();
-            assert!(helper_device_selection(&helper).is_err());
+            assert!(helper_version(&helper).is_err());
         }
     }
 
@@ -683,16 +771,7 @@ impl wavex_voice_session::VoiceMediaEndpoint for DesktopMedia {
     async fn offer(&self) -> Result<wavex_proto::voice::remote::Sdp, VoiceRejection> {
         let mut state = self.host.lock().await;
         let host = state.as_mut().ok_or(VoiceRejection::InvalidLease)?;
-        let offer = host.exchange(json!({"type":"startTransport"}), 20).await?;
-        if offer["type"] != "offer" {
-            return Err(VoiceRejection::Protocol);
-        }
-        wavex_proto::voice::remote::Sdp::new(
-            offer["sdp"]
-                .as_str()
-                .ok_or(VoiceRejection::Protocol)?
-                .into(),
-        )
+        wavex_proto::voice::remote::Sdp::new(host.start_transport().await?)
     }
     async fn apply_answer(
         &self,
