@@ -231,6 +231,13 @@ impl Service {
                 if method == WATCH_PR_CARE { return Ok(care.watch(Some(id.into()),Value::Null,false)) }
                 care.set(id,&p)?
             }
+            LIST_PR_CARE => {
+                let chats: Vec<_> = self.workspace.read_chats().map_err(|e| e.to_string())?.into_iter()
+                    .filter(|c| !c.archived && self.docs.hosts(&c.id)).collect();
+                let state = care.lock();
+                chats.iter().filter(|c| state.data.links.get(&c.id).is_some_and(|l| !l.pr.is_null()))
+                    .map(|c| state.data.view(&c.id)).collect()
+            }
             GET_PR_CARE_SETTINGS => care.lock().data.defaults.clone(),
             SET_PR_CARE_SETTINGS => care.settings(&p)?,
             WATCH_REVIEWS => return Ok(care.watch(None,reviews::target(&p)?,false)),

@@ -262,6 +262,11 @@ pub(crate) struct Care {
 }
 
 impl Care {
+    #[cfg(test)]
+    pub(crate) fn link_for_test(&self, chat: &str, pr: Value) {
+        self.lock().data.links.entry(chat.into()).or_default().pr = pr;
+    }
+
     pub(crate) fn export_move(&self, chat: &str) -> Option<Link> {
         let state = self.lock();
         let mut link = state.data.links.get(chat)?.clone();

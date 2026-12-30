@@ -21,6 +21,19 @@ async fn pr_care_rpc_stream_and_parentless_side_chat() {
     let item = super::member_gate::tests::first(watch).await;
     assert_eq!(item["care"],"ask");
     assert_eq!(item["wakeLimit"],5);
+    // The palette finds a pull request by its chat: only chats which have one, and only here.
+    let list = || async {
+        match rpc.handle(methods::LIST_PR_CARE,json!({})).await.unwrap() {
+            RpcReply::Value(v) => v,
+            RpcReply::Stream(_) => panic!("not a stream"),
+        }
+    };
+    assert_eq!(list().await,json!([]));
+    core.sessions.care().unwrap().link_for_test("author",json!({"repo":"fixture/repo","number":42,"title":"Fixture"}));
+    core.sessions.care().unwrap().link_for_test("gone",json!({"repo":"fixture/repo","number":7}));
+    let rows = list().await;
+    assert_eq!((rows.as_array().unwrap().len(),&rows[0]["chatId"],&rows[0]["pr"]["number"]),(1,&json!("author"),&json!(42)));
+    assert!(super::forwardable(methods::LIST_PR_CARE) && !super::peer_gate::passes(methods::LIST_PR_CARE));
     assert!(rpc.handle(methods::SET_PR_CARE_SETTINGS,json!({"wakeLimit":0})).await.is_err());
     rpc.handle(methods::SET_PR_CARE,json!({"chatId":"author","care":"off"})).await.unwrap();
     let target = json!({"repo":"fixture/repo","number":42});
@@ -43,6 +56,7 @@ async fn pr_care_rpc_stream_and_parentless_side_chat() {
 pub(super) fn handles(method: &str) -> bool {
     matches!(method,
         methods::WATCH_PR_CARE
+        | methods::LIST_PR_CARE
         | methods::SET_PR_CARE
         | methods::GET_PR_CARE_SETTINGS
         | methods::SET_PR_CARE_SETTINGS

@@ -97,6 +97,7 @@ pub mod methods {
     pub const WATCH_AGENTS: &str = "WatchAgents";
     /// PR care and read-only agent reviews on the chat host.
     pub const WATCH_PR_CARE: &str = "WatchPrCare";
+    pub const LIST_PR_CARE: &str = "ListPrCare";
     pub const SET_PR_CARE: &str = "SetPrCare";
     pub const GET_PR_CARE_SETTINGS: &str = "GetPrCareSettings";
     pub const SET_PR_CARE_SETTINGS: &str = "SetPrCareSettings";
