@@ -393,6 +393,7 @@ impl Service {
         };
         let (Some(body),reason) = candidate else { return };
         // Claim the batch durably before dispatch. Restore it only on a definite refusal.
+        self.care.lock().waking.insert(id.into());
         let Ok((events,last)) = self.care.update(|data| {
             let link = data.links.get_mut(id).ok_or("No link")?;
             if link.mode(&data.defaults) != "on" || link.reason(&data.defaults).is_some() { return Err("Paused".into()) }
@@ -402,7 +403,10 @@ impl Service {
             let (events,rest) = std::mem::take(&mut link.pending).into_iter().partition::<Vec<_>,_>(|e| !e.context);
             link.pending = rest;
             Ok((events,last))
-        }) else { return };
+        }) else {
+            self.care.lock().waking.remove(id);
+            return;
+        };
         let message = format!("pr-care-{}",uuid::Uuid::new_v4());
         if matches!(self.docs.deliver_wake(id,&message,&body).await,Ok(false)) {
             let _ = self.care.update(|data| {
@@ -413,5 +417,6 @@ impl Service {
                 Ok(())
             });
         }
+        self.care.lock().waking.remove(id);
     }
 }

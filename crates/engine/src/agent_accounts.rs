@@ -6648,7 +6648,7 @@ fn remove_if_exists(file: &Path) -> Result<(), EngineError> {
     }
 }
 
-fn write_file_atomic(file: &Path, bytes: &[u8], secret: bool) -> Result<(), EngineError> {
+pub(crate) fn write_file_atomic(file: &Path, bytes: &[u8], secret: bool) -> Result<(), EngineError> {
     stage_file_atomic(file, bytes, secret)?
         .persist(file)
         .map_err(|e| EngineError::from(e.error))?;

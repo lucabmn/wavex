@@ -46,6 +46,12 @@ impl SessionsEngine {
         });
     }
 
+    pub(crate) fn pending_limit(&self, chat: &str) -> bool {
+        self.inner.limits.get().and_then(|w| w.upgrade())
+            .and_then(|accounts| accounts.limit(chat))
+            .is_some_and(|p| p.view.state != LimitState::Switched)
+    }
+
     pub(crate) fn clear_limit(&self, chat: &str) {
         if let Some(accounts) = self.inner.limits.get().and_then(|w| w.upgrade()) {
             accounts.cancel_limit(chat);
@@ -138,6 +144,7 @@ impl SessionsEngine {
             return Err(CHANGED.into());
         }
         let handle = self.doc_handle(chat).map_err(|e| e.to_string())?;
+        if handle.human_pending() { return Err(CHANGED.into()) }
         let entries = handle.doc().read_entries().map_err(|e| e.to_string())?;
         let (message, text) = latest(&entries).filter(|(id, _)| *id == pending.message).ok_or(CHANGED)?;
         let (mut request, _) = self.revival_request(chat, text).ok_or(CHANGED)?;

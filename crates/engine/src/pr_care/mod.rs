@@ -182,6 +182,7 @@ struct Runtime {
     data: Data,
     watching: HashMap<String,usize>,
     commands: HashMap<(String,String),bool>,
+    waking: BTreeSet<String>,
     active: HashMap<String,reviews::Scope>,
     accounts: Option<watch::Receiver<Option<wavex_proto::AgentAccountsSnapshot>>>,
     indexes: HashMap<String,(String,Vec<String>)>,
@@ -195,6 +196,15 @@ pub(crate) struct Care {
 }
 
 impl Care {
+    pub(crate) fn wants_wake(&self, id: &str) -> bool {
+        let state = self.lock();
+        let data = &state.data;
+        state.waking.contains(id) || data.links.get(id).is_some_and(|link| {
+            link.mode(&data.defaults) == "on" && link.reason(&data.defaults).is_none()
+                && link.pending.iter().any(|e| !e.context) && data.owner(&link.pr).as_deref() == Some(id)
+        })
+    }
+
     pub(crate) fn set_accounts(&self, accounts: watch::Receiver<Option<wavex_proto::AgentAccountsSnapshot>>) {
         self.lock().accounts = Some(accounts);
     }
@@ -302,7 +312,8 @@ impl Care {
 }
 
 pub(crate) fn automatic(text: &str) -> bool {
-    text.starts_with("[Wavex delegated prCare ") || text.starts_with("[Wavex review findings]")
+    text.starts_with("[Wavex automatic goal continuation]")
+        || text.starts_with("[Wavex delegated prCare ") || text.starts_with("[Wavex review findings]")
 }
 
 #[derive(Clone)]
@@ -329,7 +340,7 @@ pub(crate) fn start(root: &Path, sessions: &SessionsEngine, docs: &DocHost, work
     });
 }
 
-async fn git(cwd: &str, args: &[&str]) -> Result<String> {
+pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<String> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.current_dir(cwd).args(["-c","core.hooksPath=","-c","core.fsmonitor=false"]).args(args)
         .env("GIT_TERMINAL_PROMPT","0").kill_on_drop(true);

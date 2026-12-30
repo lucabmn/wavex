@@ -102,6 +102,7 @@ pub(crate) fn enrich_tool_schema(mut tool_json: Value) -> Value {
 
 pub struct Tools {
     reporter: Option<Reporter>,
+    goal: Option<Reporter>,
     wavex: Arc<Wavex>,
     pool: Option<Arc<dyn crate::pool::ExternalMcpPool>>,
     revocation: std::sync::OnceLock<Arc<crate::pool::GrantRevocation>>,
@@ -996,6 +997,7 @@ impl Tools {
             exec_target: std::sync::OnceLock::new(),
             dispatch_gates: std::sync::OnceLock::new(),
             reporter: None,
+            goal: None,
             wait_observer: None,
             dispatch_observer: None,
             pending_turns: Default::default(),
@@ -1031,6 +1033,11 @@ impl Tools {
             }
             None => crate::pool::SessionScope::from_origin(self.wavex.origin()),
         }
+    }
+
+    pub fn with_goal_reporter(mut self, goal: Option<Reporter>) -> Self {
+        self.goal = goal;
+        self
     }
 
     pub fn with_reporter(mut self, reporter: Option<Reporter>) -> Self {
@@ -1152,6 +1159,18 @@ impl Tools {
         let waits = self.waits_on_background();
         let has_pool = self.pool.is_some() && self.allows_external_pool_calls();
         let mut tools = catalog();
+        if in_chat && !self.member_thread()
+            && self.goal.as_ref().is_some_and(|g| g("available", Value::Null) == Ok(json!(true)))
+        {
+            tools.push(ToolDef {
+                name: "report_goal",
+                description: "Report progress on this chat's goal before ending the turn.",
+                input_schema: json!({"type":"object","required":["status","note"],"properties":{
+                    "status":{"enum":["done","continue","blocked"],"type":"string"},
+                    "note":{"type":"string","maxLength":2000}
+                }}),
+            });
+        }
         delegation::adapt(&mut tools, self.delegation());
         if self.member_thread() {
             member::adapt(&mut tools);
@@ -1261,6 +1280,7 @@ impl Tools {
         if self.is_compact_bridge() && !full_override {
             return Ok(compact_bridge_catalog()
                 .into_iter()
+                .chain(self.list().into_iter().filter(|t| t.name == "report_goal"))
                 .map(ListedTool::from)
                 .collect());
         }
@@ -1330,6 +1350,9 @@ impl Tools {
         let result = match name {
             WAVEX_DISCOVER => return Box::pin(self.wavex_discover(args)).await,
             WAVEX_CALL => return Box::pin(self.wavex_call(args)).await,
+            "report_goal" if self.has(name) => {
+                return self.goal.as_ref().ok_or("Missing goal")?(name, args);
+            }
             "whoami" => self.whoami().await,
             "list_devices" => self.list_devices().await,
             DEVICE_STATS => self.device_stats(parse(args)?).await,
@@ -2936,6 +2959,20 @@ mod tests {
     fn tools(world: Arc<World>, origin: Origin) -> Tools {
         let client = memory_client(world);
         Tools::new(Arc::new(Wavex::with_client(client, origin)))
+    }
+
+    #[tokio::test]
+    async fn report_goal_only_in_the_authorized_goal_chat() {
+        let world = Arc::new(World::default());
+        let chat = Origin { chat_id: Some("example".into()), ..Default::default() };
+        let reporter: Reporter = Arc::new(|name,_| Ok(json!(matches!(name, "available" | "report_goal"))));
+        let outside = tools(world.clone(), Origin::default()).with_goal_reporter(Some(reporter.clone()));
+        assert!(!outside.has("report_goal"));
+        let inside = tools(world, chat);
+        assert!(!inside.has("report_goal"));
+        let inside = inside.with_goal_reporter(Some(reporter));
+        assert!(inside.has("report_goal"));
+        assert_eq!(inside.call("report_goal",json!({})).await.unwrap(),true);
     }
 
     #[tokio::test]

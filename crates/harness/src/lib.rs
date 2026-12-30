@@ -61,6 +61,7 @@ pub struct TurnControl {
     processes: std::sync::Arc<background::BackgroundWork>,
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
     feedback: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    cost_usd: std::sync::Arc<std::sync::Mutex<Option<f64>>>,
     plan_limit: std::sync::Arc<std::sync::Mutex<Option<PlanLimit>>>,
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
@@ -78,6 +79,16 @@ impl TurnControl {
     pub fn take_feedback(&self) -> Option<String> {
         let messages = std::mem::take(&mut *self.feedback.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         (!messages.is_empty()).then(|| messages.join("\n"))
+    }
+
+    pub fn set_cost_usd(&self, value: f64) {
+        if value.is_finite() && value >= 0. {
+            *self.cost_usd.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+        }
+    }
+
+    pub fn take_cost_usd(&self) -> Option<f64> {
+        self.cost_usd.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
     pub fn set_plan_limit(&self, limit: Option<PlanLimit>) {
