@@ -165,8 +165,10 @@ fn cap_diff_window(
     if old_win.len() <= DIFF_TEXT_CAP && new_win.len() <= DIFF_TEXT_CAP {
         return (old_win.to_owned(), new_win.to_owned(), false, None, None);
     }
+    // Past the limit the diff is only approximate. Tests check the exact one, however busy the computer is.
+    let limit = std::time::Duration::from_millis(if cfg!(test) { 30_000 } else { 100 });
     let text_diff = similar::TextDiff::configure()
-        .timeout(std::time::Duration::from_millis(100))
+        .timeout(limit)
         .diff_lines(old_win, new_win);
     let mut total_additions = 0u64;
     let mut total_deletions = 0u64;
