@@ -55,10 +55,12 @@ test("account order: the device is asked once, and each agent with an account sa
 	expect(app:has(CLAUDE)).to_be(true)
 	expect(shows(app, CLAUDE, "At a limit")).to_be(true)
 	expect(shows(app, CLAUDE, "Ask me")).to_be(true)
-	expect(shows(app, CLAUDE, "The chat asks before it uses the next account;")).to_be(true)
-	-- One account: no order to set, and still a choice.
+	-- More than one account: where the next one comes from.
+	expect(shows(app, CLAUDE, "Next account from the order above; drag to reorder.")).to_be(true)
+	-- One account: no order to set, and still a choice; the choices say what they do.
 	expect(app:has(CODEX)).to_be(true)
-	expect(shows(app, CODEX, "The chat asks: wait for the reset, or switch model.")).to_be(true)
+	expect(shows(app, CODEX, "Ask me")).to_be(true)
+	expect(shows(app, CODEX, "drag to reorder")).to_be(false)
 	-- No account: nothing to choose.
 	expect(app:has("#settings-at-limit-grok")).to_be(false)
 	expect(app:error()).to_be_nil()
@@ -68,7 +70,7 @@ test("account order: own and hub accounts stand in the saved order, the rest aft
 	local app = open("saved")
 	expect(order(app, CLAUDE_ROWS)).to_be("hub-claude-code-hub-home,cl-work,cl-home")
 	expect(shows(app, CLAUDE, "Use the next account")).to_be(true)
-	expect(shows(app, CLAUDE, "goes on with the next account that has room")).to_be(true)
+	expect(shows(app, CLAUDE, "Next account from the order above")).to_be(true)
 end)
 
 test("account order: an account moved with Alt+arrow keeps the whole order on the device", function()
@@ -118,7 +120,7 @@ test("account order: with one account the next account isn't offered, waiting is
 	app:click('role:menuitem "Wait for the reset"')
 	app:frames(20)
 	expect(calls(app)).to_contain("set:codex:-:wait")
-	expect(shows(app, CODEX, "The chat waits for the reset, then goes on by itself.")).to_be(true)
+	expect(shows(app, CODEX, "Wait for the reset")).to_be(true)
 end)
 
 test("account order: a refused choice goes back and says so", function()

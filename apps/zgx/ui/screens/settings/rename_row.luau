@@ -4,15 +4,12 @@ local ds = require("@ds")
 
 local M = {}
 
+-- The glyph alone, in the muted ink: no tile behind it, as other rows' icons.
 function M.lead(icon: any): Node
 	return ui.row {
-		w = 28,
-		h = 28,
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.lg",
-		bg = "$wavex.secondary.bg",
 		color = "$text.secondary",
 		ds.Icon { name = icon, size = 16 },
 	}

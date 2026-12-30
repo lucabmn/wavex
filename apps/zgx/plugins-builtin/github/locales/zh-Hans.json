@@ -125,9 +125,7 @@
     "failed_title": "无法载入拉取请求",
     "try_again": "重试",
     "no_pr": "此标签页没有拉取请求。",
-    "description": "描述",
     "no_description": "未提供描述。",
-    "review": "你的审查",
     "comment": "评论",
     "approve": "批准",
     "approving": "正在批准…",
@@ -177,20 +175,18 @@
       "ready": "准备好接受审查",
       "marking_ready": "正在标记为准备好…",
       "conflicts_title": "与 {base} 存在冲突",
-      "conflicts_body": "此请求更改的文件在 {base} 上也有更改。请先在分支上解决冲突，再合并。",
+      "conflicts_body": "请先在分支上解决冲突，再合并。",
       "behind_title": "落后于 {base}",
-      "behind_body": "{base} 已有新提交，此仓库要求先更新分支。",
+      "behind_body": "此仓库要求先更新分支。",
       "update": "更新分支",
       "updating": "正在更新…",
-      "not_yet_title": "暂不可合并",
-      "not_yet_body": "暂时无法合并：{said}。",
       "why": {
         "changes": "需要修改",
         "review": "需要获得批准的审查",
-        "check_failed": "有检查失败",
+        "check_failed": "{n} 项检查失败",
         "checks_running": "检查仍在运行",
         "rules": "尚未满足仓库规则",
-        "join": "，且"
+        "join": " · "
       },
       "checking_title": "正在检查",
       "checking_body": "GitHub 正在确定能否合并。",
@@ -223,13 +219,12 @@
       "closed_plain": "已关闭但未合并。",
       "reopen": "重新打开拉取请求",
       "squash": "压缩合并",
-      "squash_body": "{n, plural, =0 {这些提交} =1 {该提交} other {这 # 次提交}}将在 {base} 上合并为一次提交，并以标题作为提交消息。",
+      "squash_body": "在 {base} 上合并为一次提交",
       "merge_commit": "合并提交",
-      "merge_commit_body": "保留原有提交，并用一次合并提交将其合并。",
+      "merge_commit_body": "{n, plural, one {保留该提交} other {保留全部 # 次提交}}",
       "rebase": "变基并合并",
-      "rebase_body": "将提交逐一应用到 {base} 上。",
-      "delete_branch": "合并后删除分支",
-      "delete_branch_body": "从 GitHub 删除 {branch}。其对话保留历史记录。",
+      "rebase_body": "{n, plural, one {将其应用到 {base} 上} other {将全部 # 次提交应用到 {base} 上}}",
+      "delete_branch": "合并后删除 {branch}",
       "merging": "正在合并…",
       "merge_pr": "合并拉取请求",
       "branch_kept": "无法删除 {branch}：{why}。",
@@ -323,11 +318,9 @@
       "update": "更新分支",
       "update_body": "拉入基础分支上的新改动。",
       "auto_on": "开启自动合并",
-      "auto_on_body": "GitHub 一允许就{method}。",
       "auto_off": "关闭自动合并",
-      "auto_off_body": "等待有人手动合并。",
       "force": "不等待直接合并",
-      "force_body": "跳过基础分支的规则。仅限有权限的人。",
+      "force_body": "跳过分支规则",
       "force_title": "不等待直接合并？",
       "force_ask": "GitHub 仍提示：{why}。你有权跳过基础分支的规则，所以仍会合并。",
       "force_yes": "仍然合并",
@@ -364,9 +357,8 @@
       "all_commits": "全部 {n} 个提交",
       "choose_range": "当前显示：{now}。选择提交",
       "show_all": "显示全部",
-      "keys_files": "文件",
-      "keys_comments": "评论",
-      "comment_on_all": "请先选择“显示全部”，再对所有提交发表评论。"
+      "comment_on_all": "请先选择“显示全部”，再对所有提交发表评论。",
+      "keys_hint": "J 和 K 切换文件，N 和 P 切换评论"
     },
     "review": {
       "comment": "评论",
@@ -457,8 +449,7 @@
       "open_label": "在“文件”中查看 {path}",
       "seen_file": "已审阅 {path}",
       "checks_title": "自己试一试",
-      "keys_files": "文件",
-      "keys_chapters": "章节"
+      "keys_hint": "J 和 K 切换文件，N 和 P 切换章节"
     },
     "findings": {
       "title": "代理审查",
@@ -479,7 +470,7 @@
         "once": "一次",
         "everyPush": "每次推送"
       },
-      "send_high": "把{n, plural, one {这个高级发现} other {全部 # 个高级发现}}发送到聊天",
+      "send_high": "把 {n} 个高级发现发送到聊天",
       "severity": {
         "high": "高",
         "medium": "中",
@@ -502,14 +493,18 @@
       "reopen": "重新打开",
       "reopen_busy": "正在重新打开…",
       "state": {
-        "sent": "已发送到聊天。",
-        "resolved": "已解决。",
-        "irrelevant": "已忽略。",
+        "sent": "已发送",
+        "resolved": "已解决",
+        "irrelevant": "已忽略",
         "irrelevant_why": "已忽略：{why}"
       },
-      "show_in_diff": "在差异中显示 {where}",
       "finding_label": "{severity}：{title}",
-      "post_failed": "GitHub 没有接受这条评论：{why}"
+      "post_failed": "GitHub 没有接受这条评论：{why}",
+      "show": "在差异中显示",
+      "dismiss_more": "忽略…",
+      "more": "{title} 的操作",
+      "more_tip": "操作",
+      "review_more": "审查选项"
     },
     "care": {
       "status": {
@@ -565,20 +560,20 @@
       },
       "settings": "什么会唤醒这个聊天",
       "settings_title": "什么会唤醒这个聊天",
-      "settings_body": "“响应”会唤醒它，“作为上下文”会在下次告诉它，“忽略”则丢弃。",
       "event": {
         "checks": "检查",
         "reviews": "审查",
         "conflicts": "冲突"
       },
-      "react": "响应",
-      "context": "作为上下文",
+      "react": "唤醒它",
+      "context": "下次告诉它",
       "ignore": "忽略",
       "line_label": "拉取请求 #{number}：{status}",
       "ask_now": "要照看它吗？选“是”会让聊天立即开始处理。",
-      "stop": "不再照看",
       "review": "让智能体审查",
-      "review_started": "智能体正在审查。它发现的问题会显示在拉取请求页面上。"
+      "review_started": "智能体正在审查。它发现的问题会显示在拉取请求页面上。",
+      "care_switch": "照看这个拉取请求",
+      "woke_short": "{when}唤醒"
     },
     "engine": {
       "unknown": "这台设备上的 Wavex 还不支持此功能。请更新后使用。"
@@ -600,7 +595,6 @@
       "base_label": "合并到",
       "bases_loading": "正在加载分支…",
       "draft": "作为草稿打开",
-      "draft_body": "在你标记为就绪之前，不会请求任何人审查。",
       "browser": "改为在 GitHub 上打开",
       "create": "创建拉取请求",
       "create_draft": "创建草稿",

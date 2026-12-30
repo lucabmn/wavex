@@ -221,11 +221,13 @@ local CheckRow = ui.component(function(props: { c: Check, shown: State<string>, 
 	if not can_open then
 		return git.check_row(c)
 	end
+	local word = git.check_word(c)
+	-- One line: symbol, name, a word where it differs, and the fold at the edge.
 	local head = ui.button {
 		class = "pr-check",
 		w_full = true,
-		px = "$space.4",
-		py = "$space.3",
+		h = "$wavex.settings.line",
+		px = "$space.3",
 		gap = "$space.3",
 		items = "center",
 		bg = "#00000000",
@@ -246,14 +248,9 @@ local CheckRow = ui.component(function(props: { c: Check, shown: State<string>, 
 				end
 			end
 		end,
-		git.glyph(if c.state == "failing" then "close-circle" elseif c.state == "passing" then "check-circle" else "minus", if c.state == "failing" then "danger" elseif c.state == "passing" then "success" else nil),
-		ui.column {
-			grow = 1,
-			min_w = 0,
-			gap = "$wavex.space.hair",
-			FadeText { c.name, literal = true, w_full = true, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary" },
-			ui.text { c.detail, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary" },
-		},
+		git.check_glyph(c),
+		FadeText { c.name, literal = true, grow = 1, min_w = 0, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary" },
+		if word then ui.text { word, literal = true, shrink = 0, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
 		git.chevron(function(): number
 			return git.fold_angle(is_open())
 		end, 16, 200),
@@ -270,8 +267,8 @@ local CheckRow = ui.component(function(props: { c: Check, shown: State<string>, 
 			layout_ease = "outQuart",
 			ui.show(is_open, ui.column {
 				w_full = true,
-				px = "$space.4",
-				pb = "$space.4",
+				px = "$space.3",
+				pb = "$space.3",
 				gap = "$space.3",
 				LogBody { c = c, say = props.say, log = props.log :: any },
 				if link then ui.row { w_full = true, justify = "end", link } else nil,
@@ -307,7 +304,7 @@ function M.Block(props: Props): Node
 	end
 	if #list == 0 and props.empty then
 		rule()
-		table.insert(rows, ui.div { w_full = true, px = "$space.4", py = "$space.3", ui.text { props.empty, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" } })
+		table.insert(rows, ui.div { w_full = true, px = "$space.3", py = "$space.3", ui.text { props.empty, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" } })
 	end
 	local header = ui.button {
 		id = "checks-head",
@@ -317,9 +314,9 @@ function M.Block(props: Props): Node
 		expanded = open,
 		grow = 1,
 		min_w = 0,
-		h = ui.raw(60, "the checks' summary row, as the Git page's"),
-		pl = "$space.4",
-		pr = if props.rerun and outcome == "danger" then "$space.2" else "$space.4",
+		h = "$wavex.settings.row",
+		pl = "$space.3",
+		pr = "$space.3",
 		gap = "$space.3",
 		items = "center",
 		cursor = "pointer",
@@ -346,13 +343,25 @@ function M.Block(props: Props): Node
 				color = "$text.secondary",
 			},
 		},
+	}
+	-- The fold sits on the right edge, as in the rows under it; Re-run stands before it.
+	local fold = ui.row {
+		shrink = 0,
+		h = "$wavex.settings.row",
+		pl = "$space.3",
+		pr = "$space.3",
+		items = "center",
+		cursor = "pointer",
+		aria_hidden = true,
+		on_click = function()
+			open:set(not open:peek())
+		end,
 		git.chevron(function(): number
 			return git.fold_angle(open:get())
 		end, 16, 200),
 	}
 	local rerun = if props.rerun and outcome == "danger"
 		then ui.div {
-			pr = "$space.4",
 			shrink = 0,
 			Button {
 				function(): string
@@ -374,7 +383,7 @@ function M.Block(props: Props): Node
 		border = git.EDGE,
 		border_color = "$wavex.settings.edge",
 		overflow = "hidden",
-		ui.row { w_full = true, items = "center", header, rerun },
+		ui.row { w_full = true, items = "center", header, rerun, fold },
 		ui.column {
 			id = "checks-body",
 			w_full = true,

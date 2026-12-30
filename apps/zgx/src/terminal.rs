@@ -569,7 +569,7 @@ pub fn bridge(args: &[String]) -> i32 {
                 }
                 Err(why) => {
                     leave_claim(claim, &format!("error: {why}"));
-                    let shown = if why == "offline" { "Wavex can't reach this session's device right now.".to_owned() } else { why };
+                    let shown = if why == "offline" { "Wavex can't reach this chat's device right now.".to_owned() } else { why };
                     print!("\r\n{shown}\r\n");
                     let _ = std::io::stdout().flush();
                     return 1;

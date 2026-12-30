@@ -248,6 +248,9 @@ function M.view(): Node
 		table.insert(own, row("autostart", {
 			label = ui.t("settings.general.autostart.label"),
 			description = function()
+				return if autostart.on:get() then "" else ui.t("settings.general.autostart.off_short"):get()
+			end,
+			tip = function()
 				return if autostart.on:get() then ui.t("settings.general.autostart.on"):get() else ui.t("settings.general.autostart.off"):get()
 			end,
 			control = engine_switch(ui.t("settings.general.autostart.label"), function(): boolean?
@@ -262,7 +265,7 @@ function M.view(): Node
 	if HAS_DOCK then
 		table.insert(own, row("dock", {
 			label = ui.t("settings.general.dock.label"),
-			description = function()
+			tip = function()
 				return if dock:get().on then ui.t("settings.general.dock.on"):get() else ui.t("settings.general.dock.off"):get()
 			end,
 			control = engine_switch(ui.t("settings.general.dock.label"), function(): boolean?
@@ -273,7 +276,7 @@ function M.view(): Node
 		}))
 		table.insert(own, row("dock_primary", {
 			label = ui.t("settings.general.dock.primary"),
-			description = ui.t("settings.general.dock.primary_description"),
+			tip = ui.t("settings.general.dock.primary_description"),
 			control = engine_switch(ui.t("settings.general.dock.primary"), function(): boolean?
 				return dock:get().primary == true
 			end, function(on: boolean)
@@ -287,51 +290,50 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("language", {
 					label = ui.t("settings.general.language.label"),
+					-- Chosen, the menu bar follows only on the next start: that much it says.
 					description = function()
-						return if language.chosen:get() == "system"
-							then ui.t("settings.general.language.system"):get()
-							else ui.t("settings.general.language.chosen"):get()
+						return if language.chosen:get() == "system" then "" else ui.t("settings.general.language.chosen"):get()
 					end,
 					control = ui.div {
 						id = "settings-language",
-						ds.Select { value = language.chosen, name = ui.t("settings.general.language.label"), w = 180, options = language.options },
+						ds.Select { value = language.chosen, name = ui.t("settings.general.language.label"), options = language.options },
 					},
 				}),
 				row("send_with", {
 					label = ui.t("settings.general.send_with.label"),
-					description = function()
+					tip = function()
 						return if prefs.send_with:get() == "enter"
 							then ui.t("settings.general.send_with.enter"):get()
 							else ui.t("settings.general.send_with.mod_enter"):get()
 					end,
-					control = ds.Select { value = prefs.send_with, name = ui.t("settings.general.send_with.label"), w = 128, options = prefs.SEND_WITH },
+					control = ds.Select { value = prefs.send_with, name = ui.t("settings.general.send_with.label"), options = prefs.SEND_WITH },
 				}),
 				row("compact_mode", {
 					label = ui.t("settings.general.compact_mode.label"),
-					description = ui.t("settings.general.compact_mode.description"),
+					tip = ui.t("settings.general.compact_mode.description"),
 					control = ds.Switch { value = prefs.compact_transcript, label = ui.t("settings.general.compact_mode.label") },
 				}),
 				row("escape_stops", {
 					label = ui.t("settings.general.escape_stops.label"),
-					description = ui.t("settings.general.escape_stops.description"),
+					tip = ui.t("settings.general.escape_stops.description"),
 					control = ds.Switch { value = prefs.escape_stops, label = ui.t("settings.general.escape_stops.label") },
 				}),
 				row("close_panel", {
 					label = ui.t("settings.general.close_panel.label"),
-					description = ui.t("settings.general.close_panel.description"),
+					tip = ui.t("settings.general.close_panel.description"),
 					control = ds.Switch { value = prefs.close_panel_with_last_tab, label = ui.t("settings.general.close_panel.label") },
 				}),
 				row("keep_running", {
 					label = ui.t("settings.general.keep_running.label"),
+					-- Off is the surprise: what quitting then does is said on the row; on, it waits on the tip.
 					description = function()
 						if failed:get().background then
 							return says(failed:get().background):get()
 						end
 						local b = background:get()
-						return if b == nil or b.keepRunningAfterQuit
-							then ui.t("settings.general.keep_running.on"):get()
-							else ui.t("settings.general.keep_running.off"):get()
+						return if b and not b.keepRunningAfterQuit then ui.t("settings.general.keep_running.off"):get() else ""
 					end,
+					tip = ui.t("settings.general.keep_running.on"),
 					control = engine_switch(ui.t("settings.general.keep_running.label"), function()
 						local b = background:get()
 						return if b then b.keepRunningAfterQuit else nil
@@ -349,12 +351,13 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("hide_emails", {
 					label = ui.t("settings.general.hide_emails.label"),
-					description = ui.t("settings.general.hide_emails.description"),
+					tip = ui.t("settings.general.hide_emails.description"),
 					control = ds.Switch { value = prefs.hide_emails, label = ui.t("settings.general.hide_emails.label") },
 				}),
 				row("keep_chats_local", {
 					label = ui.t("settings.general.keep_chats_local.label"),
-					description = ui.t("settings.general.keep_chats_local.description"),
+					description = ui.t("settings.general.keep_chats_local.short"),
+					tip = ui.t("settings.general.keep_chats_local.description"),
 					control = engine_switch(ui.t("settings.general.keep_chats_local.label"), function(): boolean?
 						return keep_local:get()
 					end, set_keep_local),
@@ -367,9 +370,9 @@ function M.view(): Node
 				row("thread_naming", {
 					label = ui.t("settings.general.thread_naming.label"),
 					description = function()
-						if failed:get().titles then
-							return says(failed:get().titles):get()
-						end
+						return if failed:get().titles then says(failed:get().titles):get() else ""
+					end,
+					tip = function()
 						return if title_value() == AUTO
 							then ui.t("settings.general.thread_naming.auto"):get()
 							else ui.t("settings.general.thread_naming.model"):get()
@@ -382,8 +385,9 @@ function M.view(): Node
 						if failed:get().delegation then
 							return says(failed:get().delegation):get()
 						end
-						return ui.t("settings.general.async_delegation.description"):get()
+						return ui.t("settings.general.async_delegation.short"):get()
 					end,
+					tip = ui.t("settings.general.async_delegation.description"),
 					control = engine_switch(ui.t("settings.general.async_delegation.label"), function()
 						local d = delegation:get()
 						return if d then d.enabled else nil
@@ -397,7 +401,6 @@ function M.view(): Node
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.general.git"),
-			description = ui.t("settings.general.git_description"),
 			ds.Settings.Group {
 				ui.column { w_full = true, row("worktrees", {
 					label = ui.t("settings.general.worktrees.label"),
@@ -431,7 +434,7 @@ function M.view(): Node
 					ds.Settings.Rule(),
 					ds.Settings.Row {
 					label = ui.t("settings.general.worktrees.folder"),
-					description = ui.t("settings.general.worktrees.folder_hint"),
+					tip = ui.t("settings.general.worktrees.folder_hint"),
 					stacked = true,
 					control = ds.TextField {
 						value = folder,
@@ -454,13 +457,9 @@ function M.view(): Node
 							return says(failed:get().credit):get()
 						end
 						local c = credit:get()
-						if not c then
-							return ui.t("common.loading"):get()
-						end
-						return if c.cloud
-							then ui.t("settings.general.commit_credit.cloud"):get()
-							else ui.t("settings.general.commit_credit.on"):get()
+						return if c and c.cloud then ui.t("settings.general.commit_credit.cloud"):get() else ""
 					end,
+					tip = ui.t("settings.general.commit_credit.on"),
 					control = engine_switch(ui.t("settings.general.commit_credit.label"), function()
 						local c = credit:get()
 						return if c then c.enabled else nil

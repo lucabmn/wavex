@@ -101,8 +101,8 @@ function M.Page(dialogs: Node): Node
 	return ui.column {
 		id = "agent-catalog", w_full = true, h_full = true, items = "center", min_h = 0,
 		ui.column {
-			w_full = true, max_w = 780, gap = "$space.4", px = "$space.5", pt = "$space.6",
-			ds.Text { ui.t("agents.runs.tools"), style = "title" },
+			w_full = true, max_w = 780, gap = "$space.5", px = "$space.5", pt = "$space.6",
+			ui.text { ui.t("agents.runs.tools"), heading = 1, text_size = "$font.size.xl", line_height = "$font.line.xl", weight = "$font.weight.semibold", color = "$text.primary" },
 			ds.Tabs {
 				value = tab, size = "sm", label = ui.t("agents.runs.tools"),
 				options = {

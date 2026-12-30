@@ -28,7 +28,7 @@ ui.command {
 	title = "mcp_page.ask",
 	run = function()
 		show({}, {
-			{ id = "r1", title = "Add Notion", status = "pending", createdAt = 1, action = "add", preset = "notion" },
+			{ id = "r1", title = "Notion", status = "pending", createdAt = 1, action = "add", preset = "notion" },
 		})
 	end,
 }

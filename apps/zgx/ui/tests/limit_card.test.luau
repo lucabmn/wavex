@@ -28,16 +28,19 @@ test("limit card: nothing stands while the chat has no limit, and the chat's lim
 	expect(app:error()).to_be_nil()
 end)
 
-test("limit card: it says which account, when it resets and what's left, and the three ways on", function()
+test("limit card: it says which account, what's left until it resets, and the three ways on, one line each", function()
 	local app = open("asking")
 	expect(app:has(CARD)).to_be(true)
 	expect(shows(app, CARD, "Work is at its limit")).to_be(true)
 	expect(app:text("#chat-limit-when")).to_contain("in 1 h 12 min")
-	expect(app:text("#chat-limit-when")).to_contain("Resets at ")
+	expect(app:text("#chat-limit-when")).to_contain("Resets in ")
 	expect(app:has('role:button "Use Home"')).to_be(true)
 	expect(shows(app, "#chat-limit-wait", "Wait until ")).to_be(true)
 	expect(app:has('role:button "Switch model…"')).to_be(true)
-	expect(shows(app, CARD, "Goes on where it stopped.")).to_be(true)
+	-- What a way does beyond its words is in its tooltip, not a second line.
+	expect(shows(app, CARD, "Goes on where it stopped.")).to_be(false)
+	app:hover('role:button "Use Home"')
+	expect(app:wait('"Goes on where it stopped."', { timeout_ms = 5000 })).to_be(true)
 end)
 
 test("limit card: Use the next account goes on with it and the card goes", function()
@@ -122,7 +125,8 @@ end)
 
 test("limit card: a message not worked on yet is said to go with the next account", function()
 	local app = open("unsent")
-	expect(shows(app, CARD, "Works on your last message with it.")).to_be(true)
+	app:hover('role:button "Use Home"')
+	expect(app:wait('"Works on your last message with it."', { timeout_ms = 5000 })).to_be(true)
 end)
 
 test("limit card: a reset days away names its day, an unknown one says so", function()

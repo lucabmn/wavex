@@ -26,8 +26,11 @@ local function state(): any
 	return Appshots.state:get() or {}
 end
 
+-- Only what is missing is marked: ready is how a row should be.
 local function badge(ready: () -> boolean, missing: Message): Node
-	return ui.show(ready, ds.Badge { ui.t("settings.appshots.ready"), tone = "success" }, ds.Badge { missing, tone = "warning" })
+	return ui.show(function(): boolean
+		return not ready()
+	end, ds.Badge { missing, tone = "warning" })
 end
 
 local function shown(combo: string): string
@@ -155,9 +158,7 @@ M.view = ui.component(function(_: {}): Node
 	end
 	return ds.Settings.Page {
 		title = ui.t("settings.appshots.title"),
-		description = ui.t("settings.appshots.description"),
 		ds.Settings.Section {
-			title = ui.t("settings.appshots.capture_section"),
 			ds.Settings.Group {
 				row("enabled", {
 					label = ui.t("settings.appshots.enabled.label"),
@@ -166,21 +167,20 @@ M.view = ui.component(function(_: {}): Node
 				}),
 				row("sound", {
 					label = ui.t("settings.appshots.sound.label"),
-					description = ui.t("settings.appshots.sound.description"),
+					tip = ui.t("settings.appshots.sound.description"),
 					control = ds.Switch { value = Appshots.sound, label = ui.t("settings.appshots.sound.label") },
 				}),
 				row("shortcut", {
 					label = ui.t("settings.appshots.shortcut.label"),
 					description = function(): string
-						return if shortcut_ready()
-							then ui.t("settings.appshots.shortcut.ready"):get()
-							else ui.t("settings.appshots.shortcut.unavailable"):get()
+						return if shortcut_ready() then "" else ui.t("settings.appshots.shortcut.unavailable"):get()
 					end,
+					tip = ui.t("settings.appshots.shortcut.ready"),
 					control = ui.row { gap = "$space.2", items = "center", badge(shortcut_ready, ui.t("settings.appshots.set_up")), Recorder {} },
 				}),
 				row("destination", {
 					label = ui.t("settings.appshots.destination.label"),
-					description = function(): string
+					tip = function(): string
 						local d = Appshots.destination:get()
 						if d == "last" then
 							return ui.t("settings.appshots.destination.last_description"):get()
@@ -206,6 +206,8 @@ M.view = ui.component(function(_: {}): Node
 		ds.Settings.Section {
 			title = ui.t("settings.appshots.permissions"),
 			description = ui.t("settings.appshots.permissions_description"),
+			-- Changed a permission in System Settings: look again.
+			trail = ds.Button { tone = "ghost", size = "sm", flush = "end", on_click = Appshots.refresh, ui.t("settings.appshots.check_again") },
 			ds.Settings.Group {
 				row("capture", {
 					label = ui.t("settings.appshots.capture.label"),
@@ -225,20 +227,12 @@ M.view = ui.component(function(_: {}): Node
 					control = ui.row {
 						gap = "$space.2",
 						items = "center",
-						badge(text_ready, ui.t("settings.appshots.required")),
 						ui.show(function(): boolean
 							return not text_ready()
 						end, grant("text", ui.t("settings.appshots.text.allow"))),
 					},
 				}),
 			},
-		},
-		ui.row {
-			gap = "$space.3",
-			items = "center",
-			pl = ds.Settings.inset(),
-			ui.text { ui.t("settings.appshots.changed"), text_size = "$font.size.sm", color = "$text.secondary" },
-			ds.Button { tone = "ghost", size = "sm", on_click = Appshots.refresh, ui.t("settings.appshots.check_again") },
 		},
 	}
 end)

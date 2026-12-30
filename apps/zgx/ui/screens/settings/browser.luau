@@ -22,7 +22,6 @@ local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
 end
 
-local SELECT_W = 168
 local SNUG = (ui.theme.get("wavex.space.snug") :: number?) or 8
 
 local custom_text = ui.state("settings_browser_custom_text", data.custom_engine:peek())
@@ -77,22 +76,22 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("open_links", {
 					label = ui.t("settings.general.open_links.label"),
-					description = function()
+					tip = function()
 						if prefs.open_links:get() == "external" then
 							return ui.t("settings.general.links_in.external"):get()
 						end
 						return ui.t("settings.general.links_in.tab"):get()
 					end,
-					control = ds.Select { value = prefs.open_links, name = ui.t("settings.general.open_links.label"), w = SELECT_W, options = prefs.OPEN_LINKS },
+					control = ds.Select { value = prefs.open_links, name = ui.t("settings.general.open_links.label"), options = prefs.OPEN_LINKS },
 				}),
 				ui.column {
 					w_full = true,
 					row("search_engine", {
 						label = ui.t("settings.browser.search_engine.label"),
-						description = ui.t("settings.browser.search_engine.description"),
+						tip = ui.t("settings.browser.search_engine.description"),
 						control = ui.div {
 							id = "settings-browser-engine",
-							ds.Select { value = data.engine, name = ui.t("settings.browser.search_engine.label"), w = SELECT_W, options = data.engine_options },
+							ds.Select { value = data.engine, name = ui.t("settings.browser.search_engine.label"), options = data.engine_options },
 						},
 					}),
 					ui.show(function(): boolean
@@ -131,8 +130,8 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("default_zoom", {
 					label = ui.t("settings.browser.default_zoom.label"),
-					description = ui.t("settings.browser.default_zoom.description", { zoom_in = ui.shortcut_text("cmd+="), zoom_out = ui.shortcut_text("cmd+-") }),
-					control = ds.Select { value = data.default_zoom, name = ui.t("settings.browser.default_zoom.label"), w = SELECT_W, options = data.zoom_options },
+					tip = ui.t("settings.browser.default_zoom.description", { zoom_in = ui.shortcut_text("cmd+="), zoom_out = ui.shortcut_text("cmd+-") }),
+					control = ds.Select { value = data.default_zoom, name = ui.t("settings.browser.default_zoom.label"), options = data.zoom_options },
 				}),
 			},
 			ui.show(function(): boolean
@@ -175,7 +174,8 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("inspectable", {
 					label = ui.t("settings.browser.inspectable.label"),
-					description = ui.t("settings.browser.inspectable.description"),
+					description = ui.t("settings.browser.inspectable.short"),
+					tip = ui.t("settings.browser.inspectable.description"),
 					control = ds.Switch { value = data.inspectable, label = ui.t("settings.browser.inspectable.label") },
 				}),
 			},

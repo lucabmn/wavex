@@ -622,7 +622,6 @@ function M.view(): Node
 		items = "center",
 		ds.Settings.Page {
 			title = ui.t("settings.projects.title"),
-			description = ui.t("settings.projects.description"),
 			trail = ui.row {
 				gap = "$space.2",
 				items = "center",

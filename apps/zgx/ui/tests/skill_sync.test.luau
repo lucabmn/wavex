@@ -43,7 +43,6 @@ test("skill sync: every skill shows under its folder, its state in words and whe
 		"3 changes waiting",
 		"Last synced 2 minutes ago",
 		"release-notes",
-		"Synced",
 		"Changed on laptop, 5 minutes ago",
 		"Uploading",
 		"Downloading",
@@ -61,7 +60,7 @@ test("skill sync: every skill shows under its folder, its state in words and whe
 		"Waiting for the skill it links to",
 		"Can't be read",
 		"Skill storage is full",
-		"Plugin skills and skills inside projects aren't synced",
+		"Plugin and project skills aren't synced",
 		"Recently deleted",
 		"old-helper",
 		"Deleted on laptop, 2 days ago",
@@ -70,6 +69,21 @@ test("skill sync: every skill shows under its folder, its state in words and whe
 			error(`the page doesn't show {words}`)
 		end
 	end
+	-- Synced is the usual state: release-notes says only where it changed.
+	expect(app:has(`{PAGE} >> "Synced"`)).to_be(false)
+end)
+
+test("skill sync: with sync off, the rows say nothing of sync", function()
+	local app = open()
+	app:click(`{PAGE} >> role:switch "Sync skills on this computer"`)
+	app:frames(10)
+	for _, words in { "Uploading", "Downloading", "Not synced", "Waiting until Codex is installed here", "Couldn't sync" } do
+		if shows(app, words) then
+			error(`with sync off the page still shows {words}`)
+		end
+	end
+	-- Where each last changed stays.
+	expect(shows(app, "Changed on laptop, 5 minutes ago")).to_be(true)
 end)
 
 test("skill sync: the switch and Sync now ask this computer and show the answer at once", function()
@@ -77,8 +91,9 @@ test("skill sync: the switch and Sync now ask this computer and show the answer 
 	app:click(`{PAGE} >> role:switch "Sync skills on this computer"`)
 	app:frames(10)
 	expect(app:state("skill_calls")).to_contain("setEnabled:mac::false:")
-	expect(shows(app, "Off on this computer")).to_be(true)
-	expect(app:tree(`{PAGE} >> role:button "Sync now"`)).to_contain("disabled")
+	-- Off, the switch says it: no status line, no Sync now to press.
+	expect(shows(app, "Off on this computer")).to_be(false)
+	expect(shows(app, "Sync now")).to_be(false)
 	app:click(`{PAGE} >> role:switch "Sync skills on this computer"`)
 	app:frames(10)
 	expect(app:state("skill_calls")).to_contain("setEnabled:mac::true:")

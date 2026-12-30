@@ -170,7 +170,6 @@ local function usage(): Node
 	end
 	return ds.Settings.Section {
 		title = ui.t("settings.cloud.usage.title"),
-		description = ui.t("settings.cloud.usage.description"),
 		row(
 			"usage",
 			ds.Settings.Group {
@@ -339,7 +338,6 @@ local function default_machine(): Node
 		return ids() ~= ""
 	end, ds.Settings.Section {
 		title = ui.t("settings.cloud.machine.title"),
-		description = ui.t("settings.cloud.machine.description"),
 		row(
 			"machine",
 			ds.Settings.Group {

@@ -5,12 +5,13 @@
 -- reason). The same finding draws in the diff, on its line. Words come from
 -- the caller's `say`; nothing here talks to an engine or to GitHub.
 
-local Badge = require("@self/badge")
+local Icon = require("@self/icon")
+local IconButton = require("@self/icon_button").IconButton
+local Menu = require("@self/menu")
+local Tooltip = require("@self/tooltip")
 local Button = require("@self/button")
 local TextField = require("@self/text_field")
-local Select = require("@self/select")
 local Inline = require("@self/inline_block")
-local comment = require("@self/comment")
 local material = require("@self/material")
 local progress = require("@self/progress")
 
@@ -99,21 +100,45 @@ function M.open_high(list: { Finding }): { Finding }
 	return out
 end
 
+local GLYPH: { [string]: string } = { high = "danger-triangle", medium = "info-circle", low = "minus" }
+
+-- The severity as a glyph in its tone; the word is its name and tooltip.
 local function severity(f: Finding, say: Say): Node
-	return Badge.Badge {
-		say(`severity.{f.severity}`),
-		tone = (TONE[f.severity] or "neutral") :: any,
-		icon = if f.severity == "high" then "danger-triangle" elseif f.severity == "medium" then "info-circle" else "minus",
-		size = "sm",
+	local word = say(`severity.{f.severity}`)
+	return ui.div {
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		label = word,
+		role = "img",
+		tooltip = Tooltip { word },
+		Icon {
+			name = (GLYPH[f.severity] or "minus") :: any,
+			size = 14,
+			color = `$wavex.tone.{TONE[f.severity] or "neutral"}.ink`,
+		},
 	}
 end
 
--- One finding: what, where, why, and its actions; `inline` draws it on its line in a diff.
+-- One finding on one line: severity, title, where. A click unfolds why and a
+-- suggestion; what can be done with it is in its "⋯" menu. `inline` draws it
+-- on its line in a diff, unfolded and without the place.
 M.Card = ui.component(function(props: { f: Finding, say: Say, actions: Actions, render: ((text: string) -> Node)?, inline: boolean? }): Node
 	local f, say, a = props.f, props.say, props.actions
+	local unfolded = ui.use_state(props.inline == true)
 	local dismissing = ui.use_state(false)
+	local menu = ui.use_state(false)
 	local why = ui.use_state("")
 	local done = f.state ~= "open"
+	local function busy(): string?
+		return a.busy(f.id)
+	end
+	local function pick(run: () -> ()): () -> ()
+		return function()
+			menu:set(false)
+			run()
+		end
+	end
 	local meta: { string } = {}
 	if f.category and f.category ~= "" then
 		table.insert(meta, say(`category.{f.category}`))
@@ -121,168 +146,204 @@ M.Card = ui.component(function(props: { f: Finding, say: Say, actions: Actions, 
 	if f.confidence == "investigate" then
 		table.insert(meta, say("investigate"))
 	end
-	local function busy(): string?
-		return a.busy(f.id)
+	local entries: { Node } = {}
+	if done then
+		table.insert(entries, Menu.Row { role = "menuitem", icon = "restart", label = say("reopen"), on_click = pick(function()
+			a.on_reopen(f)
+		end) })
+	else
+		table.insert(entries, Menu.Row { role = "menuitem", icon = "chat-round-line", label = say("send"), on_click = pick(function()
+			a.on_send(f)
+		end) })
+		if a.on_post then
+			table.insert(entries, Menu.Row { role = "menuitem", icon = "upload-minimalistic", label = say("post"), on_click = pick(function()
+				(a.on_post :: any)(f)
+			end) })
+		end
 	end
-	local function act(label: string, what: string, run: () -> (), tone: string?): Node
-		return Button {
-			function(): string
-				return if busy() == what then say(`{what}_busy`) else label
-			end,
-			tone = (tone or "ghost") :: any,
-			size = "sm",
-			busy = function(): boolean
-				return busy() == what
-			end,
-			disabled = function(): boolean
-				return busy() ~= nil
-			end,
-			on_click = run,
-		}
+	if a.on_show and not props.inline then
+		table.insert(entries, Menu.Row { role = "menuitem", icon = "file-diff", label = say("show"), on_click = pick(function()
+			(a.on_show :: any)(f)
+		end) })
 	end
-	local actions: Node = if done
-		then ui.row {
-			w_full = true,
-			gap = "$space.2",
-			items = "center",
-			ui.text {
-				if f.state == "irrelevant" and f.reason and f.reason ~= "" then say("state.irrelevant_why", { why = f.reason }) else say(`state.{f.state}`),
-				grow = 1,
-				min_w = 0,
-				wrap = true,
-				text_size = "$font.size.sm",
-				color = "$text.tertiary",
-			},
-			act(say("reopen"), "reopen", function()
-				a.on_reopen(f)
-			end),
-		}
-		else ui.presence(function(): string
-			return if dismissing:get() then "why" else "act"
-		end, function(key: string): Node
-			if key == "why" then
-				return ui.row {
-					w_full = true,
-					gap = "$space.2",
-					items = "center",
-					ui.div {
-						grow = 1,
-						min_w = 0,
-						TextField {
-							value = why,
-							name = say("dismiss_reason"),
-							placeholder = say("dismiss_placeholder"),
-							size = "sm",
-							w_full = true,
-							autofocus = true,
-							on_commit = function()
-								dismissing:set(false)
-								a.on_dismiss(f, why:peek())
-							end,
-						} :: any,
-					},
-					Button {
-						say("cancel"),
-						tone = "ghost",
-						size = "sm",
-						on_click = function()
-							dismissing:set(false)
-						end,
-					},
-					Button {
-						say("dismiss"),
-						tone = "secondary",
-						size = "sm",
-						on_click = function()
-							dismissing:set(false)
-							a.on_dismiss(f, why:peek())
-						end,
-					},
-				}
-			end
-			local row: { any } = { w_full = true, gap = "$space.1", items = "center", flex_wrap = true, ml = ui.raw(-10, "a small ghost button's padding, so its words line up with the text") }
-			table.insert(row, act(say("send"), "send", function()
-				a.on_send(f)
-			end))
-			if a.on_post then
-				table.insert(row, act(say("post"), "post", function()
-					(a.on_post :: any)(f)
-				end))
-			end
-			table.insert(row, Button {
-				say("dismiss"),
-				tone = "ghost",
-				size = "sm",
-				disabled = function(): boolean
-					return busy() ~= nil
-				end,
-				on_click = function()
-					why:set("")
-					dismissing:set(true)
-				end,
-			})
-			return ui.row(row)
-		end, { w_full = true })
-	local location = if props.inline
-		then nil
-		else ui.button {
+	if not done then
+		table.insert(entries, Menu.Row { role = "menuitem", icon = "close-circle", label = say("dismiss_more"), on_click = pick(function()
+			why:set("")
+			unfolded:set(true)
+			dismissing:set(true)
+		end) })
+	end
+	local trigger = IconButton {
+		icon = "more-horizontal",
+		label = say("more", { title = f.title }),
+		tooltip = say("more_tip"),
+		size = "md",
+		tone = "quiet",
+		lit = function(): boolean
+			return menu:get()
+		end,
+		disabled = function(): boolean
+			return busy() ~= nil
+		end,
+		on_click = function()
+			menu:set(not menu:peek())
+		end,
+	}
+	-- Where it is, or what became of it; a reason stays for the unfolded part.
+	local detail = if done then say(`state.{f.state}`) elseif props.inline then nil else M.where(f)
+	local line = ui.row {
+		w_full = true,
+		h = "$wavex.settings.line",
+		px = if props.inline then 0 else "$space.3",
+		gap = "$space.2",
+		items = "center",
+		shrink = 0,
+		ui.button {
+			grow = 1,
+			min_w = 0,
+			h = "100%",
 			p = 0,
 			bg = "#00000000",
-			hover = { bg = "$hover" },
+			hover = { bg = "#00000000" },
 			active = { bg = "#00000000" },
-			rounded = "$radius.sm",
-			cursor = if a.on_show then "pointer" else "default",
-			label = say("show_in_diff", { where = M.where(f) }),
-			disabled = a.on_show == nil,
+			cursor = "pointer",
+			gap = "$space.2",
+			items = "center",
+			label = say("finding_label", { severity = say(`severity.{f.severity}`), title = f.title }),
+			expanded = function(): boolean
+				return unfolded:get()
+			end,
 			on_click = function()
-				if a.on_show then
-					a.on_show(f)
+				unfolded:set(not unfolded:peek())
+				if not unfolded:peek() then
+					dismissing:set(false)
 				end
 			end,
-			comment.Location(M.where(f)),
-		}
-	local body: { Node } = {
-		ui.row {
-			w_full = true,
-			gap = "$space.2",
-			items = "center",
 			severity(f, say),
-			ui.text { f.title, literal = true, grow = 1, min_w = 0, wrap = true, weight = "$font.weight.medium", color = if done then "$text.secondary" else "$text.primary" },
+			ui.text {
+				f.title,
+				literal = true,
+				grow = 1,
+				min_w = 0,
+				truncate = true,
+				weight = "$font.weight.medium",
+				color = if done then "$text.tertiary" else "$text.primary",
+			},
+			if detail
+				then ui.text {
+					detail,
+					literal = not done,
+					shrink = 1,
+					min_w = 0,
+					max_w = "45%",
+					truncate = true,
+					font = if done then nil else "$font.mono",
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+				}
+				else nil,
 		},
+		ui.show(function(): boolean
+			return busy() ~= nil
+		end, function(): Node
+			return progress.ProgressRing {
+				size = 14,
+				tone = "neutral",
+				label = function(): string
+					local what = busy()
+					return if what then say(`{what}_busy`) else ""
+				end,
+			}
+		end),
+		ui.menu(Menu.panel {
+			open = menu,
+			anchor = trigger,
+			placement = { side = "bottom", align = "end", offset = 4 },
+			w = 220,
+			ui.column { w_full = true, p = "$space.1", gap = "$wavex.list.gap", table.unpack(entries) },
+		}),
 	}
-	if location or #meta > 0 then
-		table.insert(body, ui.row {
+	local function folded(): Node
+		local inner: { Node } = {}
+		if done and f.state == "irrelevant" and f.reason and f.reason ~= "" then
+			table.insert(inner, ui.text { say("state.irrelevant_why", { why = f.reason }), wrap = true, text_size = "$font.size.sm", color = "$text.tertiary" })
+		end
+		if f.body and f.body ~= "" then
+			table.insert(inner, if props.render then props.render(f.body) else ui.text { f.body, literal = true, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" })
+		end
+		if f.suggestion and f.suggestion ~= "" and not done then
+			table.insert(inner, ui.column {
+				w_full = true,
+				px = "$space.3",
+				py = "$space.2",
+				rounded = "$radius.md",
+				bg = "$wavex.secondary.bg",
+				ui.text { f.suggestion, literal = true, font = "$font.mono", text_size = "$font.size.xs", line_height = "$font.line.sm", color = "$text.secondary", wrap = true },
+			})
+		end
+		if #meta > 0 then
+			table.insert(inner, ui.text { table.concat(meta, " · "), text_size = "$font.size.sm", color = "$text.tertiary" })
+		end
+		table.insert(inner, ui.show(function(): boolean
+			return dismissing:get()
+		end, ui.row {
 			w_full = true,
 			gap = "$space.2",
 			items = "center",
-			flex_wrap = true,
-			location,
-			if #meta > 0 then ui.text { table.concat(meta, " · "), text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
-		})
-	end
-	if not done and f.body and f.body ~= "" then
-		table.insert(body, if props.render then props.render(f.body) else ui.text { f.body, literal = true, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" })
-	end
-	if not done and f.suggestion and f.suggestion ~= "" then
-		table.insert(body, ui.column {
+			ui.div {
+				grow = 1,
+				min_w = 0,
+				TextField {
+					value = why,
+					name = say("dismiss_reason"),
+					placeholder = say("dismiss_placeholder"),
+					size = "sm",
+					w_full = true,
+					autofocus = true,
+					on_commit = function()
+						dismissing:set(false)
+						a.on_dismiss(f, why:peek())
+					end,
+				} :: any,
+			},
+			Button {
+				say("cancel"),
+				tone = "ghost",
+				size = "sm",
+				on_click = function()
+					dismissing:set(false)
+				end,
+			},
+			Button {
+				say("dismiss"),
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					dismissing:set(false)
+					a.on_dismiss(f, why:peek())
+				end,
+			},
+		}))
+		return ui.column {
 			w_full = true,
-			px = "$space.3",
-			py = "$space.2",
-			rounded = "$radius.md",
-			bg = "$wavex.secondary.bg",
-			ui.text { f.suggestion, literal = true, font = "$font.mono", text_size = "$font.size.xs", line_height = "$font.line.sm", color = "$text.secondary", wrap = true },
-		})
+			gap = "$space.2",
+			-- Under the title, past the glyph.
+			pl = if props.inline then "$space.6" else ui.raw(12 + 14 + 8, "the row's side, the glyph and its gap, so it starts under the title"),
+			pr = if props.inline then 0 else "$space.3",
+			pb = "$space.3",
+			table.unpack(inner),
+		}
 	end
-	table.insert(body, actions)
-	local card = ui.column {
+	return ui.column {
 		class = "pr-finding",
 		w_full = true,
-		gap = "$space.2",
 		role = "group",
 		label = say("finding_label", { severity = say(`severity.{f.severity}`), title = f.title }),
-		table.unpack(body),
+		line,
+		ui.show(function(): boolean
+			return unfolded:get()
+		end, folded),
 	}
-	return card
 end)
 
 export type Props = {
@@ -302,6 +363,49 @@ export type Props = {
 	-- "2 minutes ago" for a time in ms.
 	ago: (ms: number) -> string,
 }
+
+-- The "⋯" beside Review again: whether the project's pull requests are reviewed on their own.
+local AutoMenu = ui.component(function(props: { auto: State<string>, say: Say }): Node
+	local say = props.say
+	local open = ui.use_state(false)
+	local trigger = IconButton {
+		icon = "more-horizontal",
+		label = say("review_more"),
+		tooltip = say("review_more"),
+		size = "md",
+		tone = "quiet",
+		lit = function(): boolean
+			return open:get()
+		end,
+		on_click = function()
+			open:set(not open:peek())
+		end,
+	}
+	local rows: { Node } = { Menu.Heading { say("auto_label"), first = true } }
+	for _, v in { "off", "once", "everyPush" } do
+		table.insert(rows, Menu.Row {
+			role = "menuitemradio",
+			label = say(`auto.{v}`),
+			checked = function(): boolean
+				return props.auto:get() == v
+			end,
+			on_click = function()
+				open:set(false)
+				props.auto:set(v)
+			end,
+		})
+	end
+	return ui.row {
+		shrink = 0,
+		ui.menu(Menu.panel {
+			open = open,
+			anchor = trigger,
+			placement = { side = "bottom", align = "end", offset = 4 },
+			w = 200,
+			ui.column { w_full = true, p = "$space.1", gap = "$wavex.list.gap", table.unpack(rows) },
+		}),
+	}
+end)
 
 M.Panel = ui.component(function(props: Props): Node
 	local say = props.say
@@ -327,6 +431,9 @@ M.Panel = ui.component(function(props: Props): Node
 	end
 	local head = ui.row {
 		w_full = true,
+		min_h = "$wavex.settings.row",
+		px = "$space.3",
+		py = "$space.2",
 		gap = "$space.3",
 		items = "center",
 		ui.column {
@@ -355,25 +462,28 @@ M.Panel = ui.component(function(props: Props): Node
 				},
 			},
 		},
-		-- The choice says what it is about: "Auto review  [Once]".
-		if props.auto
-			then ui.row {
-				gap = "$space.2",
-				items = "center",
-				shrink = 0,
-				ui.text { say("auto_label"), text_size = "$font.size.sm", color = "$text.secondary" },
-				Select {
-					value = props.auto,
-					name = say("auto_label"),
-					size = "sm",
-					options = {
-						{ value = "off", label = say("auto.off") },
-						{ value = "once", label = say("auto.once") },
-						{ value = "everyPush", label = say("auto.everyPush") },
-					},
-				},
+		-- Sending the high findings, when there are any, then reviewing again.
+		ui.presence(function(): string
+			local r = latest()
+			local n = if r and props.on_send_high then #M.open_high(r.findings) else 0
+			return tostring(n)
+		end, function(key: string): Node
+			local n = tonumber(key) or 0
+			if n == 0 then
+				return ui.div {}
+			end
+			return Button {
+				say("send_high", { n = n }),
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					local r = latest()
+					if r and props.on_send_high then
+						props.on_send_high(M.open_high(r.findings))
+					end
+				end,
 			}
-			else nil,
+		end, { shrink = 0 }),
 		ui.presence(function(): string
 			local r = latest()
 			return if r and r.state == "running" then "cancel" else "start"
@@ -396,6 +506,7 @@ M.Panel = ui.component(function(props: Props): Node
 				function(): string
 					return say(if props.starting() then "starting" else if latest() then "review_again" else "review")
 				end,
+				tone = "secondary",
 				size = "sm",
 				busy = props.starting,
 				disabled = function(): boolean
@@ -407,7 +518,9 @@ M.Panel = ui.component(function(props: Props): Node
 					end
 				end,
 			}
-		end),
+		end, { shrink = 0 }),
+		-- Reviewing on its own is a choice of the project's, in the menu.
+		if props.auto then AutoMenu { auto = props.auto, say = say } else nil,
 	}
 	local findings = ui.presence(function(): string
 		local r = latest()
@@ -425,42 +538,38 @@ M.Panel = ui.component(function(props: Props): Node
 			return ui.div {}
 		end
 		local items: { Node } = {}
-		if r.summary and r.summary ~= "" and r.state == "done" then
-			table.insert(items, ui.text { r.summary, literal = true, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" })
-		end
-		local high = M.open_high(r.findings)
-		if #high > 0 and props.on_send_high then
+		local said = r.summary and r.summary ~= "" and r.state == "done"
+		local clean = r.state == "done" and #r.findings == 0
+		-- What the agent thought, on one line; the whole of it in the tooltip.
+		if said or clean then
+			local words = if said then r.summary :: string else say("clean")
 			table.insert(items, ui.row {
 				w_full = true,
-				justify = "start",
-				Button {
-					say("send_high", { n = #high }),
-					tone = "secondary",
-					size = "sm",
-					on_click = function()
-						(props.on_send_high :: any)(high)
-					end,
+				px = "$space.3",
+				pb = "$space.3",
+				ui.text {
+					words,
+					literal = said,
+					grow = 1,
+					min_w = 0,
+					truncate = true,
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
+					tooltip = if said then Tooltip { words } else nil,
 				},
 			})
 		end
-		if r.state == "done" and #r.findings == 0 then
-			table.insert(items, ui.text { say("clean"), text_size = "$font.size.sm", color = "$text.secondary" })
-		end
-		for i, f in M.sorted(r.findings) do
-			if i > 1 or #items > 0 then
-				table.insert(items, ui.div { h = 1, w_full = true, shrink = 0, bg = "$wavex.settings.rule", aria_hidden = true })
-			end
+		for _, f in M.sorted(r.findings) do
+			table.insert(items, ui.div { h = 1, w_full = true, shrink = 0, bg = "$wavex.settings.rule", aria_hidden = true })
 			table.insert(items, M.Card { f = f, say = say, actions = props.actions, render = props.render })
 		end
-		return ui.column { w_full = true, gap = "$space.3", table.unpack(items) }
+		return ui.column { w_full = true, table.unpack(items) }
 	end, { w_full = true })
 	return ui.column {
 		id = props.id,
 		class = "pr-findings",
 		w_full = true,
-		gap = "$space.3",
-		px = "$space.4",
-		py = "$space.4",
+		overflow = "hidden",
 		rounded = "$radius.xl",
 		bg = material.pick("$wavex.settings.tint", "$wavex.settings.card"),
 		border = 1,

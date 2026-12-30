@@ -547,7 +547,7 @@ local function dialogs(): Node
 		pair.Dialog(code_open, function(): string
 			local a = added:get()
 			return if a and a.expires > code_clock:get() and not added_signed_in() then a.code else ""
-		end, code_words),
+		end, code_words, true),
 		ds.Dialog {
 			open = removing_open,
 			title = (function(): string

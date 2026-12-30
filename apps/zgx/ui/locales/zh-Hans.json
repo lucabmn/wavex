@@ -543,7 +543,9 @@
       "split": "左右对照",
       "wrap": "长行换行",
       "check_failed_more": "{name} 等 {n} 项未通过",
-      "check_running_more": "{name} 等 {n} 项运行中"
+      "check_running_more": "{name} 等 {n} 项运行中",
+      "state_failed": "失败",
+      "state_passed": "通过"
     },
     "git_changes": {
       "files": "{count} {n, plural, other {个文件}}",
@@ -659,8 +661,7 @@
       "allow": "允许",
       "listening": "正在听取",
       "placeholder": {
-        "answer_picked": "输入自己的回答，或留空以使用所选选项",
-        "answer": "输入自己的回答，或选择上方的选项",
+        "answer": "或输入自己的回答…",
         "instead": "或说明要改做什么…",
         "default": "想做什么都可以…",
         "plan_changes": "说明计划中需要修改的地方…",
@@ -708,7 +709,9 @@
       "plan_reject": "拒绝",
       "plan_changes": "要求修改",
       "plan_approve": "批准",
-      "attach_files": "附加文件…"
+      "attach_files": "附加文件…",
+      "with_key": "{what} · {key}",
+      "allow_once": "运行一次"
     },
     "markdown": {
       "fit_content": "适合内容",
@@ -874,8 +877,6 @@
       "close": "关闭而不回答",
       "close_esc": "关闭而不回答 · Esc",
       "multi": "选择一个或多个选项。",
-      "allow_runs": "允许后将运行一次。",
-      "allow_runs_there": "· 允许后将在此运行一次。",
       "page": "第 {n} 项，共 {total} 项",
       "previous": "上一项",
       "next": "下一项",
@@ -883,7 +884,6 @@
       "recommended": "推荐",
       "own": "你的回答：{text}",
       "plan_unsent": "此智能体未发送计划内容，请在上方对话中查看。",
-      "plan_changes": "在下方输入以要求修改。",
       "subagent": "来自子智能体"
     },
     "composer_cargo": {
@@ -1232,19 +1232,16 @@
   "settings": {
     "agents": {
       "title": "智能体权限",
-      "description": "你的每个智能体可以使用什么：应用、MCP 服务器、技能和插件工具。在各自的页面中设置；在这里决定谁可以使用。",
+      "description": "谁可以使用你的应用、MCP 服务器、技能和插件工具。",
       "terms": "agents access tools permissions apps integrations mcp servers skills plugins allow 智能体 权限 工具 应用 集成 服务器 技能 插件",
       "list": "你的智能体",
-      "list_hint": "选择一个，查看它能用什么并更改它可以使用的内容。",
       "go_office": "前往智能体",
-      "setup": "设置",
-      "setup_hint": "在这些页面中连接和开启应用、服务器与插件。"
+      "setup": "设置"
     },
     "general": {
       "language": {
         "label": "语言",
         "terms": "语言 区域 翻译 中文 简体 英文 language locale translation chinese english",
-        "system": "跟随 电脑的首选语言。",
         "chosen": "菜单栏将在下次打开 Wavex 时更改。"
       },
       "title": "通用",
@@ -1280,7 +1277,8 @@
       "keep_chats_local": {
         "label": "将对话保留在此设备上",
         "description": "保持登录，但此设备的对话、对话列表和项目不会同步到 Wavex 的服务器。你的其他设备看不到它们，此设备也看不到其他设备的。切换时 Wavex 会重启其引擎。",
-        "terms": "同步 本地 离线 隐私 服务器 云端 上传 对话 记录 设备 sync synced local only offline private privacy server cloud upload chats transcripts devices"
+        "terms": "同步 本地 离线 隐私 服务器 云端 上传 对话 记录 设备 sync synced local only offline private privacy server cloud upload chats transcripts devices",
+        "short": "不会同步到你的其他设备。切换时会重启引擎。"
       },
       "links_in": {
         "external": "默认浏览器。",
@@ -1291,14 +1289,13 @@
         "terms": "网页 链接 网址 浏览器 标签页 面板 外部 web link url browser tab panel wavex external"
       },
       "thread_naming": {
-        "label": "对话命名",
-        "terms": "标题 重命名 会话 模型 titles rename sessions model",
-        "session_agent": "会话智能体",
+        "label": "对话名称",
+        "terms": "命名 标题 重命名 会话 对话 模型 thread naming titles rename sessions chats model",
+        "session_agent": "对话的智能体",
         "auto": "每个对话由其智能体命名。",
         "model": "使用小型模型快速、低成本地生成标题。"
       },
       "git": "Git",
-      "git_description": "在此电脑上。",
       "worktrees": {
         "label": "自定工作树位置",
         "terms": "文件夹 目录 路径 检出 分支 folder directory path checkout branches",
@@ -1324,7 +1321,8 @@
       "async_delegation": {
         "label": "在后台委派",
         "description": "代理将工作交给任意提供方或设备上的子代理，结束自己的回合，并在有结果时被唤醒。关闭后，代理会逐个等待。对每个对话的下一回合生效。",
-        "terms": "子代理, 编排, 等待, 异步"
+        "terms": "子代理, 编排, 等待, 异步",
+        "short": "从每个对话的下一回合起生效。"
       },
       "dock": {
         "label": "Show the agent dock",
@@ -1341,7 +1339,8 @@
         "off": "Routines run only while Wavex is running. After a restart they wait until you open it.",
         "refused": "Windows didn't let Wavex change how it starts.",
         "terms": "autostart startup start automatically launch login sign in boot restart background routines",
-        "login_refused": "Wavex couldn't change this setting. Check your computer's login settings."
+        "login_refused": "Wavex couldn't change this setting. Check your computer's login settings.",
+        "off_short": "例程会等到你打开 Wavex 后才运行。"
       }
     },
     "engine": {
@@ -1366,17 +1365,14 @@
     "appearance": {
       "title": "外观",
       "terms": "主题 外观 颜色 theme look colors",
-      "description": "此电脑上 Wavex 的外观。",
       "motion": "动态效果",
       "fonts": "字体与布局",
       "new_chat": "新建对话",
-      "new_chat_description": "新建对话时显示的内容。",
       "pt": "{n} 磅",
       "pt_default": "{n} 磅（默认）",
       "scheme": {
         "label": "模式",
         "terms": "配色方案 系统 浅色 深色 模式 color scheme system light dark mode",
-        "description": "浅色、深色或跟随系统。",
         "system": "跟随系统",
         "light": "浅色",
         "dark": "深色"
@@ -1396,7 +1392,7 @@
       "reduce_motion": {
         "label": "减弱动态效果",
         "terms": "动画 辅助功能 动态 淡入淡出 animation accessibility movement fade spring",
-        "system_on": "电脑的“减弱动态效果”开启时启用：移动立即完成，淡入淡出时间缩短。",
+        "system_on": "电脑的“减弱动态效果”开启时保持开启。",
         "description": "移动立即完成，淡入淡出时间缩短。电脑的“减弱动态效果”开启时始终启用。"
       },
       "accented": {
@@ -1455,8 +1451,6 @@
         "label": "墙纸",
         "terms": "背景 图像 图片 新建对话 插件 场景 background image picture new thread plugin scene",
         "none": "无",
-        "none_description": "新建对话直接显示窗口本身。",
-        "image_description": "你自己的图片。",
         "choose_title": "选择背景图片",
         "images": "图片",
         "unsupported": "无法显示该图片。请选择 PNG 或 JPEG。",
@@ -1527,8 +1521,8 @@
         "description": "使用 Wavex 时不显示通知。"
       },
       "sounds": {
-        "label": "会话声音",
-        "terms": "音频 提示音 静音 audio chime mute"
+        "label": "对话声音",
+        "terms": "音频 提示音 静音 会话 audio chime mute session sounds"
       },
       "sound_done": {
         "label": "任务已完成",
@@ -1553,7 +1547,6 @@
     "files": {
       "title": "文件",
       "terms": "编辑器 自动保存 换行 隐藏 editor autosave wrap hidden",
-      "description": "会话中文件的编辑和显示方式。",
       "editor": "编辑器",
       "tree": "文件树",
       "autosave": {
@@ -1581,7 +1574,6 @@
       "title": "快捷键",
       "terms": "键盘 快捷键 按键 keyboard keybindings hotkeys keys",
       "row_terms": "快捷键 按键 shortcut keybinding hotkey keys",
-      "description": "常用操作的快捷键。",
       "empty_title": "暂无快捷键",
       "empty_body": "添加的 Wavex 快捷键会显示在此处。",
       "reset": "重置",
@@ -1600,29 +1592,26 @@
         "section": "智能体工作时",
         "enter_steers": "Enter 引导",
         "description": "Enter 在智能体的下一步送达，Alt+Enter 排到本轮之后。只在本轮结束后读取的智能体会收到排队的消息。关闭时，Enter 排队，Alt+Enter 引导。",
-        "terms": "发送 引导 排队 中断 回车 运行"
+        "terms": "发送 引导 排队 中断 回车 运行",
+        "short": "Enter 会在智能体的下一步送达。"
       }
     },
     "appshots": {
       "title": "Appshots",
       "terms": "截取 截图 窗口 应用 快捷键 capture screenshot window app shortcut",
-      "description": "逐项设置权限。屏幕录制用于截取窗口；辅助功能可选，用于添加屏幕外的应用文本。",
-      "capture_section": "截取",
       "permissions": "权限",
-      "permissions_description": "macOS 会向打开 Wavex 的 App 请求这些权限：可能是 Wavex 本身，也可能是启动它的终端或编辑器。请在“系统设置”→“隐私与安全性”中为该 App 授权，然后退出并重新打开一次。",
-      "ready": "已就绪",
+      "permissions_description": "授予打开 Wavex 的应用。授予后重新打开它。",
       "required": "必需",
       "set_up": "设置",
       "press": "按下快捷键",
       "press_now": "按下快捷键…",
       "change_shortcut": "更改快捷键，当前为 {keys}",
       "open_system_settings": "打开系统设置",
-      "changed": "更改了权限？返回 Wavex 后再次检查。",
       "check_again": "再次检查",
       "enabled": {
         "label": "截取 Appshots",
         "terms": "截图 窗口 screenshot window",
-        "description": "截取的内容会设为待提交，供查看，绝不会自动发送。"
+        "description": "先放入待审阅，不会自动发送。"
       },
       "sound": {
         "label": "截取声音",
@@ -1633,28 +1622,28 @@
         "label": "全局快捷键",
         "terms": "快捷键 按键 hotkey keys",
         "ready": "其他应用处于前台时也可使用此快捷键。",
-        "unavailable": "此快捷键不可用。请选择其他组合键。"
+        "unavailable": "已被占用。请换一个。"
       },
       "destination": {
         "label": "目标位置",
         "terms": "会话 输入框 session composer",
-        "last_description": "使用已打开的会话，或返回上次用于 Appshot 的会话。",
-        "new_description": "在新会话的输入框中将截取内容设为待提交，保留现有草稿。",
-        "automatic_description": "使用已打开的会话；没有打开的会话时使用新会话输入框。",
+        "last_description": "当前打开的对话，或上次收到 Appshot 的对话。",
+        "new_description": "新对话的输入框，不影响已有草稿。",
+        "automatic_description": "当前打开的对话；没有打开的对话时，使用新对话的输入框。",
         "automatic": "自动",
-        "last": "上次会话",
-        "new": "新建会话"
+        "last": "上一个对话",
+        "new": "新对话"
       },
       "capture": {
         "label": "窗口截取",
         "terms": "屏幕录制 权限 screen recording permission",
-        "description": "屏幕录制允许 Wavex 截取最前方的窗口。macOS 可能要求重新启动一次。",
+        "description": "屏幕录制。macOS 可能会要求你重新打开 Wavex。",
         "allow": "允许截取窗口"
       },
       "text": {
         "label": "应用文本",
         "terms": "辅助功能 权限 accessibility permission",
-        "description": "辅助功能可添加可见及屏幕外的应用文本。不启用也可以截图。",
+        "description": "可选：附加应用文本，包括屏幕外的部分。",
         "allow": "启用文本截取"
       }
     },
@@ -1695,8 +1684,7 @@
       },
       "more": {
         "label": "更多智能体",
-        "terms": "安装 添加 新建 install add new",
-        "description": "安装后会显示在上方，可随时登录。"
+        "terms": "安装 添加 新建 install add new"
       },
       "this_mac": "此电脑",
       "couldnt_update": "无法更新 {name}",
@@ -1714,12 +1702,9 @@
       "dialog_body_cloud": "适用于所有云端对话，无论由哪台机器运行。更改立即生效。",
       "done": "完成",
       "updates": "更新",
-      "description": "设备上的编码智能体及其登录账户。",
       "device": "设备",
       "add": {
         "row_label": "添加其他智能体",
-        "row_description": "{n, plural, other {ACP 注册表中还有 # 个智能体}}。",
-        "row_description_none": "ACP 注册表中的所有智能体。",
         "back": "返回{page}",
         "title": "添加智能体",
         "description": "{n, plural, other {所有支持 Agent Client Protocol 的智能体：目前共 # 个}}。",
@@ -1818,12 +1803,10 @@
       "hubs": {
         "title": "CLIProxyAPI 中枢",
         "terms": "cliproxyapi 中枢 用量 额度 来源 管理密钥 代理 模型 提供方 usage hub",
-        "description": "让 Claude Code 和 Codex 对话经由你已在运行的 CLIProxyAPI 中枢运行，使用它的账户和模型，并查看这些账户的套餐额度。Wavex 不会启动中枢，也不会在中枢登录。",
         "add": "连接中枢",
-        "add_description": "通过地址和管理密钥",
         "add_title": "连接 CLIProxyAPI 中枢",
         "edit_title": "编辑 {name}",
-        "form_body": "Wavex 从 {device} 读取中枢的模型、账户和额度，并把密钥保存在该设备上。在其他设备上使用此中枢时，密钥会复制到那台设备。",
+        "form_body": "Wavex 把中枢的密钥保存在 {device} 上。",
         "connect": "连接",
         "save": "保存",
         "checking": "正在检查中枢…",
@@ -1831,9 +1814,7 @@
         "name_placeholder": "家用中枢",
         "url": "地址",
         "key": "管理密钥",
-        "key_hint": "中枢管理 API 的密钥。",
-        "key_kept": "已设置密钥。留空则保留原密钥。",
-        "key_set": "已设置",
+        "key_kept": "已设置。留空则保留。",
         "error_url": "请输入中枢的地址。",
         "error_key": "请输入中枢的管理密钥。",
         "added": "已连接 {name}",
@@ -1841,40 +1822,31 @@
         "remove_title": "移除 {name}？",
         "remove_body": "Wavex 将不再读取其账户的额度，也不再经由它运行对话。中枢及其账户保持不变。",
         "remove": "移除",
-        "remove_named": "移除 {name}",
-        "edit": "编辑 {name}",
         "couldnt_remove": "无法移除 {name}",
         "reading": "正在读取…",
-        "read": "{accounts} · 读取于{ago}",
-        "cant_read": "无法读取",
+        "read": "读取于{ago}",
         "chats": "用于对话",
-        "chats_hint": "Claude Code 和 Codex 对话经由此中枢运行。模型和额度由中枢决定。",
         "advanced": "高级",
-        "advanced_hide": "隐藏高级选项",
         "client_key": "客户端密钥",
-        "client_key_hint": "可选。留空则从中枢读取密钥。",
         "chats_named": "将 {name} 用于对话",
-        "chats_stopped": "对话已停止",
         "another_device": "另一台设备",
         "and": "{first}和{last}",
-        "key_is_hash": "这是中枢保存在配置中的哈希值，不是密钥本身。请输入你在 management → secret-key（CLIProxyAPI v7 及更早版本为 remote-management → secret-key）下设置的原始密钥，或在那里设置新密钥。",
+        "key_is_hash": "这是中枢配置中的哈希值，不是密钥。请输入你在 management → secret-key（v7 及更早为 remote-management）下设置的密钥。",
         "next_chats": "你接下来的 {agents} 对话将经由它运行。",
         "runs_on": "中枢运行于",
         "runs_here": "这台电脑",
-        "runs_here_hint": "请输入 {device} 访问中枢所用的地址。",
-        "runs_via_hint": "Wavex 通过 {device} 访问此中枢。请输入 {device} 访问它所用的地址，例如 http://127.0.0.1:8317。",
+        "runs_via_hint": "请输入 {device} 访问中枢所用的地址。",
         "device_offline": "离线",
         "device_old": "需要更新版本的 Wavex",
         "url_on": "{device} 上的 {url}",
-        "status_chats": "{agents} 的对话经由它运行。",
-        "status_chats_any": "对话经由它运行。",
-        "status_limits": "仅显示额度。对话使用你自己的账户。",
+        "status_chats": "运行 {agents} 的对话",
+        "status_chats_any": "运行对话",
+        "status_limits": "仅额度",
         "fix_key": "更改密钥",
         "fix_client_key": "添加客户端密钥",
         "fix_retry": "重试",
         "couldnt_turn_on": "无法让对话经由 {name} 运行",
         "couldnt_turn_off": "无法为 {name} 关闭对话",
-        "share": "在其他设备上使用 {name}",
         "share_uses": "已在使用此中枢",
         "share_offline": "离线",
         "share_old": "需要更新版本的 Wavex 才能使用",
@@ -1888,7 +1860,13 @@
         "couldnt_share_here": "无法在此设置 {name}",
         "offer": "在此使用 {device} 的中枢",
         "offer_use": "在此使用",
-        "offer_body": "{name}，地址 {url}。其地址和密钥会复制到这台设备。"
+        "offer_body": "{name}，地址 {url}。其地址和密钥会复制到这台设备。",
+        "client_key_placeholder": "从中枢读取",
+        "details": "详情",
+        "actions": "{name} 的操作",
+        "menu_edit": "编辑…",
+        "menu_share": "在其他设备上使用",
+        "add_first": "连接 CLIProxyAPI 中枢"
       },
       "limits": {
         "label": "达到额度上限时",
@@ -1897,14 +1875,9 @@
         "ask": "询问我",
         "switch": "使用下一个账户",
         "wait": "等待重置",
-        "ask_one": "对话会询问：等待重置，还是切换模型。",
-        "ask_more": "改用下一个账户前，对话会先询问；拖动可调整顺序。",
-        "switch_one": "有其他账户后，对话会改用它继续。",
-        "switch_more": "对话会改用下一个仍有额度的账户继续；拖动可调整顺序。",
-        "wait_one": "对话会等待重置，然后自动继续。",
-        "wait_more": "对话会等待重置，然后继续；拖动可调整顺序。",
         "couldnt_order": "无法保存 {name} 的账户顺序",
-        "couldnt_save": "无法更改 {name} 达到额度上限时的做法"
+        "couldnt_save": "无法更改 {name} 达到额度上限时的做法",
+        "order_hint": "按上方顺序使用下一个账户；拖动可调整顺序。"
       }
     },
     "devices": {
@@ -1933,9 +1906,8 @@
       "last_seen": "上次在线：{ago}",
       "couldnt_rename": "无法重命名",
       "try_later": "请稍后重试。",
-      "description": "同步会话的电脑。",
       "empty_title": "暂无设备",
-      "empty_body": "登录以在设备间同步会话。",
+      "empty_body": "登录即可在你的设备间同步对话。",
       "this_device": "此设备",
       "rename": "重命名",
       "remove_one": {
@@ -1947,7 +1919,7 @@
       "remove": "移除…",
       "remove_online": "当前在线。请先在该设备上退出 Wavex。",
       "remove_title": "移除“{name}”？",
-      "remove_body": "它会从你所有设备的列表中消失。它的会话和项目会保留，你仍可查看，该电脑上的任何内容都不会被删除。如果再次在它上面打开 Wavex，它会重新出现。",
+      "remove_body": "它会从你所有设备的列表中消失。它的对话和项目会保留，你仍然可以阅读；电脑本身的内容不会被删除。如果 Wavex 再次在它上面打开，它会重新出现。",
       "remove_confirm": "移除设备",
       "couldnt_remove": "无法移除",
       "online_now": "它当前在线。请在该设备上退出 Wavex 后重试。",
@@ -1955,7 +1927,7 @@
       "team": {
         "title": "Team devices",
         "terms": "team device organization shared server headless agents enroll add remove",
-        "description": "Computers that belong to the team and to no person. The team's agents run on them.",
+        "description": "团队自己的电脑，团队的智能体在上面运行。",
         "add": "Add team device",
         "unnamed": "Unnamed device",
         "waiting": "Waiting for it to sign in",
@@ -1981,14 +1953,20 @@
         "unreached": "Not reachable right now",
         "trust_title": "Only use a team device with people you trust",
         "trust_body": "团队成员必须互相信任。团队设备上的智能体可以读取其他成员的文件和本地访问密钥。"
-      }
+      },
+      "pair_where": "在哪里运行",
+      "pair_linux_short": "Linux",
+      "pair_windows_short": "Windows",
+      "pair_existing_short": "已安装",
+      "pair_stop_first": "先停止引擎，完成后再重新启动。",
+      "pair_expires": "仅可使用一次，{n} 分钟内有效。只在你信任的电脑上使用。"
     },
     "projects": {
       "title": "项目",
       "git": {
         "title": "Git 与设备",
         "terms": "关联 电脑 传输 克隆 仓库 登录 同步 状态 GitHub 拉取 推送",
-        "intro": "选择目标设备。直接复制会传输已提交的分支，克隆则从 Git 远程仓库下载默认分支。",
+        "intro": "复制会发送已提交的分支；克隆则获取远程仓库的默认分支。",
         "done": "完成",
         "offline": "离线",
         "linked": "已关联",
@@ -2005,13 +1983,11 @@
         "cancel": "取消",
         "working": "正在处理…",
         "failed": "无法访问此电脑。请检查连接和 Wavex 版本。",
-        "clean": "干净",
         "dirty": "有本地更改",
-        "counts": "领先 {ahead} · 落后 {behind}",
         "upstream": "同步需要 origin 上的同名分支，且获取和推送地址必须一致。",
         "noorigin": "没有可共享的远程地址。仍可直接复制已提交的分支。",
         "wait": "刷新源工作副本以启用关联。",
-        "destination": "目标文件夹",
+        "destination": "文件夹",
         "folder": "此电脑上的绝对路径。克隆时输入父目录或用 ~ 表示主目录。关联时输入工作副本根目录。",
         "login_review": "授权 {device} 上的 GitHub CLI 并将其设为该电脑的 GitHub HTTPS 凭据助手？请仅授权你信任的电脑。",
         "login_started": "请在 10 分钟内到 GitHub 输入此代码以授权 {device}。保持此窗口打开，切勿分享代码。",
@@ -2028,21 +2004,21 @@
         "share": "共享到其他设备…",
         "source": "来源",
         "copy": "复制并关联",
-        "copy_name": "复制到新文件夹",
+        "copy_name": "名称",
         "home": "主目录 (~)",
-        "copy_hint": "将 {branch} 的 {head} 复制到此设备，无需登录 GitHub。",
+        "copy_hint": "复制 {branch} 的 {head}，此处无需登录 GitHub。",
         "dirty_copy": "仅复制 {branch} 的 {head}。未提交的文件保留在来源设备上。",
         "copy_review": "通过 Wavex 发送 {branch} 的 {head} 和完整提交历史到 {device} 的 {path} 下新文件夹 {name}？不包含本地编辑、子模块内容和 Git LFS 对象。",
         "copied": "已在 {device} 关联 · {path}",
         "alternatives": "如已有仓库，请在上方输入完整路径并选择关联已有仓库。",
         "need_branch": "提交更改并切换到命名分支后再复制。",
         "update": "直接复制要求两台电脑均使用 Wavex 4.0.1 或更新版本。仍可克隆或关联。",
-        "share_intro": "选择接收此分支的电脑。将文件夹字段留空以使用建议的位置。",
         "more_options": "更多 Git 选项",
         "hide_options": "隐藏 Git 选项",
-        "pair_first": "在设置 → 设备中连接第二台电脑，以共享此项目。"
+        "pair_first": "在设置 → 设备中连接第二台电脑，以共享此项目。",
+        "ahead": "领先 {n}",
+        "behind": "落后 {n}"
       },
-      "description": "你的会话所在的文件夹，按设备列出。",
       "terms": "项目 文件夹 仓库 重命名 移除 删除 访达 文件管理器 资源管理器 projects folders repositories repos rename remove delete forget finder file manager explorer 图标 表情 颜色 icon emoji color picture",
       "yours": {
         "label": "你的项目",
@@ -2061,8 +2037,8 @@
       "cloud": "Cloud",
       "device_gone": "已移除的设备",
       "its_device": "其设备",
-      "sessions": "{n, plural, other {# 个会话}}",
-      "no_sessions": "没有会话",
+      "sessions": "{n, plural, other {# 个对话}}",
+      "no_sessions": "没有对话",
       "more_for": "{name}的更多选项",
       "name_of": "{name}的名称",
       "rename": "重命名",
@@ -2072,8 +2048,8 @@
       "show": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "remove": "移除…",
       "remove_title": "移除“{name}”？",
-      "remove_sessions": "{n, plural, other {它的 # 个会话将在所有设备上被永久删除。}}",
-      "remove_none": "它没有会话。",
+      "remove_sessions": "{n, plural, other {它的 # 个对话将在所有设备上被永久删除。}}",
+      "remove_none": "它没有对话。",
       "remove_running": "{n, plural, other {其中 # 个正在运行，会先被停止。}}",
       "remove_running_only": "它正在运行，会先被停止。",
       "remove_keeps_folder": "文件夹 {path} 及其中所有文件会保留在 {device} 上，Wavex 只是不再记录它。",
@@ -2083,7 +2059,7 @@
       "couldnt_rename": "无法重命名",
       "couldnt_show": "无法显示该文件夹",
       "empty_title": "暂无项目",
-      "empty_body": "在你的某台设备上添加一个文件夹，即可在其中开始会话。",
+      "empty_body": "在你的某台设备上添加一个文件夹，即可在其中开始对话。",
       "nothing_found": "没有匹配的项目",
       "nothing_found_body": "试试其他名称或文件夹。",
       "offline_title": "无法显示你的项目"
@@ -2106,8 +2082,7 @@
       },
       "invitations": {
         "label": "邀请",
-        "terms": "待处理 重新发送 撤销 邀请 pending resend revoke invites",
-        "description": "每份邀请在被接受或过期前一直有效。"
+        "terms": "待处理 重新发送 撤销 邀请 pending resend revoke invites"
       },
       "admin": "管理员",
       "member": "成员",
@@ -2148,10 +2123,7 @@
       "no_org": "暂无组织",
       "no_org_body": "重新登录以创建或加入组织。",
       "name": "名称",
-      "name_admin": "组织中所有人看到的名称。",
       "name_member": "只有管理员可以重命名。",
-      "everyone_in": "{org}中的所有成员及其在此可执行的操作。",
-      "everyone": "组织中的所有成员。",
       "find": "查找成员"
     },
     "about": {
@@ -2226,7 +2198,6 @@
         "update": "更新",
         "newest": "{version} 是目前已知的最新版本。"
       },
-      "description": "查看 Wavex 的版本并保持更新。",
       "app": {
         "label": "此 App",
         "built": "尚未打包 · 构建于 {built}",
@@ -2240,18 +2211,16 @@
         "off": "抢先试用下一版 Wavex。需要 macOS {version} 或更高版本。",
         "off_any": "抢先试用下一版 Wavex。"
       },
-      "updates_self_description": "Wavex 会自动更新：新版本在后台下载，重新启动时安装。",
+      "updates_self_description": "新版本会在你重启时安装。",
       "version_info": {
         "label": "版本信息",
         "description": "用于问题报告的上述版本和构建信息。",
         "copied": "已拷贝版本信息"
-      },
-      "updates_description": "更新会应用到此电脑上的引擎，与 Wavex App 的更新一样。此 App 尚未打包，因此不会在此更新。"
+      }
     },
     "archived": {
       "title": "已归档",
-      "description": "{n, plural, other {# 个对话，取消归档前不会显示在侧边栏中。}}",
-      "description_none": "取消归档前不会显示在侧边栏中。",
+      "description": "{n, plural, other {# 个对话}}",
       "empty_title": "没有已归档的对话",
       "empty_body": "在侧边栏中的对话菜单中归档对话。",
       "search": "搜索已归档的对话",
@@ -2332,7 +2301,6 @@
       "usage": {
         "title": "用量",
         "terms": "额度 已使用 消耗 分钟 图表 天 范围 credits used spent minutes chart days range",
-        "description": "Cloud 对话使用的额度。1 额度相当于小型机器运行 1 分钟。",
         "used": "已使用 {credits}",
         "reading": "正在读取用量…",
         "failed": "无法读取用量。Wavex 连接到 Cloud 后将显示。",
@@ -2349,20 +2317,20 @@
         "reconnect": "重新连接",
         "disconnect": "断开连接",
         "another": "其他 GitHub 账户",
-        "another_description": "例如工作账户和个人账户。每个账户都会带来它能访问的仓库。",
+        "another_description": "每个账户带来它能访问的仓库。",
         "another_action": "连接其他账户",
         "another_hint": "GitHub 会连接浏览器当前登录的账户。如需连接其他账户，请先在 github.com 上切换账户。",
         "already_title": "{login} 已连接",
         "already_body": "GitHub 连接了浏览器当前登录的账户。请在 github.com 上切换账户后再次连接。",
         "install": "其他账户或组织",
-        "install_description": "在那里安装 Wavex 应用，或更改它可访问的仓库。GitHub 会列出浏览器当前账户可以安装的位置。",
+        "install_description": "在那里安装 Wavex 应用，或更改它覆盖的仓库。",
         "forget_title": "断开 {login} 的连接？",
         "forget_body": "使用此账户的对话会停止并显示提示，直到你重新连接它。其他对话继续使用各自的账户。新对话将使用其余账户。"
       },
       "repos": {
         "title": "仓库",
         "terms": "仓库 选择 GitHub App 安装 私有 repos choose github app install private",
-        "description": "这些仓库上的项目可以在 Cloud 上运行。请在 GitHub 上选择。",
+        "description": "Cloud 对话可以打开这些仓库；在 GitHub 上选择哪些。",
         "refresh": "再次检查仓库",
         "checking": "正在检查仓库…",
         "none": "暂无仓库",
@@ -2383,7 +2351,6 @@
       "machine": {
         "title": "默认机器",
         "terms": "machine size vcpu memory disk credits rate xlarge large small standard 机器 规格 内存 磁盘 额度",
-        "description": "新 Cloud 对话使用的规格。更大的机器消耗额度更快。",
         "failed": "无法更改默认机器。请稍后再试。"
       },
       "reach": {
@@ -2391,13 +2358,12 @@
         "terms": "reach access devices isolated isolate remote commands security 访问 范围 设备 隔离 命令 安全",
         "description": "新的 Cloud 对话是否可与你的其他设备协作（访问它们的对话并在其上运行命令），还是仅限于其自身的机器。你可以在每个对话的输入框中单独更改。",
         "failed": "无法更改新 Cloud 对话的访问范围。请稍后再试。",
-        "per_chat": "New Cloud chats start isolated. Choose “All devices” for an individual chat to let it run commands and write to chats on your computers."
+        "per_chat": "新 Cloud 对话默认隔离。在对话中选择“所有设备”，即可让它在你的电脑上运行命令并写入对话。"
       }
     },
     "billing": {
       "title": "账单",
       "terms": "账单 付款 额度 套餐 订阅 购买 发票 billing payment stripe credits plan subscription purchase invoice",
-      "description": "额度用于运行你的 Cloud 对话。",
       "hours": "小型机器约 {n} 小时",
       "try_later": "请稍后重试。",
       "changed": {
@@ -2416,7 +2382,7 @@
       "credits": {
         "title": "额度",
         "terms": "余额 剩余 每月 额外 小时 balance left remaining monthly extra hours",
-        "description": "Cloud 对话可使用的额度。1 额度相当于小型机器运行 1 分钟。",
+        "description": "一个点数等于小型机器运行一分钟。",
         "none": "选择套餐或购买额度以运行 Cloud 对话。",
         "unit": "{n, plural, other {额度}}",
         "split": "套餐额度 {plan}，额外额度 {extra}",
@@ -2444,7 +2410,6 @@
       "extra": {
         "title": "额外额度",
         "terms": "购买 额度包 充值 永不过期 buy purchase packs top up never expire",
-        "description": "一次购买，永不过期，套餐额度用完后使用。",
         "packs": "{n, plural, other {# 个额度包}} · {hours}",
         "packs_name": "额度包",
         "buy": "以 {price} 购买"
@@ -2457,17 +2422,15 @@
       "pending": {
         "title": "在浏览器中完成",
         "body": "完成后此页面会更新。"
-      }
+      },
+      "hours_short": "约 {n} 小时"
     },
     "profile": {
       "title": "账户",
       "terms": "账户 个人资料 你 我 卡片 会员 登录 account profile you me card member sign in",
-      "description_org": "你在 {org} 中向所有人展示的资料。",
-      "description_team": "你向团队展示的资料。",
       "photo": {
         "label": "头像",
         "terms": "头像 照片 图片 avatar picture image",
-        "own": "在 Wavex 中显示在你的名称旁。",
         "from_sign_in": "来自你登录时使用的账户。",
         "avatar": "你的头像",
         "change": "更改",
@@ -2506,9 +2469,8 @@
         "label": "登录身份",
         "terms": "电子邮件 地址 邮件 账户 组织 同步 email address mail account organization sync",
         "not_signed_in": "未登录",
-        "local": "会话保留在此电脑上。",
-        "org": "属于 {org}。你的会话会在所有设备间同步。",
-        "sync": "你的会话会在所有设备间同步。"
+        "local": "对话保留在这台电脑上。",
+        "org": "属于 {org}。"
       },
       "card": {
         "label": "会员卡",
@@ -2527,7 +2489,7 @@
         "busy": "正在退出登录…",
         "description": "此电脑将停止同步，直到你重新登录。",
         "confirm_title": "退出登录 Wavex？",
-        "confirm_body": "你的会话会保留在账户中。此电脑上将重新打开设置流程。"
+        "confirm_body": "你的对话会保留在账户中。在这台电脑上，会重新打开设置向导。"
       },
       "delete": {
         "label": "删除账户",
@@ -2559,14 +2521,14 @@
         "name_description": "让团队成员在你分享的每个对话旁看到你。",
         "card": "你的会员卡",
         "card_description": "按加入时间编号，拥有专属地址。",
-        "sessions": "随处可用的会话",
+        "sessions": "你的对话，随处可用",
         "sessions_description": "在手机或另一台电脑上接着聊。",
         "sign_in": "登录"
       },
       "keys": {
         "label": "签名密钥",
         "terms": "密钥 签名 插件 模板 安全 撤销 指纹 设备 keys signing plugins templates revoke fingerprint",
-        "description": "你的设备使用这些密钥为你制作的插件和模板签名。如果有你不认识的密钥，请撤销它。",
+        "description": "为你制作的插件和模板签名。撤销你不认识的密钥。",
         "this_mac": "这台电脑",
         "another_device": "其他设备",
         "new": "新",
@@ -2584,7 +2546,7 @@
     },
     "browser": {
       "title": "浏览器",
-      "description": "你登录的网站会在这台电脑上保持登录，每个账户分开保存。",
+      "description": "登录状态保留在这台电脑上，每个账户分开保存。",
       "terms": "浏览器 网页 网站 链接 搜索引擎 主页 缩放 历史记录 Cookie 登录 检查器 browser",
       "search_engine": {
         "label": "搜索引擎",
@@ -2615,7 +2577,7 @@
       },
       "history": "历史记录",
       "history_terms": "历史记录 访问过的页面 最近 history",
-      "history_description": "你访问过的页面，按账户保存在这台电脑上。",
+      "history_description": "保存在这台电脑上，按账户分开。",
       "keep_history": {
         "label": "保留历史记录",
         "description": "方便你再次找到某个页面。关闭后，不再保留新的页面。",
@@ -2644,7 +2606,8 @@
       "inspectable": {
         "label": "允许检查页面",
         "description": "在浏览器的 ⋯ 菜单中加入“检查页面”，对此后打开的页面生效。",
-        "terms": "开发者工具 网页检查器 检查元素 控制台 devtools"
+        "terms": "开发者工具 网页检查器 检查元素 控制台 devtools",
+        "short": "仅对此后打开的页面生效。"
       },
       "page_title": "浏览",
       "links_and_search": "链接与搜索",
@@ -2662,10 +2625,9 @@
     "activity": {
       "title": "动态",
       "terms": "动态 收件箱 侧边栏 进行中 休眠 稍后 归档 自动归档 闲置",
-      "description": "把需要你处理的会话放在一个列表里，最新的在最上面。进行中、休眠和已归档的会话收起在列表末尾。",
       "view": {
         "label": "动态侧边栏",
-        "description": "以动态方式显示侧边栏，而不是按项目或设备分组。也可以在侧边栏的 … 菜单中开启。",
+        "description": "把需要你处理的对话放在一个列表里，最新的在最上面，而不是按项目或设备分组。也可以在侧边栏的 … 菜单中开启。",
         "terms": "收件箱 视图 侧边栏 模式"
       },
       "list_section": "进行中与休眠",
@@ -2677,7 +2639,8 @@
       "sleep": {
         "label": "休眠",
         "description": "右键点击会话并选择“休眠”，它会在所有设备上进入“已休眠”直到你选的时间。如果它向你提问、需要批准或失败，会提前唤醒并回到顶部。",
-        "terms": "稍后 提醒 唤醒"
+        "terms": "稍后 提醒 唤醒",
+        "short": "右键点击对话即可让它休眠。需要你时会唤醒。"
       },
       "archive_section": "归档",
       "off_hint": "开启动态侧边栏后，这些设置才会生效。",
@@ -2692,7 +2655,6 @@
     "voice": {
       "title": "语音",
       "terms": "语音 听写 麦克风 模型 speech dictation microphone model parakeet cohere",
-      "description": "对着输入框说话。转写在本设备上完成,音频不会被保存或发送。",
       "couldnt": "语音无法完成此操作",
       "microphone": "麦克风",
       "system_default": "系统默认",
@@ -2700,7 +2662,8 @@
       "dictation": {
         "label": "听写",
         "description": "按住麦克风说话,松开即可。发送前可以编辑文字。",
-        "needs_download": "开启后将下载 {total} 的语音模型。"
+        "needs_download": "开启后将下载 {total} 的语音模型。",
+        "private": "在此设备上转写。音频不会被保存或发送。"
       },
       "shortcut": {
         "label": "快捷键",
@@ -2715,7 +2678,8 @@
         "m5": "5 分钟",
         "m15": "15 分钟",
         "h1": "1 小时",
-        "always": "始终"
+        "always": "始终",
+        "memory": "就绪时占用 {memory} 内存。"
       },
       "model": {
         "title": "语音模型",
@@ -2732,15 +2696,14 @@
       },
       "agent": {
         "title": "语音助手",
-        "description": "与 Codex 的语音通话，可新建会话、查看进度并向你汇报。通话期间，音频会从这台电脑发送到 OpenAI。",
+        "description": "通话期间音频会发送给 OpenAI。",
         "device": {
           "label": "Codex 语音设备",
-          "description": "通话时运行 Codex 的设备。麦克风和扬声器始终使用这台电脑的。",
+          "description": "通话时 Codex 运行的位置；它会开始对话、查看进展并汇报。麦克风和扬声器始终是这台电脑的。",
           "here": "这台电脑"
         },
         "style": {
           "label": "声音",
-          "description": "Codex 的音色。",
           "default": "默认"
         }
       }
@@ -2748,8 +2711,8 @@
     "mcp": {
       "title": "MCP",
       "terms": "mcp 服务器 模型上下文协议 工具 连接器 集成 oauth 保险库 linear notion sentry stripe vercel",
-      "description_synced": "你的智能体可在每个对话、任何提供方中使用这些工具。登录信息通过 Wavex Vault 同步到你的设备和 Cloud。",
-      "description_local": "你的智能体可在每个对话、任何提供方中使用这些工具。仅保存在此设备上；登录 Wavex 即可同步到你的其他设备。",
+      "description_synced": "登录信息通过 Wavex Vault 同步到你的设备和 Cloud。",
+      "description_local": "保存在此设备上。登录 Wavex 即可同步。",
       "servers": {
         "title": "你的服务器",
         "terms": "已连接 服务器 账号 登录 退出 启用 停用 工作 个人"
@@ -2818,7 +2781,7 @@
       },
       "form": {
         "add_title": "自定义服务器",
-        "add_body": "通过网址连接任意 MCP 服务器，或在此电脑上运行一个。",
+        "add_body": "通过 URL 连接服务器，或在这台电脑上运行一个。",
         "name": "名称",
         "name_placeholder": "我的服务器",
         "kind": "服务器类型",
@@ -2845,7 +2808,7 @@
         "env_kept": "已保存：{keys}。输入的变量将替换它们。",
         "local_note": "本地命令仅在此电脑上运行，不会同步。",
         "sync": "同步到你的设备",
-        "sync_description": "将此服务器及其登录信息保存在 Wavex Vault 中，供你的其他设备和 Cloud 使用。",
+        "sync_description": "保存在 Wavex Vault 中，供你的其他设备和 Cloud 使用。",
         "save": "保存",
         "add": "添加服务器",
         "error_name": "请为服务器命名。",
@@ -2899,7 +2862,7 @@
       },
       "requests": {
         "title": "等待你处理",
-        "description": "智能体请求更改你的 MCP 服务器。在你允许之前不会有任何更改。",
+        "description": "在你允许之前不会有任何更改。",
         "terms": "请求 智能体 允许 拒绝 等待",
         "add": "添加 {name}",
         "remove": "移除 {name}",
@@ -2921,10 +2884,8 @@
         "notice_disable": "一个智能体请求关闭 {name}",
         "facts": {
           "computer": "Computer",
-          "kind": "Kind",
           "command": "Command",
           "address": "Address",
-          "preset": "Preset",
           "account": "Account",
           "env": "Environment variables",
           "headers": "Headers",
@@ -2943,9 +2904,8 @@
     "integrations": {
       "title": "Integrations",
       "terms": "integrations connect accounts sharepoint onedrive outlook mail calendar teams microsoft 365 office",
-      "description": "Connect your accounts in other services, and your agents can work there as you. They read on their own; anything that changes something asks you first.",
+      "description": "你的智能体以你的身份在那里工作。做出更改前会先询问你。",
       "apps": "Apps",
-      "agents_note": "Which agent may use which app is set on the agent itself.",
       "state": {
         "none": "Not connected",
         "pending": "Waiting for you to finish signing in",
@@ -2960,13 +2920,12 @@
       "disconnect_failed": "Couldn't disconnect",
       "failed_title": "Couldn't load your integrations",
       "unavailable_title": "No integrations here",
-      "unavailable_body": "Sign in to Wavex to connect your accounts. A workspace that stays on this computer has none.",
+      "unavailable_body": "登录 Wavex 以连接你的账户。",
       "disconnect_title": "Disconnect {name}?",
       "disconnect_body": "Your agents can no longer work there, and Wavex gives up its access. You can connect it again at any time."
     },
     "skills": {
       "title": "技能",
-      "description": "你的个人技能，在你所有的设备上保持一致。",
       "terms": "技能 同步 智能体 主目录 设备 恢复 版本 skills skill sync agent claude codex cursor home folder devices restore versions",
       "sync": {
         "label": "在此电脑上同步技能",
@@ -2981,8 +2940,6 @@
         "pending": "{n, plural, other {# 项更改等待中}}",
         "errors": "{n, plural, other {# 个技能无法同步}}",
         "syncing": "正在同步…",
-        "off": "此电脑上已关闭",
-        "off_hint": "这里的更改只留在这里，其他设备上的更改也不会同步过来。",
         "last": "上次同步：{ago}",
         "never": "尚未同步",
         "unreachable": "无法检查技能同步"
@@ -2997,12 +2954,12 @@
       },
       "list": {
         "title": "你的技能",
-        "hint": "来自你主目录的技能。插件技能和项目中的技能不会同步：它们随插件或仓库一起提供。",
+        "hint": "插件和项目里的技能不会同步。",
         "terms": "列表 文件夹 仅此设备 本地 插件 项目 list folders only this device local plugin project"
       },
       "empty": {
         "title": "还没有个人技能",
-        "body": "将技能添加到 ~/.claude/skills 等文件夹中，它就会出现在这里和你的其他设备上。"
+        "body": "把技能放进 ~/.claude/skills 这样的文件夹即可。"
       },
       "state": {
         "synced": "已同步",
@@ -3066,7 +3023,7 @@
     },
     "boxes": {
       "title": "Box",
-      "description": "Box 中的对话拥有自己的机器，其中只有你的项目，无法访问你的其他文件。",
+      "description": "每个 Box 都是一台独立的机器，里面只有你的项目。",
       "terms": "box 隔离 机器 cubicle vcpu 内存 空闲 环境变量",
       "loading": "正在加载 Box",
       "last_seen": "以下为上次看到的状态。",
@@ -3101,7 +3058,7 @@
       },
       "env": {
         "label": "带上本地环境变量文件",
-        "description": ".env、.env.* 和 .dev.vars，即 Git 忽略的文件。只有打开下方的开关，才会带到 Cubicle。"
+        "description": ".env、.env.* 和 .dev.vars，即 Git 忽略的文件。"
       },
       "cubicle": {
         "description": "在 cubicle.sh 而非此电脑上运行的 Box。费用由 Cubicle 向你收取。",
@@ -3121,7 +3078,8 @@
       },
       "logins": {
         "label": "将登录信息和环境变量文件带到 Cubicle",
-        "description": "智能体登录信息、你的 Git 登录信息和环境变量文件随后会存放在 Cubicle 的机器上，你组织中所有拥有写入权限的人都能读取。"
+        "description": "智能体登录信息、你的 Git 登录信息和环境变量文件随后会存放在 Cubicle 的机器上，你组织中所有拥有写入权限的人都能读取。",
+        "short": "你组织中有 Cubicle 写入权限的成员都能读取。"
       },
       "list": {
         "title": "你的 Box",
@@ -3163,45 +3121,34 @@
     },
     "pull_requests": {
       "title": "拉取请求",
-      "description": "这台电脑上的聊天如何处理它们打开的拉取请求。每个聊天仍可在其拉取请求行中自行选择。",
       "loading": "正在加载拉取请求设置…",
       "failed": "无法加载拉取请求设置",
-      "failed_body": "这台电脑上的 Wavex 没有响应。",
       "try_again": "重试",
       "new_chats": {
-        "label": "新聊天",
+        "label": "照看拉取请求",
         "ask": "询问",
         "always": "总是",
         "off": "关闭",
-        "ask_said": "有拉取请求的聊天会询问是否照看它。",
-        "always_said": "聊天会直接照看它的拉取请求，不再询问。",
-        "off_said": "除非你在某个聊天中开启，否则聊天不会照看它的拉取请求。",
         "terms": "github 拉取请求 pr 照看 默认 询问 总是 关闭 新聊天"
       },
       "wake_title": "什么会唤醒聊天",
-      "wake_body": "“响应”会唤醒它，“作为上下文”会在下次告诉它，“忽略”则丢弃。",
       "event": {
-        "checks": "检查",
-        "reviews": "审查",
+        "checks": "检查失败",
+        "reviews": "审查和评论",
         "conflicts": "冲突",
-        "checks_when": "检查失败时",
-        "reviews_when": "有人要求修改或发表评论时",
-        "conflicts_when": "与基础分支冲突时",
         "terms": "github 拉取请求 pr 唤醒 响应 作为上下文 忽略 检查 审查 评论 冲突"
       },
       "reaction": {
-        "react": "响应",
-        "context": "作为上下文",
+        "react": "唤醒它",
+        "context": "下次告诉它",
         "ignore": "忽略"
       },
       "wakes": {
-        "label": "自动唤醒次数",
-        "description": "达到这个次数后，聊天会暂停，直到你在其中发消息。",
+        "label": "唤醒这么多次后暂停",
         "terms": "github 拉取请求 pr 唤醒 上限 暂停 自动唤醒"
       },
       "auto": {
         "title": "自动审查",
-        "body": "智能体会自行审查项目的拉取请求。每个拉取请求页面上也有同样的选项。",
         "off": "关闭",
         "once": "一次",
         "every_push": "每次推送",
@@ -3210,7 +3157,6 @@
         "failed": "无法加载这个项目的选择。",
         "try_again_label": "重试 {name}",
         "none": "这台电脑上没有 GitHub 项目",
-        "none_body": "文件夹中有 GitHub 仓库的项目会显示在这里。",
         "terms": "github 拉取请求 pr 自动审查 智能体 每次推送 一次"
       }
     }
@@ -3334,7 +3280,6 @@
             "pink": "粉色"
           },
           "default_artwork": "使用项目中找到的仓库标志。",
-          "default_initial": "首字母，配上你选的颜色。",
           "drop": "将图片拖到此处",
           "drop_release": "松开以使用此图片",
           "choose": "选择图片",
@@ -3382,7 +3327,7 @@
       },
       "screen": {
         "update_notice": "更新通知",
-        "session_page": "会话页面",
+        "session_page": "对话页面",
         "new_chat_page": "新建对话页面",
         "composer": "输入框",
         "panel": "面板",
@@ -3402,8 +3347,8 @@
       }
     },
     "title_bar": {
-      "hide_details": "隐藏会话详情",
-      "show_details": "显示会话详情",
+      "hide_details": "隐藏对话详情",
+      "show_details": "显示对话详情",
       "panel": "面板",
       "panel_tooltip": "面板  {key}"
     },
@@ -3648,7 +3593,7 @@
       "end": "结束",
       "you": "你",
       "codex": "Codex",
-      "hint": "询问你的会话，或让 Codex 新建一个。",
+      "hint": "询问你的对话，或让 Codex 新建一个。",
       "connecting_hint": "Codex 接通后会打开你的麦克风。",
       "status": {
         "connecting": "正在连接…",
@@ -3906,7 +3851,6 @@
         "failed_because": "已停止：{why}",
         "good": "优点：{words}",
         "bad": "不足：{words}",
-        "changes": "查看更改",
         "open": "打开对话",
         "pick": "继续使用这个",
         "picked": "已继续",
@@ -3937,7 +3881,6 @@
       },
       "pick_one": {
         "title": "继续使用 {model}",
-        "body": "这个对话照常继续。",
         "others": "其他对话",
         "keep": "其他对话保持原样",
         "archive": "归档其他对话",
@@ -3956,7 +3899,6 @@
       "waiting_title": "正在等待 {account} 重置",
       "this_account": "此账户",
       "next_account": "下一个账户",
-      "resets_at": "{when} 重置，还有 {left}。",
       "resets_unknown": "智能体没有说明何时重置。",
       "goes_on_at": "对话会在 {when} 自动继续，还有 {left}。",
       "goes_on_after": "重置后对话会自动继续。",
@@ -3976,14 +3918,14 @@
       "cancel_detail": "在你发消息之前，对话保持不动。",
       "refused": "操作未成功。请重试，或直接在对话中输入。",
       "switched": "已改用 {next} 继续：{account} 已达到额度上限。",
-      "order": "账户顺序…"
+      "order": "账户顺序…",
+      "resets_in": "还有 {left} 重置。"
     },
     "move": {
       "menu": "移到…",
       "palette": "将对话移到 {device}",
       "title": "将对话移到另一台设备",
       "title_named": "移动「{title}」",
-      "body": "对话会保留历史记录并在那里继续。这台设备上的文件保持不变。",
       "to": "移到",
       "another_device": "另一台设备",
       "the_agent": "智能体",
@@ -3993,36 +3935,32 @@
       "planning_short": "正在查看移动内容",
       "couldnt_ask": "无法确定移动会带走哪些内容。请稍后重试。",
       "couldnt_ask_offline": "{device} 已离线，现在无法从它移动任何内容。",
-      "folder_same": "在 {device} 上的 {path} 的独立副本中工作；该文件夹保持不变。",
-      "folder_found": "在 {device} 上位于 {path} 的项目的独立副本中工作；该文件夹保持不变。",
-      "folder_clone": "{device} 上还没有这个项目。Wavex 会从 {repo} 将它复制过去。",
+      "folder_clone": "从 {repo} 新建副本",
       "folder_label": "{device} 上的文件夹",
       "folder_placeholder": "那台设备上的路径",
-      "folder_hint": "项目在 {device} 上的位置。",
-      "folder_clone_hint": "副本在 {device} 上的存放位置。",
       "commits": "{n} 个提交",
       "files": "{n} 个已更改的文件",
       "commits_and_files": "{commits}和{files}",
-      "takes": "一起带走{what}。",
-      "takes_on": "一起带走{what}，分支 {branch}。",
-      "takes_nothing": "没有需要带走的未保存工作。",
+      "takes": "对话、{what}",
+      "takes_on": "对话、{what}，",
+      "takes_nothing": "对话",
       "stays": "{n} 个文件留在这里",
       "skipped_large": "太大",
       "skipped_ignored": "不属于项目",
       "skipped_secret": "疑似机密",
       "warning": {
         "turnStops": "正在进行的回复会先停止。",
-        "modelChanges": "{device} 上的 {agent} 使用另一个模型。",
-        "freshSession": "{agent} 会在那里重新开始，并读取此对话到目前为止的内容。"
+        "modelChanges": "那里的 {agent} 使用另一个模型",
+        "freshSession": "{agent} 重新开始，并读取此对话到目前为止的内容"
       },
       "blocker": {
-        "offline": "{device} 已离线。请在那里打开 Wavex，然后再检查一次。",
+        "offline": "{device} 已离线。请在那里打开 Wavex。",
         "oldWavex": "{device} 需要更新版本的 Wavex 才能接收对话。请在那里更新。",
         "noFolder": "{device} 上没有这个项目。请输入它在那里的文件夹。",
         "agentMissing": "{device} 上尚未设置 {agent}。",
         "agentSignedOut": "{agent} 尚未在 {device} 上登录。",
-        "targetDirty": "{device} 上的项目有未保存的更改。请在那里保存或暂存，然后再检查一次。",
-        "conflict": "此对话的工作与 {device} 上的项目冲突。请在那里合并，然后再检查一次。",
+        "targetDirty": "{device} 上的项目有未保存的更改。请在那里保存或暂存它们。",
+        "conflict": "此对话的工作与 {device} 上的项目冲突。请在那里合并它们。",
         "childChats": "此对话启动的对话仍在工作。请先停止它们或等待完成。",
         "notYours": "只有发起此对话的人才能移动它。"
       },
@@ -4048,25 +3986,35 @@
       "progress": "移动进度",
       "moved": "已移到 {device}",
       "stop_turn": "停止正在进行的回复，然后移动",
-      "stop_turn_hint": "对话会从目前已有的内容在那里继续。",
       "turn_began": "在此期间开始了一条回复。请勾选允许停止它，然后再次移动。",
       "reason": {
-        "detachedHead": "这里的项目不在任何分支上。请切换到一个分支，然后再检查一次。",
-        "gitOperation": "这里的项目中有合并、变基或类似操作正在进行。请完成或中止它，然后再检查一次。",
-        "unmerged": "这里的项目有未解决的冲突。请解决后再检查一次。",
+        "detachedHead": "此处的项目不在分支上。请切换到一个分支。",
+        "gitOperation": "此处的项目中有合并、变基或类似操作正在进行。请完成或中止它。",
+        "unmerged": "此处的项目有未解决的冲突。请先解决。",
         "submodule": "该项目使用子模块，目前还无法移动。",
         "comparison": "请先从比较结果中选择一个。",
-        "noCommonCommit": "{device} 上的项目与此分支没有共同的历史。请推送该分支，然后再检查一次。",
-        "tooLarge": "更改太大，无法移动。请提交并推送其中一部分，然后再检查一次。",
-        "tooLarge_path": "{path} 太大，无法移动。请提交它或将其移开，然后再检查一次。",
-        "unsupportedFile": "这里有一个文件无法移动。请提交它或将其移开，然后再检查一次。",
-        "unsupportedFile_path": "{path} 无法移动。请提交它或将其移开，然后再检查一次。",
-        "sourceChanged": "这里的项目在此期间发生了变化。请再检查一次，查看现在会移动哪些内容。",
-        "noSpace": "{device} 上没有足够的空间存放该项目。请在那里释放一些空间，然后再检查一次。",
+        "noCommonCommit": "{device} 上的项目与此分支没有共同历史。请推送此分支。",
+        "tooLarge": "更改太大，无法移动。请提交并推送其中一部分。",
+        "tooLarge_path": "{path} 太大，无法移动。请提交它或将其暂存。",
+        "unsupportedFile": "此处有文件无法移动。请提交它或将其暂存。",
+        "unsupportedFile_path": "{path} 无法移动。请提交它或将其暂存。",
+        "sourceChanged": "此处的项目在此期间已更改。",
+        "noSpace": "{device} 没有空间存放该项目。请在那里释放一些空间。",
         "cloneFailed": "{device} 无法从 {repo} 复制该项目。请确认它能访问该地址，然后重试。",
         "cloneFailed_plain": "{device} 无法复制该项目。请确认它能访问项目所在的位置，然后重试。",
         "other": "有问题阻碍了移动。请重试；如果一直发生，请检查两台设备上的项目。"
-      }
+      },
+      "folder_copy": "{path} 的独立副本",
+      "folder_clone_placeholder": "副本在那台设备上的位置",
+      "stays_folder": "此文件夹，保持不变",
+      "stays_files": "以及 {n} 个文件",
+      "fact": {
+        "works": "工作位置",
+        "takes": "带走",
+        "stays": "留在这里",
+        "agent": "智能体"
+      },
+      "branch_on": "分支 {branch}"
     },
     "goal": {
       "menu": "设定目标…",
@@ -4074,21 +4022,18 @@
       "palette": "为此对话设定目标",
       "title": "设定目标",
       "title_change": "更改目标",
-      "body": "对话会自行继续工作，直到达成目标、陷入停滞或轮次用完。",
       "text_label": "目标",
       "text_placeholder": "完成时应当成立的结果",
-      "check_label": "当此命令成功时即为完成",
-      "check_placeholder": "可选，例如 npm test",
-      "check_hint": "每轮结束后在对话的文件夹中运行。没有命令时，由智能体判断是否完成。",
+      "check_label": "完成条件",
+      "check_placeholder": "一条成功即完成的命令，例如 npm test",
       "turns_label": "轮次",
       "turns_hint": "达到此轮次后对话停止。",
       "turns_unit": "轮",
-      "more": "时间、费用和助手",
       "minutes_label": "时间",
-      "minutes_hint": "达到此时长后停止。0 表示不限。",
+      "minutes_hint": "到达此时长后停止。",
       "minutes_unit": "分钟",
       "usd_label": "费用",
-      "usd_hint": "在提供方给出每轮费用时，达到此费用后停止。0 表示不限。",
+      "usd_hint": "在提供方给出每轮费用时，达到此费用后停止。",
       "helpers_label": "助手",
       "helpers_hint": "可同时启动来分担工作的对话数。它们的轮次也计入。",
       "start": "开始",
@@ -4125,7 +4070,13 @@
       "went_on": "已朝目标继续",
       "went_on_turn": "已朝目标继续，第 {n} / {total} 轮",
       "ended": "目标已结束",
-      "undo": "撤销"
+      "undo": "撤销",
+      "limits": "限制",
+      "sum_turns": "{n} 轮",
+      "sum_minutes": "{n} 分钟",
+      "sum_usd": "{n} USD",
+      "sum_helpers": "{n} 个助手",
+      "no_limit": "不限"
     },
     "init": {
       "couldnt_show": "无法显示{what}",
@@ -4468,13 +4419,14 @@
       "retry": "重试",
       "start_anyway": "仍然开始",
       "waits": "现在发送的消息会等到就绪后再处理。",
-      "waits_failed": "重试会运行失败的步骤及其后续步骤。仍然开始会让智能体在缺少它的情况下开始。",
       "retry_failed": "无法重试",
       "start_failed": "无法启动智能体",
       "update": "这个对话所在设备上的 Wavex 版本太旧。请在那台设备上更新。",
       "skipped": "已就绪。跳过了 {n} 个步骤",
       "step_skipped": "{step}：已跳过",
-      "close_skipped": "关闭"
+      "close_skipped": "关闭",
+      "retry_tip": "运行失败的步骤及其后续步骤",
+      "start_tip": "智能体在缺少它的情况下开始"
     },
     "rewind": {
       "stops": "会先停止正在进行的回复。",
@@ -4508,7 +4460,6 @@
       "as_new": "作为新消息发送",
       "remove_file": "移除 {name}",
       "field": "你的消息",
-      "keys": "Enter 发送 · Esc 取消",
       "send": "发送",
       "edited": "已编辑。",
       "see_before": "查看之前的样子",
@@ -4566,7 +4517,7 @@
     "escape_hint": "按 Escape 前往文件所在的标签页",
     "nothing": {
       "title": "没有打开的项目",
-      "body": "打开会话以使用其面板。"
+      "body": "打开对话以使用其面板。"
     },
     "close_question": {
       "title": "关闭此标签页？",
@@ -4574,8 +4525,8 @@
       "unsaved": "“{title}”有未保存的更改。关闭标签页会舍弃这些更改。"
     },
     "terminal": {
-      "no_session": "此标签页没有可供运行的会话。",
-      "offline": "Wavex 暂时无法连接到此会话的设备。",
+      "no_session": "此标签页没有可供运行的对话。",
+      "offline": "Wavex 暂时无法连接到此对话的设备。",
       "update": "更新 Wavex 以在此使用终端。",
       "action_starting": "正在启动 {name}…",
       "action_then": "准备好后将运行 {name}。",
@@ -4714,7 +4665,7 @@
       "credentials": "请使用不含用户名或密码的地址。"
     },
     "home": {
-      "label": "会话主页",
+      "label": "对话主页",
       "this_chat": "此对话",
       "key_device": "设备",
       "key_project": "项目",
@@ -4783,9 +4734,8 @@
       "commands_one": "1 条命令",
       "commands_n": "{n} 条命令",
       "title_dialog": "工作树环境",
-      "lead": "此项目的每个新工作树在智能体开始前会先获得这些：先是文件，然后是项目的设置命令，再是下面的命令。",
       "files": "要复制的文件",
-      "private": "这些文件只留在这台电脑上。它们直接复制到每个新工作树中；Wavex 从不显示、发送或同步其中的内容。",
+      "private": "它们只留在这台电脑上，从不显示或同步。",
       "looking": "正在查找 git 忽略的 .env 文件…",
       "look_failed": "无法查找 .env 文件。你仍可以自己添加路径。",
       "none_found": "此项目中没有 git 忽略的 .env 文件。可在下方添加路径。",
@@ -4816,15 +4766,18 @@
       "wrong_port": "端口须在 1 到 65535 之间。",
       "wrong_text": "请填写该行包含的内容。",
       "add_command": "添加命令",
-      "wait": "等待全部就绪",
-      "wait_hint": "命令就绪后智能体才开始。在此之前发送的消息会等待。",
+      "wait": "全部就绪后再启动智能体",
       "timeout": "时间上限",
       "minutes": "分钟",
       "saving": "正在保存…",
       "unread": "无法读取环境",
       "retry": "重试",
       "update": "这台电脑上的 Wavex 版本太旧，无法准备工作树。请在那台电脑上更新。",
-      "offline": "项目所在的电脑离线。"
+      "offline": "项目所在的电脑离线。",
+      "sum_exit": "结束即就绪",
+      "sum_port": "端口 {port}",
+      "sum_output": "输出“{text}”",
+      "sum_none": "不等待"
     }
   },
   "files": {
@@ -4841,7 +4794,7 @@
     },
     "unreachable": {
       "title": "无法连接到这些文件",
-      "body": "运行此会话的设备没有响应。"
+      "body": "运行此对话的设备没有响应。"
     },
     "unreadable": {
       "title": "无法读取这些文件",
@@ -4849,14 +4802,14 @@
     },
     "none": {
       "title": "这里没有文件",
-      "body": "打开项目中的会话以查看其文件。"
+      "body": "打开项目中的对话以查看其文件。"
     },
     "broken": {
       "title": "文件未能载入",
       "body": "修复后再次保存文件，即可在此恢复原状。"
     },
     "workspace": {
-      "offline": "Wavex 暂时无法连接到此会话的设备。",
+      "offline": "Wavex 暂时无法连接到此对话的设备。",
       "unreadable_text": "这不是 Wavex 可读取的文本。",
       "not_remade": "无法重新创建 {name}",
       "not_saved": "无法保存 {name}",
@@ -5136,7 +5089,6 @@
     },
     "page": {
       "title": "插件",
-      "description": "插件在你每台电脑上为 Wavex 添加的功能，以及为智能体提供的工具。",
       "search": "搜索插件",
       "tabs": "插件",
       "installed": "已安装",
@@ -5303,7 +5255,6 @@
   "templates": {
     "page": {
       "title": "模板",
-      "description": "Wavex 的完整界面。模板未包含的部分使用默认界面。",
       "search": "搜索模板",
       "tabs": "模板",
       "installed": "已安装",
@@ -5402,7 +5353,6 @@
   "themes": {
     "page": {
       "title": "主题",
-      "description": "Wavex 的配色。你的主题可与任何模板搭配使用。",
       "search": "搜索主题",
       "tabs": "主题",
       "all": "全部",
@@ -5543,7 +5493,6 @@
     "nav": {
       "tasks": "任务",
       "tasks_line": "交给智能体的每个任务，按进展排列。",
-      "needs_line": "你的对话和智能体在问你的事、出错的和已完成的。",
       "devices_line": "你的智能体在哪里安家、在哪里运行。",
       "back_to_office": "返回概览",
       "empty": "还没有智能体。",
@@ -5766,9 +5715,8 @@
       "device": "Runs on",
       "instructions": "Instructions",
       "instructions_placeholder": "Who it is and how it should work.",
-      "instructions_hint": "Longer knowledge belongs in files in its folder.",
       "chief": "Chief",
-      "chief_hint": "The chief can create agents and hand tasks to any of them. There is one: making this agent the chief unmakes the other.",
+      "chief_hint": "可以创建智能体并给它们分派任务。只能有一个。",
       "integrations": "May work in",
       "integrations_hint": "It reads there on its own. Anything that changes something asks you first.",
       "integration_unconnected": "Not connected yet: connect it in Settings, under Integrations.",
@@ -5797,15 +5745,12 @@
       "access": "May do without asking",
       "access_hint": "Applies to chats it starts from now on.",
       "access_unset": "Choose a model to set this.",
-      "voice_hint": "The voice it speaks with on a call. Default is the one from Settings.",
       "more": "More options",
       "less": "Fewer options",
       "integrations_sandbox": "已连接的账户暂时无法在 Box 中使用：在其中运行的智能体无法访问它们。你在这里允许的内容将在可用后生效。"
     },
     "routines": {
-      "hint": "例行任务会按计划给这个智能体发送提示，无需有人发起。",
       "new": "新建例行任务",
-      "on": "开启",
       "empty_title": "还没有例行任务",
       "empty_body": "给这个智能体安排定期的工作：每天早上一份总结，每小时一次检查。",
       "unread_title": "无法读取它的例行任务",
@@ -5992,7 +5937,6 @@
         },
         "skipped_one": "已跳过：{why}",
         "skipped_n": "已跳过 {n} 次：{why}",
-        "open_chat": "打开聊天",
         "open_event": "在 GitHub 上打开",
         "older": "显示更早的",
         "older_failed": "无法载入更早的运行",
@@ -6001,20 +5945,24 @@
         "empty_title": "还没有运行",
         "empty_body": "每次运行都会显示在这里：由什么触发、何时、结果如何。"
       },
-      "hint_github": "例程会按计划或在 GitHub 上发生某事时向这个智能体发送提示，无需有人发起。",
       "overview": {
         "title": "例行任务",
-        "line": "你的智能体在各台设备上自行完成的事。",
         "empty": "还没有智能体设置例行任务。",
-        "failed": "{n, plural, other {上次失败 · #}}",
-        "skipped": "{n, plural, other {上次跳过 · #}}",
-        "rest": "{n, plural, other {例行任务 · #}}",
         "last": "上次 {time}：{result}",
         "edit": "编辑 {title}",
         "for_whom": "为哪个智能体",
         "unread": "无法读取 {names} 的例行任务。它们的设备可能处于离线状态。",
         "unread_all": "你的智能体所在的设备都没有响应。等它们上线后再试。"
-      }
+      },
+      "in": "{t}后",
+      "ago": "{t}前",
+      "on_github": "GitHub 上的 {repo}",
+      "state": {
+        "couldnt": "无法运行",
+        "skipped": "已跳过"
+      },
+      "pause": "暂停",
+      "resume": "恢复"
     },
     "requests": {
       "a_chat": "一个对话",
@@ -6436,7 +6384,8 @@
       "open_to_answer": "打开对话以回答。",
       "offline": "{device} 已离线。它恢复在线后会收到你的回答。",
       "offline_unnamed": "此对话所在的设备已离线。它恢复在线后会收到你的回答。",
-      "from_chat": "对话"
+      "from_chat": "对话",
+      "offline_short": "离线"
     }
   },
   "dock": {
@@ -6528,14 +6477,12 @@
     "unknown": "未知",
     "limits": {
       "title": "套餐额度",
-      "line": "每个套餐已用多少，以及各个时间窗口何时重置。",
       "manage": "管理提供方",
       "credit": "额度",
       "session": "会话",
       "week": "本周",
       "resets_now": "正在重置",
       "resets_in_minutes": "{n, plural, other {# 分钟后重置}}",
-      "resets_in_hours": "{n, plural, other {# 小时后重置，{at}}}",
       "resets_on": "{when} 重置",
       "at_limit": "已达上限",
       "almost": "即将达到上限",

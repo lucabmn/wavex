@@ -72,9 +72,9 @@ local function row(on_open: (chat: string) -> ())
 			local card = now:get()
 			return if card.main then `{card.agent.name} · {ui.t("agents.inbox.main"):get()}` else card.agent.name
 		end
-		local function face(): Node
+		local function face(size: number?): Node
 			return parts.Face {
-				size = 32,
+				size = size or 32,
 				mood = false,
 				agent = function(): roster.Agent?
 					return now:get().agent
@@ -86,7 +86,7 @@ local function row(on_open: (chat: string) -> ())
 			return if now:get().chat.status == "input" and answer.answerable(id) then "ask" else "card"
 		end, {
 			ask = function(): Node
-				return answer.Card { chat = id, from = from, face = face(), on_open = on_open, max_w = WIDE }
+				return answer.Card { chat = id, from = from, face = face(20), on_open = on_open, max_w = WIDE }
 			end,
 			card = function(): Node
 				return card_of(id, now, from, face, on_open)

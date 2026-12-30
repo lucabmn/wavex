@@ -65,7 +65,7 @@ function M.when_words(at: number, now: number): string
 	return if at - now < 22 * 3600 then locale.clock(at) else `{locale.weekday(at)} {locale.clock(at)}`
 end
 
--- Under the heading: when the account resets, or when the chat goes on.
+-- Under the heading: how long until the account resets (its clock time is in "Wait until …" below), or when the chat goes on.
 function M.reset_words(l: limits.ChatLimit, now: number): string
 	if l.state == "waiting" then
 		local until_at = seconds(l.wait_until) or seconds(l.resets_at)
@@ -76,7 +76,7 @@ function M.reset_words(l: limits.ChatLimit, now: number): string
 	end
 	local resets = seconds(l.resets_at)
 	if resets then
-		return ui.t("chat.limit.resets_at", { when = M.when_words(resets, now), left = M.left_words(resets, now) }):get()
+		return ui.t("chat.limit.resets_in", { left = M.left_words(resets, now) }):get()
 	end
 	return ui.t("chat.limit.resets_unknown"):get()
 end
@@ -239,10 +239,12 @@ local function way_row(w: Way, i: number, held: () -> boolean, take: (id: string
 		px = "$space.2",
 		py = "$wavex.space.tight",
 		gap = "$space.2",
-		items = if w.detail then "start" else "center",
+		items = "center",
 		rounded = "$wavex.composer.option.radius",
 		role = "button",
 		label = w.label,
+		-- One line a way: what it does beyond its words is in its tooltip.
+		tooltip = w.detail,
 		focusable = true,
 		cursor = function(): string
 			return if held() then "default" else "pointer"
@@ -272,14 +274,7 @@ local function way_row(w: Way, i: number, held: () -> boolean, take: (id: string
 			return false
 		end,
 		if i <= 9 then key(i) else ui.div { w = "$wavex.composer.option.key", shrink = 0 },
-		ui.column {
-			grow = 1,
-			min_w = 0,
-			ui.text { w.label, wrap = true, literal = true, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary" },
-			if w.detail
-				then ui.text { w.detail, wrap = true, literal = true, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary" }
-				else nil,
-		},
+		ui.text { w.label, wrap = true, literal = true, grow = 1, min_w = 0, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary" },
 	}
 end
 

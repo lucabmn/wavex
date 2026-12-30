@@ -1195,6 +1195,7 @@ local function form_dialog(): Node
 					tone = "ghost",
 					size = "sm",
 					self = "start",
+					flush = "start",
 					on_click = function()
 						form_own_client:set(true)
 					end,
@@ -1789,7 +1790,7 @@ local ServiceCard = ui.component(function(props: { now: State<Service> }): Node
 			ds.Settings.Rule(),
 			ds.Settings.Row {
 				label = ui.t("settings.mcp.row.add_account"),
-				lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
+				lead = ds.Settings.AddLead(),
 				on_click = function()
 					local s = head()
 					if s then
@@ -2030,8 +2031,8 @@ function M.view(): Node
 					end, ds.Settings.Rule()),
 					ds.Settings.Row {
 						label = ui.t("settings.mcp.add.custom"),
-						description = ui.t("settings.mcp.add.custom_description"),
-						lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
+						tip = ui.t("settings.mcp.add.custom_description"),
+						lead = ds.Settings.AddLead(),
 						on_click = open_add,
 					},
 				},

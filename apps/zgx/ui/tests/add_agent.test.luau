@@ -41,7 +41,6 @@ test("Add an agent: a row on Providers, the registry listed, the built-in ones s
 	app:click(`{NAV} >> role:tab "Providers"`)
 	app:frames(30)
 	expect(shows(app, "Add another agent")).to_be(true)
-	expect(shows(app, "4 more agents in the ACP registry.")).to_be(true)
 	app:click(`{PAGE} >> "Add another agent"`)
 	app:frames(40)
 	expect(shows(app, "Add an agent")).to_be(true)
@@ -54,7 +53,7 @@ test("Add an agent: a row on Providers, the registry listed, the built-in ones s
 	expect(shows(app, "Every agent that speaks")).to_be(true)
 	app:click(`{PAGE} >> "Providers"`)
 	app:frames(40)
-	expect(shows(app, "Your agents") or shows(app, "More agents")).to_be(true)
+	expect(shows(app, "Your agents") or shows(app, "Add another agent")).to_be(true)
 	expect(shows(app, "Every agent that speaks")).to_be(false)
 end)
 

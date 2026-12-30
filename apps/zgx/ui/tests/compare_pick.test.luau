@@ -80,7 +80,10 @@ test("compare: with several ticked, a line over the composer names them, and Bac
 	local app = open("three")
 	expect(app:has(CHIP)).to_be(true)
 	expect(app:text("#compare-chip-words")).to_be("On Claude Opus 5.5, GPT 6.3, Composer 2")
-	expect(app:text("#compare-chip-note")).to_be("Each works in its own copy of the project.")
+	-- One line: that each works in its own copy is in the tooltip.
+	expect(app:has("#compare-chip-note")).to_be(false)
+	app:hover("#compare-chip-words")
+	expect(app:wait('"Each works in its own copy of the project."', { timeout_ms = 5000 })).to_be(true)
 	app:click(`{CHIP} >> role:button "Back to one model"`)
 	app:frames(30)
 	expect(app:has(CHIP)).to_be(false)

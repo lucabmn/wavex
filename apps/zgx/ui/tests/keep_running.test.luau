@@ -29,7 +29,8 @@ test("on until turned off, and the row says what quitting does", function()
 	local switch = `{PAGE} >> role:switch "{LABEL}"`
 	expect(asked(app, "settings.engine:GetBackgroundSettings")).to_be(true)
 	expect(app:tree(switch)).never.to_contain("unchecked")
-	expect(shows(app, PAGE, "Chats keep working, and other devices can reach them.")).to_be(true)
+	-- On, the usual state: no line under the row.
+	expect(shows(app, PAGE, "When you quit, Wavex stops once its chats are done.")).to_be(false)
 	app:click(switch)
 	app:frames(10)
 	expect(asked(app, "settings.engine:SetBackgroundSettings")).to_be(true)

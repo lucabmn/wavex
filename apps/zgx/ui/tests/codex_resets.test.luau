@@ -61,8 +61,11 @@ test("Codex resets: a Codex account at its limit shows its banked resets and Use
 	local app = open()
 	expect(shows(app, PAGE, "2 resets banked")).to_be(true)
 	local until_at = clock(os.time() + 2 * 3600)
-	expect(app:has(`{PAGE} >> "One starts the session and week over now, instead of waiting until {until_at}."`)).to_be(true)
+	-- One line: what a reset does now is on the button's hover.
+	expect(app:has(`{PAGE} >> "One starts the session and week over now, instead of waiting until {until_at}."`)).to_be(false)
 	expect(app:has(`{PAGE} >> role:button "Use a reset"`)).to_be(true)
+	app:hover(`{PAGE} >> role:button "Use a reset"`)
+	expect(app:wait(`"One starts the session and week over now, instead of waiting until {until_at}."`, { timeout_ms = 5000 })).to_be(true)
 	local rows = 0
 	for _ in app:tree(PAGE):gmatch("resets? banked") do
 		rows += 1
@@ -97,7 +100,7 @@ test("Codex resets: the dialog lists the soonest first, chosen and focused; Use 
 	settle(app)
 	expect(shows(app, PAGE, "Plus · Limits reset just now")).to_be(true)
 	expect(shows(app, PAGE, "1 reset banked")).to_be(true)
-	expect(shows(app, PAGE, "Kept for the next time a limit is hit.")).to_be(true)
+	expect(shows(app, PAGE, "Kept for the next time a limit is hit.")).to_be(false)
 	expect(app:has(`{PAGE} >> role:button "Use a reset"`)).to_be(false)
 	expect(node(app, PAGE, "text", "ada@example.com")).to_be(email)
 	expect(node(app, PAGE, "switch", "Codex on")).to_be(switch)

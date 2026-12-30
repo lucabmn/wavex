@@ -258,24 +258,23 @@ function M.Chip(p: Props): Node
 						id = "compare-chip-words",
 						literal = true,
 						truncate = true,
+						-- That each works in its own copy the picking dialog said; here it's in the tooltip.
+						tooltip = ui.t("chat.compare.pick.copies"):get(),
 						text_size = "$font.size.md",
 						line_height = "$font.line.md",
 						color = "$text.primary",
 					},
-					ui.text {
-						function(): string
-							local f = M.failed:get()
-							return if f ~= "" then ui.t("chat.compare.pick.couldnt_start"):get() else ui.t("chat.compare.pick.copies"):get()
-						end,
+					-- A second line only when the comparison couldn't start.
+					ui.show(function(): boolean
+						return M.failed:get() ~= ""
+					end, ui.text {
+						ui.t("chat.compare.pick.couldnt_start"),
 						id = "compare-chip-note",
-						literal = true,
 						wrap = true,
 						text_size = "$font.size.sm",
 						line_height = "$font.line.sm",
-						color = function(): string
-							return if M.failed:get() ~= "" then "$danger" else "$text.secondary"
-						end,
-					},
+						color = "$danger",
+					}),
 				},
 				ds.Button {
 					ui.t("chat.compare.pick.change"),

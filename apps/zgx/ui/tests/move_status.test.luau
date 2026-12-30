@@ -78,7 +78,7 @@ end)
 
 test("move chat: a failure's reasons say what to do instead of the device's raw words", function()
 	local app = open("failed_reasons")
-	expect(app:text("#chat-move-detail")).to_be("Studio has no room left for the project. Free some space there, then check again. Everything here is as it was.")
+	expect(app:text("#chat-move-detail")).to_be("Studio has no room left for the project. Free some space there. Everything here is as it was.")
 end)
 
 test("move chat: a failed move put away stays away", function()

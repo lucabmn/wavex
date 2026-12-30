@@ -38,7 +38,7 @@ test("voice call: a call's card says its state and the last words", function()
 
 	call(app, ACTIVE)
 	expect(shows(app, "Listening")).to_be(true)
-	expect(shows(app, "Ask about your sessions")).to_be(true)
+	expect(shows(app, "Ask about your chats")).to_be(true)
 
 	local speaking = table.clone(ACTIVE)
 	speaking.orb, speaking.speaking, speaking.caption, speaking.serial = "speaking", true, "Two sessions are still running.", 3
@@ -160,7 +160,7 @@ test("voice call: a call with an agent is that agent's, from the sidebar's foot 
 
 	call(app, with("ada", 2))
 	expect(shows(app, "Ask Ada how its work stands, or hand it something new.")).to_be(true)
-	expect(shows(app, "Ask about your sessions")).to_be(false)
+	expect(shows(app, "Ask about your chats")).to_be(false)
 
 	-- What is said is hers, and so is the answer she waits for.
 	call(app, with("ada", 3, { orb = "speaking", speaking = true, caption = "Scout is still reading the report." }))

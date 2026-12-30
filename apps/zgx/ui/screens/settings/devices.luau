@@ -359,7 +359,6 @@ function M.view(): Node
 		items = "center",
 		ds.Settings.Page {
 			title = ui.t("settings.devices.title"),
-			description = ui.t("settings.devices.description"),
 			search.anchor(
 				"devices",
 				ds.Settings.Section {

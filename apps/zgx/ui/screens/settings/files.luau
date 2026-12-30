@@ -23,7 +23,6 @@ end
 function M.view(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.files.title"),
-		description = ui.t("settings.files.description"),
 		ds.Settings.Section {
 			title = ui.t("settings.files.editor"),
 			ds.Settings.Group {
@@ -31,7 +30,7 @@ function M.view(): Node
 					w_full = true,
 					row("autosave", {
 						label = ui.t("settings.files.autosave.label"),
-						description = ui.t("settings.files.autosave.description"),
+						tip = ui.t("settings.files.autosave.description"),
 						control = ds.Switch { value = prefs.autosave, label = ui.t("settings.files.autosave.label") },
 					}),
 					ui.show(function(): boolean
@@ -41,7 +40,7 @@ function M.view(): Node
 						ds.Settings.Rule(),
 						row("autosave_delay", {
 							label = ui.t("settings.files.autosave_delay.label"),
-							description = ui.t("settings.files.autosave_delay.description"),
+							tip = ui.t("settings.files.autosave_delay.description"),
 							control = ds.Select {
 								value = prefs.autosave_delay,
 								name = ui.t("settings.files.autosave_delay.label"),
@@ -52,7 +51,7 @@ function M.view(): Node
 				},
 				row("word_wrap", {
 					label = ui.t("settings.files.word_wrap.label"),
-					description = ui.t("settings.files.word_wrap.description", { key = ui.shortcut_text("alt+z") }),
+					tip = ui.t("settings.files.word_wrap.description", { key = ui.shortcut_text("alt+z") }),
 					control = ds.Switch { value = prefs.word_wrap, label = ui.t("settings.files.word_wrap.label") },
 				}),
 			},
@@ -62,7 +61,7 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("show_all", {
 					label = ui.t("settings.files.show_all.label"),
-					description = ui.t("settings.files.show_all.description"),
+					tip = ui.t("settings.files.show_all.description"),
 					control = ds.Switch { value = prefs.show_all_files, label = ui.t("settings.files.show_all.label") },
 				}),
 			},

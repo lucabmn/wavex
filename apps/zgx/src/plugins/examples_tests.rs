@@ -977,7 +977,8 @@ fn github_s_viewer_shows_the_pull_request_s_header_and_description() {
     app.click("#github-pr-checks >> role:button \"Checks: 1 of 3 passed, Tests failed\"");
     app.frames(5);
     let tree = app.tree();
-    for text in ["Tests", "Failure", "Lint", "In progress", "Build", "Passed"] {
+    // A check says a word only when it isn't passing; "Passed" is the symbol's name.
+    for text in ["Tests", "Failed", "Lint", "Running", "Build", "Passed"] {
         assert!(tree.contains(&format!("\"{text}\"")), "{text}: {tree}");
     }
     assert_eq!(app.error(), None);
@@ -1182,14 +1183,14 @@ fn github_s_viewer_merges_closes_and_reviews_a_pull_request() {
     app.frames(10);
     assert_eq!(app.error(), None);
     let tree = app.tree();
-    for text in ["\"Ready to merge\"", "\"Approved by theo, every check passed, no conflicts with", "\"Squash and merge\"", "\"Delete the branch after\"", "\"wavex/primitives goes from GitHub."] {
+    for text in ["\"Ready to merge\"", "\"Approved by theo, every check passed, no conflicts with", "\"Squash and merge\"", "\"Delete wavex/primitives after merging\""] {
         assert!(tree.contains(text), "{text}: {tree}");
     }
     // The other ways in sit in the merge button's menu, each with what it does.
     app.click("#github-pr-merge >> role:button \"Merge options\"");
     app.frames(10);
     let tree = app.tree();
-    for text in ["\"Merge commit\"", "\"Rebase and merge\"", "\"The 3 commits become one on main"] {
+    for text in ["\"Merge commit\"", "\"Rebase and merge\"", "\"One commit on main\"", "\"Keeps all 3 commits\""] {
         assert!(tree.contains(text), "{text}: {tree}");
     }
     app.click("role:menuitemradio \"Squash and merge\"");
@@ -1224,7 +1225,7 @@ fn github_s_viewer_says_what_stands_in_a_merge_s_way_and_what_became_of_one() {
     let writer = json!({ "viewerPermission": "WRITE" });
     for (extra, said) in [
         (json!({ "state": "OPEN", "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY" }), "Conflicts with main"),
-        (json!({ "state": "OPEN", "mergeStateStatus": "BLOCKED", "reviewDecision": "CHANGES_REQUESTED" }), "Not yet"),
+        (json!({ "state": "OPEN", "mergeStateStatus": "BLOCKED", "reviewDecision": "CHANGES_REQUESTED" }), "Changes requested"),
         (json!({ "state": "OPEN", "mergeStateStatus": "BEHIND" }), "Update branch"),
         (json!({ "state": "OPEN", "isDraft": true, "mergeStateStatus": "DRAFT" }), "Ready for review"),
         (json!({ "state": "MERGED", "merged": true, "mergedBy": { "login": "priya" } }), "Merged #1264 into main"),
@@ -1579,7 +1580,7 @@ fn github_s_board_lists_a_project_s_pull_requests_by_filter_and_opens_one() {
     assert!(runs(&asked).iter().any(|r| ran(r, &["repo", "view"]) && r["cwd"] == "/work/atlas"), "{:?}", runs(&asked));
     assert!(runs(&asked).iter().any(|r| ran(r, &["search(", "repo:zeronsh/zgx", "author:@me"])), "{:?}", runs(&asked));
     let tree = app.tree();
-    for text in ["zeronsh/zgx", "Pull request 1, open", "Pull request 2, draft", "First fix", "Second draft", "ada · Approved · CI passed", "ada · Draft · CI passed", "2 of 3"] {
+    for text in ["zeronsh/zgx", "Pull request 1, open", "Pull request 2, draft", "First fix", "Second draft", "ada · Approved", "ada · Draft", "2 of 3"] {
         assert!(tree.contains(&format!("\"{text}\"")), "{text}: {tree}");
     }
     assert!(asked.borrow().iter().any(|(k, v)| k == "store_set" && v.contains("\"p1\"")), "{:?}", asked.borrow());

@@ -1105,24 +1105,35 @@ return function(wavex: any, Repo: any, words: any)
 						return wavex.s("history.base_tip", { base = (s and s.base) or "", ahead = (s and s.base_ahead) or 0, behind = (s and s.base_behind) or 0 })
 					end,
 				},
-				ui.text {
-					function(): string
-						local s = model.status:get()
-						return `↑{(s and s.base_ahead) or 0}`
-					end,
-					tabular = true,
-					text_size = "$font.size.sm",
-					color = "$accent",
-				},
-				ui.text {
-					function(): string
-						local s = model.status:get()
-						return `↓{(s and s.base_behind) or 0}`
-					end,
-					tabular = true,
-					text_size = "$font.size.sm",
-					color = "$warning",
-				},
+				-- A side with nothing to say stays out; the tooltip has both.
+				ui.show(function(): boolean
+					local s = model.status:get()
+					return ((s and s.base_ahead) or 0) > 0
+				end, function(): Node
+					return ui.text {
+						function(): string
+							local s = model.status:get()
+							return `↑{(s and s.base_ahead) or 0}`
+						end,
+						tabular = true,
+						text_size = "$font.size.sm",
+						color = "$accent",
+					}
+				end),
+				ui.show(function(): boolean
+					local s = model.status:get()
+					return ((s and s.base_behind) or 0) > 0
+				end, function(): Node
+					return ui.text {
+						function(): string
+							local s = model.status:get()
+							return `↓{(s and s.base_behind) or 0}`
+						end,
+						tabular = true,
+						text_size = "$font.size.sm",
+						color = "$warning",
+					}
+				end),
 			})
 		end
 		local function card(): Node

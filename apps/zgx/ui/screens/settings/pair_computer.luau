@@ -6,6 +6,10 @@ local roster = require("@account/roster")
 
 local M = {}
 
+local LINUX = "curl -fsS https://wavex.codes/install.sh | sh -s -- --pair"
+local WINDOWS = "& ([scriptblock]::Create((Invoke-RestMethod https://wavex.codes/pair.ps1)))"
+local EXISTING = "wavex pair"
+
 local function command_line(id: string, command: string, label: string): Node
 	local copied = ui.use_state(false)
 	return ui.row {
@@ -37,7 +41,26 @@ local function command_line(id: string, command: string, label: string): Node
 	}
 end
 
-function M.Dialog(open: State<boolean>, code: () -> string, words: () -> string): Node
+-- The long form, every command at once: kept for the Agents page until it takes the short one (WUENSCHE.md).
+local function big_code(code: () -> string): Node
+	return ui.row {
+		w_full = true,
+		justify = "center",
+		py = "$space.2",
+		ui.text {
+			code,
+			id = "server-code",
+			font = "$font.mono",
+			text_size = "$font.size.xxl",
+			line_height = "$font.line.xxl",
+			weight = "$font.weight.semibold",
+			color = "$text.primary",
+			literal = true,
+		},
+	}
+end
+
+local function full(open: State<boolean>, code: () -> string, words: () -> string): Node
 	return ds.Dialog {
 		open = open,
 		title = ui.t("agents.devices.servers.code_title"),
@@ -46,28 +69,70 @@ function M.Dialog(open: State<boolean>, code: () -> string, words: () -> string)
 		cancel = false,
 		confirm = { label = ui.t("agents.devices.servers.done") },
 		ds.Text { ui.t("settings.devices.pair_linux"), style = "caption", wrap = true },
-		command_line("server-install", "curl -fsS https://wavex.codes/install.sh | sh -s -- --pair", "settings.devices.copy_install"),
+		command_line("server-install", LINUX, "settings.devices.copy_install"),
 		ds.Text { ui.t("settings.devices.pair_windows"), style = "caption", wrap = true },
-		command_line("server-windows", "& ([scriptblock]::Create((Invoke-RestMethod https://wavex.codes/pair.ps1)))", "settings.devices.copy_windows"),
+		command_line("server-windows", WINDOWS, "settings.devices.copy_windows"),
 		ds.Text { ui.t("settings.devices.pair_existing"), style = "caption", wrap = true },
-		command_line("server-command", "wavex pair", "agents.devices.servers.copy"),
-		ui.row {
-			w_full = true,
-			justify = "center",
-			py = "$space.2",
-			ui.text {
-				code,
-				id = "server-code",
-				font = "$font.mono",
-				text_size = "$font.size.xxl",
-				line_height = "$font.line.xxl",
-				weight = "$font.weight.semibold",
-				color = "$text.primary",
-				literal = true,
-			},
-		},
+		command_line("server-command", EXISTING, "agents.devices.servers.copy"),
+		big_code(code),
 		ds.Text { words, id = "server-code-state", style = "caption", tone = "secondary", wrap = true, literal = true },
 	}
+end
+
+-- The short form: the code first, then the one command for the computer at hand, and one line on how long the code
+-- works and where to use it. Only "Already installed" says more, since the engine must be stopped first or pairing fails.
+local function short(open: State<boolean>, code: () -> string, words: () -> string): Node
+	local where = ui.use_state("linux")
+	ui.effect(function()
+		if open:get() then
+			where:set("linux")
+		end
+	end)
+	local function on(v: string): () -> boolean
+		return function(): boolean
+			return where:get() == v
+		end
+	end
+	return ds.Dialog {
+		open = open,
+		title = ui.t("agents.devices.servers.code_title"),
+		cancel = false,
+		confirm = { label = ui.t("agents.devices.servers.done") },
+		big_code(code),
+		ui.text {
+			words,
+			id = "server-code-state",
+			w_full = true,
+			align = "center",
+			text_size = "$font.size.sm",
+			line_height = "$font.line.sm",
+			color = "$text.secondary",
+			wrap = true,
+			literal = true,
+		},
+		ds.Segmented {
+			value = where,
+			label = ui.t("settings.devices.pair_where"),
+			fill = true,
+			options = {
+				{ value = "linux", label = ui.t("settings.devices.pair_linux_short") },
+				{ value = "windows", label = ui.t("settings.devices.pair_windows_short") },
+				{ value = "existing", label = ui.t("settings.devices.pair_existing_short") },
+			},
+		},
+		ui.show(on("linux"), command_line("server-install", LINUX, "settings.devices.copy_install")),
+		ui.show(on("windows"), command_line("server-windows", WINDOWS, "settings.devices.copy_windows")),
+		ui.show(on("existing"), ui.column {
+			w_full = true,
+			gap = "$space.2",
+			command_line("server-command", EXISTING, "agents.devices.servers.copy"),
+			ds.Text { ui.t("settings.devices.pair_stop_first"), style = "caption", tone = "secondary", wrap = true },
+		}),
+	}
+end
+
+function M.Dialog(open: State<boolean>, code: () -> string, words: () -> string, compact: boolean?): Node
+	return if compact then short(open, code, words) else full(open, code, words)
 end
 
 local function owner(): string?
@@ -167,7 +232,7 @@ function M.Section(): Node
 		elseif a.expires <= clock:get() then
 			return ui.t("agents.devices.servers.expired"):get()
 		end
-		return ui.t("agents.devices.servers.expires", { n = math.ceil((a.expires - clock:get()) / 60) }):get()
+		return ui.t("settings.devices.pair_expires", { n = math.ceil((a.expires - clock:get()) / 60) }):get()
 	end
 	return ui.show(function(): boolean
 		return owner() ~= nil
@@ -186,7 +251,7 @@ function M.Section(): Node
 				on_click = add,
 			},
 		},
-		M.Dialog(open, code, words),
+		M.Dialog(open, code, words, true),
 	})
 end
 

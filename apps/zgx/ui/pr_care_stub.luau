@@ -84,9 +84,7 @@ pull_requests.call = function(name: string, arg: any?): any
 			refuse_set:set(false)
 			return settled(nil, "refused")
 		end
-		local now = table.clone(autos:peek())
-		now[arg.project_id] = arg.auto
-		autos:set(now)
+		autos:set_key(arg.project_id, arg.auto)
 		return settled({ auto = arg.auto })
 	end
 	return settled(nil, "not supported")

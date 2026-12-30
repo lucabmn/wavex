@@ -973,8 +973,8 @@ return ui.component(function(props: Props): Node
 		rounded = trigger_props.rounded,
 		text_size = trigger_props.text_size,
 		weight = trigger_props.weight or "$font.weight.medium",
-		min_w = if field then ui.theme.get("wavex.select.min") :: number? else 0,
-		max_w = if field then ui.theme.get("wavex.select.max") :: number? else nil,
+		min_w = if field then "$wavex.select.min" else 0,
+		max_w = if field then "$wavex.select.max" else nil,
 		border = trigger_props.border,
 		border_color = if field
 			then function(): string

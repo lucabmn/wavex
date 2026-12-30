@@ -1,8 +1,10 @@
 # Wavex 4.0
 
-## Next release
+## 4.6.0
 
-Each of these needs the next release on the computer the chat or project runs on. Where a computer has an older one, Wavex doesn't offer the feature there.
+Each of these needs 4.6.0 or later on the computer the chat or project runs on. Where a computer has an older one, Wavex doesn't offer the feature there.
+
+**A calmer interface.** Settings, dialogs, pull requests and routines say less and line up better. Most explanations now sit in a tooltip on the setting they belong to, and settings search still finds them.
 
 **CLIProxyAPI hubs.** A hub you already run can now also run Claude Code and Codex chats, with the models it offers. Connect it in **Settings → Providers → CLIProxyAPI hubs**. A hub may run on another of your computers: Wavex goes there for it. Set a hub up on your other computers in one click, or take the one another computer has. Wavex starts no hub and never shows its keys.
 

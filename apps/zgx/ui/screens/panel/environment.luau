@@ -5,8 +5,8 @@
 local ds = require("@ds")
 local locale = require("@ds/locale")
 local PanelHome = require("@ds/panel_home")
-local Icon = require("@ds/icon")
-local field_label = require("@ds/field").label
+local control = require("@ds/control")
+local git = require("@ds/git")
 local env = require("@account/environment")
 
 local M = {}
@@ -20,6 +20,10 @@ local for_slot = ui.state("panel_environment_for", nil :: Context?)
 -- loading | ready | failed
 local phase = ui.state("panel_environment_phase", "loading")
 local why = ui.state("panel_environment_why", "")
+-- Whether what couldn't be read never will be here: this computer's Wavex is too old. Then there is nothing to try again or save.
+local too_old = ui.state("panel_environment_too_old", false)
+-- The commands folded out, by key: one just added, or opened by hand.
+local unfolded = ui.state("panel_environment_unfolded", {} :: { [string]: boolean })
 -- loading | ready | failed
 local looked = ui.state("panel_environment_looked", "loading")
 local files = ui.state("panel_environment_files", {} :: { File })
@@ -104,6 +108,7 @@ local function read(c: Context)
 		return mine ~= reading
 	end
 	phase:set("loading")
+	too_old:set(false)
 	looked:set("loading")
 	local copy: { string } = {}
 	local suggested: { env.Suggestion }? = nil
@@ -129,6 +134,8 @@ local function read(c: Context)
 			return
 		end
 		why:set(why_words(err))
+		local said = if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
+		too_old:set(said == "unsupported")
 		phase:set("failed")
 	end)
 	env.suggest(c.space, c.device):after(function(r: any)
@@ -158,6 +165,7 @@ function M.open(c: Context)
 	for_slot:set(c)
 	files:set({})
 	entries:set({})
+	unfolded:set({})
 	adding:set("")
 	add_wrong:set("")
 	problem:set(nil)
@@ -272,6 +280,11 @@ local function add_path()
 	add_wrong:set("")
 end
 
+-- A part of the dialog: its name, set apart from the fields' own labels.
+local function group_title(text: any): Node
+	return ds.Text { text, style = "body", weight = "$font.weight.medium", role = "heading" }
+end
+
 local function file_row(f: File, i: number): Node
 	local on = ui.state(`panel_environment_file_{f.path}`, f.on)
 	on:set(f.on)
@@ -307,16 +320,9 @@ local function files_part(): Node
 		id = "panel-environment-files",
 		w_full = true,
 		gap = "$space.2",
-		field_label(locale.t("panel.environment.files")),
-		-- Said before anything is ticked: what happens to these files, and what never does.
-		ui.row {
-			id = "panel-environment-private",
-			w_full = true,
-			gap = "$space.2",
-			items = "start",
-			ui.div { pt = 2, color = "$text.tertiary", Icon { name = "shield-check", size = 14 } },
-			ds.Text { locale.t("panel.environment.private"), style = "caption", tone = "secondary", wrap = true, grow = 1, min_w = 0 },
-		},
+		group_title(locale.t("panel.environment.files")),
+		-- Said before anything is ticked: these files stay here, and what never happens to them.
+		ds.Text { locale.t("panel.environment.private"), id = "panel-environment-private", style = "caption", tone = "secondary", wrap = true, w_full = true },
 		ui.presence(function(): string
 			local n = #files:get()
 			local l = looked:get()
@@ -360,7 +366,23 @@ local function files_part(): Node
 	}
 end
 
+-- Name, when ready, and port or line: three to a line across the large dialog's content (518 inside its edge), two gaps between.
+local THIRD = 167
+
 local READY_KEYS = { exit = "ready_exit", port = "ready_port", output = "ready_output", none = "ready_none" }
+
+-- How a command counts as ready, in a few words: "finishes", "port 5432", "prints 'ready in'".
+local function ready_words(f: Fields): string
+	local kind = f.kind:get()
+	if kind == "port" then
+		return locale.s("panel.environment.sum_port", { port = trim(f.port:get()) })
+	elseif kind == "output" then
+		return locale.s("panel.environment.sum_output", { text = trim(f.text:get()) })
+	elseif kind == "none" then
+		return locale.s("panel.environment.sum_none")
+	end
+	return locale.s("panel.environment.sum_exit")
+end
 
 local function entry_part(e: Entry, n: number): Node
 	local f = fields_of(e.key)
@@ -376,77 +398,149 @@ local function entry_part(e: Entry, n: number): Node
 			return if entry_wrong(e) == what then locale.s(`panel.environment.wrong_{what}`) else nil
 		end
 	end
+	-- Open while folded out by hand or just added, and while it lacks something after a save was tried.
+	local function is_open(): boolean
+		if unfolded:get()[e.key] then
+			return true
+		end
+		if tried:get() then
+			f.command:get()
+			f.port:get()
+			f.text:get()
+			f.kind:get()
+			return entry_wrong(e) ~= nil
+		end
+		return false
+	end
 	local options = {}
 	for _, k in env.READY do
 		table.insert(options, { value = k, label = locale.t(`panel.environment.{READY_KEYS[k]}`) })
 	end
+	local function name(): string
+		local t, c = trim(f.title:get()), trim(f.command:get())
+		return if t ~= "" then t elseif c ~= "" then c else locale.s("panel.environment.command_n", { n = n })
+	end
+	-- One line: its name, the command muted in mono, how it counts as ready; a press folds its fields out. The remove button ends on the dialog's right edge.
+	local head = ui.row {
+		w_full = true,
+		gap = "$space.2",
+		items = "center",
+		ui.button {
+			id = `panel-environment-entry-{n}-fold`,
+			grow = 1,
+			min_w = 0,
+			h = "$control.height",
+			gap = "$space.2",
+			items = "center",
+			px = 0,
+			rounded = "$radius.md",
+			bg = "transparent",
+			hover = { bg = "transparent", color = "$text.primary" },
+			cursor = "pointer",
+			focus = control.ring,
+			label = name,
+			expanded = is_open,
+			on_click = function()
+				unfolded:set_key({ e.key }, if is_open() then nil else true)
+			end,
+			git.chevron(function(): number
+				return git.fold_angle(is_open())
+			end),
+			ui.text { name, literal = true, truncate = true, shrink = 0, max_w = THIRD, text_size = "$font.size.md", color = "$text.primary" },
+			ui.text {
+				function(): string
+					return trim(f.command:get())
+				end,
+				literal = true,
+				truncate = true,
+				grow = 1,
+				min_w = 0,
+				font = "$font.mono",
+				text_size = "$font.size.sm",
+				color = "$text.tertiary",
+			},
+			ui.text { function(): string
+				return ready_words(f)
+			end, literal = true, shrink = 0, text_size = "$font.size.sm", color = "$text.secondary" },
+		},
+		ds.IconButton {
+			icon = "close",
+			tone = "quiet",
+			label = locale.s("panel.environment.remove_command", { n = n }),
+			tooltip = locale.s("panel.environment.remove_command", { n = n }),
+			on_click = function()
+				local list = table.clone(entries:peek())
+				for i, x in list do
+					if x.key == e.key then
+						table.remove(list, i)
+						break
+					end
+				end
+				entries:set(list)
+			end,
+		},
+	}
 	return ui.column {
 		id = `panel-environment-entry-{n}`,
 		w_full = true,
 		gap = "$space.3",
 		role = "group",
 		label = locale.t("panel.environment.command_n", { n = n }),
-		ui.row {
-			w_full = true,
-			gap = "$space.2",
-			items = "end",
-			ds.TextField {
-				value = f.title,
-				label = locale.t("panel.environment.title"),
-				placeholder = locale.t("panel.environment.title_placeholder"),
-				grow = 1,
-			},
-			ds.IconButton {
-				icon = "close",
-				label = locale.s("panel.environment.remove_command", { n = n }),
-				on_click = function()
-					local list = table.clone(entries:peek())
-					for i, x in list do
-						if x.key == e.key then
-							table.remove(list, i)
-							break
+		head,
+		ui.show(is_open, function(): Node
+			return ui.column {
+				id = `panel-environment-entry-{n}-fields`,
+				w_full = true,
+				gap = "$space.4",
+				pb = "$space.2",
+				ds.TextArea {
+					value = f.command,
+					label = locale.t("panel.environment.command"),
+					placeholder = locale.t("panel.environment.command_placeholder"),
+					rows = 1,
+					max_rows = 4,
+					w_full = true,
+					mono = true,
+					error = wrong("command"),
+				},
+				-- One line, never wrapped: the third field is the port or the line waited for, or nothing.
+				ui.row {
+					w_full = true,
+					gap = "$space.2",
+					items = "start",
+					ds.TextField {
+						value = f.title,
+						label = locale.t("panel.environment.title"),
+						placeholder = locale.t("panel.environment.title_placeholder"),
+						w = THIRD,
+					},
+					ds.Select { value = f.kind, label = locale.t("panel.environment.ready"), options = options, w = THIRD },
+					ui.presence(function(): string
+						return f.kind:get()
+					end, function(kind: string): Node
+						if kind == "port" then
+							return ds.TextField {
+								value = f.port,
+								label = locale.t("panel.environment.port"),
+								placeholder = "3000",
+								inputmode = "numeric",
+								w = THIRD,
+								error = wrong("port"),
+							}
+						elseif kind == "output" then
+							return ds.TextField {
+								value = f.text,
+								label = locale.t("panel.environment.output"),
+								placeholder = locale.t("panel.environment.output_placeholder"),
+								w = THIRD,
+								error = wrong("text"),
+							}
 						end
-					end
-					entries:set(list)
-				end,
-			},
-		},
-		ds.TextArea {
-			value = f.command,
-			label = locale.t("panel.environment.command"),
-			placeholder = locale.t("panel.environment.command_placeholder"),
-			rows = 1,
-			max_rows = 4,
-			w_full = true,
-			font = "$font.mono",
-			error = wrong("command"),
-		},
-		ui.row {
-			w_full = true,
-			gap = "$space.2",
-			items = "start",
-			flex_wrap = true,
-			ds.Select { value = f.kind, label = locale.t("panel.environment.ready"), options = options, w = 200 },
-			ui.show(function(): boolean
-				return f.kind:get() == "port"
-			end, ds.TextField {
-				value = f.port,
-				label = locale.t("panel.environment.port"),
-				placeholder = "3000",
-				inputmode = "numeric",
-				w = 120,
-				error = wrong("port"),
-			}),
-			ui.show(function(): boolean
-				return f.kind:get() == "output"
-			end, ds.TextField {
-				value = f.text,
-				label = locale.t("panel.environment.output"),
-				placeholder = locale.t("panel.environment.output_placeholder"),
-				grow = 1,
-				error = wrong("text"),
-			}),
-		},
+						return ui.div {}
+					end, { shrink = 0 }),
+				},
+			}
+		end),
 	}
 end
 
@@ -454,13 +548,12 @@ local function startup_part(): Node
 	return ui.column {
 		id = "panel-environment-startup",
 		w_full = true,
-		gap = "$space.3",
-		ui.column {
-			w_full = true,
-			gap = "$wavex.space.tight",
-			field_label(locale.t("panel.environment.startup")),
-			ds.Text { locale.t("panel.environment.startup_hint"), style = "caption", tone = "tertiary", wrap = true },
-		},
+		gap = "$space.2",
+		role = "group",
+		label = locale.t("panel.environment.startup"),
+		-- How they run is read out, not shown: in order, a terminal each, stopping with the chat.
+		description = locale.s("panel.environment.startup_hint"),
+		group_title(locale.t("panel.environment.startup")),
 		-- The commands and the button that adds one are one column: with none yet, no empty row takes a gap.
 		ui.presence(function(): string
 			local keys = {}
@@ -472,69 +565,86 @@ local function startup_part(): Node
 			local rows: { Node } = {}
 			local list = entries:peek()
 			for i, e in list do
-				if i > 1 then
-					table.insert(rows, ds.Divider {})
-				end
 				table.insert(rows, entry_part(e, i))
 			end
 			if #list < env.MAX_STARTUP then
 				table.insert(rows, ui.row {
 					w_full = true,
+					pt = if #list > 0 then "$space.2" else nil,
 					ds.Button {
 						locale.t("panel.environment.add_command"),
 						tone = "secondary",
 						size = "sm",
 						on_click = function()
-							entries:push(new_entry(nil))
+							local added = new_entry(nil)
+							unfolded:set_key({ added.key }, true)
+							entries:push(added)
 						end,
 					},
 				})
 			end
-			return ui.column { w_full = true, gap = "$space.4", table.unpack(rows) }
+			return ui.column { w_full = true, gap = "$space.1", table.unpack(rows) }
 		end, { w_full = true }),
 	}
 end
 
+-- Waiting, and while it waits, for how long at most: one line, the limit at its right end.
 local function wait_part(): Node
-	return ui.column {
+	return ui.row {
 		id = "panel-environment-wait",
 		w_full = true,
+		h = "$control.height",
 		gap = "$space.3",
+		items = "center",
 		ds.Checkbox {
 			value = wait,
 			label = locale.t("panel.environment.wait"),
-			description = locale.t("panel.environment.wait_hint"),
 		},
-		ds.NumberStepper {
-			value = minutes,
-			min = 1,
-			max = 60,
-			label = locale.t("panel.environment.timeout"),
-			unit = locale.t("panel.environment.minutes"),
-		},
+		ui.div { grow = 1 },
+		ui.show(function(): boolean
+			return wait:get()
+		end, function(): Node
+			return ui.row {
+				gap = "$space.2",
+				items = "center",
+				shrink = 0,
+				ds.Text { locale.t("panel.environment.timeout"), style = "caption", tone = "secondary", aria_hidden = true },
+				ds.NumberStepper {
+					value = minutes,
+					min = 1,
+					max = 60,
+					name = locale.t("panel.environment.timeout"),
+					unit = locale.t("panel.environment.minutes"),
+				},
+			}
+		end),
 	}
 end
 
-local function dialog(): Node
+-- The dialog as it stands: editing, unreadable for now (try again), or never readable here (only close).
+local function dialog(kind: string): Node
+	local editing = kind == "edit"
 	return ds.Dialog {
 		open = open,
 		title = locale.t("panel.environment.title_dialog") :: any,
-		size = "md",
-		confirm = {
-			label = function(): string
-				return locale.s(if saving:get() then "panel.environment.saving" else "common.save")
-			end,
-			keep_open = true,
-			busy = function(): boolean
-				return saving:get()
-			end,
-			on_click = save,
-		},
+		size = "lg",
+		cancel = if editing then nil else locale.t("common.close") :: any,
+		confirm = if not editing
+			then nil
+			else {
+				label = function(): string
+					return locale.s(if saving:get() then "panel.environment.saving" else "common.save")
+				end,
+				keep_open = true,
+				busy = function(): boolean
+					return saving:get()
+				end,
+				on_click = save,
+			},
 		ui.column {
 			id = "panel-environment",
 			w_full = true,
-			gap = "$space.6",
-			ds.Text { locale.t("panel.environment.lead"), style = "caption", tone = "secondary", wrap = true },
+			gap = "$space.4",
 			ui.presence(function(): string
 				return phase:get()
 			end, function(p: string): Node
@@ -548,31 +658,40 @@ local function dialog(): Node
 						ds.SkeletonRow { title = 180, line = 160 },
 					}
 				elseif p == "failed" then
-					return ds.EmptyState {
-						icon = "danger-triangle",
-						title = locale.t("panel.environment.unread") :: any,
-						body = (function(): string
+					-- What went wrong and what to do, plainly: no box in the dialog.
+					return ui.column {
+						id = "panel-environment-unread",
+						w_full = true,
+						gap = "$space.1",
+						items = "start",
+						role = "alert",
+						ds.Text { locale.t("panel.environment.unread"), style = "body", weight = "$font.weight.medium" },
+						ds.Text { function(): string
 							return why:get()
-						end) :: any,
-						size = "sm",
-						action = {
-							label = locale.t("panel.environment.retry") :: any,
-							on_click = function()
-								local c = for_slot:peek()
-								if c then
-									read(c)
-								end
-							end,
-						},
+						end, style = "caption", tone = "secondary", wrap = true, literal = true },
+						if kind == "old"
+							then nil
+							else ui.div {
+								pt = "$space.2",
+								ds.Button {
+									locale.t("panel.environment.retry"),
+									tone = "secondary",
+									size = "sm",
+									on_click = function()
+										local c = for_slot:peek()
+										if c then
+											read(c)
+										end
+									end,
+								},
+							},
 					}
 				end
 				return ui.column {
 					w_full = true,
-					gap = "$space.6",
+					gap = "$space.5",
 					files_part(),
-					ds.Divider {},
 					startup_part(),
-					ds.Divider {},
 					wait_part(),
 				}
 			end, { w_full = true }),
@@ -652,7 +771,16 @@ function M.Row(props: { context: () -> Context? }): Node
 				end
 			end,
 		},
-		ui.div { hook = false, dialog() },
+		-- Rebuilt only when what it offers changes: editing, or a reading that failed (for now, or for good).
+		ui.div {
+			hook = false,
+			ui.presence(function(): string
+				if phase:get() ~= "failed" then
+					return "edit"
+				end
+				return if too_old:get() then "old" else "failed"
+			end, dialog),
+		},
 	})
 end
 

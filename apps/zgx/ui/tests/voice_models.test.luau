@@ -26,7 +26,7 @@ test("each model says its size and languages, the one in use marked", function()
 	expect(app:has(`{PAGE} >> role:button "Download"`)).to_be(true)
 	expect(shows(app, "Keep the model ready")).to_be(true)
 	expect(shows(app, "5 minutes")).to_be(true)
-	expect(shows(app, "Parakeet Ultra holds 1.1 GB of memory")).to_be(true)
+	expect(shows(app, "Holds 1.1 GB of memory while ready.")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 

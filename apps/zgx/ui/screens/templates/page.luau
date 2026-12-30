@@ -386,17 +386,32 @@ local function row(t: state.Template, _i: number, now: State<any>): Node
 			description = function(): string
 				return about(now:get())
 			end,
-			-- Author and version read as one quiet line, as on Plugins: the
-			-- version is a fact about the template, not a control.
-			byline = function(): string
-				local it: any = now:get()
-				local v = it.version
-				return if type(v) == "string" and v ~= "" then `{author(it)} · {v}` else author(it)
-			end,
 			lead = preview(t),
-			badge = ui.show(function(): boolean
-				return now:get().active == true
-			end, ds.Badge { ui.t("templates.page.in_use"), tone = "neutral", class = "template-in-use" }),
+			-- Author and version stand quiet on the name's line, as on Plugins:
+			-- two lines a row, not three.
+			badge = ui.row {
+				gap = "$space.2",
+				items = "center",
+				min_w = 0,
+				shrink = 1,
+				-- In use right after the name; the byline after it, cut first when room runs short.
+				ui.show(function(): boolean
+					return now:get().active == true
+				end, ds.Badge { ui.t("templates.page.in_use"), tone = "neutral", class = "template-in-use" }),
+				ui.text {
+					function(): string
+						local it: any = now:get()
+						local v = it.version
+						return if type(v) == "string" and v ~= "" then `{author(it)} · {v}` else author(it)
+					end,
+					truncate = true,
+					min_w = 0,
+					tabular = true,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = "$text.tertiary",
+				},
+			},
 			detail = function(): string?
 				local it: any = now:get()
 				return if it.builtin then nil else words.update(it)
@@ -513,7 +528,6 @@ function M.View(): Node
 	end
 	return ds.Settings.Catalog {
 		title = ui.t("templates.page.title"),
-		description = ui.t("templates.page.description"),
 		search = { value = query, placeholder = ui.t("templates.page.search") },
 		tabs = {
 			value = tab,

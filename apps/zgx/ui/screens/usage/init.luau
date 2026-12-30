@@ -34,7 +34,9 @@ local function updated_words(): string
 	elseif not at then
 		return ui.t("usage.head.line"):get()
 	end
-	return ui.t("usage.head.updated", { ago = locale.ago(model.clock:get() - at) }):get()
+	-- A fresh reading is what the page shows anyway: said once it is old.
+	local age = model.clock:get() - at
+	return if age >= limits.OLD then ui.t("usage.head.updated", { ago = locale.ago(age) }):get() else ""
 end
 
 local function refresh()
@@ -56,8 +58,11 @@ local function head(): Node
 			grow = 1,
 			min_w = 240,
 			gap = "$wavex.space.hair",
-			ds.Text { ui.t("usage.title") :: any, style = "heading", weight = "$font.weight.semibold", truncate = true, role = "heading" },
-			ds.Text { updated_words, id = "usage-updated", style = "caption", tone = "tertiary", literal = true, truncate = true },
+			-- A page's title, as on every page: 20.
+			ui.text { ui.t("usage.title") :: any, text_size = "$font.size.xl", line_height = "$font.line.xl", weight = "$font.weight.semibold", color = "$text.primary", truncate = true, role = "heading", heading = 1 },
+			ui.show(function(): boolean
+				return updated_words() ~= ""
+			end, ds.Text { updated_words, id = "usage-updated", style = "caption", tone = "tertiary", literal = true, truncate = true }),
 		},
 		ui.row {
 			shrink = 0,

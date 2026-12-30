@@ -307,6 +307,8 @@ function M.Line(p: Props): Node
 						size = "sm",
 						tone = "ghost",
 						shrink = 0,
+						-- Last on the line, its words end on the card's text edge.
+						flush = if failed or ready then nil else "end",
 						on_click = function()
 							unfolded:set_key(id, not open())
 						end,
@@ -321,6 +323,7 @@ function M.Line(p: Props): Node
 								id = "chat-environment-retry",
 								size = "sm",
 								tone = "secondary",
+								tooltip = ui.t("chat.environment.retry_tip"):get(),
 								busy = function(): boolean
 									return asking:get()[id] == "retry"
 								end,
@@ -333,6 +336,8 @@ function M.Line(p: Props): Node
 								id = "chat-environment-start",
 								size = "sm",
 								tone = "ghost",
+								flush = "end",
+								tooltip = ui.t("chat.environment.start_tip"):get(),
 								busy = function(): boolean
 									return asking:get()[id] == "startAnyway"
 								end,
@@ -374,8 +379,9 @@ function M.Line(p: Props): Node
 						end
 						return ui.column { w_full = true, table.unpack(rows) }
 					end, { w_full = true }),
-					if ready then nil else ds.Text {
-						ui.t(if failed then "chat.environment.waits_failed" else "chat.environment.waits"),
+					-- While it prepares, that what's sent waits; after a failure the buttons say in their tooltips what they do.
+					if ready or failed then nil else ds.Text {
+						ui.t("chat.environment.waits"),
 						style = "caption",
 						tone = "tertiary",
 						wrap = true,

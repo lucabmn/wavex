@@ -287,7 +287,7 @@ local function theme_rows(): Node
 		ds.Settings.Rule(),
 		row("themes", {
 			label = ui.t("settings.appearance.theme.more"),
-			description = ui.t("settings.appearance.theme.more_description"),
+			tip = ui.t("settings.appearance.theme.more_description"),
 			on_click = function()
 				route.settings("themes")
 			end,
@@ -306,12 +306,10 @@ end)
 function M.view(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.appearance.title"),
-		description = ui.t("settings.appearance.description"),
 		ds.Settings.Section {
 			ds.Settings.Group {
 				row("scheme", {
 					label = ui.t("settings.appearance.scheme.label"),
-					description = ui.t("settings.appearance.scheme.description"),
 					control = ds.Segmented {
 						value = appearance.scheme,
 						label = ui.t("settings.appearance.scheme.label"),
@@ -325,19 +323,20 @@ function M.view(): Node
 				theme_rows(),
 				row("accent", {
 					label = ui.t("settings.appearance.accent.label"),
-					description = function(): string
+					tip = function(): string
 						return ds.look.find(ds.look.accent:get()).label
 					end,
-					control = ds.AppearancePicker.Accents { value = ds.look.accent },
+					-- Each dot sits in a 24-px ring, 4 px in from its edge: the last dot ends where the switches end.
+					control = ui.row { mr = ui.raw(-4, "the last dot on the switches' edge, its ring past it"), ds.AppearancePicker.Accents { value = ds.look.accent } },
 				}),
 				row("glass", {
 					label = ui.t("settings.appearance.glass.label"),
-					description = ui.t("settings.appearance.glass.description"),
+					tip = ui.t("settings.appearance.glass.description"),
 					control = ds.Switch { value = material.frosted, label = ui.t("settings.appearance.glass.label") },
 				}),
 				row("accented", {
 					label = ui.t("settings.appearance.accented.label"),
-					description = ui.t("settings.appearance.accented.description"),
+					tip = ui.t("settings.appearance.accented.description"),
 					control = ds.Switch { value = ds.look.accented, label = ui.t("settings.appearance.accented.label") },
 				}),
 			},
@@ -347,12 +346,11 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("reduce_motion", {
 					label = ui.t("settings.appearance.reduce_motion.label"),
+					-- Said only when the computer's own setting holds it on.
 					description = function(): string
-						if prefers.reduced_motion:get() then
-							return ui.t("settings.appearance.reduce_motion.system_on"):get()
-						end
-						return ui.t("settings.appearance.reduce_motion.description"):get()
+						return if prefers.reduced_motion:get() then ui.t("settings.appearance.reduce_motion.system_on"):get() else ""
 					end,
+					tip = ui.t("settings.appearance.reduce_motion.description"),
 					control = ds.Switch { value = motion.reduce, label = ui.t("settings.appearance.reduce_motion.label") },
 				}),
 			},
@@ -362,12 +360,12 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("interface_font", {
 					label = ui.t("settings.appearance.interface_font.label"),
-					description = ui.t("settings.appearance.interface_font.description"),
+					tip = ui.t("settings.appearance.interface_font.description"),
 					control = font_picker("interface", ds.look.interface_font, ui.t("settings.appearance.interface_font.label")),
 				}),
 				row("text_size", {
 					label = ui.t("settings.appearance.text_size.label"),
-					description = ui.t("settings.appearance.text_size.description"),
+					tip = ui.t("settings.appearance.text_size.description"),
 					control = ds.Select {
 						value = ds.look.text_size,
 						name = ui.t("settings.appearance.text_size.label"),
@@ -382,12 +380,12 @@ function M.view(): Node
 				}),
 				row("code_font", {
 					label = ui.t("settings.appearance.code_font.label"),
-					description = ui.t("settings.appearance.code_font.description"),
+					tip = ui.t("settings.appearance.code_font.description"),
 					control = font_picker("code", ds.look.code_font, ui.t("settings.appearance.code_font.label")),
 				}),
 				row("code_font_size", {
 					label = ui.t("settings.appearance.code_font_size.label"),
-					description = ui.t("settings.appearance.code_font_size.description"),
+					tip = ui.t("settings.appearance.code_font_size.description"),
 					control = ds.Select {
 						value = prefs.code_font_size,
 						name = ui.t("settings.appearance.code_font_size.label"),
@@ -402,7 +400,7 @@ function M.view(): Node
 				}),
 				row("conversation_width", {
 					label = ui.t("settings.appearance.conversation_width.label"),
-					description = ui.t("settings.appearance.conversation_width.description"),
+					tip = ui.t("settings.appearance.conversation_width.description"),
 					control = ds.Slider {
 						value = prefs.conversation_width,
 						min = prefs.CONVERSATION_WIDTH.min,
@@ -416,7 +414,7 @@ function M.view(): Node
 				}),
 				row("render_math", {
 					label = ui.t("settings.appearance.render_math.label"),
-					description = ui.t("settings.appearance.render_math.description"),
+					tip = ui.t("settings.appearance.render_math.description"),
 					control = ds.Switch { value = math_.render, label = ui.t("settings.appearance.render_math.label") },
 				}),
 				row("math_font", {
@@ -438,7 +436,7 @@ function M.view(): Node
 				}),
 				row("math_size", {
 					label = ui.t("settings.appearance.math_size.label"),
-					description = ui.t("settings.appearance.math_size.description"),
+					tip = ui.t("settings.appearance.math_size.description"),
 					control = ds.Select {
 						value = math_.size,
 						name = ui.t("settings.appearance.math_size.label"),
@@ -458,7 +456,6 @@ function M.view(): Node
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.appearance.new_chat"),
-			description = ui.t("settings.appearance.new_chat_description"),
 			ui.column {
 				id = "appearance-new-chat",
 				w_full = true,
@@ -469,11 +466,7 @@ function M.view(): Node
 							label = ui.t("settings.appearance.wallpaper.label"),
 							description = function(): string
 								local p = appearance.provider:get()
-								if p then
-									return ui.t("settings.appearance.wallpaper.from_plugin", { name = p.name }):get()
-								end
-								local key = if appearance.wallpaper:get() == "image" then "image_description" else "none_description"
-								return ui.t(`settings.appearance.wallpaper.{key}`):get()
+								return if p then ui.t("settings.appearance.wallpaper.from_plugin", { name = p.name }):get() else ""
 							end,
 							control = ui.row {
 								gap = "$space.2",
@@ -562,7 +555,7 @@ function M.view(): Node
 							return appearance.provider:get() == nil and appearance.wallpaper:get() == "image"
 						end, row("effect", {
 							label = ui.t("settings.appearance.effect.label"),
-							description = function(): string
+							tip = function(): string
 								return ui.t(`settings.appearance.effect.{appearance.effect:get()}.description`):get()
 							end,
 							control = wallpaper.EffectSelect(appearance.effect),

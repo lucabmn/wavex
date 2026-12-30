@@ -1,6 +1,7 @@
 local locale = require("@self/locale")
 local Links = require("@ds/links")
 local Icon = require("@self/icon")
+local Tooltip = require("@self/tooltip")
 local Tile = require("@self/tile")
 local control = require("@self/control")
 local material = require("@self/material")
@@ -24,9 +25,9 @@ local ROW_CONTROL = 28
 
 -- What stands outside a card (a page's title, a group's heading, a note under
 -- it) starts on the card's own edge: one left edge for the page. Inside, a
--- row's words sit ROW_INSET in (its 16, past the card's 1 edge).
+-- row's words sit ROW_INSET in (its 12, past the card's 1 edge).
 M.TEXT_INSET = 0
-M.ROW_INSET = 17
+M.ROW_INSET = 13
 
 function M.inset(pad: number?): any
 	return ui.raw(math.max(0, M.TEXT_INSET - (pad or 0)), "the card's own edge")
@@ -45,6 +46,17 @@ export type PageProps = {
 
 local ASIDE = 180
 
+local function said(v: any): string
+	if type(v) == "function" then
+		return v() or ""
+	elseif type(v) == "string" then
+		return v
+	elseif v ~= nil then
+		return v:get() or ""
+	end
+	return ""
+end
+
 function M.Page(props: PageProps): Node
 	local children: { any } = {}
 	for _, c in ipairs(props :: any) do
@@ -53,6 +65,7 @@ function M.Page(props: PageProps): Node
 	local function top(): boolean
 		return control.value(props.aside_top) == true
 	end
+	-- Group to group 32; the title 24 over the first (a description 4 under it).
 	local groups = ui.column {
 		grow = 1,
 		min_w = 0,
@@ -89,11 +102,13 @@ function M.Page(props: PageProps): Node
 	return ui.column {
 		w_full = true,
 		max_w = ui.theme.get("wavex.settings.measure") :: number?,
-		gap = "$space.6",
+		gap = "$space.5",
+		-- A page's tools (a search, a button) stand on the title's line, with or
+		-- without a description under it: one place for them on every page.
 		ui.row {
 			px = M.inset(),
 			gap = "$space.3",
-			items = "end",
+			items = "start",
 			flex_wrap = true,
 			ui.column {
 				grow = 1,
@@ -101,18 +116,24 @@ function M.Page(props: PageProps): Node
 				min_w = MIN_TEXT,
 				gap = "$space.1",
 				ui.text { props.title, heading = 1, text_size = "$font.size.xl", line_height = "$font.line.xl", weight = "$font.weight.semibold", color = "$text.primary" },
-				if props.description
+				if type(props.description) == "function"
+					then ui.show(function(): boolean
+						return said(props.description) ~= ""
+					end, ui.text { props.description, text_size = "$font.size.md", line_height = 20, color = "$text.secondary", wrap = true })
+					elseif props.description
 					then ui.text { props.description, text_size = "$font.size.md", line_height = 20, color = "$text.secondary", wrap = true }
 					else nil,
 			},
-			if props.trail and props.trail_top
+			if props.trail
 				then ui.row {
 					self = "start",
+					shrink = 0,
 					min_h = ui.theme.get("font.line.xl") :: number?,
 					items = "center",
+					gap = "$space.2",
 					props.trail,
 				}
-				else props.trail,
+				else nil,
 		},
 		body,
 	}
@@ -146,6 +167,18 @@ function M.Section(props: SectionProps): Node
 		label = props.title,
 		head,
 		table.unpack(children),
+	}
+end
+
+-- The lead of an "add" row among rows with 32-px logos: the plus at the logos' left edge, its box as wide as theirs so
+-- the labels line up, and only as tall as the glyph so the row stays one line high.
+function M.AddLead(): Node
+	return ui.row {
+		w = 32,
+		shrink = 0,
+		items = "center",
+		color = "$text.secondary",
+		Icon { name = "plus", size = 16 },
 	}
 end
 
@@ -301,7 +334,7 @@ function M.truncated_row_h(lead: number?): number
 		return scaled[name] or (ui.theme.get(name) :: number?) or default
 	end
 	local words = token("font.line.md", 18) + token("wavex.space.hair", 2) + token("font.line.sm", 16)
-	return math.max(token("wavex.settings.row", 52), 2 * token("space.3", 12) + math.max(words, lead or 0))
+	return math.max(token("wavex.settings.row", 56), 2 * token("space.2", 8) + math.max(words, lead or 0))
 end
 
 export type RowProps = {
@@ -323,13 +356,36 @@ export type RowProps = {
 	byline: (string | Message | () -> string)?,
 	detail: (string | Message | () -> string?)?,
 	detail_action: Node?,
+	-- What the label leaves unsaid and is worth knowing, kept off the row: it
+	-- shows over the label and is read with it.
+	tip: (string | Message | () -> string)?,
+	fixed: boolean?,
 }
 
 function M.Row(props: RowProps): Node
+	-- A description given as a function may say nothing (an error that came
+	-- and went, a note only one state has): then the row is one line.
+	local function described(): boolean
+		return said(props.description) ~= ""
+	end
+	-- A virtual list's rows keep the line either way (fixed): the list is
+	-- told their heights before they are built.
+	local collapses = type(props.description) == "function" and not props.fixed
+	local function description(node: Node): Node
+		return if collapses then ui.show(described, node) else node
+	end
+	local tip = props.tip
 	local text = ui.column {
 		grow = 1,
 		min_w = 0,
 		gap = "$wavex.space.hair",
+		tooltip = if tip
+			then Tooltip {
+				function(): string
+					return said(tip)
+				end,
+			}
+			else nil,
 		ui.row {
 			gap = "$space.2",
 			items = "center",
@@ -371,17 +427,17 @@ function M.Row(props: RowProps): Node
 			then ui.text { props.byline, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary", wrap = true }
 			else nil,
 		if props.description and props.private_description
-			then PrivateText {
+			then description(PrivateText {
 				props.description,
 				truncate = props.truncate,
 				text_size = "$font.size.sm",
 				line_height = "$font.line.sm",
 				color = "$text.tertiary",
-			}
+			})
 			elseif props.description and props.truncate
-			then FadeText { props.description, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" }
+			then description(FadeText { props.description, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" })
 			elseif props.description
-			then ui.text { props.description, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary", wrap = true }
+			then description(ui.text { props.description, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary", wrap = true })
 			else nil,
 		if props.detail
 			then ui.show(function(): boolean
@@ -431,10 +487,20 @@ function M.Row(props: RowProps): Node
 	local function disabled(): boolean
 		return control.value(props.disabled) == true
 	end
+	-- One line stands 44, two 56, whatever is at the end (a switch, a select,
+	-- nothing): the rows of a card line up. Longer words grow the row.
+	local two = props.byline ~= nil or props.detail ~= nil or (props.description ~= nil and not collapses)
+	local min_h: any = if two then "$wavex.settings.row" else "$wavex.settings.line"
+	if not two and collapses then
+		min_h = function(): string
+			return if described() then "$wavex.settings.row" else "$wavex.settings.line"
+		end
+	end
 	local row: { [any]: any } = {
 		w_full = true,
-		px = "$space.4",
-		py = "$space.3",
+		min_h = if props.stacked then nil else min_h,
+		px = "$space.3",
+		py = if props.stacked then "$space.3" else "$space.2",
 		gap = if props.stacked then "$space.3" else "$space.4",
 		disabled = props.disabled,
 		opacity = if props.disabled
@@ -490,7 +556,13 @@ function M.Row(props: RowProps): Node
 				max_w = ui.theme.get("wavex.settings.control") :: number?,
 				items = "center",
 				justify = "end",
-				theme = { ["control.height"] = ROW_CONTROL },
+				-- A select given no width takes the settings' one: the selects
+				-- of a group begin and end on the same lines.
+				theme = {
+					["control.height"] = ROW_CONTROL,
+					["wavex.select.min"] = ui.theme.get("wavex.settings.select") :: number?,
+					["wavex.select.max"] = ui.theme.get("wavex.settings.select") :: number?,
+				},
 				trail,
 			})
 		end

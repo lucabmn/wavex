@@ -58,7 +58,7 @@ test("sessions group by when they last moved, today first", function()
 	expect(app:has(`{PAGE} >> "Borealis · devbox"`)).to_be(true)
 	expect(app:tree(row("Investigate memory spike"))).to_contain('"Atlas"')
 	expect(app:tree(row("Investigate memory spike"))).never.to_contain("cloud-")
-	expect(app:has(`{PAGE} >> "37 chats, hidden from the sidebar until unarchived."`)).to_be(true)
+	expect(app:has(`{PAGE} >> "37 chats"`)).to_be(true)
 end)
 
 test("the search narrows the rows, and says when nothing matches", function()
@@ -95,7 +95,7 @@ test("a row's corner restores it; the rest stay the same nodes", function()
 	expect(calls(app)).to_contain("unarchive:ar1")
 	expect(app:has(row("Port the sidebar fold"))).to_be(false)
 	expect(id_of(app, row("Fix flaky login test"))).to_be(other)
-	expect(app:has(`{PAGE} >> "36 chats, hidden from the sidebar until unarchived."`)).to_be(true)
+	expect(app:has(`{PAGE} >> "36 chats"`)).to_be(true)
 end)
 
 test("its menu opens it, restores it, or deletes it once asked", function()
@@ -178,7 +178,7 @@ end)
 test("nothing archived: a quiet empty page, no Delete all or search", function()
 	local app = open("archived_none")
 	expect(app:has(`#archived-empty >> "Nothing archived"`)).to_be(true)
-	expect(app:has(`{PAGE} >> "Hidden from the sidebar until unarchived."`)).to_be(true)
+	expect(app:has(`#archived-empty >> "Archive a chat from its menu in the sidebar."`)).to_be(true)
 	expect(app:has("#archived-delete-all")).to_be(false)
 	expect(app:has("#archived-search")).to_be(false)
 end)
@@ -227,7 +227,7 @@ end
 
 test("thousands archived: only the rows the page shows are built, to the very last", function()
 	local app = thousands()
-	expect(app:has(`{PAGE} >> "2037 chats, hidden from the sidebar until unarchived."`)).to_be(true)
+	expect(app:has(`{PAGE} >> "2037 chats"`)).to_be(true)
 	local most = 0
 	local y = 2000
 	while y < 130000 do
@@ -296,7 +296,7 @@ test("the header's words and the groups' names sit on the cards' edge", function
 	expect(wash.x).to_be(first.x)
 	expect(wash.w).to_be(first.w)
 	local initial = box(app, `{row("Port the sidebar fold")} >> "A"`)
-	expect(math.abs(initial.x + initial.w / 2 - (card.x + 17 + 14)) < 1).to_be(true)
+	expect(math.abs(initial.x + initial.w / 2 - (card.x + 13 + 14)) < 1).to_be(true)
 	local delete = box(app, "#archived-delete-all")
 	expect(math.abs((delete.y + delete.h / 2) - (title.y + title.h / 2)) < 2).to_be(true)
 	-- Its words, not its box, end on the card's edge (as `flush = "end"` puts them): the ghost reaches 10 past it.

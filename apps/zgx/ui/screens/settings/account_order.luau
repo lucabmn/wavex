@@ -50,8 +50,6 @@ function M.reorder(p: Props): (from: number, to: number) -> ()
 	end
 end
 
-local CHOICES = { ask = true, switch = true, wait = true }
-
 -- "At a limit", under the accounts.
 function M.Row(p: Props): Node
 	local function count(): number
@@ -74,11 +72,12 @@ function M.Row(p: Props): Node
 			ds.Settings.Row {
 				lead = ds.ProviderCard.disc(ds.Icon { name = "clock-circle", size = 16 }),
 				label = ui.t("settings.providers.limits.label"),
-				-- One sentence: what the choice does, and with more than one account, how to order them.
-				description = function(): string
-					local c = choice:get()
-					local said = if CHOICES[c] then c else "ask"
-					return ui.t(`settings.providers.limits.{said}_{if count() > 1 then "more" else "one"}`):get()
+				-- The choices say what they do. With more than one account, where the next one comes from: the order above, which a drag changes.
+				description = function(): string?
+					if count() > 1 and choice:get() ~= "wait" then
+						return ui.t("settings.providers.limits.order_hint"):get()
+					end
+					return nil
 				end,
 				control = ds.Select {
 					value = choice,

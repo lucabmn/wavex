@@ -404,8 +404,8 @@ mod tests {
     }
 
     const SWITCH: &str = "role:switch \"Start Wavex when you sign in\"";
-    const ON: &str = "Wavex starts in the background when you sign in to this computer, so your routines run without you opening it.";
-    const OFF: &str = "Routines run only while Wavex is running. After a restart they wait until you open it.";
+    // Said only while it is off: what waits then. The rest is its name's tooltip.
+    const OFF: &str = "Routines wait until you open Wavex.";
 
     #[test]
     fn settings_says_how_the_entry_stands_and_changes_it() {
@@ -420,7 +420,7 @@ mod tests {
         app.click(SWITCH);
         app.frames(10);
         assert_eq!(asked_of_the_host(&app).iter().filter(|call| *call == "autostart.set").count(), 1);
-        assert!(app.texts().iter().any(|t| t == ON), "{:?}", app.texts());
+        assert!(app.texts().iter().all(|t| t != OFF), "{:?}", app.texts());
         app.click(SWITCH);
         app.frames(10);
         assert_eq!(asked_of_the_host(&app).iter().filter(|call| *call == "autostart.set").count(), 2);
@@ -429,7 +429,7 @@ mod tests {
 
         // What the installer turned on shows as on.
         let mut app = settings_made(Some(true));
-        assert!(app.texts().iter().any(|t| t == ON), "{:?}", app.texts());
+        assert!(app.texts().iter().all(|t| t != OFF), "{:?}", app.texts());
     }
 
     #[test]

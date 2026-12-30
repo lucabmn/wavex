@@ -543,7 +543,9 @@
       "split": "Side by side",
       "wrap": "Wrap long lines",
       "check_failed_more": "{name} +{n} failed",
-      "check_running_more": "{name} +{n} running"
+      "check_running_more": "{name} +{n} running",
+      "state_failed": "Failed",
+      "state_passed": "Passed"
     },
     "git_changes": {
       "files": "{count} {n, plural, one {file} other {files}}",
@@ -659,8 +661,7 @@
       "allow": "Allow",
       "listening": "Listening",
       "placeholder": {
-        "answer_picked": "Type your own answer, or leave this blank to use the selected option",
-        "answer": "Type your own answer, or pick an option above",
+        "answer": "Or type your own answer…",
         "instead": "Or say what to do instead…",
         "default": "Do anything…",
         "plan_changes": "Say what should change in the plan…",
@@ -708,7 +709,9 @@
       "plan_reject": "Reject",
       "plan_changes": "Ask for changes",
       "plan_approve": "Approve",
-      "attach_files": "Attach files…"
+      "attach_files": "Attach files…",
+      "with_key": "{what} · {key}",
+      "allow_once": "Runs it once"
     },
     "markdown": {
       "fit_content": "Fit content",
@@ -874,8 +877,6 @@
       "close": "Close without answering",
       "close_esc": "Close without answering · Esc",
       "multi": "Select one or more options.",
-      "allow_runs": "Allow runs it once.",
-      "allow_runs_there": "· Allow runs it here once.",
       "page": "{n} of {total}",
       "previous": "Previous",
       "next": "Next",
@@ -883,7 +884,6 @@
       "recommended": "Recommended",
       "own": "Your answer: {text}",
       "plan_unsent": "This agent didn’t send the plan’s text. It is in the chat above.",
-      "plan_changes": "Type below to ask for changes.",
       "subagent": "From a subagent"
     },
     "composer_cargo": {
@@ -1232,19 +1232,16 @@
   "settings": {
     "agents": {
       "title": "Agent access",
-      "description": "What each of your agents can use: apps, MCP servers, skills and plugin tools. Set them up on their own pages; say here who may use them.",
+      "description": "Who may use your apps, MCP servers, skills and plugin tools.",
       "terms": "agents access tools permissions apps integrations mcp servers skills plugins allow",
       "list": "Your agents",
-      "list_hint": "Pick one to see what it can use and change what it may.",
       "go_office": "Go to the agents",
-      "setup": "Set up",
-      "setup_hint": "Where apps, servers and plugins are connected and turned on."
+      "setup": "Set up"
     },
     "general": {
       "language": {
         "label": "Language",
         "terms": "language locale translation chinese english 中文 简体 语言",
-        "system": "Follows your computer's preferred language.",
         "chosen": "The menu bar changes the next time Wavex opens."
       },
       "title": "General",
@@ -1280,7 +1277,8 @@
       "keep_chats_local": {
         "label": "Keep chats on this device",
         "description": "Stay signed in, but this device's chats, chat list and projects aren't synced to Wavex's servers. Your other devices won't see them, and this one won't see theirs. Wavex restarts its engine to switch.",
-        "terms": "sync synced local only offline private privacy server cloud upload chats transcripts devices"
+        "terms": "sync synced local only offline private privacy server cloud upload chats transcripts devices",
+        "short": "Not synced to your other devices. Restarts the engine."
       },
       "links_in": {
         "external": "Your default browser.",
@@ -1291,14 +1289,13 @@
         "terms": "web link url browser tab panel wavex external"
       },
       "thread_naming": {
-        "label": "Thread naming",
-        "terms": "titles rename sessions model",
-        "session_agent": "Session agent",
-        "auto": "Each thread is named by its own agent.",
+        "label": "Chat names",
+        "terms": "thread naming titles rename sessions chats model",
+        "session_agent": "The chat's agent",
+        "auto": "Each chat is named by its own agent.",
         "model": "A small model keeps titles fast and cheap."
       },
       "git": "Git",
-      "git_description": "On this computer.",
       "worktrees": {
         "label": "Custom worktree location",
         "terms": "folder directory path checkout branches",
@@ -1324,7 +1321,8 @@
       "async_delegation": {
         "label": "Delegate in the background",
         "description": "Agents hand work to subagents on any provider or device, end their turn, and are woken with the results. Off, they wait for each one. Applies to each chat's next turn.",
-        "terms": "subagents, orchestration, waiting, async"
+        "terms": "subagents, orchestration, waiting, async",
+        "short": "Takes effect on each chat's next turn."
       },
       "dock": {
         "label": "Show the agent dock",
@@ -1341,7 +1339,8 @@
         "off": "Routines run only while Wavex is running. After a restart they wait until you open it.",
         "refused": "Windows didn't let Wavex change how it starts.",
         "terms": "autostart startup start automatically launch login sign in boot restart background routines",
-        "login_refused": "Wavex couldn't change this setting. Check your computer's login settings."
+        "login_refused": "Wavex couldn't change this setting. Check your computer's login settings.",
+        "off_short": "Routines wait until you open Wavex."
       }
     },
     "engine": {
@@ -1366,17 +1365,14 @@
     "appearance": {
       "title": "Appearance",
       "terms": "theme look colors",
-      "description": "How Wavex looks on this computer.",
       "motion": "Motion",
       "fonts": "Fonts and layout",
       "new_chat": "New chat",
-      "new_chat_description": "What a new chat opens on.",
       "pt": "{n} pt",
       "pt_default": "{n} pt (default)",
       "scheme": {
         "label": "Mode",
         "terms": "color scheme system light dark mode",
-        "description": "Light, dark, or as the system is.",
         "system": "System",
         "light": "Light",
         "dark": "Dark"
@@ -1396,7 +1392,7 @@
       "reduce_motion": {
         "label": "Reduce motion",
         "terms": "animation accessibility movement fade spring",
-        "system_on": "On while your computer's Reduce motion is on: moves land at once and fades stay short.",
+        "system_on": "On while your computer's Reduce motion is on.",
         "description": "Moves land at once and fades stay short. On whenever your computer's Reduce motion is on."
       },
       "accented": {
@@ -1455,8 +1451,6 @@
         "label": "Wallpaper",
         "terms": "background image picture new thread plugin scene",
         "none": "None",
-        "none_description": "A new chat opens on the window itself.",
-        "image_description": "A picture of your own.",
         "choose_title": "Choose a Background Image",
         "images": "Images",
         "unsupported": "That picture can't be shown. Choose a PNG or JPEG.",
@@ -1527,8 +1521,8 @@
         "description": "None while Wavex is the app you're in."
       },
       "sounds": {
-        "label": "Session sounds",
-        "terms": "audio chime mute"
+        "label": "Chat sounds",
+        "terms": "audio chime mute session sounds"
       },
       "sound_done": {
         "label": "Task completed",
@@ -1553,7 +1547,6 @@
     "files": {
       "title": "Files",
       "terms": "editor autosave wrap hidden",
-      "description": "How files are edited and listed in a session's files.",
       "editor": "Editor",
       "tree": "Tree",
       "autosave": {
@@ -1581,7 +1574,6 @@
       "title": "Shortcuts",
       "terms": "keyboard keybindings hotkeys keys",
       "row_terms": "shortcut keybinding hotkey keys",
-      "description": "The keys for what you do most.",
       "empty_title": "No shortcuts yet",
       "empty_body": "Wavex's shortcuts show here as they're added.",
       "reset": "Reset",
@@ -1600,29 +1592,26 @@
         "section": "While an agent works",
         "enter_steers": "Enter steers",
         "description": "Enter reaches the agent at its next step, and Alt+Enter queues for after the turn. An agent that only reads after the turn gets it queued. Off, Enter queues and Alt+Enter steers.",
-        "terms": "send steer queue interrupt enter running turn"
+        "terms": "send steer queue interrupt enter running turn",
+        "short": "Enter reaches the agent at its next step."
       }
     },
     "appshots": {
       "title": "Appshots",
       "terms": "capture screenshot window app shortcut",
-      "description": "Set up once, one permission at a time. Screen Recording captures the window; Accessibility optionally adds off-screen application text.",
-      "capture_section": "Capture",
       "permissions": "Permissions",
-      "permissions_description": "macOS asks for these for the app that opened Wavex: Wavex itself, or, run from a terminal or an editor, that app. Grant them there in System Settings → Privacy & Security, then quit and reopen it once.",
-      "ready": "Ready",
+      "permissions_description": "Granted to the app that opened Wavex. Reopen it afterwards.",
       "required": "Required",
       "set_up": "Set up",
       "press": "Press a shortcut",
       "press_now": "Press a shortcut…",
       "change_shortcut": "Change shortcut, now {keys}",
       "open_system_settings": "Open System Settings",
-      "changed": "Changed a permission? Check again after returning to Wavex.",
       "check_again": "Check again",
       "enabled": {
         "label": "Capture Appshots",
         "terms": "screenshot window",
-        "description": "Captures are staged for review and never sent automatically."
+        "description": "Staged for review, never sent on their own."
       },
       "sound": {
         "label": "Capture sound",
@@ -1633,28 +1622,28 @@
         "label": "Global shortcut",
         "terms": "hotkey keys",
         "ready": "The shortcut works while another application has focus.",
-        "unavailable": "This shortcut is unavailable. Choose a different key combination."
+        "unavailable": "Already taken. Choose another."
       },
       "destination": {
         "label": "Destination",
         "terms": "session composer",
-        "last_description": "Use the open session, or return to the last session used for an Appshot.",
-        "new_description": "Stage captures in a new-session composer, keeping existing drafts intact.",
-        "automatic_description": "Use the open session, or the new-session composer when no session is open.",
+        "last_description": "The open chat, or the last chat that got an Appshot.",
+        "new_description": "A new chat's composer, leaving drafts as they are.",
+        "automatic_description": "The open chat, or a new chat's composer when none is open.",
         "automatic": "Automatic",
-        "last": "Last session",
-        "new": "New session"
+        "last": "Last chat",
+        "new": "New chat"
       },
       "capture": {
         "label": "Window capture",
         "terms": "screen recording permission",
-        "description": "Screen Recording lets Wavex capture the frontmost window. macOS may request one restart.",
+        "description": "Screen Recording. macOS may ask you to reopen Wavex.",
         "allow": "Allow window capture"
       },
       "text": {
         "label": "Application text",
         "terms": "accessibility permission",
-        "description": "Accessibility adds visible and off-screen application text. Screenshots work without it.",
+        "description": "Optional: adds the app's text, also off-screen.",
         "allow": "Enable text capture"
       }
     },
@@ -1695,8 +1684,7 @@
       },
       "more": {
         "label": "More agents",
-        "terms": "install add new",
-        "description": "Install one and it appears above, ready to sign in."
+        "terms": "install add new"
       },
       "this_mac": "this computer",
       "couldnt_update": "Couldn't update {name}",
@@ -1714,12 +1702,9 @@
       "dialog_body_cloud": "For every Cloud chat, on whichever machine runs it. Changes apply as you make them.",
       "done": "Done",
       "updates": "Updates",
-      "description": "The coding agents on a device, and the accounts they sign in with.",
       "device": "Device",
       "add": {
         "row_label": "Add another agent",
-        "row_description": "{n, plural, one {# more agent} other {# more agents}} in the ACP registry.",
-        "row_description_none": "Every agent in the ACP registry.",
         "back": "Back to {page}",
         "title": "Add an agent",
         "description": "Every agent that speaks the Agent Client Protocol: {n, plural, one {# today} other {# today}}.",
@@ -1818,12 +1803,10 @@
       "hubs": {
         "title": "CLIProxyAPI hubs",
         "terms": "cliproxyapi hub usage limits source management key proxy models provider",
-        "description": "Run Claude Code and Codex chats through a CLIProxyAPI hub you already run, with its accounts and models, and see their plan limits. Wavex doesn't start the hub or sign in there.",
         "add": "Connect a hub",
-        "add_description": "By its address and management key",
         "add_title": "Connect a CLIProxyAPI hub",
         "edit_title": "Edit {name}",
-        "form_body": "Wavex reads the hub's models, accounts and limits from {device} and keeps its keys there. Using the hub on another device copies them to that device.",
+        "form_body": "Wavex keeps the hub's keys on {device}.",
         "connect": "Connect",
         "save": "Save",
         "checking": "Checking the hub…",
@@ -1831,9 +1814,7 @@
         "name_placeholder": "Home hub",
         "url": "Address",
         "key": "Management key",
-        "key_hint": "The secret key of the hub's management API.",
-        "key_kept": "A key is set. Leave this empty to keep it.",
-        "key_set": "Set",
+        "key_kept": "Set. Leave empty to keep it.",
         "error_url": "Enter the hub's address.",
         "error_key": "Enter the hub's management key.",
         "added": "Connected {name}",
@@ -1841,40 +1822,31 @@
         "remove_title": "Remove {name}?",
         "remove_body": "Wavex stops reading the limits of its accounts and runs no more chats through it. The hub and its accounts stay as they are.",
         "remove": "Remove",
-        "remove_named": "Remove {name}",
-        "edit": "Edit {name}",
         "couldnt_remove": "Couldn't remove {name}",
         "reading": "Reading…",
-        "read": "{accounts} · Read {ago}",
-        "cant_read": "Can't read",
+        "read": "Read {ago}",
         "chats": "Use for chats",
-        "chats_hint": "Claude Code and Codex chats run through this hub. Models and limits come from the hub.",
         "advanced": "Advanced",
-        "advanced_hide": "Hide advanced",
         "client_key": "Client key",
-        "client_key_hint": "Optional. Leave empty to read the key from the hub.",
         "chats_named": "Use {name} for chats",
-        "chats_stopped": "Chats stopped",
         "another_device": "another device",
         "and": "{first} and {last}",
-        "key_is_hash": "This is the hash the hub keeps in its config, not the key. Enter the key itself, as you set it under management → secret-key (remote-management → secret-key up to CLIProxyAPI v7), or set a new one there.",
+        "key_is_hash": "This is the hash from the hub's config, not the key. Enter the key as you set it under management → secret-key (remote-management up to v7).",
         "next_chats": "Your next {agents} chats run through it.",
         "runs_on": "Hub runs on",
         "runs_here": "This computer",
-        "runs_here_hint": "Enter the address as {device} reaches the hub.",
-        "runs_via_hint": "Wavex goes through {device} for this hub. Enter the address as {device} reaches it, such as http://127.0.0.1:8317.",
+        "runs_via_hint": "Enter the address as {device} reaches the hub.",
         "device_offline": "Offline",
         "device_old": "Needs a newer Wavex",
         "url_on": "{url} on {device}",
-        "status_chats": "Chats from {agents} run through it.",
-        "status_chats_any": "Chats run through it.",
-        "status_limits": "Limits only. Chats use your own accounts.",
+        "status_chats": "Runs {agents} chats",
+        "status_chats_any": "Runs chats",
+        "status_limits": "Limits only",
         "fix_key": "Change key",
         "fix_client_key": "Add client key",
         "fix_retry": "Try again",
         "couldnt_turn_on": "Couldn't run chats through {name}",
         "couldnt_turn_off": "Couldn't turn chats off for {name}",
-        "share": "Use {name} on other devices",
         "share_uses": "Uses this hub",
         "share_offline": "Offline",
         "share_old": "Needs a newer Wavex to use it",
@@ -1888,7 +1860,13 @@
         "couldnt_share_here": "Couldn't set up {name} here",
         "offer": "Use the hub from {device} here",
         "offer_use": "Use here",
-        "offer_body": "{name} at {url}. Its address and keys are copied to this device."
+        "offer_body": "{name} at {url}. Its address and keys are copied to this device.",
+        "client_key_placeholder": "Read from the hub",
+        "details": "Details",
+        "actions": "Actions for {name}",
+        "menu_edit": "Edit…",
+        "menu_share": "Use on other devices",
+        "add_first": "Connect a CLIProxyAPI hub"
       },
       "limits": {
         "label": "At a limit",
@@ -1897,14 +1875,9 @@
         "ask": "Ask me",
         "switch": "Use the next account",
         "wait": "Wait for the reset",
-        "ask_one": "The chat asks: wait for the reset, or switch model.",
-        "ask_more": "The chat asks before it uses the next account; drag to reorder.",
-        "switch_one": "The chat goes on with another account, once there is one.",
-        "switch_more": "The chat goes on with the next account that has room; drag to reorder.",
-        "wait_one": "The chat waits for the reset, then goes on by itself.",
-        "wait_more": "The chat waits for the reset, then goes on; drag to reorder.",
         "couldnt_order": "Couldn't keep the order of {name}'s accounts",
-        "couldnt_save": "Couldn't change what {name} does at a limit"
+        "couldnt_save": "Couldn't change what {name} does at a limit",
+        "order_hint": "Next account from the order above; drag to reorder."
       }
     },
     "devices": {
@@ -1933,9 +1906,8 @@
       "last_seen": "Last seen {ago}",
       "couldnt_rename": "Couldn't rename it",
       "try_later": "Try again in a moment.",
-      "description": "The computers your sessions sync across.",
       "empty_title": "No devices yet",
-      "empty_body": "Sign in to sync your sessions across your devices.",
+      "empty_body": "Sign in to sync your chats across your devices.",
       "this_device": "This device",
       "rename": "Rename",
       "remove_one": {
@@ -1947,7 +1919,7 @@
       "remove": "Remove…",
       "remove_online": "Online now. Quit Wavex on it first.",
       "remove_title": "Remove “{name}”?",
-      "remove_body": "It disappears from your devices everywhere. Its sessions and projects stay, so you can still read them, and nothing on the computer itself is deleted. If Wavex opens on it again, it comes back.",
+      "remove_body": "It disappears from your devices everywhere. Its chats and projects stay, so you can still read them, and nothing on the computer itself is deleted. If Wavex opens on it again, it comes back.",
       "remove_confirm": "Remove device",
       "couldnt_remove": "Couldn't remove it",
       "online_now": "It's online now. Quit Wavex on it, then try again.",
@@ -1955,7 +1927,7 @@
       "team": {
         "title": "Team devices",
         "terms": "team device organization shared server headless agents enroll add remove",
-        "description": "Computers that belong to the team and to no person. The team's agents run on them.",
+        "description": "The team's own computers, where its agents run.",
         "add": "Add team device",
         "unnamed": "Unnamed device",
         "waiting": "Waiting for it to sign in",
@@ -1981,14 +1953,20 @@
         "unreached": "Not reachable right now",
         "trust_title": "Only use a team device with people you trust",
         "trust_body": "Team members must trust each other. Agents on a team device can read other members' files and local access keys."
-      }
+      },
+      "pair_where": "Where to run it",
+      "pair_linux_short": "Linux",
+      "pair_windows_short": "Windows",
+      "pair_existing_short": "Already installed",
+      "pair_stop_first": "Stop the engine first, and restart it afterwards.",
+      "pair_expires": "Works once, for {n, plural, one {# minute} other {# minutes}}. Only on a computer you trust."
     },
     "projects": {
       "title": "Projects",
       "git": {
         "title": "Git & devices",
         "terms": "link attach computer transfer clone repository GitHub sign in sync status fetch pull push",
-        "intro": "Choose a computer below. Copy sends your committed branch directly. Clone downloads the default branch from the Git remote.",
+        "intro": "Copy sends your committed branch; Clone takes the remote's default branch.",
         "done": "Done",
         "offline": "Offline",
         "linked": "Linked",
@@ -2005,13 +1983,11 @@
         "cancel": "Cancel",
         "working": "Working…",
         "failed": "Could not reach this computer. Check its connection and Wavex version.",
-        "clean": "Clean",
         "dirty": "Local changes",
-        "counts": "{ahead} ahead · {behind} behind",
         "upstream": "Sync needs a same-name branch on origin with matching fetch and push addresses.",
         "noorigin": "No shareable origin. Direct copy is still available for committed branches.",
         "wait": "Refresh the source checkout to enable linking.",
-        "destination": "Target folder",
+        "destination": "Folder",
         "folder": "Absolute path on this computer. For cloning, enter the parent folder or ~ for home. For attaching, enter the checkout root.",
         "login_review": "Authorize GitHub CLI on {device} and make it the GitHub HTTPS credential helper there? Only continue for a computer you trust.",
         "login_started": "Enter this code at GitHub to authorize {device} within 10 minutes. Keep this window open. Never share the code.",
@@ -2028,21 +2004,21 @@
         "share": "Share with another device…",
         "source": "Source",
         "copy": "Copy & link",
-        "copy_name": "New folder for copy",
+        "copy_name": "Name",
         "home": "Home folder (~)",
-        "copy_hint": "Copy {branch} at {head} without signing into GitHub on this computer.",
+        "copy_hint": "Copies {branch} at {head}. No GitHub sign-in needed here.",
         "dirty_copy": "Only {branch} at {head} will be copied. Uncommitted files stay on the source.",
         "copy_review": "Send {branch} at {head} and its entire committed history through Wavex to {device}, in the new folder {name} under {path}? Local edits, submodule contents and Git LFS objects are excluded.",
         "copied": "Linked on {device} · {path}",
         "alternatives": "For an existing checkout, enter its full path above and choose Attach existing.",
         "need_branch": "Commit a change and check out a named branch to copy this project.",
         "update": "Direct copy needs Wavex 4.0.1 or later on both computers. You can still clone or attach.",
-        "share_intro": "Choose a computer to receive this branch. Leave the folder fields blank to use the suggested location.",
         "more_options": "More Git options",
         "hide_options": "Hide Git options",
-        "pair_first": "Connect a second computer in Settings → Devices to share this project."
+        "pair_first": "Connect a second computer in Settings → Devices to share this project.",
+        "ahead": "{n} ahead",
+        "behind": "{n} behind"
       },
-      "description": "The folders your sessions work in, on each of your devices.",
       "terms": "projects folders repositories repos rename remove delete forget finder file manager explorer icon emoji color picture",
       "yours": {
         "label": "Your projects",
@@ -2061,8 +2037,8 @@
       "cloud": "Cloud",
       "device_gone": "A removed device",
       "its_device": "its device",
-      "sessions": "{n, plural, one {# session} other {# sessions}}",
-      "no_sessions": "No sessions",
+      "sessions": "{n, plural, one {# chat} other {# chats}}",
+      "no_sessions": "No chats",
       "more_for": "More for {name}",
       "name_of": "Name for {name}",
       "rename": "Rename",
@@ -2072,8 +2048,8 @@
       "show": "Show in {platform, select, linux {File Manager} windows {Explorer} other {Finder}}",
       "remove": "Remove…",
       "remove_title": "Remove “{name}”?",
-      "remove_sessions": "{n, plural, one {Its session is deleted for good, on every device.} other {Its # sessions are deleted for good, on every device.}}",
-      "remove_none": "It has no sessions.",
+      "remove_sessions": "{n, plural, one {Its chat is deleted for good, on every device.} other {Its # chats are deleted for good, on every device.}}",
+      "remove_none": "It has no chats.",
       "remove_running": "{n, plural, one {One of them is running now and is stopped first.} other {# of them are running now and are stopped first.}}",
       "remove_running_only": "It's running now and is stopped first.",
       "remove_keeps_folder": "The folder {path} stays on {device} with all its files. Wavex just forgets it.",
@@ -2083,7 +2059,7 @@
       "couldnt_rename": "Couldn't rename it",
       "couldnt_show": "Couldn't show the folder",
       "empty_title": "No projects yet",
-      "empty_body": "Add a folder on one of your devices to start sessions in it.",
+      "empty_body": "Add a folder on one of your devices to start chats in it.",
       "nothing_found": "No projects match",
       "nothing_found_body": "Try another name or folder.",
       "offline_title": "Can't show your projects"
@@ -2106,8 +2082,7 @@
       },
       "invitations": {
         "label": "Invitations",
-        "terms": "pending resend revoke invites",
-        "description": "Each holds until it's accepted or it expires."
+        "terms": "pending resend revoke invites"
       },
       "admin": "Admin",
       "member": "Member",
@@ -2148,10 +2123,7 @@
       "no_org": "No organization yet",
       "no_org_body": "Sign in again to make one or join one.",
       "name": "Name",
-      "name_admin": "How it shows to everyone in it.",
       "name_member": "Only an admin can rename it.",
-      "everyone_in": "Everyone in {org}, and what they can do here.",
-      "everyone": "Everyone in your organization.",
       "find": "Find someone"
     },
     "about": {
@@ -2226,7 +2198,6 @@
         "update": "Update",
         "newest": "{version} is the newest we know of."
       },
-      "description": "Which Wavex this is, and keeping it up to date.",
       "app": {
         "label": "This app",
         "built": "Not packaged yet · built {built}",
@@ -2240,18 +2211,16 @@
         "off": "Try the next Wavex early. Needs macOS {version} or later.",
         "off_any": "Try the next Wavex early."
       },
-      "updates_self_description": "Wavex updates itself: a new version downloads in the background and installs when you restart.",
+      "updates_self_description": "New versions install when you restart.",
       "version_info": {
         "label": "Version info",
         "description": "For a bug report: the versions and builds above.",
         "copied": "Version info copied"
-      },
-      "updates_description": "Updates go to the engine on this computer, as the Wavex app's do. This app isn't packaged yet, so it isn't updated here."
+      }
     },
     "archived": {
       "title": "Archived",
-      "description": "{n, plural, one {# chat, hidden from the sidebar until unarchived.} other {# chats, hidden from the sidebar until unarchived.}}",
-      "description_none": "Hidden from the sidebar until unarchived.",
+      "description": "{n, plural, one {# chat} other {# chats}}",
       "empty_title": "Nothing archived",
       "empty_body": "Archive a chat from its menu in the sidebar.",
       "search": "Search archived chats",
@@ -2332,7 +2301,6 @@
       "usage": {
         "title": "Usage",
         "terms": "credits used spent minutes chart days range",
-        "description": "Credits Cloud chats used. A credit is a minute of a small machine.",
         "used": "{credits} used",
         "reading": "Reading usage…",
         "failed": "Couldn't read usage. It shows once Wavex can reach Cloud.",
@@ -2349,20 +2317,20 @@
         "reconnect": "Reconnect",
         "disconnect": "Disconnect",
         "another": "Another GitHub account",
-        "another_description": "A work and a personal login, say. Each brings the repositories it reaches.",
+        "another_description": "Each brings the repositories it reaches.",
         "another_action": "Connect another",
         "another_hint": "GitHub connects whichever account your browser is signed in to. To connect a different one, switch accounts on github.com first.",
         "already_title": "{login} is already connected",
         "already_body": "GitHub connected the account your browser is signed in to. Switch accounts on github.com, then connect again.",
         "install": "Another account or organization",
-        "install_description": "Install the Wavex app there, or change which repositories it covers. GitHub offers what your browser's account can install on.",
+        "install_description": "Install the Wavex app there, or change which repositories it covers.",
         "forget_title": "Disconnect {login}?",
         "forget_body": "Chats using this account stop with a message until you connect it again. Others keep their accounts. New chats use the accounts that are left."
       },
       "repos": {
         "title": "Repositories",
         "terms": "repos choose github app install private",
-        "description": "Projects on these repositories can run on Cloud. Choose which on GitHub.",
+        "description": "Cloud chats can open these; choose which on GitHub.",
         "refresh": "Check repositories again",
         "checking": "Checking repositories…",
         "none": "None yet",
@@ -2383,7 +2351,6 @@
       "machine": {
         "title": "Default machine",
         "terms": "machine size vcpu memory disk credits rate xlarge large small standard",
-        "description": "The size new Cloud chats start on. Bigger machines use credits faster.",
         "failed": "Couldn't change the default machine. Try again in a moment."
       },
       "reach": {
@@ -2391,13 +2358,12 @@
         "terms": "reach access devices isolated isolate remote commands security",
         "description": "Whether new Cloud chats work with your other devices — their chats, and commands on them — or stay on their own machine. You can change it for each chat from its composer.",
         "failed": "Couldn't change what new Cloud chats reach. Try again in a moment.",
-        "per_chat": "New Cloud chats start isolated. Choose “All devices” for an individual chat to let it run commands and write to chats on your computers."
+        "per_chat": "New Cloud chats start isolated. Choose “All devices” in a chat to let it run commands and write to chats on your computers."
       }
     },
     "billing": {
       "title": "Billing",
       "terms": "billing payment stripe credits plan subscription purchase invoice",
-      "description": "Credits run your Cloud chats.",
       "hours": "about {n} small-machine hours",
       "try_later": "Try again in a moment.",
       "changed": {
@@ -2416,7 +2382,7 @@
       "credits": {
         "title": "Credits",
         "terms": "balance left remaining monthly extra hours",
-        "description": "What Cloud chats can spend. A credit is a minute of a small machine.",
+        "description": "A credit is a minute of a small machine.",
         "none": "Choose a plan or buy credits to run Cloud chats.",
         "unit": "{n, plural, one {credit} other {credits}}",
         "split": "{plan} plan credits, {extra} extra",
@@ -2444,7 +2410,6 @@
       "extra": {
         "title": "Extra credits",
         "terms": "buy purchase packs top up never expire",
-        "description": "Bought once, never expire, and used once a plan's credits run out.",
         "packs": "{n, plural, one {# pack} other {# packs}} · {hours}",
         "packs_name": "Packs",
         "buy": "Buy for {price}"
@@ -2457,17 +2422,15 @@
       "pending": {
         "title": "Finish in your browser",
         "body": "This page updates when it's done."
-      }
+      },
+      "hours_short": "about {n} hours"
     },
     "profile": {
       "title": "Account",
       "terms": "account profile you me card member sign in",
-      "description_org": "How you appear to everyone in {org}.",
-      "description_team": "How you appear to your team.",
       "photo": {
         "label": "Photo",
         "terms": "avatar picture image",
-        "own": "Shows beside your name across Wavex.",
         "from_sign_in": "From the account you signed in with.",
         "avatar": "Your photo",
         "change": "Change",
@@ -2506,9 +2469,8 @@
         "label": "Signed in as",
         "terms": "email address mail account organization sync",
         "not_signed_in": "Not signed in",
-        "local": "Sessions stay on this computer.",
-        "org": "In {org}. Your sessions sync across your devices.",
-        "sync": "Your sessions sync across your devices."
+        "local": "Chats stay on this computer.",
+        "org": "In {org}."
       },
       "card": {
         "label": "Member card",
@@ -2527,7 +2489,7 @@
         "busy": "Signing out…",
         "description": "This computer stops syncing until you sign in again.",
         "confirm_title": "Sign out of Wavex?",
-        "confirm_body": "Your sessions stay in your account. On this computer, setup opens again."
+        "confirm_body": "Your chats stay in your account. On this computer, setup opens again."
       },
       "delete": {
         "label": "Delete account",
@@ -2559,14 +2521,14 @@
         "name_description": "How your team sees you, beside every chat you share.",
         "card": "Your member card",
         "card_description": "Numbered by when you joined, with an address of your own.",
-        "sessions": "Your sessions, everywhere",
+        "sessions": "Your chats, everywhere",
         "sessions_description": "Pick up any chat on your phone or another computer.",
         "sign_in": "Sign in"
       },
       "keys": {
         "label": "Signing keys",
         "terms": "keys signing plugins templates security revoke fingerprint devices",
-        "description": "Your devices sign the plugins and templates you make with these. If you don't recognise a key, revoke it.",
+        "description": "Signs the plugins and templates you make. Revoke any you don't recognise.",
         "this_mac": "This computer",
         "another_device": "Another device",
         "new": "New",
@@ -2584,7 +2546,7 @@
     },
     "browser": {
       "title": "Browser",
-      "description": "Sites you sign into stay signed in on this computer, separately for each account.",
+      "description": "Sign-ins stay on this computer, separate for each account.",
       "terms": "browser web page website links search engine home page zoom history cookies sign in inspector",
       "search_engine": {
         "label": "Search engine",
@@ -2615,7 +2577,7 @@
       },
       "history": "History",
       "history_terms": "history visited pages recent",
-      "history_description": "Pages you’ve visited, kept on this computer for your account.",
+      "history_description": "Kept on this computer, for your account.",
       "keep_history": {
         "label": "Keep history",
         "description": "So you can find a page again. Off, nothing new is kept.",
@@ -2644,7 +2606,8 @@
       "inspectable": {
         "label": "Allow inspecting pages",
         "description": "Adds Inspect Page to the browser’s ⋯ menu, for pages opened from now on.",
-        "terms": "devtools developer tools web inspector inspect element console"
+        "terms": "devtools developer tools web inspector inspect element console",
+        "short": "For pages opened from now on."
       },
       "page_title": "Browsing",
       "links_and_search": "Links and search",
@@ -2662,10 +2625,9 @@
     "activity": {
       "title": "Activity",
       "terms": "activity inbox sidebar working sleep asleep snooze archive auto-archive idle",
-      "description": "One list of the chats that need you, the latest at the top. Working, asleep and archived chats fold away at its end.",
       "view": {
         "label": "Activity sidebar",
-        "description": "Show the sidebar as Activity instead of grouped by project or device. Also in the sidebar's … menu.",
+        "description": "One list of the chats that need you, latest first, instead of grouping by project or device. Also in the sidebar's … menu.",
         "terms": "inbox view sidebar mode"
       },
       "list_section": "Working and asleep",
@@ -2677,7 +2639,8 @@
       "sleep": {
         "label": "Sleep",
         "description": "Right-click a chat and choose Sleep to put it in Asleep until a time you pick, on every device. It wakes early if it asks you something, needs an approval or fails, and comes back to the top.",
-        "terms": "snooze later remind wake"
+        "terms": "snooze later remind wake",
+        "short": "Right-click a chat to sleep it. It wakes if it needs you."
       },
       "archive_section": "Archiving",
       "off_hint": "These apply once the Activity sidebar is on.",
@@ -2692,7 +2655,6 @@
     "voice": {
       "title": "Voice",
       "terms": "speech dictation microphone model parakeet cohere",
-      "description": "Speak into the composer. Transcription runs on this device; audio is never saved or sent.",
       "couldnt": "Voice couldn't do that",
       "microphone": "Microphone",
       "system_default": "System default",
@@ -2700,7 +2662,8 @@
       "dictation": {
         "label": "Dictation",
         "description": "Hold the microphone, speak, and let go. You edit the words before sending.",
-        "needs_download": "Turning this on downloads a {total} speech model."
+        "needs_download": "Turning this on downloads a {total} speech model.",
+        "private": "Transcribed on this device. Audio is never saved or sent."
       },
       "shortcut": {
         "label": "Shortcut",
@@ -2715,7 +2678,8 @@
         "m5": "5 minutes",
         "m15": "15 minutes",
         "h1": "1 hour",
-        "always": "Always"
+        "always": "Always",
+        "memory": "Holds {memory} of memory while ready."
       },
       "model": {
         "title": "Speech models",
@@ -2732,15 +2696,14 @@
       },
       "agent": {
         "title": "Voice agent",
-        "description": "A spoken call with Codex that starts sessions, checks on them and reports back. Audio goes from this computer to OpenAI while a call lasts.",
+        "description": "Audio goes to OpenAI while a call lasts.",
         "device": {
           "label": "Codex voice device",
-          "description": "Where Codex runs for the call. The microphone and speaker are always this computer's.",
+          "description": "Where Codex runs for the call, which starts chats, checks on them and reports back. The microphone and speaker are always this computer's.",
           "here": "This computer"
         },
         "style": {
           "label": "Voice",
-          "description": "How Codex sounds.",
           "default": "Default"
         }
       }
@@ -2748,8 +2711,8 @@
     "mcp": {
       "title": "MCP",
       "terms": "mcp servers model context protocol tools connectors integrations oauth vault linear notion sentry stripe vercel",
-      "description_synced": "Tools your agents can use in every chat, with any provider. Sign-ins sync to your devices and Cloud with Wavex Vault.",
-      "description_local": "Tools your agents can use in every chat, with any provider. Kept on this device; sign in to Wavex to sync them to your other devices.",
+      "description_synced": "Sign-ins sync to your devices and Cloud with Wavex Vault.",
+      "description_local": "Kept on this device. Sign in to Wavex to sync them.",
       "servers": {
         "title": "Your servers",
         "terms": "connected servers accounts sign in sign out enable disable work personal"
@@ -2818,7 +2781,7 @@
       },
       "form": {
         "add_title": "Custom server",
-        "add_body": "Connect any MCP server by its URL, or run one on this computer.",
+        "add_body": "A server by its URL, or one run on this computer.",
         "name": "Name",
         "name_placeholder": "My server",
         "kind": "Server type",
@@ -2845,7 +2808,7 @@
         "env_kept": "Saved: {keys}. Variables you enter replace them.",
         "local_note": "Local commands run on this computer only and aren't synced.",
         "sync": "Sync to your devices",
-        "sync_description": "Keep this server and its sign-in in Wavex Vault, for your other devices and Cloud.",
+        "sync_description": "Kept in Wavex Vault for your other devices and Cloud.",
         "save": "Save",
         "add": "Add server",
         "error_name": "Give the server a name.",
@@ -2899,7 +2862,7 @@
       },
       "requests": {
         "title": "Waiting for you",
-        "description": "Agents asked to change your MCP servers. Nothing changes until you allow it.",
+        "description": "Nothing changes until you allow it.",
         "terms": "requests agent asked approve allow decline waiting",
         "add": "Add {name}",
         "remove": "Remove {name}",
@@ -2921,10 +2884,8 @@
         "notice_disable": "An agent asks to turn off {name}",
         "facts": {
           "computer": "Computer",
-          "kind": "Kind",
           "command": "Command",
           "address": "Address",
-          "preset": "Preset",
           "account": "Account",
           "env": "Environment variables",
           "headers": "Headers",
@@ -2943,9 +2904,8 @@
     "integrations": {
       "title": "Integrations",
       "terms": "integrations connect accounts sharepoint onedrive outlook mail calendar teams microsoft 365 office",
-      "description": "Connect your accounts in other services, and your agents can work there as you. They read on their own; anything that changes something asks you first.",
+      "description": "Your agents work there as you. Changes ask you first.",
       "apps": "Apps",
-      "agents_note": "Which agent may use which app is set on the agent itself.",
       "state": {
         "none": "Not connected",
         "pending": "Waiting for you to finish signing in",
@@ -2960,13 +2920,12 @@
       "disconnect_failed": "Couldn't disconnect",
       "failed_title": "Couldn't load your integrations",
       "unavailable_title": "No integrations here",
-      "unavailable_body": "Sign in to Wavex to connect your accounts. A workspace that stays on this computer has none.",
+      "unavailable_body": "Sign in to Wavex to connect your accounts.",
       "disconnect_title": "Disconnect {name}?",
       "disconnect_body": "Your agents can no longer work there, and Wavex gives up its access. You can connect it again at any time."
     },
     "skills": {
       "title": "Skills",
-      "description": "Your personal skills, the same on all your devices.",
       "terms": "skills skill sync agent claude codex cursor home folder devices restore versions",
       "sync": {
         "label": "Sync skills on this computer",
@@ -2981,8 +2940,6 @@
         "pending": "{n, plural, one {# change waiting} other {# changes waiting}}",
         "errors": "{n, plural, one {# skill couldn't sync} other {# skills couldn't sync}}",
         "syncing": "Syncing…",
-        "off": "Off on this computer",
-        "off_hint": "Changes here stay here, and changes from your other devices don't arrive.",
         "last": "Last synced {ago}",
         "never": "Not synced yet",
         "unreachable": "Couldn't check skill sync"
@@ -2997,12 +2954,12 @@
       },
       "list": {
         "title": "Your skills",
-        "hint": "Skills from your home folders. Plugin skills and skills inside projects aren't synced: they come with the plugin or the repository.",
+        "hint": "Plugin and project skills aren't synced.",
         "terms": "list folders only this device local plugin project"
       },
       "empty": {
         "title": "No personal skills yet",
-        "body": "Add a skill to a folder like ~/.claude/skills and it shows up here and on your other devices."
+        "body": "Add one to a folder like ~/.claude/skills."
       },
       "state": {
         "synced": "Synced",
@@ -3066,7 +3023,7 @@
     },
     "boxes": {
       "title": "Boxes",
-      "description": "A chat in a Box has its own machine, with your project in it and the rest of your files out of reach.",
+      "description": "A Box is a machine of its own, with only your project in it.",
       "terms": "box isolated machine cubicle vcpu memory idle env",
       "loading": "Loading Boxes",
       "last_seen": "This is how it was last seen.",
@@ -3101,7 +3058,7 @@
       },
       "env": {
         "label": "Bring local env files",
-        "description": ".env, .env.* and .dev.vars, which Git ignores. To Cubicle only with the switch below."
+        "description": ".env, .env.* and .dev.vars, which Git ignores."
       },
       "cubicle": {
         "description": "Boxes at cubicle.sh instead of on this computer. Cubicle bills you for them.",
@@ -3121,7 +3078,8 @@
       },
       "logins": {
         "label": "Bring logins and env files to Cubicle",
-        "description": "Agent logins, your Git sign-in and env files are then on a machine at Cubicle, where everyone in your organization with write access can read them."
+        "description": "Agent logins, your Git sign-in and env files are then on a machine at Cubicle, where everyone in your organization with write access can read them.",
+        "short": "Readable at Cubicle by your org's members with write access."
       },
       "list": {
         "title": "Your Boxes",
@@ -3163,45 +3121,34 @@
     },
     "pull_requests": {
       "title": "Pull requests",
-      "description": "What chats on this computer do with the pull requests they open. A chat can still choose for itself in its pull request line.",
       "loading": "Loading pull request settings…",
       "failed": "Couldn't load pull request settings",
-      "failed_body": "Wavex on this computer didn't answer.",
       "try_again": "Try again",
       "new_chats": {
-        "label": "New chats",
+        "label": "Look after pull requests",
         "ask": "Ask",
         "always": "Always",
         "off": "Off",
-        "ask_said": "A chat with a pull request asks whether to look after it.",
-        "always_said": "A chat looks after its pull request without asking.",
-        "off_said": "Chats don't look after their pull requests unless you turn it on in one.",
         "terms": "github pull request pr look after care default ask always off new chats"
       },
       "wake_title": "What wakes a chat",
-      "wake_body": "React wakes it, Keep as context tells it next time, Ignore drops it.",
       "event": {
-        "checks": "Checks",
-        "reviews": "Reviews",
+        "checks": "Failing checks",
+        "reviews": "Reviews and comments",
         "conflicts": "Conflicts",
-        "checks_when": "When checks fail",
-        "reviews_when": "When someone asks for changes or comments",
-        "conflicts_when": "When it conflicts with its base branch",
         "terms": "github pull request pr wake react keep as context ignore checks ci reviews comments conflicts"
       },
       "reaction": {
-        "react": "React",
-        "context": "Keep as context",
+        "react": "Wake it",
+        "context": "Tell it next time",
         "ignore": "Ignore"
       },
       "wakes": {
-        "label": "Automatic wakes",
-        "description": "After this many, a chat pauses until you write in it.",
+        "label": "Pause after this many wakes",
         "terms": "github pull request pr wake limit pause automatic wakes"
       },
       "auto": {
         "title": "Automatic review",
-        "body": "An agent reviews a project's pull requests by itself. The same choice is on each pull request's page.",
         "off": "Off",
         "once": "Once",
         "every_push": "Every push",
@@ -3210,7 +3157,6 @@
         "failed": "Couldn't load this project's choice.",
         "try_again_label": "Try again for {name}",
         "none": "No GitHub projects on this computer",
-        "none_body": "A project whose folder has a GitHub repository shows here.",
         "terms": "github pull request pr automatic review auto review agent every push once"
       }
     }
@@ -3334,7 +3280,6 @@
             "pink": "Pink"
           },
           "default_artwork": "Its repository's own logo, found in the project.",
-          "default_initial": "Its initial, on the color you choose.",
           "drop": "Drop an image here",
           "drop_release": "Drop to use this image",
           "choose": "Choose an image",
@@ -3382,7 +3327,7 @@
       },
       "screen": {
         "update_notice": "The update notice",
-        "session_page": "The session page",
+        "session_page": "The chat",
         "new_chat_page": "The new chat page",
         "composer": "The composer",
         "panel": "The panel",
@@ -3402,8 +3347,8 @@
       }
     },
     "title_bar": {
-      "hide_details": "Hide session details",
-      "show_details": "Show session details",
+      "hide_details": "Hide chat details",
+      "show_details": "Show chat details",
       "panel": "Panel",
       "panel_tooltip": "Panel  {key}"
     },
@@ -3648,7 +3593,7 @@
       "end": "End",
       "you": "You",
       "codex": "Codex",
-      "hint": "Ask about your sessions, or have Codex start one.",
+      "hint": "Ask about your chats, or have Codex start one.",
       "connecting_hint": "Your microphone opens once Codex answers.",
       "status": {
         "connecting": "Connecting…",
@@ -3906,7 +3851,6 @@
         "failed_because": "Stopped: {why}",
         "good": "Good: {words}",
         "bad": "Weaker: {words}",
-        "changes": "Show changes",
         "open": "Open chat",
         "pick": "Continue with this one",
         "picked": "Continued",
@@ -3937,7 +3881,6 @@
       },
       "pick_one": {
         "title": "Continue with {model}",
-        "body": "This chat goes on as usual.",
         "others": "The other chats",
         "keep": "Keep the other chats as they are",
         "archive": "Archive the other chats",
@@ -3956,7 +3899,6 @@
       "waiting_title": "Waiting for {account} to reset",
       "this_account": "This account",
       "next_account": "the next account",
-      "resets_at": "Resets at {when}, in {left}.",
       "resets_unknown": "The agent didn't say when it resets.",
       "goes_on_at": "The chat goes on by itself at {when}, in {left}.",
       "goes_on_after": "The chat goes on by itself after the reset.",
@@ -3976,14 +3918,14 @@
       "cancel_detail": "The chat stays here until you write.",
       "refused": "That didn't go through. Try again, or write to the chat.",
       "switched": "Went on with {next}: {account} is at its limit.",
-      "order": "Order of accounts…"
+      "order": "Order of accounts…",
+      "resets_in": "Resets in {left}."
     },
     "move": {
       "menu": "Move to…",
       "palette": "Move chat to {device}",
       "title": "Move chat to another device",
       "title_named": "Move “{title}”",
-      "body": "The chat keeps its history and goes on there. The files on this device stay as they are.",
       "to": "Move to",
       "another_device": "another device",
       "the_agent": "The agent",
@@ -3993,36 +3935,32 @@
       "planning_short": "Looking at the move",
       "couldnt_ask": "Couldn't work out what the move would take along. Try again in a moment.",
       "couldnt_ask_offline": "{device} is offline, so nothing can be moved from it right now.",
-      "folder_same": "Works in its own copy of {path} on {device}; that folder stays as it is.",
-      "folder_found": "Works in its own copy of the project at {path} on {device}; that folder stays as it is.",
-      "folder_clone": "The project isn't on {device} yet. Wavex copies it there from {repo}.",
+      "folder_clone": "A new copy from {repo}",
       "folder_label": "Folder on {device}",
       "folder_placeholder": "Path on that device",
-      "folder_hint": "Where the project is on {device}.",
-      "folder_clone_hint": "Where the copy goes on {device}.",
       "commits": "{n, plural, one {# commit} other {# commits}}",
       "files": "{n, plural, one {# changed file} other {# changed files}}",
       "commits_and_files": "{commits} and {files}",
-      "takes": "Takes {what} along.",
-      "takes_on": "Takes {what} along, on {branch}.",
-      "takes_nothing": "No unsaved work to take along.",
+      "takes": "The chat, {what}",
+      "takes_on": "The chat, {what},",
+      "takes_nothing": "The chat",
       "stays": "{n, plural, one {# file stays here} other {# files stay here}}",
       "skipped_large": "Too large",
       "skipped_ignored": "Not part of the project",
       "skipped_secret": "Looks like a secret",
       "warning": {
         "turnStops": "The reply under way stops first.",
-        "modelChanges": "{agent} on {device} uses another model.",
-        "freshSession": "{agent} starts afresh there and reads this chat so far."
+        "modelChanges": "{agent} there uses another model",
+        "freshSession": "{agent} starts afresh and reads this chat so far"
       },
       "blocker": {
-        "offline": "{device} is offline. Open Wavex there, then check again.",
+        "offline": "{device} is offline. Open Wavex there.",
         "oldWavex": "{device} needs a newer Wavex to take chats. Update it there.",
         "noFolder": "The project isn't on {device}. Enter the folder it's in there.",
         "agentMissing": "{agent} isn't set up on {device}.",
         "agentSignedOut": "{agent} isn't signed in on {device}.",
-        "targetDirty": "The project on {device} has unsaved changes. Save or put them aside there, then check again.",
-        "conflict": "This chat's work clashes with the project on {device}. Bring them together there, then check again.",
+        "targetDirty": "The project on {device} has unsaved changes. Save or put them aside there.",
+        "conflict": "This chat's work clashes with the project on {device}. Bring them together there.",
         "childChats": "Chats this one started are still working. Stop them or let them finish first.",
         "notYours": "Only the person who started this chat can move it."
       },
@@ -4048,25 +3986,35 @@
       "progress": "Move progress",
       "moved": "Moved to {device}",
       "stop_turn": "Stop the reply under way, then move",
-      "stop_turn_hint": "The chat goes on there from what it has said so far.",
       "turn_began": "A reply began in the meantime. Tick that it may stop, then move again.",
       "reason": {
-        "detachedHead": "The project here isn't on a branch. Switch to a branch, then check again.",
-        "gitOperation": "A merge, rebase or similar is under way in the project here. Finish or abort it, then check again.",
-        "unmerged": "The project here has unresolved conflicts. Resolve them, then check again.",
+        "detachedHead": "The project here isn't on a branch. Switch to one.",
+        "gitOperation": "A merge, rebase or similar is under way in the project here. Finish or abort it.",
+        "unmerged": "The project here has unresolved conflicts. Resolve them.",
         "submodule": "The project uses submodules, which can't be moved yet.",
         "comparison": "Choose a result from the comparison first.",
-        "noCommonCommit": "The project on {device} shares no history with this branch. Push the branch, then check again.",
-        "tooLarge": "The changes are too large to move. Commit and push some of them, then check again.",
-        "tooLarge_path": "{path} is too large to move. Commit it or set it aside, then check again.",
-        "unsupportedFile": "A file here can't be moved. Commit it or set it aside, then check again.",
-        "unsupportedFile_path": "{path} can't be moved. Commit it or set it aside, then check again.",
-        "sourceChanged": "The project here changed meanwhile. Check again to see what would move now.",
-        "noSpace": "{device} has no room left for the project. Free some space there, then check again.",
+        "noCommonCommit": "The project on {device} shares no history with this branch. Push the branch.",
+        "tooLarge": "The changes are too large to move. Commit and push some of them.",
+        "tooLarge_path": "{path} is too large to move. Commit it or set it aside.",
+        "unsupportedFile": "A file here can't be moved. Commit it or set it aside.",
+        "unsupportedFile_path": "{path} can't be moved. Commit it or set it aside.",
+        "sourceChanged": "The project here changed meanwhile.",
+        "noSpace": "{device} has no room left for the project. Free some space there.",
         "cloneFailed": "{device} couldn't copy the project from {repo}. Make sure it can reach it, then try again.",
         "cloneFailed_plain": "{device} couldn't copy the project. Make sure it can reach where the project lives, then try again.",
         "other": "Something stood in the way. Try again; if it keeps happening, look at the project on both devices."
-      }
+      },
+      "folder_copy": "Its own copy of {path}",
+      "folder_clone_placeholder": "Where the copy goes there",
+      "stays_folder": "This folder, as it is",
+      "stays_files": "{n, plural, one {and # file} other {and # files}}",
+      "fact": {
+        "works": "Works in",
+        "takes": "Takes along",
+        "stays": "Stays here",
+        "agent": "Agent"
+      },
+      "branch_on": "on {branch}"
     },
     "goal": {
       "menu": "Set a goal…",
@@ -4074,21 +4022,18 @@
       "palette": "Set a goal for this chat",
       "title": "Set a goal",
       "title_change": "Change the goal",
-      "body": "The chat keeps working on its own until the goal is reached, it gets stuck, or the turns run out.",
       "text_label": "Goal",
       "text_placeholder": "What should be true when it's done",
-      "check_label": "Done when this command succeeds",
-      "check_placeholder": "Optional, such as npm test",
-      "check_hint": "Runs in the chat's folder after each turn. Without one, the agent says when it's done.",
+      "check_label": "Done when",
+      "check_placeholder": "A command that succeeds, such as npm test",
       "turns_label": "Turns",
       "turns_hint": "The chat stops after this many turns.",
       "turns_unit": "turns",
-      "more": "Time, cost and helpers",
       "minutes_label": "Time",
-      "minutes_hint": "Stops after this long. 0 means no limit.",
+      "minutes_hint": "Stops after this long.",
       "minutes_unit": "min",
       "usd_label": "Cost",
-      "usd_hint": "Stops at this cost, where the provider says what a turn costs. 0 means no limit.",
+      "usd_hint": "Stops at this cost, where the provider says what a turn costs.",
       "helpers_label": "Helpers",
       "helpers_hint": "Chats it may start at once to share the work. Their turns count too.",
       "start": "Start",
@@ -4125,7 +4070,13 @@
       "went_on": "Went on toward the goal",
       "went_on_turn": "Went on toward the goal, turn {n} of {total}",
       "ended": "Goal ended",
-      "undo": "Undo"
+      "undo": "Undo",
+      "limits": "Limits",
+      "sum_turns": "{n, plural, one {# turn} other {# turns}}",
+      "sum_minutes": "{n} min",
+      "sum_usd": "{n} USD",
+      "sum_helpers": "{n, plural, one {# helper} other {# helpers}}",
+      "no_limit": "No limit"
     },
     "init": {
       "couldnt_show": "{what} couldn't be shown",
@@ -4468,13 +4419,14 @@
       "retry": "Try again",
       "start_anyway": "Start anyway",
       "waits": "Messages you send now wait until it's ready.",
-      "waits_failed": "Try again runs the failed step and what follows. Start anyway lets the agent begin without it.",
       "retry_failed": "Couldn't try again",
       "start_failed": "Couldn't start the agent",
       "update": "Wavex on this chat's device is too old for this. Update it there.",
       "skipped": "Ready. {n, plural, one {# step was skipped} other {# steps were skipped}}",
       "step_skipped": "{step}: skipped",
-      "close_skipped": "Close"
+      "close_skipped": "Close",
+      "retry_tip": "Runs the failed step and what follows",
+      "start_tip": "The agent begins without it"
     },
     "rewind": {
       "stops": "The reply under way stops first.",
@@ -4508,7 +4460,6 @@
       "as_new": "Send as a new message",
       "remove_file": "Remove {name}",
       "field": "Your message",
-      "keys": "Enter sends · Esc cancels",
       "send": "Send",
       "edited": "Edited.",
       "see_before": "See how it went before",
@@ -4566,7 +4517,7 @@
     "escape_hint": "Escape moves to the file's tab",
     "nothing": {
       "title": "Nothing open",
-      "body": "Open a session to use its panel."
+      "body": "Open a chat to use its panel."
     },
     "close_question": {
       "title": "Close this tab?",
@@ -4574,8 +4525,8 @@
       "unsaved": "“{title}” has unsaved changes. Closing the tab lets them go."
     },
     "terminal": {
-      "no_session": "This tab has no session to run in.",
-      "offline": "Wavex can't reach this session's device right now.",
+      "no_session": "This tab has no chat to run in.",
+      "offline": "Wavex can't reach this chat's device right now.",
       "update": "Update Wavex to use terminals here.",
       "action_starting": "Starting {name}…",
       "action_then": "{name} runs once it's ready.",
@@ -4714,7 +4665,7 @@
       "credentials": "Use an address without an embedded username or password."
     },
     "home": {
-      "label": "Session home",
+      "label": "Chat home",
       "this_chat": "This chat",
       "key_device": "Device",
       "key_project": "Project",
@@ -4783,9 +4734,8 @@
       "commands_one": "1 command",
       "commands_n": "{n} commands",
       "title_dialog": "Worktree environment",
-      "lead": "Each new worktree of this project gets these before its agent starts: first the files, then the project's setup command, then the commands below.",
       "files": "Files to copy",
-      "private": "These files stay on this computer. They are copied straight into each new worktree; Wavex never shows, sends or syncs what is in them.",
+      "private": "They stay on this computer, never shown or synced.",
       "looking": "Looking for .env files git ignores…",
       "look_failed": "Couldn't look for .env files. You can still add paths yourself.",
       "none_found": "No .env files that git ignores in this project. Add a path below.",
@@ -4816,15 +4766,18 @@
       "wrong_port": "A port from 1 to 65535.",
       "wrong_text": "Say what the line contains.",
       "add_command": "Add a command",
-      "wait": "Wait until everything is ready",
-      "wait_hint": "The agent starts once the commands are ready. Messages sent before then wait.",
+      "wait": "Start the agent once everything is ready",
       "timeout": "Time limit",
       "minutes": "min",
       "saving": "Saving…",
       "unread": "Couldn't read the environment",
       "retry": "Try again",
       "update": "This computer's Wavex is too old to prepare worktrees. Update it there.",
-      "offline": "The project's computer is offline."
+      "offline": "The project's computer is offline.",
+      "sum_exit": "finishes",
+      "sum_port": "port {port}",
+      "sum_output": "prints ‘{text}’",
+      "sum_none": "doesn't wait"
     }
   },
   "files": {
@@ -4841,7 +4794,7 @@
     },
     "unreachable": {
       "title": "Can't reach these files",
-      "body": "The device this session runs on isn't answering."
+      "body": "The device this chat runs on isn't answering."
     },
     "unreadable": {
       "title": "These files couldn't be read",
@@ -4849,14 +4802,14 @@
     },
     "none": {
       "title": "No files here",
-      "body": "Open a session in a project to see its files."
+      "body": "Open a chat in a project to see its files."
     },
     "broken": {
       "title": "Files didn't load",
       "body": "Save the file again once it's fixed, and they come back here as they were."
     },
     "workspace": {
-      "offline": "Wavex can't reach this session's device right now.",
+      "offline": "Wavex can't reach this chat's device right now.",
       "unreadable_text": "It isn't text Wavex can read.",
       "not_remade": "{name} couldn't be made again",
       "not_saved": "{name} couldn't be saved",
@@ -4969,7 +4922,7 @@
           "title": "See your name, username and picture"
         },
         "sessions_read": {
-          "title": "See your sessions' titles and status"
+          "title": "See your chats' titles and status"
         },
         "messages_read": {
           "title": "Read messages in the open chat"
@@ -5136,7 +5089,6 @@
     },
     "page": {
       "title": "Plugins",
-      "description": "What plugins add to Wavex on each of your computers, and the tools they give your agents.",
       "search": "Search plugins",
       "tabs": "Plugins",
       "installed": "Installed",
@@ -5303,7 +5255,6 @@
   "templates": {
     "page": {
       "title": "Templates",
-      "description": "Whole interfaces for Wavex. Anything a template leaves out comes from the default interface.",
       "search": "Search templates",
       "tabs": "Templates",
       "installed": "Installed",
@@ -5402,7 +5353,6 @@
   "themes": {
     "page": {
       "title": "Themes",
-      "description": "Colours for Wavex. Your theme is worn with any template.",
       "search": "Search themes",
       "tabs": "Themes",
       "all": "All",
@@ -5543,7 +5493,6 @@
     "nav": {
       "tasks": "Tasks",
       "tasks_line": "Every task handed to an agent, by where it stands.",
-      "needs_line": "What your chats and agents ask you, what went wrong and what finished.",
       "devices_line": "Where your agents live and run.",
       "back_to_office": "Back to overview",
       "empty": "No agents yet.",
@@ -5766,9 +5715,8 @@
       "device": "Runs on",
       "instructions": "Instructions",
       "instructions_placeholder": "Who it is and how it should work.",
-      "instructions_hint": "Longer knowledge belongs in files in its folder.",
       "chief": "Chief",
-      "chief_hint": "The chief can create agents and hand tasks to any of them. There is one: making this agent the chief unmakes the other.",
+      "chief_hint": "Can make agents and hand them tasks. There is only one.",
       "integrations": "May work in",
       "integrations_hint": "It reads there on its own. Anything that changes something asks you first.",
       "integration_unconnected": "Not connected yet: connect it in Settings, under Integrations.",
@@ -5797,15 +5745,12 @@
       "access": "May do without asking",
       "access_hint": "Applies to chats it starts from now on.",
       "access_unset": "Choose a model to set this.",
-      "voice_hint": "The voice it speaks with on a call. Default is the one from Settings.",
       "more": "More options",
       "less": "Fewer options",
       "integrations_sandbox": "Connected accounts don't work in a Box yet: an agent running there can't reach them. What you allow here applies once they do."
     },
     "routines": {
-      "hint": "A routine sends this agent a prompt on a schedule, with nobody asking.",
       "new": "New routine",
-      "on": "On",
       "empty_title": "No routines yet",
       "empty_body": "Give this agent work that comes back: a summary every morning, a check every hour.",
       "unread_title": "Couldn't read its routines",
@@ -5992,7 +5937,6 @@
         },
         "skipped_one": "Skipped: {why}",
         "skipped_n": "Skipped {n} times: {why}",
-        "open_chat": "Open chat",
         "open_event": "Open on GitHub",
         "older": "Show older",
         "older_failed": "Couldn't load older runs",
@@ -6001,20 +5945,24 @@
         "empty_title": "No runs yet",
         "empty_body": "Each run shows here: what started it, when, and how it went."
       },
-      "hint_github": "A routine sends this agent a prompt on a schedule or when something happens on GitHub, with nobody asking.",
       "overview": {
         "title": "Routines",
-        "line": "What your agents do on their own, on every device.",
         "empty": "No agent has a routine yet.",
-        "failed": "{n, plural, one {Failed last time} other {Failed last time · #}}",
-        "skipped": "{n, plural, one {Skipped last time} other {Skipped last time · #}}",
-        "rest": "{n, plural, one {Routine} other {Routines · #}}",
         "last": "Last {time}: {result}",
         "edit": "Edit {title}",
         "for_whom": "For which agent",
         "unread": "Couldn't read the routines of {names}. Their devices may be offline.",
         "unread_all": "None of your agents' devices answered. Try again when they are online."
-      }
+      },
+      "in": "in {t}",
+      "ago": "{t} ago",
+      "on_github": "{repo} on GitHub",
+      "state": {
+        "couldnt": "Couldn't run",
+        "skipped": "Skipped"
+      },
+      "pause": "Pause",
+      "resume": "Resume"
     },
     "requests": {
       "a_chat": "A chat",
@@ -6436,7 +6384,8 @@
       "open_to_answer": "Open the chat to answer.",
       "offline": "{device} is offline. Your answer arrives when it’s back.",
       "offline_unnamed": "This chat’s device is offline. Your answer arrives when it’s back.",
-      "from_chat": "Chat"
+      "from_chat": "Chat",
+      "offline_short": "Offline"
     }
   },
   "dock": {
@@ -6528,14 +6477,12 @@
     "unknown": "Unknown",
     "limits": {
       "title": "Plan limits",
-      "line": "How much of each plan is used, and when each window starts over.",
       "manage": "Manage providers",
       "credit": "Credit",
       "session": "Session",
       "week": "Week",
       "resets_now": "Resetting now",
       "resets_in_minutes": "{n, plural, one {Resets in # minute} other {Resets in # minutes}}",
-      "resets_in_hours": "{n, plural, one {Resets in # hour, at {at}} other {Resets in # hours, at {at}}}",
       "resets_on": "Resets {when}",
       "at_limit": "At its limit",
       "almost": "Almost at its limit",

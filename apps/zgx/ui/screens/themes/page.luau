@@ -382,7 +382,6 @@ function M.View(): Node
 		on_file_drop = M.dropped,
 		ds.Settings.Catalog {
 			title = ui.t("themes.page.title"),
-			description = ui.t("themes.page.description"),
 			search = { value = query, placeholder = ui.t("themes.page.search") },
 			tabs = {
 				value = tab,

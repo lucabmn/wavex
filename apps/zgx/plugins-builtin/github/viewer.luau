@@ -30,7 +30,7 @@ local PrReview = require("@ds/pr_review")
 local PrGuide = require("@ds/pr_guide")
 local PrFindings = require("@ds/pr_findings")
 local Checkbox = require("@ds/checkbox")
-local Kbd = require("@ds/kbd")
+local Tooltip = require("@ds/tooltip")
 
 export type Detail = {
 	title: string,
@@ -1856,6 +1856,8 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 						return T.s("pr.diff.reviewed_count", { n = n, total = #files })
 					end,
 					id = "github-pr-reviewed",
+					-- The keys that walk files and comments, where it counts them.
+					tooltip = Tooltip { T.s("pr.diff.keys_hint") },
 					tabular = true,
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
@@ -1885,22 +1887,7 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 				})
 			end
 			table.insert(parts, ui.div { grow = 1 })
-			if not narrow then
-				table.insert(parts, ui.row {
-					gap = "$space.1",
-					items = "center",
-					shrink = 0,
-					aria_hidden = true,
-					Kbd { keys = "J", look = "plain", size = "sm", tone = "quiet" },
-					Kbd { keys = "K", look = "plain", size = "sm", tone = "quiet" },
-					ui.text { T.s("pr.diff.keys_files"), text_size = "$font.size.xs", color = "$text.tertiary" },
-					ui.div { w = "$space.2" },
-					Kbd { keys = "N", look = "plain", size = "sm", tone = "quiet" },
-					Kbd { keys = "P", look = "plain", size = "sm", tone = "quiet" },
-					ui.text { T.s("pr.diff.keys_comments"), text_size = "$font.size.xs", color = "$text.tertiary" },
-				})
-			end
-			return ui.row { id = "github-pr-diff-bar", w_full = true, gap = "$space.2", items = "center", flex_wrap = narrow, table.unpack(parts) }
+						return ui.row { id = "github-pr-diff-bar", w_full = true, gap = "$space.2", items = "center", flex_wrap = narrow, table.unpack(parts) }
 		end
 
 		local function code(d: Detail, split: boolean): Node
@@ -1985,6 +1972,8 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 					git.diff_head(
 						{ path = f.path, status = f.status, add = f.add, del = f.del },
 						ui.row {
+							-- 12 from the counts before it (the head's own gap is 8).
+							pl = "$space.1",
 							gap = "$space.2",
 							items = "center",
 							Checkbox {
@@ -2262,8 +2251,7 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 				end,
 				harness = guide_harness,
 				harnesses = guide_choices,
-				trail = if narrow then nil else PrGuide.keys(say("guide")),
-			}
+							}
 			local content = ui.presence(function(): string
 				local w = shown()
 				return if w then `written|{w.finished_at or ""}|{w.head_sha or ""}` else "worked"
@@ -2296,7 +2284,7 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 			return ui.column {
 				id = "github-pr-guide-tab",
 				w_full = true,
-				gap = "$space.6",
+				gap = "$space.4",
 				ui.column {
 					w_full = true,
 					gap = "$space.1",
@@ -2411,7 +2399,7 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 			local base = d.baseRefName or "main"
 			local m = string.upper(d.mergeStateStatus or "")
 			local review = string.upper(d.reviewDecision or "")
-			local function row(label: string, description: string, icon: string, tone: string?, control: Node?): Node
+			local function row(label: string, description: string?, icon: string, tone: string?, control: Node?): Node
 				return Settings.Row { label = label, description = description, lead = git.glyph(icon, tone), control = control }
 			end
 			local function act_button(what: string, label: string, busy_label: string, task: () -> any): Node
@@ -2454,12 +2442,18 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 				end
 				local ci = (d.ci and d.ci.state) or ""
 				if ci == "failed" then
-					table.insert(why, T.s("viewer.merge.why.check_failed"))
+					local failed = 0
+					for _, c in d.statusCheckRollup or {} do
+						local _, kind = style(check_status(c))
+						failed += if kind == "failing" then 1 else 0
+					end
+					table.insert(why, T.s("viewer.merge.why.check_failed", { n = math.max(failed, 1) }))
 				elseif ci == "pending" then
 					table.insert(why, T.s("viewer.merge.why.checks_running"))
 				end
+				-- One line: what stands in the way, "Needs an approving review · 1 check failed".
 				local said = if #why > 0 then table.concat(why, T.s("viewer.merge.why.join")) else T.s("viewer.merge.why.rules")
-				return row(T.s("viewer.merge.not_yet_title"), T.s("viewer.merge.not_yet_body", { said = said }), "clock-circle", "warning"), false
+				return row(said, nil, "clock-circle", "warning"), false
 			elseif m == "UNKNOWN" or m == "" then
 				return row(T.s("viewer.merge.checking_title"), T.s("viewer.merge.checking_body"), "clock-circle", nil), false
 			elseif m == "UNSTABLE" then
@@ -2556,9 +2550,8 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 			local rows: { Node } = { row }
 			if writer and not d.isCrossRepository and d.headRefName then
 				table.insert(rows, Settings.Row {
-					label = T.s("viewer.merge.delete_branch"),
-					description = T.s("viewer.merge.delete_branch_body", { branch = d.headRefName }),
-					control = Switch { value = delete_after, label = T.s("viewer.merge.delete_branch") },
+					label = T.s("viewer.merge.delete_branch", { branch = d.headRefName }),
+					control = Switch { value = delete_after, label = T.s("viewer.merge.delete_branch", { branch = d.headRefName }) },
 				})
 			end
 			local parts: { Node } = { Settings.Section { title = T.s("viewer.merge.title"), Settings.Group(rows :: any) } }
@@ -2571,10 +2564,10 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 					table.insert(methods, { value = "squash", label = T.s("viewer.merge.squash"), description = T.s("viewer.merge.squash_body", { n = n, base = base }) })
 				end
 				if repo.merge ~= false then
-					table.insert(methods, { value = "merge", label = T.s("viewer.merge.merge_commit"), description = T.s("viewer.merge.merge_commit_body") })
+					table.insert(methods, { value = "merge", label = T.s("viewer.merge.merge_commit"), description = T.s("viewer.merge.merge_commit_body", { n = n }) })
 				end
 				if repo.rebase ~= false then
-					table.insert(methods, { value = "rebase", label = T.s("viewer.merge.rebase"), description = T.s("viewer.merge.rebase_body", { base = base }) })
+					table.insert(methods, { value = "rebase", label = T.s("viewer.merge.rebase"), description = T.s("viewer.merge.rebase_body", { n = n, base = base }) })
 				end
 				local allowed = false
 				for _, o in methods do
@@ -2718,13 +2711,11 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 				}),
 			}
 			local body = d.body or ""
-			local description = Settings.Section {
-				title = T.s("viewer.description"),
-				git.frame {
-					id = "github-pr-description",
-					padded = true,
-					if string.match(body, "%S") then prose(body, nil, { key = `pr:{url}:body`, view = page_ref, offset = scroll }) else ui.text { T.t("viewer.no_description"), text_size = "$font.size.md", color = "$text.tertiary" },
-				},
+			-- The description, the review box and Merge need no heading over them: each says what it is.
+			local description = git.frame {
+				id = "github-pr-description",
+				padded = true,
+				if string.match(body, "%S") then prose(body, nil, { key = `pr:{url}:body`, view = page_ref, offset = scroll }) else ui.text { T.t("viewer.no_description"), text_size = "$font.size.md", color = "$text.tertiary" },
 			}
 			return ui.column {
 				w_full = true,
@@ -2733,7 +2724,7 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 				if any_failed then description else block,
 				agent_review(d),
 				(function(): Node
-					local review: { any } = { title = T.s("viewer.review") }
+					local review: { any } = { w_full = true, gap = "$space.2" }
 					local said_so = verdicts(d)
 					if said_so then
 						table.insert(review, said_so)
@@ -2763,7 +2754,7 @@ return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> No
 							return acting:get()
 						end,
 					})
-					return Settings.Section(review :: any)
+					return ui.column(review :: any)
 				end)(),
 				merge_section(d, narrow),
 			}

@@ -1644,26 +1644,15 @@ return ui.component(function(props: Props): Node
 				table.insert(out, ui.menu_item(Menu.lights(Menu.look({
 					label = locale.s(w.label),
 					disabled = off,
+					-- One line a way, its key at the end; what it does is in its tooltip, and where the agent can't be steered, why not.
+					tooltip = locale.s(if off then "ds.composer.way.steer_none" else w.hint),
 					on_click = function()
 						ways_open:set(false)
 						deliver(false, w.how)
 					end,
-					ui.column {
-						grow = 1,
-						min_w = 0,
-						gap = "$wavex.space.hair",
-						ui.text { locale.t(w.label), text_size = "$font.size.md", line_height = "$font.line.md", color = ink },
-						ui.text {
-							-- Where the agent can't be steered, the row says so instead of what steering does.
-							locale.t(if off then "ds.composer.way.steer_none" else w.hint),
-							text_size = "$font.size.sm",
-							line_height = "$font.line.sm",
-							color = "$text.tertiary",
-							wrap = true,
-						},
-					},
+					ui.text { locale.t(w.label), grow = 1, min_w = 0, truncate = true, text_size = "$font.size.md", line_height = "$font.line.md", color = ink },
 					if keys and keys ~= "" then Kbd { keys = keys, look = "plain", size = "md", tone = "quiet" } else nil,
-				}, true), i, lit, els)))
+				}), i, lit, els)))
 			end
 			if props.enter_steers and props.on_enter_steers then
 				local i = #WAYS + 1
@@ -1715,24 +1704,15 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_stop,
 		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$wavex.primary.text" },
 	}
-	-- A button's key, said after its word in the button's own ink, a step back.
-	local function key_hint(keys: string): Node
-		return ui.text {
-			ui.shortcut_text(keys),
-			aria_hidden = true,
-			opacity = 0.7,
-			text_size = "$font.size.xs",
-			line_height = "$font.line.xs",
-		}
-	end
-	-- A button with its word and, while nothing is typed that would change what it does, its key.
-	local function keyed(word: any, keys: string, when: (() -> boolean)?): Node
-		return ui.row {
-			gap = "$space.2",
-			items = "center",
-			ui.text { word },
-			if when then ui.show(when, key_hint(keys)) else key_hint(keys),
-		}
+	-- A button whose key is in its tooltip rather than beside its word (`build` makes it with a given tooltip), after what it does beyond its word (`what`).
+	-- While something is typed that changes what the key does (`when` false), the tooltip leaves the key out: the button is made again without it, as a tooltip can't change its words.
+	local function keyed(build: (tip: string?) -> Node, keys: string, when: (() -> boolean)?, what: string?): Node
+		local key = ui.shortcut_text(keys)
+		local said = if what then locale.s("ds.composer.with_key", { what = what, key = key }) else key
+		if not when then
+			return build(said)
+		end
+		return ui.show(when, build(said), build(what))
 	end
 	-- The card's own buttons: put this one aside, send it alone, keep its answer and go on, send all that are kept.
 	local function card_controls(): Node
@@ -1751,19 +1731,42 @@ return ui.component(function(props: Props): Node
 			end
 			return (q.saved or 0) + (if not q.done and can_answer() then 1 else 0)
 		end
+		local function send_all_words(): string
+			local n = to_send()
+			return if more() and n > 1 then locale.s("ds.composer.send_answers_n", { n = n }) else locale.s(if more() then "ds.composer.send_answers" else "ds.composer.submit")
+		end
+		local function send_all(tip: string): Node
+			return Button {
+				size = "sm",
+				label = send_all_words,
+				disabled = function(): boolean
+					return to_send() == 0
+				end,
+				tooltip = tip,
+				on_click = function()
+					if props.on_send_all then
+						props.on_send_all(collected())
+						value:set("")
+					end
+				end,
+				ui.text { send_all_words },
+			}
+		end
 		return ui.row {
 			hook = false,
 			gap = "$space.2",
 			items = "center",
-			Button {
-				size = "sm",
-				tone = "ghost",
-				label = locale.t("ds.composer.dismiss"),
-				on_click = props.on_close_question,
-				keyed(locale.t("ds.composer.dismiss"), "escape", function(): boolean
-					return not can_answer()
-				end),
-			},
+			keyed(function(tip: string?): Node
+				return Button {
+					size = "sm",
+					tone = "ghost",
+					tooltip = tip,
+					on_click = props.on_close_question,
+					locale.t("ds.composer.dismiss"),
+				}
+			end, "escape", function(): boolean
+				return not can_answer()
+			end),
 			ui.show(more, Button {
 				locale.t("ds.composer.send_this_now"),
 				size = "sm",
@@ -1782,43 +1785,15 @@ return ui.component(function(props: Props): Node
 			ui.show(goes_on, Button {
 				size = "sm",
 				tone = "secondary",
-				label = locale.t("ds.composer.save_next"),
+				tooltip = ui.shortcut_text("enter"),
 				disabled = function(): boolean
 					return not can_answer()
 				end,
 				on_click = answer,
-				keyed(locale.t("ds.composer.save_next"), "enter"),
+				locale.t("ds.composer.save_next"),
 			}),
-			Button {
-				size = "sm",
-				label = function(): string
-					local n = to_send()
-					return if more() and n > 1 then locale.s("ds.composer.send_answers_n", { n = n }) else locale.s(if more() then "ds.composer.send_answers" else "ds.composer.submit")
-				end,
-				disabled = function(): boolean
-					return to_send() == 0
-				end,
-				on_click = function()
-					if props.on_send_all then
-						props.on_send_all(collected())
-						value:set("")
-					end
-				end,
-				ui.row {
-					gap = "$space.2",
-					items = "center",
-					ui.text {
-						function(): string
-							local n = to_send()
-							return if more() and n > 1 then locale.s("ds.composer.send_answers_n", { n = n }) else locale.s(if more() then "ds.composer.send_answers" else "ds.composer.submit")
-						end,
-					},
-					ui.show(function(): boolean
-						return not goes_on()
-					end, key_hint("enter")),
-					ui.show(goes_on, key_hint("cmd+enter")),
-				},
-			},
+			-- Enter sends them all on the last question; with more to go, Enter is Save & next's and this one takes ⌘/Ctrl+Enter.
+			ui.show(goes_on, send_all(ui.shortcut_text("cmd+enter")), send_all(ui.shortcut_text("enter"))),
 		}
 	end
 	local function plan_controls(): Node
@@ -1836,35 +1811,39 @@ return ui.component(function(props: Props): Node
 					end
 				end,
 			},
-			Button {
-				size = "sm",
-				tone = "secondary",
-				label = locale.t("ds.composer.plan_changes"),
-				on_click = function()
-					if has_text() then
-						send()
-					else
-						-- What should change is typed first, in the field the placeholder asks it in.
-						local el = field:peek()
-						if el then
-							el:focus()
+			keyed(function(tip: string?): Node
+				return Button {
+					size = "sm",
+					tone = "secondary",
+					tooltip = tip,
+					on_click = function()
+						if has_text() then
+							send()
+						else
+							-- What should change is typed first, in the field the placeholder asks it in.
+							local el = field:peek()
+							if el then
+								el:focus()
+							end
 						end
-					end
-				end,
-				keyed(locale.t("ds.composer.plan_changes"), "enter", has_text),
-			},
-			Button {
-				size = "sm",
-				label = locale.t("ds.composer.plan_approve"),
-				on_click = function()
-					if props.on_plan then
-						props.on_plan("approve", nil)
-					end
-				end,
-				keyed(locale.t("ds.composer.plan_approve"), "cmd+enter", function(): boolean
-					return not has_text()
-				end),
-			},
+					end,
+					locale.t("ds.composer.plan_changes"),
+				}
+			end, "enter", has_text),
+			keyed(function(tip: string?): Node
+				return Button {
+					size = "sm",
+					tooltip = tip,
+					on_click = function()
+						if props.on_plan then
+							props.on_plan("approve", nil)
+						end
+					end,
+					locale.t("ds.composer.plan_approve"),
+				}
+			end, "cmd+enter", function(): boolean
+				return not has_text()
+			end),
 		}
 	end
 	local function ask_controls(): Node
@@ -1894,16 +1873,12 @@ return ui.component(function(props: Props): Node
 					return not can_answer()
 				end,
 				on_click = answer,
-				ui.row {
-					gap = "$space.2",
-					items = "center",
-					ui.text {
-						function()
-							local q = question()
-							return locale.s(if q and q.pages and (q.page or 1) < q.pages then "ds.composer.next" else "ds.composer.submit")
-						end,
-					},
-					key_hint("enter"),
+				tooltip = ui.shortcut_text("enter"),
+				ui.text {
+					function()
+						local q = question()
+						return locale.s(if q and q.pages and (q.page or 1) < q.pages then "ds.composer.next" else "ds.composer.submit")
+					end,
 				},
 			}),
 			ui.show(function()
@@ -1912,26 +1887,23 @@ return ui.component(function(props: Props): Node
 				hook = false,
 				gap = "$space.2",
 				items = "center",
-				Button {
-					size = "sm",
-					tone = "ghost",
-					label = locale.t("ds.composer.deny"),
-					ui.row {
-						gap = "$space.2",
-						items = "center",
-						ui.text { locale.t("ds.composer.deny") },
-						ui.show(function(): boolean
-							return not has_text()
-						end, key_hint("escape")),
-					},
-					on_click = function()
-						if has_text() then
-							send()
-						elseif props.on_deny then
-							props.on_deny()
-						end
-					end,
-				},
+				keyed(function(tip: string?): Node
+					return Button {
+						size = "sm",
+						tone = "ghost",
+						tooltip = tip,
+						locale.t("ds.composer.deny"),
+						on_click = function()
+							if has_text() then
+								send()
+							elseif props.on_deny then
+								props.on_deny()
+							end
+						end,
+					}
+				end, "escape", function(): boolean
+					return not has_text()
+				end),
 				ui.show(
 					function(): boolean
 						local always = props.can_always
@@ -1951,23 +1923,20 @@ return ui.component(function(props: Props): Node
 						end,
 					}
 				),
-				Button {
-					size = "sm",
-					label = locale.t("ds.composer.allow"),
-					ui.row {
-						gap = "$space.2",
-						items = "center",
-						ui.text { locale.t("ds.composer.allow") },
-						ui.show(function(): boolean
-							return not has_text()
-						end, key_hint("cmd+enter")),
-					},
-					on_click = function()
-						if props.on_approve then
-							props.on_approve("once")
-						end
-					end,
-				},
+				keyed(function(tip: string?): Node
+					return Button {
+						size = "sm",
+						tooltip = tip,
+						locale.t("ds.composer.allow"),
+						on_click = function()
+							if props.on_approve then
+								props.on_approve("once")
+							end
+						end,
+					}
+				end, "cmd+enter", function(): boolean
+					return not has_text()
+				end, locale.s("ds.composer.allow_once")),
 			}),
 		}
 	end
@@ -2178,7 +2147,8 @@ return ui.component(function(props: Props): Node
 
 	local function placeholder(): string
 		if question() then
-			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
+			-- Picked or not, the same: words typed go instead of the option, nothing typed sends the one picked.
+			return locale.s("ds.composer.placeholder.answer")
 		elseif approval() then
 			return locale.s("ds.composer.placeholder.instead")
 		elseif plan() then

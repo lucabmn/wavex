@@ -119,13 +119,38 @@ test("compare: the first entry's changes show under the cards, and each entry's 
 	expect(calls(app)).to_contain("diff:c1")
 	expect(app:has("#compare-diff")).to_be(true)
 	expect(app:tree("#compare-diff")).to_contain("zone.ts")
-	app:click("#compare-entry-c2-changes")
+	app:click("#compare-diff-of-c2")
 	settle(app)
 	expect(calls(app)).to_contain("diff:c2")
 	expect(app:tree("#compare-diff")).to_contain("parse.ts")
-	app:click("#compare-entry-c3-changes")
+	app:click("#compare-diff-of-c3")
 	settle(app)
 	expect(app:has("#compare-diff-none")).to_be(true)
+end)
+
+test("compare: with the cards side by side, the first file's lines show too, and the changes stand as tall as they are", function()
+	local app = page()
+	-- Wide, the list once showed only file names: their lines could be read nowhere on the page.
+	expect(app:tree("#compare-diff")).to_contain("never the machine's own")
+	local one = box(app, "#compare-diff") :: any
+	expect(one).never.to_be_nil()
+	expect(one.h <= 560).to_be(true)
+	app:click("#compare-diff-of-c2")
+	settle(app)
+	local two = box(app, "#compare-diff") :: any
+	expect(two.h < one.h).to_be(true)
+	expect(app:tree("#compare-diff")).to_contain("fromIso")
+	expect(app:error()).to_be_nil()
+end)
+
+test("compare: each entry has one line of actions, and the reviewer is one line without a card", function()
+	local app = page()
+	expect(app:has("#compare-entry-c1-changes")).to_be(false)
+	local open, pick = box(app, "#compare-entry-c1-open") :: any, box(app, "#compare-entry-c1-pick") :: any
+	expect(open.y).to_be(pick.y)
+	local select, ask = box(app, '#compare-verdict >> role:button "Reviewer"') :: any, box(app, "#compare-verdict-ask") :: any
+	expect(select.y).to_be(ask.y)
+	expect(app:tree("#compare-verdict")).never.to_contain("A reviewer reads every change")
 end)
 
 test("compare: the changes list every file the engine names, with its own state, the patch's lines where it has them", function()
@@ -135,7 +160,7 @@ test("compare: the changes list every file the engine names, with its own state,
 	expect(tree).to_contain("dates.slow.test.ts")
 	expect(tree).to_contain("zones.png")
 	expect(app:has("#compare-diff-cut")).to_be(false)
-	app:click("#compare-entry-c2-changes")
+	app:click("#compare-diff-of-c2")
 	app:frames(30)
 	expect(app:tree("#compare-diff")).to_contain("parse.ts")
 	expect(app:error()).to_be_nil()

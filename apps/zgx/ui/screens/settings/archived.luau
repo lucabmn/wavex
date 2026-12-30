@@ -229,6 +229,7 @@ local Row = ui.component(function(props: { now: State<any> }): Node
 						return M.where(c())
 					end,
 					truncate = true,
+					fixed = true,
 					control = corner,
 				},
 			},
@@ -359,7 +360,7 @@ function M.view(): Node
 		title = ui.t("settings.archived.title"),
 		description = function(): string
 			local n = #all()
-			return if n == 0 then locale.s("settings.archived.description_none") else locale.s("settings.archived.description", { n = n })
+			return if n == 0 then "" else locale.s("settings.archived.description", { n = n })
 		end,
 		trail = delete_all_button(),
 		trail_top = true,

@@ -2,6 +2,7 @@
 
 local ds = require("@ds")
 local Menu = require("@ds/menu")
+local PrivateText = require("@ds/private_text")
 local api = require("@account/api")
 local store = require("@app/screens/settings/store")
 local search = require("@app/screens/settings/search")
@@ -159,6 +160,27 @@ end
 
 local function invitation_row(_i: store.Invitation, _n: number, inv: State<store.Invitation>): Node
 	local id = inv:peek().id
+	local function expired(): boolean
+		return inv:get().state == "expired"
+	end
+	local function resend()
+		store.resend(id)
+	end
+	-- Resend and Revoke sit in the row's menu, as a member's Remove does; an expired invitation keeps Resend in sight.
+	local menu_open = ui.use_state(false)
+	local more = ds.IconButton {
+		icon = "more-horizontal",
+		-- The address is private where the person hides addresses: the button's name hides it too.
+		label = function(): string
+			local email = inv:get().email
+			return ui.t("settings.members.more_for", { name = if PrivateText.hidden:get() then PrivateText.stand_in(email) else email }):get()
+		end,
+		size = "md",
+		tone = "quiet",
+		on_click = function()
+			menu_open:set(not menu_open:peek())
+		end,
+	}
 	return ds.Settings.Row {
 		label = function()
 			return inv:get().email
@@ -173,28 +195,43 @@ local function invitation_row(_i: store.Invitation, _n: number, inv: State<store
 			return if day then ui.t("settings.members.invited_on", { day = day }):get() else ui.t("settings.members.invited"):get()
 		end,
 		lead = ds.Avatar { seed = inv:peek().email, size = 32 },
-		badge = ui.show(function()
-			return inv:get().state == "expired"
-		end, ds.Badge { ui.t("settings.members.expired"), tone = "warning" }),
+		badge = ui.show(expired, ds.Badge { ui.t("settings.members.expired"), tone = "warning" }),
 		control = ui.row {
 			gap = "$space.1",
-			ds.Button {
+			items = "center",
+			ui.show(expired, ds.Button {
 				ui.t("settings.members.resend"),
 				tone = "ghost",
 				size = "sm",
-				on_click = function()
-					store.resend(id)
-				end,
-			},
-			ds.Button {
-				ui.t("settings.members.revoke"),
-				tone = "ghost",
-				flush = "end",
-				size = "sm",
-				on_click = function()
-					store.revoke(id)
-				end,
-			},
+				on_click = resend,
+			}),
+			ui.menu(Menu.panel {
+				open = menu_open,
+				anchor = more,
+				placement = { side = "bottom", align = "end", offset = 4 },
+				w = 200,
+				Menu.Group {
+					ui.show(function(): boolean
+						return not expired()
+					end, Menu.Row {
+						icon = "refresh",
+						label = locale.s("settings.members.resend"),
+						on_click = function()
+							menu_open:set(false)
+							resend()
+						end,
+					}),
+					Menu.Row {
+						icon = "close-circle",
+						label = locale.s("settings.members.revoke"),
+						danger = true,
+						on_click = function()
+							menu_open:set(false)
+							store.revoke(id)
+						end,
+					},
+				},
+			}),
 		},
 	}
 end
@@ -427,7 +464,6 @@ local function page_body(key: string): Node
 				"invitations",
 				ds.Settings.Section {
 					title = ui.t("settings.members.invitations.label") :: any,
-					description = ui.t("settings.members.invitations.description") :: any,
 					ds.Settings.Each(store.invitations, invitation_row, { key = by_id }),
 				}
 			)
@@ -439,18 +475,16 @@ local function page_body(key: string): Node
 				ds.Settings.Group {
 					ds.Settings.Row {
 						label = ui.t("settings.members.name") :: any,
-						description = function()
-							return if store.admin:get() then ui.t("settings.members.name_admin"):get() else ui.t("settings.members.name_member"):get()
+						description = function(): string
+							return if store.admin:get() then "" else ui.t("settings.members.name_member"):get()
 						end,
-						stacked = true,
 						control = ui.row {
-							w_full = true,
 							gap = "$space.2",
 							items = "center",
 							ds.TextField {
 								value = org_name,
 								name = ui.t("settings.members.org_name.label"),
-								grow = 1,
+								w = "$wavex.settings.control",
 								disabled = function(): boolean
 									return not store.admin:get()
 								end,
@@ -485,10 +519,6 @@ function M.view(): Node
 		items = "center",
 		ds.Settings.Page {
 			title = ui.t("settings.members.title"),
-			description = function()
-				local o = store.org:get()
-				return if o then ui.t("settings.members.everyone_in", { org = o.name }):get() else ui.t("settings.members.everyone"):get()
-			end :: any,
 			trail = ui.row {
 				gap = "$space.2",
 				items = "center",

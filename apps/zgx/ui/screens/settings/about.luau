@@ -273,14 +273,14 @@ end
 function M.view(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.about.title"),
-		description = ui.t("settings.about.description"),
 		ds.Settings.Section {
 			ds.Settings.Group {
 				row("version", {
 					label = "Wavex",
 					description = function(): string
-						return M.build(M.now:get().engine_build) or ui.t("settings.about.version.description"):get()
+						return M.build(M.now:get().engine_build) or ""
 					end,
+					tip = ui.t("settings.about.version.description"),
 					control = fact(function(): string
 						return M.now:get().engine_version or "—"
 					end),
@@ -303,7 +303,7 @@ function M.view(): Node
 				}),
 				row("copy_version", {
 					label = ui.t("settings.about.version_info.label"),
-					description = ui.t("settings.about.version_info.description"),
+					tip = ui.t("settings.about.version_info.description"),
 					control = ds.Button {
 						ui.t("common.copy"),
 						tone = "secondary",
@@ -318,9 +318,8 @@ function M.view(): Node
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.about.updates_section"),
-			description = if M.now:peek().self_updating
-				then ui.t("settings.about.updates_self_description")
-				else ui.t("settings.about.updates_description"),
+			-- Unpackaged, the row above already says it isn't updated here.
+			description = if M.now:peek().self_updating then ui.t("settings.about.updates_self_description") else nil,
 			ds.Settings.Group {
 				ui.column {
 					w_full = true,
@@ -402,7 +401,7 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("release_notes", {
 					label = ui.t("settings.about.release_notes.label"),
-					description = ui.t("settings.about.release_notes.description"),
+					tip = ui.t("settings.about.release_notes.description"),
 					on_click = function()
 						local v = M.now:peek().latest or M.now:peek().engine_version
 						host.invoke("open_url", if v then `{M.RELEASES}/tag/v{v}` else M.RELEASES)
@@ -414,7 +413,7 @@ function M.view(): Node
 				}),
 				row("website", {
 					label = ui.t("settings.about.website.label"),
-					description = "wavex.codes",
+					value = "wavex.codes",
 					on_click = function()
 						host.invoke("open_url", M.WEBSITE)
 					end,

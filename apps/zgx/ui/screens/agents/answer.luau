@@ -2,6 +2,7 @@
 
 local ds = require("@ds")
 local ask = require("@ds/composer_ask")
+local control = require("@ds/control")
 local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
 local store = require("@app/screens/chat/store")
@@ -57,10 +58,18 @@ local function chat_row(id: string): sessions.Chat?
 	return nil
 end
 
+-- That the device of `chat` is off, and what that means for an answer.
+function M.offline_words(chat: string): string
+	local c = chat_row(chat)
+	local name = if c then model.device_name(c.device) else nil
+	return if name then ui.t("agents.answer.offline", { device = name }):get() else ui.t("agents.answer.offline_unnamed"):get()
+end
+
 -- The answer for one question as the host takes it (src/chat.rs answers_for).
 type Kept = { values: { string }, text: string }
 
-export type Props = { chat: string }
+-- `quiet`: the card around it says itself that the device is off and that nothing can be answered here (Card does).
+export type Props = { chat: string, quiet: boolean? }
 
 M.Answer = ui.component(function(props: Props): Node
 	local id = props.chat
@@ -230,11 +239,12 @@ M.Answer = ui.component(function(props: Props): Node
 		end
 		return shown
 	end
-	local function button(word: string, tone: string, on_click: () -> (), enabled: (() -> boolean)?): Node
+	local function button(word: string, tone: string, on_click: () -> (), enabled: (() -> boolean)?, tip: string?): Node
 		return ds.Button {
 			ui.t(word) :: any,
 			tone = tone,
 			size = "sm",
+			tooltip = if tip then ui.t(tip):get() else nil,
 			disabled = function(): boolean
 				return busy:get() or (enabled ~= nil and not enabled())
 			end,
@@ -270,9 +280,10 @@ M.Answer = ui.component(function(props: Props): Node
 							respond({ it.key }, it.request, "always")
 						end)
 						else nil,
+					-- What Allow means, as in the chat's own card: in its tooltip.
 					button("agents.answer.allow", "primary", function()
 						respond({ it.key }, it.request, "once")
-					end),
+					end, nil, "ds.composer.allow_once"),
 				},
 			}
 		elseif it.kind == "plan" then
@@ -323,7 +334,7 @@ M.Answer = ui.component(function(props: Props): Node
 		gap = "$space.2",
 		-- Said before anything is answered: a device that is off takes the answer once it is back.
 		ui.show(function(): boolean
-			return #open:get() > 0 and offline()
+			return not props.quiet and #open:get() > 0 and offline()
 		end, function(): Node
 			return ui.row {
 				w_full = true,
@@ -332,11 +343,7 @@ M.Answer = ui.component(function(props: Props): Node
 				ds.Icon { name = "wifi-off", size = 14, color = "$text.secondary" },
 				ds.Text {
 					function(): string
-						local c = chat_row(id)
-						local name = if c then model.device_name(c.device) else nil
-						return if name
-							then ui.t("agents.answer.offline", { device = name }):get()
-							else ui.t("agents.answer.offline_unnamed"):get()
+						return M.offline_words(id)
 					end,
 					style = "label",
 					tone = "secondary",
@@ -364,7 +371,7 @@ M.Answer = ui.component(function(props: Props): Node
 		}),
 		-- Nothing to answer from here: the host hasn't heard what this chat asks (another device's chat it doesn't follow).
 		ui.show(function(): boolean
-			return #all:get() == 0
+			return not props.quiet and #all:get() == 0
 		end, function(): Node
 			return ds.Text { ui.t("agents.answer.open_to_answer"), style = "label", tone = "secondary", wrap = true, w_full = true }
 		end),
@@ -400,19 +407,35 @@ export type CardProps = {
 	max_w: number?,
 }
 
--- One chat stopped on the person, as a card of Needs you: what it is called and whose it is, the way to it, and what it asks, answered in place.
+-- One chat stopped on the person, as a card of Needs you: its name, which opens it, whose it is beside it, and what it
+-- asks, answered in place. A device that is off says so in a word at the end; the whole of it is in its tooltip.
 M.Card = ui.component(function(props: CardProps): Node
 	local id = props.chat
 	local function row(): sessions.Chat?
 		return chat_row(id)
 	end
+	local function title(): string
+		local c = row()
+		return if c and c.title ~= "" then c.title else ui.t("agents.answer.from_chat"):get()
+	end
+	local function offline(): boolean
+		local c = row()
+		return c ~= nil and model.chat_offline(c)
+	end
+	-- Nothing to answer here: the name is the way, and says so.
+	local function opens(): string
+		return if M.answerable(id) then ui.t("agents.detail.open_chat"):get() else ui.t("agents.answer.open_to_answer"):get()
+	end
 	return ui.column {
 		class = "needs-ask",
 		w_full = true,
 		max_w = props.max_w,
-		gap = "$space.3",
+		gap = "$space.2",
 		px = "$space.3",
-		py = "$space.3",
+		-- Nothing to answer here: one line, 44 high, with the way to the chat at its end.
+		py = function(): any
+			return if M.answerable(id) then "$space.3" else ui.raw(7, "a one-line card 44 high: the 28 of its button and a border of 1 above and below")
+		end,
 		rounded = "$radius.xl",
 		bg = "$surface.raised",
 		border = 1,
@@ -425,21 +448,37 @@ M.Card = ui.component(function(props: CardProps): Node
 		ui.row {
 			w_full = true,
 			items = "center",
-			gap = "$space.3",
+			gap = "$space.2",
 			props.face,
-			ui.column {
+			ui.row {
 				grow = 1,
+				basis = 0,
 				min_w = 0,
-				gap = "$space.1",
-				ds.Text {
-					function(): string
-						local c = row()
-						return if c and c.title ~= "" then c.title else ui.t("agents.answer.from_chat"):get()
-					end,
-					style = "body",
-					weight = "$font.weight.medium",
-					truncate = true,
-					literal = true,
+				gap = "$space.2",
+				items = "center",
+				ui.row {
+					shrink = 1,
+					min_w = 0,
+					ui.button {
+						class = "needs-ask-open",
+						w_full = true,
+						-- Beside the button of a one-line card: as tall as it.
+						h = function(): any
+							return if M.answerable(id) then nil else control.H.sm
+						end,
+						p = 0,
+						bg = "#00000000",
+						rounded = "$radius.sm",
+						cursor = "pointer",
+						label = function(): string
+							return `{title()}: {opens()}`
+						end,
+						tooltip = ds.Tooltip { opens },
+						on_click = function()
+							props.on_open(id)
+						end,
+						ds.Text { title, style = "body", weight = "$font.weight.medium", truncate = true, literal = true, min_w = 0 },
+					},
 				},
 				ds.Text {
 					function(): string
@@ -453,18 +492,48 @@ M.Card = ui.component(function(props: CardProps): Node
 					tone = "tertiary",
 					truncate = true,
 					literal = true,
+					grow = 1,
+					basis = 0,
+					min_w = 0,
 				},
 			},
-			ds.Button {
-				ui.t("agents.detail.open_chat") :: any,
-				tone = "ghost",
-				size = "sm",
-				on_click = function()
-					props.on_open(id)
-				end,
-			},
+			-- Off: the answer waits for the device. One word here, the whole of it in the tooltip and to a reader.
+			ui.show(offline, function(): Node
+				return ui.row {
+					class = "needs-ask-offline",
+					shrink = 0,
+					gap = "$space.1",
+					items = "center",
+					role = "img",
+					label = function(): string
+						return M.offline_words(id)
+					end,
+					tooltip = ds.Tooltip { function(): string
+						return M.offline_words(id)
+					end },
+					ds.Icon { name = "wifi-off", size = 14, color = "$text.tertiary" },
+					ds.Text { ui.t("agents.answer.offline_short"), style = "caption", tone = "tertiary" },
+				}
+			end),
+			ui.show(function(): boolean
+				return not M.answerable(id)
+			end, function(): Node
+				return ds.Button {
+					ui.t("agents.detail.open_chat"),
+					class = "needs-ask-open-chat",
+					size = "sm",
+					tone = "secondary",
+					on_click = function()
+						props.on_open(id)
+					end,
+				}
+			end),
 		},
-		M.Answer { chat = id },
+		ui.show(function(): boolean
+			return M.answerable(id)
+		end, function(): Node
+			return M.Answer { chat = id, quiet = true }
+		end),
 	}
 end)
 

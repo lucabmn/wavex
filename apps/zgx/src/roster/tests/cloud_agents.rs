@@ -324,6 +324,7 @@ fn cloud_agent_editor_refuses_a_local_model_unavailable_in_cloud() {
     let (mut app, calls) = pages_for("ready");
     command(&mut app, "catalog");
     making(&mut app, "Nova");
+    more(&mut app);
     press(&mut app, "#agent-edit >> role:button \"Model\"");
     app.frames(20);
     app.click("role:option \"Opus\"");

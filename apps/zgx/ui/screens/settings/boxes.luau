@@ -142,7 +142,8 @@ end
 local function choice_row(h: Held, field: string, list: { number }, say: (n: number) -> string, most: string?): Node
 	return ds.Settings.Row {
 		label = ui.t(`settings.boxes.{field}.label` :: any),
-		description = ui.t(`settings.boxes.{field}.description` :: any),
+		-- What each choice reaches (each new Box; how a stopped one wakes) is there on a hover, not twice as a line.
+		tip = ui.t(`settings.boxes.{field}.description` :: any),
 		control = ds.Select {
 			value = h.chosen[field],
 			name = ui.t(`settings.boxes.{field}.label` :: any),
@@ -393,7 +394,8 @@ local function cubicle_section(h: Held): Node
 				end, { w_full = true }),
 				ds.Settings.Row {
 					label = ui.t("settings.boxes.logins.label"),
-					description = ui.t("settings.boxes.logins.description"),
+					description = ui.t("settings.boxes.logins.short"),
+					tip = ui.t("settings.boxes.logins.description"),
 					control = ds.Switch { value = h.chosen.carryLoginsToCubicle, label = ui.t("settings.boxes.logins.label"), disabled = function(): boolean
 						return not h.open()
 					end, on_change = h.save },

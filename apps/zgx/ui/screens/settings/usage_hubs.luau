@@ -6,6 +6,9 @@
 local ds = require("@ds")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
+local field = require("@ds/field")
+local git = require("@ds/git")
+local Menu = require("@ds/menu")
 local usage_hubs = require("@account/usage_hubs")
 local sessions = require("@account/sessions")
 
@@ -217,52 +220,102 @@ local function submit(props: Props)
 	end)
 end
 
--- "Use for chats", one line on what that means, and, while it is on, the client key folded under Advanced.
-local function chats_fields(): Node
-	return ui.column {
-		id = "settings-hubs-form-chats",
-		w_full = true,
-		gap = "$space.2",
-		ui.row {
+-- Where the hub runs: the managed device, or another of the person's computers that Wavex goes through. Only while adding, and only when there is another. Through another, the address is the one that device reaches: said under the choice, the one trap here.
+local function via_field(props: Props): Node
+	return ui.show(function(): boolean
+		return form_id:get() == "" and #others(props) > 0
+	end, function(): Node
+		return ui.column {
 			w_full = true,
-			items = "center",
-			gap = "$space.3",
-			ui.column {
-				grow = 1,
-				min_w = 0,
-				gap = "$wavex.space.hair",
-				ds.Text { ui.t("settings.providers.hubs.chats"), style = "body" },
-				ds.Text { ui.t("settings.providers.hubs.chats_hint"), style = "caption", tone = "tertiary", wrap = true },
+			gap = "$space.1",
+			ds.Select {
+				value = form_via,
+				label = ui.t("settings.providers.hubs.runs_on"),
+				options = function(): { any }
+					-- The managed device by its name, this one as "This computer".
+					local managed = if props.device() == "" then ui.t("settings.providers.hubs.runs_here"):get() else props.device_name()
+					local out: { any } = { { value = "", label = managed } }
+					for _, d in others(props) do
+						local ready = d.here or (d.online == true and takes_hubs(d))
+						table.insert(out, {
+							value = d.id,
+							label = d.name,
+							disabled = not ready,
+							description = if d.online ~= true and not d.here
+								then ui.t("settings.providers.hubs.device_offline"):get()
+								elseif not ready then ui.t("settings.providers.hubs.device_old"):get()
+								else nil,
+						})
+					end
+					return out
+				end,
+				w_full = true,
 			},
-			ds.Switch { value = form_chats, label = ui.t("settings.providers.hubs.chats") },
+			ui.show(function(): boolean
+				return form_via:get() ~= ""
+			end, function(): Node
+				return field.hint(function(): string
+					return ui.t("settings.providers.hubs.runs_via_hint", { device = device_name(form_via:get()) or "" }):get()
+				end)
+			end),
+		}
+	end)
+end
+
+-- What the form folds away under Advanced: the hub's name, where it runs, whether chats go through it (on unless turned off) and, while they do, a client key of its own.
+local function advanced_fields(props: Props): Node
+	local words = ui.t("settings.providers.hubs.advanced")
+	return ui.column {
+		w_full = true,
+		gap = "$space.4",
+		items = "start",
+		ds.Button {
+			ui.text { words },
+			git.chevron(function(): number
+				return git.fold_angle(form_advanced:get())
+			end, 12),
+			id = "settings-hubs-form-advanced",
+			label = words,
+			expanded = form_advanced,
+			size = "sm",
+			tone = "ghost",
+			-- Its words on the form's left edge, like the fields' labels.
+			flush = "start",
+			gap = "$space.1",
+			on_click = function()
+				form_advanced:set(not form_advanced:peek())
+			end,
 		},
 		ui.show(function(): boolean
-			return form_chats:get()
+			return form_advanced:get()
 		end, function(): Node
 			return ui.column {
+				id = "settings-hubs-form-more",
 				w_full = true,
-				gap = "$space.2",
-				items = "start",
-				ds.Button {
-					id = "settings-hubs-form-advanced",
-					function(): string
-						return ui.t(if form_advanced:get() then "settings.providers.hubs.advanced_hide" else "settings.providers.hubs.advanced"):get()
-					end,
-					size = "sm",
-					tone = "ghost",
-					-- Its words on the form's left edge, like the fields' labels.
-					flush = "start",
-					on_click = function()
-						form_advanced:set(not form_advanced:peek())
-					end,
+				gap = "$space.4",
+				ds.TextField {
+					value = form_name,
+					label = ui.t("settings.providers.hubs.name"),
+					placeholder = ui.t("settings.providers.hubs.name_placeholder"),
+					w_full = true,
+				},
+				via_field(props),
+				ui.row {
+					id = "settings-hubs-form-chats",
+					w_full = true,
+					items = "center",
+					gap = "$space.3",
+					ds.Text { ui.t("settings.providers.hubs.chats"), style = "body", grow = 1, min_w = 0 },
+					ds.Switch { value = form_chats, label = ui.t("settings.providers.hubs.chats") },
 				},
 				ui.show(function(): boolean
-					return form_advanced:get()
+					return form_chats:get()
 				end, function(): Node
 					return ds.TextField {
 						value = form_client_key,
 						label = ui.t("settings.providers.hubs.client_key"),
-						hint = ui.t("settings.providers.hubs.client_key_hint"),
+						-- Empty, the hub's own is read.
+						placeholder = ui.t("settings.providers.hubs.client_key_placeholder"),
 						password = true,
 						w_full = true,
 					}
@@ -270,44 +323,6 @@ local function chats_fields(): Node
 			}
 		end),
 	}
-end
-
--- Where the hub runs: the managed device, or another of the person's computers that Wavex goes through. Only while adding, and only when there is another.
-local function via_field(props: Props): Node
-	return ui.show(function(): boolean
-		return form_id:get() == "" and #others(props) > 0
-	end, function(): Node
-		return ds.Select {
-			value = form_via,
-			label = ui.t("settings.providers.hubs.runs_on"),
-			hint = function(): string
-				local via = form_via:get()
-				if via == "" then
-					return ui.t("settings.providers.hubs.runs_here_hint", { device = props.device_name() }):get()
-				end
-				return ui.t("settings.providers.hubs.runs_via_hint", { device = device_name(via) or "" }):get()
-			end,
-			options = function(): { any }
-				-- The managed device by its name, this one as "This computer".
-				local managed = if props.device() == "" then ui.t("settings.providers.hubs.runs_here"):get() else props.device_name()
-				local out: { any } = { { value = "", label = managed } }
-				for _, d in others(props) do
-					local ready = d.here or (d.online == true and takes_hubs(d))
-					table.insert(out, {
-						value = d.id,
-						label = d.name,
-						disabled = not ready,
-						description = if d.online ~= true and not d.here
-							then ui.t("settings.providers.hubs.device_offline"):get()
-							elseif not ready then ui.t("settings.providers.hubs.device_old"):get()
-							else nil,
-					})
-				end
-				return out
-			end,
-			w_full = true,
-		}
-	end)
 end
 
 local function form_dialog(props: Props): Node
@@ -324,7 +339,7 @@ local function form_dialog(props: Props): Node
 			end
 			return ui.t("settings.providers.hubs.edit_title", { name = name_of(find(props.device(), id)) }):get()
 		end,
-		-- Where the keys are kept, honestly: on the managed device, and on each other device it is set up on later.
+		-- Where the keys are kept, honestly: on the managed device. That setting it up elsewhere copies them is said there, before the click.
 		body = function(): string
 			return ui.t("settings.providers.hubs.form_body", { device = props.device_name() }):get()
 		end,
@@ -347,13 +362,6 @@ local function form_dialog(props: Props): Node
 			end,
 		},
 		ds.TextField {
-			value = form_name,
-			label = ui.t("settings.providers.hubs.name"),
-			placeholder = ui.t("settings.providers.hubs.name_placeholder"),
-			w_full = true,
-		},
-		via_field(props),
-		ds.TextField {
 			value = form_url,
 			label = ui.t("settings.providers.hubs.url"),
 			placeholder = "http://127.0.0.1:8317",
@@ -363,18 +371,16 @@ local function form_dialog(props: Props): Node
 		ds.TextField {
 			value = form_key,
 			label = ui.t("settings.providers.hubs.key"),
-			hint = function(): string
-				return ui.t(if form_id:get() == "" then "settings.providers.hubs.key_hint" else "settings.providers.hubs.key_kept"):get()
-			end,
 			-- A hash copied out of the hub's config is said at once, before anything is sent.
 			error = key_error,
+			-- A hub's key is never shown: changing the hub, an empty one keeps it.
 			placeholder = function(): string
-				return if form_id:get() == "" then "" else ui.t("settings.providers.hubs.key_set"):get()
+				return if form_id:get() == "" then "" else ui.t("settings.providers.hubs.key_kept"):get()
 			end,
 			password = true,
 			w_full = true,
 		},
-		chats_fields(),
+		advanced_fields(props),
 		ui.show(function(): boolean
 			return form_error:get() ~= ""
 		end, function(): Node
@@ -422,7 +428,34 @@ end
 
 -- A hub's row -------------------------------------------------------------------
 
--- What a hub's row says under its name: its address (and the device it is on, when that's another), how many accounts it had when it was read.
+-- A hub's reading is said only once it is this old: a fresh one is what the row shows anyway.
+local OLD = 15 * 60
+
+-- Why the hub can't be read, or its chats don't run: the engine's words, or nil while all is well.
+local function trouble_words(h: usage_hubs.Hub): string?
+	local via = device_name(h.via)
+	if h.state == "failed" then
+		return usage_hubs.words(h.error, h.url, via)
+	elseif h.use_for_chats and h.chat_error then
+		return usage_hubs.words(h.chat_error, h.url, via)
+	end
+	return nil
+end
+
+-- Words cut after their first sentence: what is wrong, then what else there is to say about it (nil when nothing).
+local function first_sentence(words: string): (string, string?)
+	for _, stop in { ". ", "。" } do
+		local at = string.find(words, stop, 1, true)
+		if at and at + #stop <= #words then
+			local head = string.sub(words, 1, at + #stop - 1)
+			local rest = string.gsub(string.sub(words, at + #stop), "^%s+", "")
+			return (string.gsub(head, "%s+$", "")), if rest ~= "" then rest else nil
+		end
+	end
+	return words, nil
+end
+
+-- What a hub's row says under its name, on one line: its address (and the device it is on, when that's another), how many accounts it had, how old that is once it's old, and, while all is well, what it does.
 local function description(h: usage_hubs.Hub): string
 	local where = if h.via then ui.t("settings.providers.hubs.url_on", { url = h.url, device = device_name(h.via) or "" }):get() else h.url
 	if h.state == "checking" and not h.fetched then
@@ -431,28 +464,21 @@ local function description(h: usage_hubs.Hub): string
 		-- Never read: how many accounts it has isn't known.
 		return where
 	end
-	local n = ui.t("usage.limits.accounts", { n = #h.accounts }):get()
-	if h.fetched then
-		local ago = locale.ago(clock:get() - (h.fetched :: number))
-		return `{where} · {ui.t("settings.providers.hubs.read", { accounts = n, ago = ago }):get()}`
+	local parts = { where, ui.t("usage.limits.accounts", { n = #h.accounts }):get() }
+	if h.fetched and clock:get() - (h.fetched :: number) >= OLD then
+		table.insert(parts, ui.t("settings.providers.hubs.read", { ago = locale.ago(clock:get() - (h.fetched :: number)) }):get())
 	end
-	return `{where} · {n}`
-end
-
--- What the hub does now, in a sentence: why it can't be read, why its chats don't run, that they do (and whose), or that it shows limits only.
-local function status(h: usage_hubs.Hub): string
-	local via = device_name(h.via)
-	if h.state == "failed" then
-		return usage_hubs.words(h.error, h.url, via)
-	elseif h.use_for_chats and h.chat_error then
-		return usage_hubs.words(h.chat_error, h.url, via)
-	elseif h.use_for_chats then
-		local agents = agent_names(h)
-		return if agents
-			then ui.t("settings.providers.hubs.status_chats", { agents = agents }):get()
-			else ui.t("settings.providers.hubs.status_chats_any"):get()
+	if not trouble_words(h) then
+		if h.use_for_chats then
+			local agents = agent_names(h)
+			table.insert(parts, if agents
+				then ui.t("settings.providers.hubs.status_chats", { agents = agents }):get()
+				else ui.t("settings.providers.hubs.status_chats_any"):get())
+		else
+			table.insert(parts, ui.t("settings.providers.hubs.status_limits"):get())
+		end
 	end
-	return ui.t("settings.providers.hubs.status_limits"):get()
+	return table.concat(parts, " · ")
 end
 
 -- The one thing to do about what's wrong: change the key, give a client key, or ask again.
@@ -643,11 +669,49 @@ local function share_list(props: Props, now: State<usage_hubs.Hub>): Node
 	end)
 end
 
+-- The row's other actions, behind "⋯": change it, use it on other devices, remove it.
+local MoreButton = ui.component(function(props: { label: () -> string, items: (close: () -> ()) -> { Node } }): Node
+	local open = ui.use_state(false)
+	local function close()
+		open:set(false)
+	end
+	local trigger = ds.IconButton {
+		icon = "more-horizontal",
+		label = props.label,
+		size = "sm",
+		tone = "quiet",
+		on_click = function()
+			open:set(not open:peek())
+		end,
+	}
+	return ui.row {
+		shrink = 0,
+		ui.menu(Menu.panel {
+			open = open,
+			anchor = trigger,
+			placement = { side = "bottom", align = "end", offset = 4 },
+			w = 232,
+			ui.column {
+				w_full = true,
+				p = "$space.1",
+				gap = "$wavex.list.gap",
+				table.unpack(props.items(close)),
+			},
+		}),
+	}
+end)
+
 local function hub_row(props: Props, now: State<usage_hubs.Hub>): Node
 	local first = now:peek()
-	local function trouble(): boolean
-		local h = now:get()
-		return h.state == "failed" or (h.use_for_chats and h.chat_error ~= nil)
+	-- The rest of a long reason, folded under its first sentence.
+	local details = ui.use_state(false)
+	local function rest(): string?
+		local words = trouble_words(now:get())
+		if not words then
+			return nil
+		end
+		local _, more = first_sentence(words)
+		return more
 	end
 	return ui.column {
 		id = `settings-hub-{first.id}`,
@@ -658,80 +722,103 @@ local function hub_row(props: Props, now: State<usage_hubs.Hub>): Node
 				return name_of(now:get())
 			end,
 			truncate = true,
-			badge = ui.show(trouble, function(): Node
-				return ds.Badge {
-					function(): string
-						return ui.t(if now:get().state == "failed" then "settings.providers.hubs.cant_read" else "settings.providers.hubs.chats_stopped"):get()
-					end :: any,
-					tone = "warning",
-				}
-			end),
 			description = function(): string
 				return description(now:get())
 			end,
 			control = ui.row {
-				gap = "$space.1",
+				gap = "$space.2",
 				items = "center",
 				chats_switch(props, now),
+				MoreButton {
+					label = function(): string
+						return ui.t("settings.providers.hubs.actions", { name = name_of(now:get()) }):get()
+					end,
+					items = function(close: () -> ()): { Node }
+						return {
+							Menu.Row {
+								icon = "pen",
+								label = ui.t("settings.providers.hubs.menu_edit"),
+								on_click = function()
+									close()
+									M.open_edit(now:peek())
+								end,
+							},
+							ui.show(function(): boolean
+								return #others(props) > 0
+							end, Menu.Row {
+								icon = "monitor",
+								label = ui.t("settings.providers.hubs.menu_share"),
+								on_click = function()
+									close()
+									mark(share_open, first.id, not share_open:peek()[first.id])
+								end,
+							}),
+							Menu.Rule(),
+							Menu.Row {
+								icon = "trash-bin-minimalistic",
+								label = ui.t("settings.providers.hubs.remove"),
+								danger = true,
+								on_click = function()
+									close()
+									remove_id:set(now:peek().id)
+									remove_open:set(true)
+								end,
+							},
+						}
+					end,
+				},
+			},
+		},
+		-- What's wrong in a sentence, the rest on a click, and the one thing to do about it: under the hub's name and across the row's width, past its controls, so a narrow window still reads it.
+		ui.show(function(): boolean
+			return trouble_words(now:get()) ~= nil
+		end, function(): Node
+			return ui.row {
+				id = `settings-hub-status-{first.id}`,
+				w_full = true,
+				px = "$space.3",
+				pb = "$space.3",
+				mt = ui.raw(-6, "the status follows the row's lines at their own spacing"),
+				gap = "$space.2",
+				items = "center",
+				-- Past the hub's mark, on its name's edge.
+				ui.div { w = 32 + 4, shrink = 0 },
+				ui.text {
+					function(): string
+						local words = trouble_words(now:get()) or ""
+						local head = first_sentence(words)
+						return if details:get() then words else head
+					end,
+					literal = true,
+					grow = 1,
+					min_w = 0,
+					wrap = true,
+					text_size = "$font.size.sm",
+					line_height = "$font.line.sm",
+					color = "$wavex.tone.warning.ink",
+				},
 				ui.show(function(): boolean
-					return #others(props) > 0
+					return rest() ~= nil
 				end, function(): Node
-					return ds.IconButton {
-						icon = "monitor",
-						label = ui.t("settings.providers.hubs.share", { name = name_of(first) }),
+					local words = ui.t("settings.providers.hubs.details")
+					return ds.Button {
+						ui.text { words },
+						git.chevron(function(): number
+							return git.fold_angle(details:get())
+						end, 12),
+						label = words,
+						expanded = details,
 						size = "sm",
-						tone = "quiet",
+						tone = "ghost",
+						gap = "$space.1",
 						on_click = function()
-							mark(share_open, first.id, not share_open:peek()[first.id])
+							details:set(not details:peek())
 						end,
 					}
 				end),
-				ds.IconButton {
-					icon = "pen",
-					label = ui.t("settings.providers.hubs.edit", { name = name_of(first) }),
-					size = "sm",
-					tone = "quiet",
-					on_click = function()
-						M.open_edit(now:peek())
-					end,
-				},
-				ds.IconButton {
-					icon = "trash-bin-minimalistic",
-					label = ui.t("settings.providers.hubs.remove_named", { name = name_of(first) }),
-					size = "sm",
-					tone = "quiet",
-					on_click = function()
-						remove_id:set(now:peek().id)
-						remove_open:set(true)
-					end,
-				},
-			},
-		},
-		-- What the hub does now, under its name and across the row's width (past its controls): a long reason stays readable in a narrow window, and its fix stands at the row's end.
-		ui.row {
-			id = `settings-hub-status-{first.id}`,
-			w_full = true,
-			px = "$space.4",
-			pb = "$space.3",
-			mt = ui.raw(-10, "the status follows the row's lines at their own spacing"),
-			gap = "$space.3",
-			items = "start",
-			-- Past the hub's mark, on its name's edge.
-			ui.div { w = 32, shrink = 0 },
-			ui.text {
-				function(): string
-					return status(now:get())
-				end,
-				literal = true,
-				grow = 1,
-				min_w = 0,
-				wrap = true,
-				text_size = "$font.size.sm",
-				line_height = "$font.line.sm",
-				color = "$text.tertiary",
-			},
-			status_action(props, now),
-		},
+				status_action(props, now),
+			}
+		end),
 		share_list(props, now),
 	}
 end
@@ -837,20 +924,15 @@ function M.Section(props: Props): Node
 	local offered = ui.computed(function(): { Offer }
 		return offers(props)
 	end)
-	-- Connecting is the section's own action, at its heading: the card holds only the hubs there are.
+	local function any(): boolean
+		return #hubs:get() > 0
+	end
+	-- No hub yet: one row that connects one, in a card of its own. With hubs: their heading, the hubs, and connecting another as the card's last row.
 	local section = ds.Settings.Section {
-		title = ui.t("settings.providers.hubs.title"),
-		description = ui.t("settings.providers.hubs.description"),
-		trail = ds.Button {
-			id = "settings-usage-hubs-add",
-			tone = "secondary",
-			size = "sm",
-			on_click = M.open_add,
-			ui.t("settings.providers.hubs.add"),
-		},
-		ui.show(function(): boolean
-			return #hubs:get() > 0
-		end, ds.Settings.Group {
+		ui.show(any, function(): Node
+			return ds.Settings.Section { title = ui.t("settings.providers.hubs.title") }
+		end),
+		ds.Settings.Group {
 			ui.column {
 				w_full = true,
 				ui.each(hubs, function(h: usage_hubs.Hub, _i: number, now: State<usage_hubs.Hub>): Node
@@ -868,8 +950,20 @@ function M.Section(props: Props): Node
 						return `{props.device()}|{h.id}|{h.name}`
 					end,
 				}),
+				ui.show(any, ds.Settings.Rule),
+				ui.column {
+					id = "settings-usage-hubs-add",
+					w_full = true,
+					ds.Settings.Row {
+						label = function(): string
+							return ui.t(if any() then "settings.providers.hubs.add" else "settings.providers.hubs.add_first"):get()
+						end,
+						lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
+						on_click = M.open_add,
+					},
+				},
 			},
-		}),
+		},
 		ui.show(function(): boolean
 			return #offered:get() > 0
 		end, function(): Node

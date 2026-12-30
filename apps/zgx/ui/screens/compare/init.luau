@@ -165,6 +165,57 @@ function M.diff_files(d: Diff?): { FileDiff }
 	return out
 end
 
+-- The changes stand as tall as their rows up to this, then scroll within.
+local DIFF_MAX = 560
+
+-- How tall the changes stand with nothing scrolled: their rows as ds/git_changes lays them out inline (a row per folder where there are several, one per file, an open file's lines), and the card's edge.
+function M.diff_height(files: { Changes.File }, lines: (Changes.File) -> { git.Line }?, open: { [string]: boolean }, folded: { [string]: boolean }, split: boolean): number
+	local order: { string } = {}
+	local by_dir: { [string]: { Changes.File } } = {}
+	for _, f in files do
+		if not by_dir[f.dir] then
+			by_dir[f.dir] = {}
+			table.insert(order, f.dir)
+		end
+		table.insert(by_dir[f.dir], f)
+	end
+	local grouped = #order > 1
+	local h = 0
+	local first, last = "", ""
+	for _, dir in order do
+		if grouped then
+			h += Changes.GROUP
+			first = if first == "" then "group" else first
+			last = "group"
+		end
+		if grouped and folded[dir] then
+			continue
+		end
+		for _, f in by_dir[dir] do
+			h += Changes.FILE
+			first = if first == "" then "file" else first
+			last = "file"
+			if open[f.path] then
+				local ls = lines(f) or {}
+				if split then
+					for _, p in git.pairs(ls) do
+						h += if p.hunk then Changes.HUNK else Changes.LINE
+						last = "line"
+					end
+				else
+					for _, l in ls do
+						h += if l.kind == "hunk" then Changes.HUNK else Changes.LINE
+						last = "line"
+					end
+				end
+			end
+		end
+	end
+	local gap = (ui.theme.get("wavex.list.gap") :: number?) or 2
+	h += (if first == "file" then gap else 0) + (if last == "file" then gap else 0)
+	return h + 2 * git.EDGE
+end
+
 local function card_frame(props: { [any]: any }): Node
 	local node: { [any]: any } = {
 		rounded = git.RADIUS,
@@ -189,6 +240,7 @@ function M.Page(props: PageProps): Node
 	-- Whose patch the engine cut short.
 	local diff_cut = ui.use_state({} :: { [string]: boolean })
 	local opened = ui.use_state({} :: { [string]: boolean })
+	local folded = ui.use_state({} :: { [string]: boolean })
 	local reviewer = ui.use_state("")
 	local asking = ui.use_state(false)
 	local judge_failed = ui.use_state(false)
@@ -247,6 +299,7 @@ function M.Page(props: PageProps): Node
 	end
 	local function show_changes(chat: string)
 		shown_chat:set(chat)
+		folded:set({})
 		if diffs:peek()[chat] == nil then
 			load_diff(chat)
 		else
@@ -306,80 +359,87 @@ function M.Page(props: PageProps): Node
 				local p = picked()
 				return if p and p ~= chat then 0.6 else 1
 			end,
-			-- Who, and how it stands.
-			ui.row {
+			-- Who, how it stands, and under it what it changed, how long, what it cost.
+			ui.column {
 				w_full = true,
-				gap = "$space.2",
-				items = "center",
-				ui.show(function(): boolean
-					return harness_of(e().harness) ~= nil
-				end, function(): Node
-					local h = harness_of(e().harness) :: ds.Harness
-					return ds.Mark { name = h.mark, size = 16 }
-				end),
-				ui.text {
-					function(): string
-						return M.model_name(e().harness, e().model)
-					end,
-					id = `compare-entry-{chat}-name`,
-					literal = true,
-					truncate = true,
-					grow = 1,
-					min_w = 0,
-					text_size = "$font.size.md",
-					weight = "$font.weight.semibold",
-					color = "$text.primary",
+				gap = "$space.1",
+				ui.row {
+					w_full = true,
+					gap = "$space.2",
+					items = "center",
+					ui.show(function(): boolean
+						return harness_of(e().harness) ~= nil
+					end, function(): Node
+						local h = harness_of(e().harness) :: ds.Harness
+						return ds.Mark { name = h.mark, size = 16 }
+					end),
+					ui.text {
+						function(): string
+							return M.model_name(e().harness, e().model)
+						end,
+						id = `compare-entry-{chat}-name`,
+						literal = true,
+						truncate = true,
+						grow = 1,
+						min_w = 0,
+						text_size = "$font.size.md",
+						weight = "$font.weight.semibold",
+						color = "$text.primary",
+					},
+					ui.presence(function(): string
+						local p = picked()
+						local v = verdict()
+						if p == chat then
+							return "picked"
+						elseif v and v.best == chat then
+							return "best"
+						end
+						return e().state
+					end, function(k: string): Node
+						if k == "picked" then
+							return ds.Badge { ui.t("chat.compare.entry.picked"), tone = "success", size = "sm" }
+						elseif k == "best" then
+							return ds.Badge { ui.t("chat.compare.entry.recommended"), tone = "accent", size = "sm" }
+						end
+						-- Finished as asked is the usual: said only where it isn't.
+						if k == "done" then
+							return ui.div {}
+						end
+						return ds.StatusTag { kind = (KIND[k] or "working") :: any }
+					end, { shrink = 0 }),
 				},
-				ui.presence(function(): string
-					local p = picked()
-					local v = verdict()
-					if p == chat then
-						return "picked"
-					elseif v and v.best == chat then
-						return "best"
-					end
-					return e().state
-				end, function(k: string): Node
-					if k == "picked" then
-						return ds.Badge { ui.t("chat.compare.entry.picked"), tone = "success", size = "sm" }
-					elseif k == "best" then
-						return ds.Badge { ui.t("chat.compare.entry.recommended"), tone = "accent", size = "sm" }
-					end
-					return ds.StatusTag { kind = (KIND[k] or "working") :: any }
-				end, { shrink = 0 }),
-			},
-			-- What it changed, how long, what it cost.
-			ui.row {
-				id = `compare-entry-{chat}-facts`,
-				w_full = true,
-				items = "center",
-				flex_wrap = true,
-				-- Nothing changed yet: no "+0 -0", no "0 files", and the words keep the card's edge.
-				ui.presence(function(): string?
-					local x = e()
-					return if x.files > 0 or x.added > 0 or x.removed > 0 then `{x.added}/{x.removed}` else nil
-				end, function(): Node
-					local x = e()
-					return ui.row { pr = "$space.3", ds.DiffStat { added = x.added, removed = x.removed } }
-				end, { shrink = 0 }),
-				ui.text {
-					function(): string
+				ui.row {
+					id = `compare-entry-{chat}-facts`,
+					w_full = true,
+					items = "center",
+					flex_wrap = true,
+					-- Nothing changed yet: no "+0 -0", no "0 files", and the words keep the card's edge.
+					ui.presence(function(): string?
 						local x = e()
-						local parts = {}
-						if x.files > 0 then
-							table.insert(parts, ui.t("chat.compare.entry.files", { n = x.files }):get())
-						end
-						table.insert(parts, M.minutes_words(x.minutes))
-						local cost = M.cost_words(x.usd)
-						if cost then
-							table.insert(parts, cost)
-						end
-						return table.concat(parts, " · ")
-					end,
-					literal = true,
-					text_size = "$font.size.sm",
-					line_height = "$font.line.sm",
-					color = "$text.secondary",
+						return if x.files > 0 or x.added > 0 or x.removed > 0 then `{x.added}/{x.removed}` else nil
+					end, function(): Node
+						local x = e()
+						return ui.row { pr = "$space.2", ds.DiffStat { added = x.added, removed = x.removed } }
+					end, { shrink = 0 }),
+					ui.text {
+						function(): string
+							local x = e()
+							local parts = {}
+							if x.files > 0 then
+								table.insert(parts, ui.t("chat.compare.entry.files", { n = x.files }):get())
+							end
+							table.insert(parts, M.minutes_words(x.minutes))
+							local cost = M.cost_words(x.usd)
+							if cost then
+								table.insert(parts, cost)
+							end
+							return table.concat(parts, " · ")
+						end,
+						literal = true,
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$text.secondary",
+					},
 				},
 			},
 			-- Its last words, or why it stopped.
@@ -433,30 +493,18 @@ function M.Page(props: PageProps): Node
 				}
 			end),
 			ui.div { grow = 1 },
-			-- Its ways on.
+			-- Its ways on, in one line: into its chat, and on with it. Its changes are picked under the cards.
 			ui.row {
 				w_full = true,
 				gap = "$space.2",
 				items = "center",
 				flex_wrap = true,
 				ds.Button {
-					ui.t("chat.compare.entry.changes"),
-					id = `compare-entry-{chat}-changes`,
-					size = "sm",
-					tone = "ghost",
-					flush = "start",
-					disabled = function(): boolean
-						return shown_chat:get() == chat
-					end,
-					on_click = function()
-						show_changes(chat)
-					end,
-				},
-				ds.Button {
 					ui.t("chat.compare.entry.open"),
 					id = `compare-entry-{chat}-open`,
 					size = "sm",
 					tone = "ghost",
+					flush = "start",
 					on_click = function()
 						M.open_chat(chat)
 					end,
@@ -519,100 +567,94 @@ function M.Page(props: PageProps): Node
 			asking:set(false)
 		end, failed)
 	end
+	-- The reviewer in one line, no card: who reviews, the ask, and how it stands. What a reviewer does is in the ask's tooltip and read out with it.
 	local function verdict_section(): Node
-		return card_frame {
-			id = "compare-verdict",
-			w_full = true,
-			p = "$space.4",
-			gap = "$space.3",
-			ui.presence(function(): string
-				local c = now()
-				local v = if c then c.verdict else nil
-				if asking:get() or (v and v.state == "running") then
-					return "running"
-				elseif judge_failed:get() or (v and v.state == "failed") then
-					return "failed"
-				elseif v and v.state == "done" then
-					return "done"
-				elseif c and busy(c) then
-					return "wait"
-				end
-				return "ask"
-			end, function(k: string): Node
-				local c = now() :: compare.Comparison
-				local v = c.verdict
-				if k == "running" then
-					return ui.column {
-						id = "compare-verdict-running",
-						w_full = true,
-						gap = "$space.2",
-						ds.Text { function(): string
-							local by = if v then M.model_name(v.harness, v.model) else ui.t("chat.compare.verdict.reviewer"):get()
-							return ui.t("chat.compare.verdict.running", { model = by }):get()
-						end, style = "body", tone = "secondary", literal = true, wrap = true },
-						ds.ProgressBar { value = nil, size = "thin", w_full = true, label = ui.t("chat.compare.verdict.progress") },
-					}
-				end
-				local head: Node
-				if k == "done" and v then
-					local best = entry_of(c, v.best)
-					local by = M.model_name(v.harness, v.model)
-					head = ds.Text {
-						if best
-							then ui.t("chat.compare.verdict.done", { model = by, best = M.model_name(best.harness, best.model) }):get()
-							else ui.t("chat.compare.verdict.done_none", { model = by }):get(),
-						id = "compare-verdict-words",
-						style = "body",
-						weight = "$font.weight.medium",
-						literal = true,
-						wrap = true,
-					}
-				elseif k == "failed" then
-					head = ds.Text {
-						if v and v.error and v.error ~= "" then ui.t("chat.compare.verdict.failed_because", { why = v.error }):get() else ui.t("chat.compare.verdict.failed"):get(),
-						id = "compare-verdict-words",
-						style = "body",
-						tone = "danger",
-						literal = true,
-						wrap = true,
-					}
-				elseif k == "wait" then
-					head = ds.Text { ui.t("chat.compare.verdict.wait"), id = "compare-verdict-words", style = "body", tone = "secondary", wrap = true }
-				else
-					head = ds.Text { ui.t("chat.compare.verdict.about"), id = "compare-verdict-words", style = "body", tone = "secondary", wrap = true }
-				end
+		return ui.column { id = "compare-verdict", w_full = true, ui.presence(function(): string
+			local c = now()
+			local v = if c then c.verdict else nil
+			if asking:get() or (v and v.state == "running") then
+				return "running"
+			elseif judge_failed:get() or (v and v.state == "failed") then
+				return "failed"
+			elseif v and v.state == "done" then
+				return "done"
+			elseif c and busy(c) then
+				return "wait"
+			end
+			return "ask"
+		end, function(k: string): Node
+			local c = now() :: compare.Comparison
+			local v = c.verdict
+			if k == "running" then
 				return ui.column {
+					id = "compare-verdict-running",
 					w_full = true,
-					gap = "$space.3",
-					head,
-					ui.row {
-						w_full = true,
-						gap = "$space.2",
-						items = "center",
-						flex_wrap = true,
-						ds.Select {
-							value = reviewer,
-							options = reviewer_options,
-							name = ui.t("chat.compare.verdict.reviewer_name"),
-							placeholder = ui.t("chat.compare.verdict.reviewer"),
-							size = "sm",
-							w = 240,
-						},
-						ds.Button {
-							ui.t(if k == "ask" or k == "wait" then "chat.compare.verdict.ask" else "chat.compare.verdict.again"),
-							id = "compare-verdict-ask",
-							size = "sm",
-							tone = "secondary",
-							disabled = function(): boolean
-								local c2 = now()
-								return reviewer:get() == "" or (c2 ~= nil and busy(c2))
-							end,
-							on_click = ask_verdict,
-						},
-					},
+					gap = "$space.2",
+					ds.Text { function(): string
+						local by = if v then M.model_name(v.harness, v.model) else ui.t("chat.compare.verdict.reviewer"):get()
+						return ui.t("chat.compare.verdict.running", { model = by }):get()
+					end, style = "body", tone = "secondary", literal = true, wrap = true },
+					ds.ProgressBar { value = nil, size = "thin", w = 240, label = ui.t("chat.compare.verdict.progress") },
 				}
-			end, { w_full = true }),
-		}
+			end
+			local said: Node? = nil
+			if k == "done" and v then
+				local best = entry_of(c, v.best)
+				local by = M.model_name(v.harness, v.model)
+				said = ds.Text {
+					if best
+						then ui.t("chat.compare.verdict.done", { model = by, best = M.model_name(best.harness, best.model) }):get()
+						else ui.t("chat.compare.verdict.done_none", { model = by }):get(),
+					id = "compare-verdict-words",
+					style = "body",
+					weight = "$font.weight.medium",
+					literal = true,
+					wrap = true,
+					min_w = 0,
+				}
+			elseif k == "failed" then
+				said = ds.Text {
+					if v and v.error and v.error ~= "" then ui.t("chat.compare.verdict.failed_because", { why = v.error }):get() else ui.t("chat.compare.verdict.failed"):get(),
+					id = "compare-verdict-words",
+					style = "body",
+					tone = "danger",
+					literal = true,
+					wrap = true,
+					min_w = 0,
+				}
+			elseif k == "wait" then
+				said = ds.Text { ui.t("chat.compare.verdict.wait"), id = "compare-verdict-words", style = "body", tone = "tertiary", wrap = true, min_w = 0 }
+			end
+			local about = ui.t("chat.compare.verdict.about"):get()
+			return ui.row {
+				w_full = true,
+				gap = "$space.2",
+				items = "center",
+				flex_wrap = true,
+				ds.Select {
+					value = reviewer,
+					options = reviewer_options,
+					name = ui.t("chat.compare.verdict.reviewer_name"),
+					placeholder = ui.t("chat.compare.verdict.reviewer"),
+					size = "sm",
+					w = 240,
+				},
+				ds.Button {
+					ui.t(if k == "ask" or k == "wait" then "chat.compare.verdict.ask" else "chat.compare.verdict.again"),
+					id = "compare-verdict-ask",
+					size = "sm",
+					tone = "secondary",
+					tooltip = about,
+					description = about,
+					disabled = function(): boolean
+						local c2 = now()
+						return reviewer:get() == "" or (c2 ~= nil and busy(c2))
+					end,
+					on_click = ask_verdict,
+				},
+				said,
+			}
+		end, { w_full = true }) }
 	end
 
 	-- The changes of the entry chosen.
@@ -700,19 +742,26 @@ function M.Page(props: PageProps): Node
 						by[f.file.path] = f.lines
 						table.insert(files, f.file)
 					end
+					local function lines(f: Changes.File): { git.Line }?
+						return by[f.path]
+					end
+					-- Each file folds out in place (the inline layout), side by side or not; old and new line numbers where there's room.
 					local card = card_frame {
 						id = "compare-diff",
 						w_full = true,
-						h = ui.raw(520, "room for a file's diff under the cards, the page scrolling past it"),
+						h = function(): any
+							local tall = M.diff_height(files, lines, opened:get(), folded:get(), git.prefs.split:get())
+							return ui.raw(math.min(tall, DIFF_MAX), "as tall as the changes, up to a cap past which they scroll within")
+						end,
 						overflow = "hidden",
 						Changes.list {
 							id = "compare-diff-list",
 							files = files,
-							narrow = not wide(),
+							narrow = true,
+							columns = if wide() then 2 else 1,
 							open = opened,
-							lines = function(f: Changes.File): { git.Line }?
-								return by[f.path]
-							end,
+							folded = folded,
+							lines = lines,
 						},
 					}
 					if kind ~= "cut" then
@@ -741,7 +790,6 @@ function M.Page(props: PageProps): Node
 			local e = if c then entry_of(c, pick_chat:get()) else nil
 			return ui.t("chat.compare.pick_one.title", { model = if e then M.model_name(e.harness, e.model) else "" }):get()
 		end,
-		body = ui.t("chat.compare.pick_one.body"),
 		confirm = {
 			label = ui.t("chat.compare.pick_one.confirm"),
 			keep_open = true,
@@ -820,11 +868,16 @@ function M.Page(props: PageProps): Node
 			return ui.column {
 				w_full = true,
 				gap = "$space.6",
-				-- The cards' heights match while side by side.
-				if row
-					then ui.row { id = "compare-entries", w_full = true, gap = "$space.3", items = "stretch", table.unpack(cards) }
-					else ui.column { id = "compare-entries", w_full = true, gap = "$space.3", table.unpack(cards) },
-				verdict_section(),
+				-- The entries, and under them the reviewer who weighs them.
+				ui.column {
+					w_full = true,
+					gap = "$space.4",
+					-- The cards' heights match while side by side.
+					if row
+						then ui.row { id = "compare-entries", w_full = true, gap = "$space.3", items = "stretch", table.unpack(cards) }
+						else ui.column { id = "compare-entries", w_full = true, gap = "$space.3", table.unpack(cards) },
+					verdict_section(),
+				},
 				changes_section(),
 			}
 		end, { w_full = true })
@@ -845,13 +898,13 @@ function M.Page(props: PageProps): Node
 				w_full = true,
 				items = "center",
 				px = "$space.6",
-				pt = "$space.5",
-				pb = "$space.8",
+				pt = "$space.6",
+				pb = "$space.6",
 				ui.column {
 					id = "compare-column",
 					w_full = true,
 					max_w = 1200,
-					gap = "$space.6",
+					gap = "$space.5",
 					on_resize = function(size: any)
 						if size.w >= 1 and math.abs(width:peek() - size.w) >= 1 then
 							width:set(size.w)
@@ -860,7 +913,7 @@ function M.Page(props: PageProps): Node
 					-- What was asked, of how many.
 					ui.column {
 						w_full = true,
-						gap = "$wavex.space.hair",
+						gap = "$space.1",
 						ds.Text {
 							function(): string
 								local c = now()
@@ -868,6 +921,8 @@ function M.Page(props: PageProps): Node
 							end,
 							id = "compare-title",
 							style = "heading",
+							text_size = "$font.size.xl",
+							line_height = "$font.line.xl",
 							weight = "$font.weight.semibold",
 							role = "heading",
 							literal = true,

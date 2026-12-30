@@ -1,5 +1,5 @@
 -- Every agent's routines on one page (route "routines", screens/agents/routines `Overview`) on ui/agents_page_fixture.luau:
--- what failed last time, then what was skipped, then the rest; a row opens its editor, Run now and the switch act on it.
+-- one list, what failed last time first, then what was skipped, then the rest; a row opens its editor, its "⋯" runs and pauses it.
 
 local function overview(...: string): any
 	local app = mount("agents_page_fixture.luau")
@@ -18,7 +18,17 @@ local function calls(app: any): string
 	return table.concat(app:state("agents_page.routine_calls") or {}, ",")
 end
 
-test("routines overview: every live agent's routines, failed and skipped apart from the rest, each with its agent and device", function()
+-- Whether the list shows these routines in this order.
+local function in_order(app: any, names: { string }): boolean
+	for i, name in names do
+		if not app:has(`.routine-overview-row[{i}] >> role:button "Edit {name}"`) then
+			return false
+		end
+	end
+	return true
+end
+
+test("routines overview: every live agent's routines in one list, failed and skipped first, each with its agent and rhythm", function()
 	local app = overview("routines_box_history")
 	expect(app:has("#routines-overview")).to_be(true)
 	expect(calls(app)).to_contain("list:scout")
@@ -27,16 +37,23 @@ test("routines overview: every live agent's routines, failed and skipped apart f
 	expect(calls(app)).to_contain("list:ada")
 	-- The put-away agent isn't asked.
 	expect(calls(app):find("list:old", 1, true)).to_be(nil)
-	expect(app:has('#routines-overview-failed >> ~"Nightly build check"')).to_be(true)
-	expect(app:has('#routines-overview-failed >> ~"The build machine ran out of disk"')).to_be(true)
+	expect(app:count(".routine-overview-row")).to_be(5)
 	-- Scout's computer keeps no history: its routine that couldn't fire is among the failed by what it says itself.
-	expect(app:has('#routines-overview-failed >> ~"Year-end report"')).to_be(true)
-	expect(app:has('#routines-overview-skipped >> ~"Triage new pull requests"')).to_be(true)
-	expect(app:has('#routines-overview-skipped >> ~"When a pull request is opened or ready for review in example/atlas"')).to_be(true)
-	expect(app:has('#routines-overview-rest >> ~"Morning brief"')).to_be(true)
-	expect(app:has('#routines-overview-rest >> ~"Inbox sweep"')).to_be(true)
-	expect(app:has('#routines-overview-rest >> ~"Scout · MacBook Pro"')).to_be(true)
-	expect(app:has('#routines-overview-failed >> ~"Otto · devbox"')).to_be(true)
+	expect(in_order(app, { "Nightly build check", "Year-end report", "Triage new pull requests", "Inbox sweep", "Morning brief" })).to_be(true)
+	-- How each stands only where that isn't as usual, in a word; the whole of it to a reader and in the tooltip.
+	expect(app:has('.routine-overview-row[1] >> "Failed"')).to_be(true)
+	expect(app:has('.routine-overview-row[1] >> ~"The build machine ran out of disk"')).to_be(true)
+	expect(app:has('.routine-overview-row[2] >> "Couldn\'t run"')).to_be(true)
+	expect(app:has('.routine-overview-row[3] >> "Skipped"')).to_be(true)
+	expect(app:has('.routine-overview-row[4] >> "Paused"')).to_be(true)
+	expect(app:has('.routine-overview-row[5] >> "Paused"')).to_be(false)
+	expect(app:has('.routine-overview-row[3] >> "Otto · example/atlas on GitHub"')).to_be(true)
+	expect(app:has('.routine-overview-row[5] >> "Scout · Mon, Wed at 09:00"')).to_be(true)
+	expect(app:has('.routine-overview-row[5] >> ~"in "')).to_be(true)
+	app:hover('.routine-overview-row[3] >> role:button ~"Edit "')
+	app:frames(40)
+	expect(app:wait('~"When a pull request is opened or ready for review in example/atlas"', { timeout_ms = 2000 })).to_be(true)
+	expect(app:has('~"Otto · devbox"')).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 
@@ -47,11 +64,22 @@ test("routines overview: a row opens its routine in the editor", function()
 	expect(app:has('role:dialog >> role:textbox "Name"') or app:has('role:dialog >> ~"Morning brief"')).to_be(true)
 end)
 
-test("routines overview: Run now runs that routine of that agent", function()
+test("routines overview: its ⋯ runs that routine of that agent, and pauses it", function()
 	local app = overview()
-	app:click('#routines-overview-failed >> role:button "Run now"')
+	-- Beside the line on hover (and on focus).
+	app:hover(".routine-overview-row[1]")
+	app:frames(10)
+	app:click('.routine-overview-row[1] >> role:button "More"')
+	app:frames(20)
+	app:click('role:menu >> role:button "Run now"')
 	app:frames(20)
 	expect(calls(app)).to_contain("run:")
+	app:hover(".routine-overview-row[5]")
+	app:frames(10)
+	app:click('.routine-overview-row[5] >> role:button "More"')
+	app:frames(20)
+	expect(app:has('role:menu >> role:button "Pause"')).to_be(true)
+	expect(app:has('role:menu >> role:button "Delete"')).to_be(true)
 end)
 
 test("routines overview: none anywhere is one sentence and New routine, which asks for which agent", function()
@@ -88,4 +116,25 @@ test("routines overview: the sidebar and the palette lead there", function()
 	app:click('#palette-list >> role:option "Routines"')
 	app:frames(40)
 	expect(app:has("#routines-overview")).to_be(true)
+end)
+
+test("routines overview: the keyboard reaches a line's ⋯ too: tabbing onto the line shows it", function()
+	local app = overview()
+	local more = '.routine-overview-row[1] >> role:button "More"'
+	-- Out of sight before anything is focused or hovered: it can't be clicked.
+	expect((pcall(app.click, app, more))).to_be(false)
+	local shown = false
+	for _ = 1, 60 do
+		app:key("Tab")
+		app:frames(5)
+		if pcall(app.click, app, more) then
+			shown = true
+			break
+		end
+	end
+	expect(shown).to_be(true)
+	app:frames(20)
+	app:click('role:menu >> role:button "Run now"')
+	app:frames(20)
+	expect(calls(app)).to_contain("run:")
 end)

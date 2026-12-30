@@ -372,13 +372,14 @@ M.Board = ui.component(function(props: Props): Node
 		end,
 		grow = 1,
 		min_h = 0,
-		gap = "$space.3",
+		-- On its own page, the title stands 24 over the lanes, as every page's does.
+		gap = if props.agent then "$space.3" else "$space.5",
 		if props.agent
 			then nil
 			else ui.row {
 				w_full = true,
 				items = "center", gap = "$space.3",
-				ds.Text { ui.t("agents.nav.tasks"), style = "title", min_w = 0, grow = 1, truncate = true },
+				ui.text { ui.t("agents.nav.tasks"), heading = 1, text_size = "$font.size.xl", line_height = "$font.line.xl", weight = "$font.weight.semibold", color = "$text.primary", min_w = 0, grow = 1, truncate = true },
 				ds.Select {
 					value = picked,
 					name = ui.t("agents.board.filter"),

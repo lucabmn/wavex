@@ -99,8 +99,8 @@ return ui.component(function(props: Props): Node
 		w_full = not fit,
 		-- Fitted, the trigger itself holds the least and most, so the box round
 		-- it is as wide as it is and its end stands on the row's end.
-		min_w = if fit then ui.theme.get("wavex.select.min") :: number? else nil,
-		max_w = if fit then ui.theme.get("wavex.select.max") :: number? else nil,
+		min_w = if fit then "$wavex.select.min" else nil,
+		max_w = if fit then "$wavex.select.max" else nil,
 		rounded = control.RADIUS[size],
 		border = 1,
 		cursor = function(): any

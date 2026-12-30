@@ -19,9 +19,7 @@ local light = ui.state("github_pr_fixture.light", false)
 local heard = ui.state("github_pr_fixture.heard", {} :: { string })
 
 local function hear(what: string)
-	local list = table.clone(heard:peek())
-	table.insert(list, what)
-	heard:set(list)
+	heard:push(what)
 end
 
 local WORDS: { [string]: string } = {
@@ -44,11 +42,9 @@ local WORDS: { [string]: string } = {
 	["merge.update"] = "Update branch",
 	["merge.update_body"] = "Bring in what's new on the base branch.",
 	["merge.auto_on"] = "Enable auto-merge",
-	["merge.auto_on_body"] = "{method} as soon as GitHub allows it.",
 	["merge.auto_off"] = "Disable auto-merge",
-	["merge.auto_off_body"] = "Wait for someone to merge it by hand.",
 	["merge.force"] = "Merge without waiting",
-	["merge.force_body"] = "Skips the base branch's rules. Only for people allowed to.",
+	["merge.force_body"] = "Skips the branch rules",
 	["merge.force_title"] = "Merge without waiting?",
 	["merge.force_ask"] = "GitHub still says: {why}. You're allowed to skip the base branch's rules, so it merges anyway.",
 	["merge.force_yes"] = "Merge anyway",
@@ -120,8 +116,7 @@ local WORDS: { [string]: string } = {
 	["guide.open_label"] = "Show {path} in Files",
 	["guide.seen_file"] = "Reviewed {path}",
 	["guide.checks_title"] = "Try it yourself",
-	["guide.keys_files"] = "files",
-	["guide.keys_chapters"] = "chapters",
+	["guide.keys_hint"] = "J and K for files, N and P for chapters",
 	["findings.title"] = "Review by an agent",
 	["findings.none"] = "Not reviewed yet.",
 	["findings.running"] = "Reviewing, started {when}",
@@ -138,7 +133,8 @@ local WORDS: { [string]: string } = {
 	["findings.auto.off"] = "Off",
 	["findings.auto.once"] = "Once",
 	["findings.auto.everyPush"] = "Every push",
-	["findings.send_high"] = "Send {n, plural, one {the high finding} other {all # high findings}} to the chat",
+	["findings.send_high"] = "Send {n} high to chat",
+	["findings.review_more"] = "Review options",
 	["findings.severity.high"] = "High",
 	["findings.severity.medium"] = "Medium",
 	["findings.severity.low"] = "Low",
@@ -156,11 +152,14 @@ local WORDS: { [string]: string } = {
 	["findings.cancel"] = "Cancel",
 	["findings.reopen"] = "Reopen",
 	["findings.reopen_busy"] = "Reopening…",
-	["findings.state.sent"] = "Sent to the chat.",
-	["findings.state.resolved"] = "Resolved.",
-	["findings.state.irrelevant"] = "Dismissed.",
+	["findings.state.sent"] = "Sent",
+	["findings.state.resolved"] = "Resolved",
+	["findings.state.irrelevant"] = "Dismissed",
 	["findings.state.irrelevant_why"] = "Dismissed: {why}",
-	["findings.show_in_diff"] = "Show {where} in the diff",
+	["findings.show"] = "Show in the diff",
+	["findings.dismiss_more"] = "Dismiss…",
+	["findings.more"] = "Actions for {title}",
+	["findings.more_tip"] = "Actions",
 	["findings.finding_label"] = "{severity}: {title}",
 	["care.status.merged"] = "Merged",
 	["care.status.closed"] = "Closed",
@@ -190,7 +189,8 @@ local WORDS: { [string]: string } = {
 	["care.open_pr"] = "Open pull request #{number}",
 	["care.ask"] = "Look after this pull request?",
 	["care.ask_now"] = "Look after it? Yes starts the chat on it right away.",
-	["care.stop"] = "Stop looking after it",
+	["care.care_switch"] = "Look after this pull request",
+	["care.woke_short"] = "Woke {when}",
 	["care.yes"] = "Yes",
 	["care.always"] = "Always",
 	["care.no"] = "No",
@@ -210,12 +210,11 @@ local WORDS: { [string]: string } = {
 	["care.paused.other"] = "Paused",
 	["care.settings"] = "What wakes this chat",
 	["care.settings_title"] = "What wakes this chat",
-	["care.settings_body"] = "React wakes it, Keep as context tells it next time, Ignore drops it.",
 	["care.event.checks"] = "Checks",
 	["care.event.reviews"] = "Reviews",
 	["care.event.conflicts"] = "Conflicts",
-	["care.react"] = "React",
-	["care.context"] = "Keep as context",
+	["care.react"] = "Wake it",
+	["care.context"] = "Tell it next time",
 	["care.ignore"] = "Ignore",
 	["care.line_label"] = "Pull request #{number}: {status}",
 	["create.title"] = "New pull request",
@@ -232,7 +231,6 @@ local WORDS: { [string]: string } = {
 	["create.base_label"] = "Into",
 	["create.bases_loading"] = "Loading branches…",
 	["create.draft"] = "Open as a draft",
-	["create.draft_body"] = "Nobody is asked to review it until you mark it ready.",
 	["create.browser"] = "Open on GitHub instead",
 	["create.create"] = "Create pull request",
 	["create.create_draft"] = "Create draft",
@@ -387,6 +385,12 @@ local FINDINGS = {
 
 local FindingsBlock = ui.component(function(): Node
 	local auto = ui.use_state("once")
+	ui.effect(function()
+		local v = auto:get()
+		if v ~= "once" then
+			hear(`auto:{v}`)
+		end
+	end)
 	local c = case:peek()
 	local reviews = if c == "none" then {}
 		elseif c == "running" then { { id = "r2", state = "running", started_at = 0, findings = {} } }
@@ -581,8 +585,7 @@ local GuideBlock = ui.component(function(): Node
 				{ value = "claude", label = "Claude" },
 				{ value = "codex", label = "Codex" },
 			},
-		trail = if width:peek() > 0 and width:peek() < 640 then nil else Guide.keys(say("guide")),
-	}
+			}
 	local content = if shown
 		then Guide.Written {
 			id = "pr-guide-written",
@@ -592,9 +595,7 @@ local GuideBlock = ui.component(function(): Node
 				return seen:get()[path] == true
 			end,
 			on_seen = function(path: string, on: boolean)
-				local now = table.clone(seen:peek())
-				now[path] = on
-				seen:set(now)
+				seen:set_key(path, on)
 				hear(`seen:{path}:{on}`)
 			end,
 			on_jump = function(path: string, line: any)

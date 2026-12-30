@@ -99,17 +99,17 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("desktop", {
 					label = ui.t("settings.notifications.desktop.label"),
-					description = ui.t("settings.notifications.desktop.description"),
+					tip = ui.t("settings.notifications.desktop.description"),
 					control = banner_switch(ui.t("settings.notifications.desktop.label"), desktop, "desktop"),
 				}),
 				under(desktop, "agent_updates", {
 					label = ui.t("settings.notifications.agent_updates.label"),
-					description = ui.t("settings.notifications.agent_updates.description"),
+					tip = ui.t("settings.notifications.agent_updates.description"),
 					control = banner_switch(ui.t("settings.notifications.agent_updates.label"), agent_updates, "agent_updates"),
 				}),
 				under(desktop, "background_only", {
 					label = ui.t("settings.notifications.background_only.label"),
-					description = ui.t("settings.notifications.background_only.description"),
+					tip = ui.t("settings.notifications.background_only.description"),
 					control = banner_switch(ui.t("settings.notifications.background_only.label"), background_only, "background_only"),
 				}),
 			},

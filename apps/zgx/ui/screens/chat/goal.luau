@@ -117,6 +117,7 @@ local function fold(id: string, words: () -> string, is_open: State<boolean>): N
 		end, 12),
 		id = id,
 		label = words,
+		expanded = is_open,
 		size = "sm",
 		tone = "ghost",
 		flush = "start",
@@ -127,23 +128,37 @@ local function fold(id: string, words: () -> string, is_open: State<boolean>): N
 	}
 end
 
--- A limit as a row: what it is and what it does on the left, its stepper on the right.
+local STEPPER_W = 148
+
+-- A limit as a row: its name on the left, what it does on hover, its stepper on the right.
 local function limit_row(id: string, key: string, stepper: { [string]: any }): Node
 	local named = ui.t(`chat.goal.{key}_label`)
 	stepper.name = named
+	-- All four the same width, on the dialog's right edge.
+	stepper.w = STEPPER_W
 	return ui.row {
 		id = id,
 		w_full = true,
 		gap = "$space.4",
 		items = "center",
-		ui.column {
-			grow = 1,
-			min_w = 0,
-			ds.Text { named, style = "body" },
-			ds.Text { ui.t(`chat.goal.{key}_hint`), style = "caption", tone = "secondary", wrap = true },
-		},
+		ui.column { grow = 1, min_w = 0, ds.Text { named, style = "body", tooltip = ui.t(`chat.goal.{key}_hint`):get() } },
 		ds.NumberStepper(stepper :: any),
 	}
+end
+
+-- The limits in a line, for the fold's button: the turns always, the rest once set.
+local function limits_words(): string
+	local out = { ui.t("chat.goal.limits"):get(), ui.t("chat.goal.sum_turns", { n = turns:get() }):get() }
+	if minutes:get() > 0 then
+		table.insert(out, ui.t("chat.goal.sum_minutes", { n = minutes:get() }):get())
+	end
+	if usd:get() > 0 then
+		table.insert(out, ui.t("chat.goal.sum_usd", { n = string.format("%.2f", usd:get()) }):get())
+	end
+	if helpers:get() > 0 then
+		table.insert(out, ui.t("chat.goal.sum_helpers", { n = helpers:get() }):get())
+	end
+	return table.concat(out, " · ")
 end
 
 function M.Dialog(): Node
@@ -156,9 +171,6 @@ function M.Dialog(): Node
 		title = function(): string
 			local t = target:get()
 			return ui.t(if t and t.editing then "chat.goal.title_change" else "chat.goal.title"):get()
-		end,
-		body = function(): string
-			return ui.t("chat.goal.body"):get()
 		end,
 		confirm = {
 			label = function(): string
@@ -199,7 +211,6 @@ function M.Dialog(): Node
 				value = command,
 				label = ui.t("chat.goal.check_label"),
 				placeholder = ui.t("chat.goal.check_placeholder"),
-				hint = ui.t("chat.goal.check_hint"),
 				w_full = true,
 				-- Enter sets the goal; leaving the field doesn't (on_commit would, on blur too).
 				on_key = function(e: any): boolean?
@@ -210,15 +221,12 @@ function M.Dialog(): Node
 					return false
 				end,
 			},
-			limit_row("chat-goal-turns", "turns", { value = turns, min = 1, max = goals.MAX_TURNS, unit = ui.t("chat.goal.turns_unit") }),
+			-- The limits, folded under what they are now: the turns, and time, cost and helpers once set.
 			ui.column {
 				id = "chat-goal-more",
 				w_full = true,
 				gap = "$space.3",
-				items = "start",
-				fold("chat-goal-more-toggle", function(): string
-					return ui.t("chat.goal.more"):get()
-				end, more),
+				ui.row { w_full = true, fold("chat-goal-more-toggle", limits_words, more) },
 				ui.show(function(): boolean
 					return more:get()
 				end, function(): Node
@@ -226,8 +234,10 @@ function M.Dialog(): Node
 						id = "chat-goal-more-fields",
 						w_full = true,
 						gap = "$space.3",
-						limit_row("chat-goal-minutes", "minutes", { value = minutes, min = 0, max = 24 * 60, step = 15, unit = ui.t("chat.goal.minutes_unit") }),
-						limit_row("chat-goal-usd", "usd", { value = usd, min = 0, max = 1000, step = 1, decimals = 2, unit = "USD" }),
+						limit_row("chat-goal-turns", "turns", { value = turns, min = 1, max = goals.MAX_TURNS, unit = ui.t("chat.goal.turns_unit") }),
+						-- A time or cost of 0 is none at all: the stepper says so in words.
+						limit_row("chat-goal-minutes", "minutes", { value = minutes, min = 0, max = 24 * 60, step = 15, unit = ui.t("chat.goal.minutes_unit"), none = ui.t("chat.goal.no_limit") }),
+						limit_row("chat-goal-usd", "usd", { value = usd, min = 0, max = 1000, step = 1, decimals = 2, unit = "USD", none = ui.t("chat.goal.no_limit") }),
 						limit_row("chat-goal-helpers", "helpers", { value = helpers, min = 0, max = goals.MAX_HELPERS }),
 					}
 				end),

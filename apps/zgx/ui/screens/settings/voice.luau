@@ -230,7 +230,11 @@ local function keep_row(): Node
 		return installed:get()
 	end, ds.Settings.Row {
 		label = ui.t("settings.voice.keep.label"),
+		-- What it costs stays in sight; the rest is over the label.
 		description = function(): string
+			return ui.t("settings.voice.keep.memory", { memory = holds() }):get()
+		end,
+		tip = function(): string
 			return ui.t("settings.voice.keep.description", { name = name(), memory = holds() }):get()
 		end,
 		control = ds.Select {
@@ -345,12 +349,11 @@ local function agent_rows(): Node
 		ds.Settings.Group {
 			ds.Settings.Row {
 				label = ui.t("settings.voice.agent.device.label"),
-				description = ui.t("settings.voice.agent.device.description"),
+				tip = ui.t("settings.voice.agent.device.description"),
 				control = ds.Select { value = prefs.voice_host, options = voice_devices, name = ui.t("settings.voice.agent.device.label") },
 			},
 			ds.Settings.Row {
 				label = ui.t("settings.voice.agent.style.label"),
-				description = ui.t("settings.voice.agent.style.description"),
 				control = ds.Select { value = prefs.voice_style, options = voice_styles, name = ui.t("settings.voice.agent.style.label") },
 			},
 		},
@@ -361,7 +364,6 @@ function M.view(): Node
 	visits.once(M.ID, refresh)
 	return ds.Settings.Page {
 		title = ui.t("settings.voice.title"),
-		description = ui.t("settings.voice.description"),
 		ds.Settings.Section {
 			ds.Settings.Group {
 				row("dictation", {
@@ -372,8 +374,9 @@ function M.view(): Node
 						elseif not installed:get() then
 							return ui.t("settings.voice.dictation.needs_download", { total = weight(size:get()) }):get()
 						end
-						return ui.t("settings.voice.dictation.description"):get()
+						return ui.t("settings.voice.dictation.private"):get()
 					end,
+					tip = ui.t("settings.voice.dictation.description"),
 					control = ds.Switch { value = on, label = ui.t("settings.voice.dictation.label"), on_change = flip },
 				}),
 				search.anchor(
@@ -394,7 +397,7 @@ function M.view(): Node
 				),
 				row("shortcut", {
 					label = ui.t("settings.voice.shortcut.label"),
-					description = ui.t("settings.voice.shortcut.description"),
+					tip = ui.t("settings.voice.shortcut.description"),
 					control = Shortcut.Recorder {
 						value = function(): string
 							return keys.combo(SHORTCUT)

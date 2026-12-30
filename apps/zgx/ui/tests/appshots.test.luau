@@ -117,7 +117,7 @@ end
 test("Settings → Appshots says what each permission needs, and nothing once granted", function()
 	local app = settings { platform = true, enabled = true, shortcut_ready = true, capture = "missing", text = "missing" }
 	local page = app:tree("#settings-page")
-	for _, words in { "Capture Appshots", "Capture sound", "Global shortcut", "Destination", "Window capture", "Application text", "Allow window capture", "Enable text capture", "Check again", "macOS asks for these for the app that opened Wavex" } do
+	for _, words in { "Capture Appshots", "Capture sound", "Global shortcut", "Destination", "Window capture", "Application text", "Allow window capture", "Enable text capture", "Check again", "Granted to the app that opened Wavex" } do
 		expect(if page:find(words, 1, true) then words else `missing: {words}`).to_be(words)
 	end
 	expect(page:find("⌃⌥Space", 1, true) ~= nil or page:find("Ctrl+Alt+Space", 1, true) ~= nil).to_be(true)
@@ -126,7 +126,7 @@ test("Settings → Appshots says what each permission needs, and nothing once gr
 	page = app:tree("#settings-page")
 	expect(page:find("Allow window capture", 1, true)).to_be_nil()
 	expect(page:find("Enable text capture", 1, true)).to_be_nil()
-	expect(page:find("Ready", 1, true) ~= nil).to_be(true)
+	expect(page:find("Required", 1, true)).to_be_nil()
 end)
 
 test("Settings → Appshots records a new shortcut, and Escape keeps the old one", function()

@@ -15,7 +15,7 @@ local Badge = require("@self/badge")
 local Button = require("@self/button")
 local Checkbox = require("@self/checkbox")
 local SplitButton = require("@self/split_button")
-local Kbd = require("@self/kbd")
+local Tooltip = require("@self/tooltip")
 local progress = require("@self/progress")
 local Inline = require("@self/inline_block")
 local look = require("@self/look")
@@ -247,9 +247,7 @@ local Head = ui.component(function(props: { c: Chapter, n: number, total: number
 		end,
 		expanded = is_open,
 		on_click = function()
-			local now = table.clone(props.open:peek())
-			now[c.key] = not is_open()
-			props.open:set(now)
+			props.open:set_key(c.key, not is_open())
 		end,
 		title,
 		ui.div {
@@ -572,8 +570,6 @@ export type BarProps = {
 	harness: State<string>?,
 	-- A function when the list comes in later (the agents' models): the menu follows it.
 	harnesses: ({ Harness } | () -> { Harness })?,
-	-- Beside the words where there's room: the keys' hint.
-	trail: Node?,
 }
 
 -- The one line above a guide: where it came from, and the button that writes, stops or writes again.
@@ -678,24 +674,24 @@ M.Bar = ui.component(function(props: BarProps): Node
 		ui.show(function(): boolean
 			return props.status() == "running"
 		end, progress.ProgressRing { size = 14, tone = "neutral", label = say("running_label") }),
+		-- How many chapters, and the keys that walk them, in its tooltip.
 		ui.text {
 			text,
 			id = "pr-guide-said",
-			grow = 1,
+			shrink = 1,
 			min_w = 0,
 			wrap = true,
 			text_size = "$font.size.sm",
 			color = function(): string
 				return if props.status() == "failed" then "$wavex.tone.danger.ink" else "$text.tertiary"
 			end,
+			tooltip = Tooltip {
+				function(): string
+					return `{say("chapters", { n = props.chapters() })} · {say("keys_hint")}`
+				end,
+			},
 		},
-		props.trail,
-		Badge.Badge {
-			function(): string
-				return say("chapters", { n = props.chapters() })
-			end,
-			size = "sm",
-		},
+		ui.div { grow = 1 },
 		action,
 	}
 end)
@@ -765,7 +761,7 @@ local WrittenFileRow = ui.component(function(props: { f: WrittenFile, say: Say, 
 		label = f.path,
 		ui.row {
 			shrink = 0,
-			h = 20,
+			h = 24,
 			items = "center",
 			justify = "center",
 			Checkbox {
@@ -785,7 +781,7 @@ local WrittenFileRow = ui.component(function(props: { f: WrittenFile, say: Say, 
 			gap = "$wavex.space.hair",
 			ui.row {
 				w_full = true,
-				min_h = 20,
+				min_h = 24,
 				gap = "$space.2",
 				items = "center",
 				flex_wrap = true,
@@ -828,12 +824,12 @@ M.Written = ui.component(function(props: WrittenProps): Node
 			class = "pr-guide-chapter",
 			id = `guide-w{i}`,
 			w_full = true,
-			gap = "$space.3",
+			gap = "$space.2",
 			role = "group",
 			label = title,
 			ui.row { w_full = true, gap = "$space.2", items = "center", min_h = 28, table.unpack(head) },
 			if c.body and string.match(c.body, "%S") then plain(c.body, { text_size = "$font.size.md", color = "$text.secondary" }) else nil,
-			ui.column { w_full = true, gap = "$space.1", table.unpack(files) },
+			ui.column { w_full = true, table.unpack(files) },
 		})
 	end
 	local checks = w.checks or {}
@@ -859,24 +855,7 @@ M.Written = ui.component(function(props: WrittenProps): Node
 		})
 	end
 	follow(props.cursor, props.reveal, refs, props.keyed)
-	return ui.column { id = props.id, class = "pr-guide pr-guide-written", w_full = true, gap = "$space.6", table.unpack(items) }
+	return ui.column { id = props.id, class = "pr-guide pr-guide-written", w_full = true, gap = "$space.5", table.unpack(items) }
 end)
-
--- The keys' hint under the bar, where there's room: J and K for files, N and P for chapters.
-function M.keys(say: Say): Node
-	return ui.row {
-		id = "pr-guide-keys",
-		gap = "$space.1",
-		items = "center",
-		aria_hidden = true,
-		Kbd { keys = "J", look = "plain", size = "sm", tone = "quiet" },
-		Kbd { keys = "K", look = "plain", size = "sm", tone = "quiet" },
-		ui.text { say("keys_files"), text_size = "$font.size.xs", color = "$text.tertiary" },
-		ui.div { w = "$space.2" },
-		Kbd { keys = "N", look = "plain", size = "sm", tone = "quiet" },
-		Kbd { keys = "P", look = "plain", size = "sm", tone = "quiet" },
-		ui.text { say("keys_chapters"), text_size = "$font.size.xs", color = "$text.tertiary" },
-	}
-end
 
 return M

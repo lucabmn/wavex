@@ -47,9 +47,8 @@ function M.view(): Node
 			description = ui.t("settings.integrations.description"),
 			search.anchor(
 				"apps",
+				-- The page holds the apps alone: no heading over them.
 				ds.Settings.Section {
-					title = ui.t("settings.integrations.apps"),
-					description = ui.t("settings.integrations.agents_note"),
 					ui.presence(apps.kind, function(shown: string): Node
 						if shown == "loading" then
 							return apps.Loading()

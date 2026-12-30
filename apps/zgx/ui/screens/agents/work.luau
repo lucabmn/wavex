@@ -435,8 +435,8 @@ function M.Overview(menu: Node): Node
 				ui.row {
 					w_full = true, items = "center", gap = "$space.2",
 					on_resize = function(size) if narrow:peek() ~= (size.w < 414) then narrow:set(size.w < 414) end end,
-					ds.Text { function() return ui.t(if narrow:get() then "agents.work.overview" else "agents.work.title"):get() end,
-						style = "title", grow = 1, min_w = 0, truncate = true },
+					ui.text { function() return ui.t(if narrow:get() then "agents.work.overview" else "agents.work.title"):get() end,
+						heading = 1, text_size = "$font.size.xl", line_height = "$font.line.xl", weight = "$font.weight.semibold", color = "$text.primary", grow = 1, min_w = 0, truncate = true },
 					ds.Button {
 						id = "add-agent", size = "md", tone = "secondary", on_click = hire,
 						ds.Icon { name = "plus", size = 15 }, function()

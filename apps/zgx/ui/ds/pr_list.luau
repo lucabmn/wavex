@@ -14,6 +14,7 @@ local Select = require("@self/select")
 local FadeText = require("@self/fade_text")
 local EmptyState = require("@self/empty_state")
 local people = require("@self/people")
+local Tooltip = require("@self/tooltip")
 
 local M = {}
 
@@ -58,6 +59,26 @@ function M.status(item: Item, say: Say): string
 		table.insert(out, say(`status.{ci}`))
 	end
 	return table.concat(out, " · ")
+end
+
+-- The one word a row shows: the worst that differs from a ready pull request
+-- (a passing CI says nothing). The rest stays in its tooltip and name.
+function M.headline(item: Item, say: Say): string
+	local ci = (item.ci and item.ci.state) or ""
+	if item.mergeability == "conflicting" then
+		return say("status.conflicts")
+	elseif ci == "failed" then
+		return say("status.ci_failing")
+	elseif item.reviewDecision == "changesRequested" then
+		return say("status.changes")
+	elseif item.isDraft then
+		return say("status.draft")
+	elseif ci == "pending" then
+		return say("status.ci_pending")
+	elseif item.reviewDecision == "approved" then
+		return say("status.approved")
+	end
+	return ""
 end
 
 -- Every word of the query somewhere in the title, repository, number, status or author.
@@ -145,6 +166,7 @@ function M.Row(props: RowProps): Node
 	local item = props.item
 	local login = item.author and item.author.login
 	local s = M.status(item, props.say)
+	local head = M.headline(item, props.say)
 	local src = if login and props.face then props.face(login, item.author and item.author.avatarUrl) else nil
 	local who: people.Who = {
 		id = login or "someone",
@@ -182,7 +204,15 @@ function M.Row(props: RowProps): Node
 					gap = "$space.1",
 					items = "center",
 					ui.show(login ~= nil, people.face(who, 16)),
-					Text { if s ~= "" then `{login or ""} · {s}` else (login or ""), style = "caption", tone = "tertiary", truncate = true, grow = 1, min_w = 0 },
+					Text {
+						if head ~= "" then `{login or ""} · {head}` else (login or ""),
+						style = "caption",
+						tone = "tertiary",
+						truncate = true,
+						grow = 1,
+						min_w = 0,
+						tooltip = if s ~= "" and s ~= head then Tooltip { s } else nil,
+					},
 				},
 				stack_chip(props.place, props.say),
 				Badge.PullRequest { state = (if BADGE_STATES[item.state or ""] then item.state elseif item.isDraft then "draft" else "open") :: any, number = item.number },

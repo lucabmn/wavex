@@ -9,6 +9,7 @@
 local ds = require("@ds")
 local T = require("@ds/transcript")
 local git = require("@ds/git")
+local field = require("@ds/field")
 local rewind = require("@account/rewind")
 
 local M = {}
@@ -397,6 +398,7 @@ local function plan_view(p: Props): Node
 			return ui.column {
 				id = "chat-rewind-failure",
 				w_full = true,
+				pt = "$space.2",
 				gap = "$space.1",
 				small(words, "$wavex.destructive.text"),
 				ui.row {
@@ -417,6 +419,7 @@ local function plan_view(p: Props): Node
 			return ui.column {
 				id = "chat-rewind-blocked",
 				w_full = true,
+				pt = "$space.2",
 				gap = "$space.1",
 				ui.column { w_full = true, gap = "$space.1", table.unpack(lines) },
 				ui.row {
@@ -429,13 +432,14 @@ local function plan_view(p: Props): Node
 				},
 			}
 		elseif k == "running" then
-			return ui.column { id = "chat-rewind-plan", w_full = true, small(ui.t("chat.rewind.stops")) }
+			return ui.column { id = "chat-rewind-plan", w_full = true, pt = "$space.2", small(ui.t("chat.rewind.stops")) }
 		end
 		local pl = plan:peek() :: Plan
 		local choosable = pl.files.state == "available" and #pl.files.changed > 0
 		return ui.column {
 			id = "chat-rewind-plan",
 			w_full = true,
+			pt = "$space.2",
 			gap = "$space.2",
 			ui.text {
 				function(): string
@@ -539,6 +543,71 @@ local function add_files()
 	end, function() end)
 end
 
+-- The words being edited, in the bubble's own type (ds/user_message: the prose size and line, the bubble's padding and corners) inside a field's edge, so nothing jumps when the message opens.
+-- Its name, not a label over it: the words stand where the message stood. One line to start, it grows to twelve, then scrolls.
+-- A step less padding above and below than the bubble's, so the field and its buttons take no more room than the bubble and its actions did.
+local BUBBLE_PX, BUBBLE_PY, MAX_LINES = 16, 8, 12
+local BubbleField = ui.component(function(props: { disabled: boolean?, on_key: (e: any) -> boolean }): Node
+	local focused = ui.use_state(false)
+	local hovered = ui.use_state(false)
+	local measure = ui.ref()
+	local input = ui.ref()
+	local line = ui.theme.get("wavex.prose.line") :: number? or 24
+	local height = ui.computed(function(): number
+		return math.clamp(measure.height or line, line, line * MAX_LINES) + BUBBLE_PY * 2 + 2
+	end)
+	local area = field.input({
+		ref = input,
+		value = text,
+		label = ui.t("chat.rewind.field"),
+		wrap = true,
+		line_height = line,
+		disabled = props.disabled,
+		on_mount = function(el)
+			el:focus()
+		end,
+		on_key = props.on_key,
+	}, "md", focused)
+	area.text_size = "$wavex.prose.size"
+	return field.frame {
+		id = "chat-rewind-field",
+		size = "md",
+		focused = focused,
+		hovered = hovered,
+		w_full = true,
+		h = ui.tween(height, { duration = 160, ease = "out(3)" }),
+		px = "$space.4",
+		py = "$space.2",
+		rounded = "$wavex.prose.bubble.radius",
+		items = "stretch",
+		relative = true,
+		overflow = "hidden",
+		on_click = function()
+			local el = input:peek()
+			if el then
+				el:focus()
+			end
+		end,
+		ui.textarea(area),
+		ui.text {
+			ref = measure,
+			absolute = true,
+			left = ui.raw(BUBBLE_PX, "the bubble's padding, where the words wrap"),
+			right = ui.raw(BUBBLE_PX, "the bubble's padding, where the words wrap"),
+			top = 0,
+			opacity = 0,
+			pointer_events = "none",
+			aria_hidden = true,
+			wrap = true,
+			text_size = "$wavex.prose.size",
+			line_height = line,
+			function(): string
+				return text:get() .. "\u{200B}"
+			end,
+		},
+	}
+end)
+
 -- The message in place, being edited.
 local function Editor(p: Props, m: Message): Node
 	return ui.column {
@@ -568,17 +637,11 @@ local function Editor(p: Props, m: Message): Node
 				end }),
 			}
 		end),
+		-- The plan, when there is one to say, brings its own space above it: nothing said, nothing between the field and its buttons but their gap.
 		ui.column {
 			w_full = true,
-			ds.TextArea {
-				value = text,
-				-- Its name, not a label over it: the words stand where the message stood.
-				name = ui.t("chat.rewind.field"),
-				rows = 1,
-				max_rows = 12,
-				autofocus = true,
+			BubbleField {
 				disabled = sending:peek(),
-				w_full = true,
 				on_key = function(e: any): boolean
 					if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) then
 						cancel()
@@ -591,8 +654,9 @@ local function Editor(p: Props, m: Message): Node
 					return false
 				end,
 			},
+			plan_view(p),
 		},
-		plan_view(p),
+		-- The keys are in the buttons' tooltips: Enter sends, Esc cancels.
 		ui.row {
 			w_full = true,
 			gap = "$space.2",
@@ -603,21 +667,14 @@ local function Editor(p: Props, m: Message): Node
 				label = ui.t("chat.composer.attach_files"),
 				on_click = add_files,
 			},
-			ui.text {
-				ui.t("chat.rewind.keys"),
-				grow = 1,
-				min_w = 0,
-				truncate = true,
-				text_size = "$font.size.xs",
-				line_height = "$font.line.xs",
-				color = "$text.tertiary",
-			},
-			ds.Button { ui.t("common.cancel"), id = "chat-rewind-cancel", size = "sm", tone = "ghost", on_click = cancel },
+			ui.div { grow = 1 },
+			ds.Button { ui.t("common.cancel"), id = "chat-rewind-cancel", size = "sm", tone = "ghost", tooltip = ui.shortcut_text("escape"), on_click = cancel },
 			ds.Button {
 				ui.t("chat.rewind.send"),
 				id = "chat-rewind-send",
 				size = "sm",
 				tone = "primary",
+				tooltip = ui.shortcut_text("enter"),
 				busy = function(): boolean
 					return sending:get()
 				end,
@@ -630,6 +687,18 @@ local function Editor(p: Props, m: Message): Node
 				end,
 			},
 		},
+	}
+end
+
+-- The line's own words, after its mark: the buttons that follow keep their padding as the gap to them.
+local function said_line(key: string): Node
+	return ui.row {
+		gap = "$space.2",
+		items = "center",
+		shrink = 0,
+		color = "$text.tertiary",
+		ds.Icon { name = "restart", size = 14 },
+		ui.text { ui.t(key), text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
 	}
 end
 
@@ -651,25 +720,15 @@ local function Line(p: Props, chat: string, d: Done, m: Message): Node
 		end
 		return seen
 	end
+	-- The link that stays comes last, its words on the bubble's right edge; Undo, while it can, and a refusal stand before it.
 	return ui.row {
 		id = "chat-rewind-line",
 		w_full = true,
 		justify = "end",
 		items = "center",
-		gap = "$space.2",
 		pb = "$space.1",
 		color = "$text.tertiary",
-		ds.Icon { name = "restart", size = 14 },
-		ui.text { ui.t("chat.rewind.edited"), text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
-		ds.Button {
-			ui.t("chat.rewind.see_before"),
-			id = "chat-rewind-see-before",
-			size = "sm",
-			tone = "ghost",
-			on_click = function()
-				p.open_chat(d.earlier)
-			end,
-		},
+		said_line("chat.rewind.edited"),
 		ui.show(can_undo, ds.Button {
 			ui.t("chat.rewind.undo"),
 			id = "chat-rewind-undo",
@@ -715,10 +774,22 @@ local function Line(p: Props, chat: string, d: Done, m: Message): Node
 		end, ui.text {
 			ui.t("chat.rewind.undo_refused"),
 			id = "chat-rewind-undo-refused",
+			-- Between the line's words and the link, as far from each as a button's words are.
+			px = "$wavex.space.snug",
 			text_size = "$font.size.sm",
 			line_height = "$font.line.sm",
 			color = "$text.tertiary",
 		}),
+		ds.Button {
+			ui.t("chat.rewind.see_before"),
+			id = "chat-rewind-see-before",
+			size = "sm",
+			tone = "ghost",
+			flush = "end",
+			on_click = function()
+				p.open_chat(d.earlier)
+			end,
+		},
 	}
 end
 
@@ -741,22 +812,17 @@ local function TakenLine(p: Props, d: Done): Node
 		ui.row {
 			justify = "end",
 			items = "center",
-			gap = "$space.2",
 			flex_wrap = true,
 			color = "$text.tertiary",
-			ds.Icon { name = "restart", size = 14 },
-			ui.text {
-				ui.t(if d.taken then "chat.rewind.taken_back" else "chat.rewind.undone"),
-				text_size = "$font.size.sm",
-				line_height = "$font.line.sm",
-				color = "$text.tertiary",
-			},
+			said_line(if d.taken then "chat.rewind.taken_back" else "chat.rewind.undone"),
 			if d.taken
 				then ds.Button {
 					ui.t("chat.rewind.open_taken"),
 					id = "chat-rewind-open-taken",
 					size = "sm",
 					tone = "ghost",
+					-- The last thing on the line ends on the bubble's right edge.
+					flush = if #kept > 0 then nil else "end",
 					on_click = function()
 						if d.taken then
 							p.open_chat(d.taken)
@@ -778,6 +844,7 @@ local function TakenLine(p: Props, d: Done): Node
 					size = "sm",
 					tone = "ghost",
 					gap = "$space.1",
+					flush = "end",
 					on_click = function()
 						kept_open:set(not kept_open:peek())
 					end,
@@ -788,18 +855,22 @@ local function TakenLine(p: Props, d: Done): Node
 			then ui.show(function(): boolean
 				return kept_open:get()
 			end, function(): Node
-				-- A long list scrolls in its own box, as in the edit's own fold.
-				return if #rows > FILES_SHOWN
-					then ui.scroll {
-						id = "chat-rewind-kept",
-						w_full = true,
-						max_w = KEPT_W,
-						h = ui.raw(FILES_SHOWN * FILE_ROW, "six files' rows, the rest scrolled to"),
-						fade = { 8, 8 },
-						fade_overflow = true,
-						ui.column { w_full = true, gap = "$space.1", table.unpack(rows) },
-					}
-					else ui.column { id = "chat-rewind-kept", w_full = true, max_w = KEPT_W, gap = "$space.1", table.unpack(rows) }
+				-- A long list scrolls in its own box, as in the edit's own fold. Under it, as much room to the bubble as the line's words have.
+				return ui.column {
+					w_full = true,
+					max_w = KEPT_W,
+					pb = "$space.2",
+					if #rows > FILES_SHOWN
+						then ui.scroll {
+							id = "chat-rewind-kept",
+							w_full = true,
+							h = ui.raw(FILES_SHOWN * FILE_ROW, "six files' rows, the rest scrolled to"),
+							fade = { 8, 8 },
+							fade_overflow = true,
+							ui.column { w_full = true, gap = "$space.1", table.unpack(rows) },
+						}
+						else ui.column { id = "chat-rewind-kept", w_full = true, gap = "$space.1", table.unpack(rows) },
+				}
 			end)
 			else nil,
 	}

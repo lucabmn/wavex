@@ -1,4 +1,4 @@
--- Making an agent, and changing one: its face, its name, what it is for, its group, where it runs, its instructions, the model its chats start with, and whether it is the chief. What is set seldom (what it may do unasked, its voice, the apps and servers it may use) is folded away.
+-- Making an agent, and changing one: its face, its name, what it is for, its group, where it runs, its instructions, the model its chats start with, and whether it is the chief. What is set seldom (its group, the model its chats start with, what it may do unasked, its voice, the apps and servers it may use) is folded away.
 
 local ds = require("@ds")
 local toast = require("@ds/toast")
@@ -1264,7 +1264,10 @@ local function starts_with(): Node
 				}
 			),
 		},
-		ds.Text { ui.t("agents.edit.model_hint"), style = "caption", tone = "tertiary", wrap = true },
+		-- Only an agent that has chats keeps theirs: a new one has none to say it of.
+		ui.show(function(): boolean
+			return editing:get() ~= nil
+		end, ds.Text { ui.t("agents.edit.model_hint"), style = "caption", tone = "tertiary", wrap = true }),
 	}
 end
 
@@ -1306,7 +1309,6 @@ local function speaks(): Node
 	return ds.Select {
 		value = voice,
 		label = ui.t("settings.voice.agent.style.label"),
-		hint = ui.t("agents.edit.voice_hint"),
 		w_full = true,
 		options = function(): { any }
 			local list: { any } = { { value = "", label = ui.t("settings.voice.agent.style.default") } }
@@ -1895,10 +1897,44 @@ local function team_reach(): Node
 	}
 end
 
+-- Its group, and the name of a new one when that is picked: built anew for each place it shows (folded away for one's own, in full for a team's).
+local function group_fields(): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.4",
+		ds.Select {
+			value = group,
+			label = ui.t("agents.edit.group"),
+			w_full = true,
+			options = function(): { any }
+				local options: { any } = { { value = "", label = ui.t("agents.edit.no_group") } }
+				for _, g in if for_team:get() then team.groups:get() else roster.groups:get() do
+					table.insert(options, { value = g.id, label = g.name })
+				end
+				table.insert(options, { value = NEW_GROUP, label = ui.t("agents.edit.new_group"), icon = "plus" })
+				return options
+			end,
+		},
+		ui.show(
+			function(): boolean
+				return group:get() == NEW_GROUP
+			end,
+			ds.TextField {
+				value = new_group,
+				label = ui.t("agents.edit.group_name"),
+				w_full = true,
+			}
+		),
+	}
+end
+
 function M.Dialog(): Node
-	local function own(): boolean
-		return not for_team:get()
-	end
+	-- What keeps it from being saved is never folded away: the model unfolds when Cloud cannot run the one picked.
+	ui.effect(function()
+		if open:get() and not for_team:get() and cloud_issue() == ui.t("agents.cloud.bad_model"):get() and not more:peek() then
+			more:set(true)
+		end
+	end)
 	-- Neither an unfinished save nor a reserved Cloud id is transferable.
 	ui.effect(function()
 		if not open:get() then
@@ -2055,35 +2091,10 @@ function M.Dialog(): Node
 				return editing:get() == nil
 			end, templates()),
 			colours(),
-			ds.Select {
-				value = group,
-				label = ui.t("agents.edit.group"),
-				w_full = true,
-				options = function(): { any }
-					local options: { any } = { { value = "", label = ui.t("agents.edit.no_group") } }
-					for _, g in if for_team:get() then team.groups:get() else roster.groups:get() do
-						table.insert(options, { value = g.id, label = g.name })
-					end
-					table.insert(options, { value = NEW_GROUP, label = ui.t("agents.edit.new_group"), icon = "plus" })
-					return options
-				end,
-			},
-			ui.show(
-				function(): boolean
-					return group:get() == NEW_GROUP
-				end,
-				ds.TextField {
-					value = new_group,
-					label = ui.t("agents.edit.group_name"),
-					w_full = true,
-				}
-			),
-			ui.show(own, where(), team_where()),
 			ds.TextArea {
 				value = instructions,
 				label = ui.t("agents.edit.instructions"),
 				placeholder = ui.t("agents.edit.instructions_placeholder"),
-				hint = ui.t("agents.edit.instructions_hint"),
 				-- Counted as the engine and the edge count, out of what they take: past the last 2,000 it warns, past the end it is refused.
 				count = {
 					of = function(): number
@@ -2099,13 +2110,25 @@ function M.Dialog(): Node
 				max_rows = 12,
 				w_full = true,
 			},
-			ui.show(own, starts_with(), team_starts_with()),
-			-- What a team's agent may reach is never folded away: with nothing named it reaches nothing.
+			-- A team's agent has no folded part: where it runs, what it starts with and what it may reach are said in full.
 			ui.show(function(): boolean
 				return for_team:get()
-			end, team_reach()),
-			ui.show(
-				own,
+			end, ui.column {
+				w_full = true,
+				gap = "$space.4",
+				group_fields(),
+				team_where(),
+				team_starts_with(),
+				-- What a team's agent may reach is never folded away: with nothing named it reaches nothing.
+				team_reach(),
+			}),
+			-- Where it runs is set when it is made, and there is one chief: both stay in sight.
+			ui.show(function(): boolean
+				return not for_team:get()
+			end, ui.column {
+				w_full = true,
+				gap = "$space.4",
+				where(),
 				ui.row {
 					w_full = true,
 					items = "center",
@@ -2118,9 +2141,9 @@ function M.Dialog(): Node
 						ds.Text { ui.t("agents.edit.chief_hint"), style = "caption", tone = "tertiary", wrap = true },
 					},
 					ds.Switch { value = chief, label = ui.t("agents.edit.chief") },
-				}
-			),
-			-- What is set once and seldom looked at again stays folded away.
+				},
+			}),
+			-- What is seldom looked at again stays folded away: its group, the model its chats start with, what it may do, its voice, apps and servers.
 			ui.row {
 				w_full = true,
 				hidden = function(): boolean
@@ -2132,6 +2155,7 @@ function M.Dialog(): Node
 					end) :: any,
 					tone = "ghost",
 					size = "sm",
+					flush = "start",
 					on_click = function()
 						more:set(not more:peek())
 					end,
@@ -2145,6 +2169,8 @@ function M.Dialog(): Node
 					id = "agent-edit-more",
 					w_full = true,
 					gap = "$space.4",
+					group_fields(),
+					starts_with(),
 					may_do(),
 					speaks(),
 					ui.show(function(): boolean
@@ -2162,6 +2188,7 @@ function M.Dialog(): Node
 							ui.t("agents.templates.save") :: any,
 							tone = "ghost",
 							size = "sm",
+							flush = "start",
 							on_click = export_template,
 						},
 					},

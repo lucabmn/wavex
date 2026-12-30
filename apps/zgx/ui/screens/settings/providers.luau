@@ -537,37 +537,11 @@ local function more(): Node
 		local l = list:get()
 		return if l[1] then l[1].id else nil
 	end
-	local function others(): number
-		local n = 0
-		for _, a in registry.now:get().agents do
-			if not a.built_in and not a.delisted and not a.added then
-				n += 1
-			end
-		end
-		return n
-	end
 	return search.anchor(
 		"more",
-		-- Adding an agent is the section's own action, at its heading: a card holds only the agents ready to install.
+		-- A card of its own: the agents ready to install, if any, then the way to the registry as its last row.
 		ds.Settings.Section {
-			title = ui.t("settings.providers.more.label"),
-			description = function(): string
-				local n = others()
-				local said = ui.t("settings.providers.more.description"):get()
-				return if n > 0 then `{ui.t("settings.providers.add.row_description", { n = n }):get()} {said}` else said
-			end,
-			trail = ds.Button {
-				id = "settings-add-agent",
-				tone = "secondary",
-				size = "sm",
-				on_click = function()
-					go("add")
-				end,
-				ui.t("settings.providers.add.row_label"),
-			},
-			ui.show(function(): boolean
-				return #list:get() > 0
-			end, ds.Settings.Group {
+			ds.Settings.Group {
 				ui.column {
 					w_full = true,
 					ui.each(list, function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
@@ -595,8 +569,22 @@ local function more(): Node
 							end),
 						}
 					end, { key = by_id }),
+					ui.show(function(): boolean
+						return #list:get() > 0
+					end, ds.Settings.Rule),
+					ui.column {
+						id = "settings-add-agent",
+						w_full = true,
+						ds.Settings.Row {
+							label = ui.t("settings.providers.add.row_label"),
+							lead = ds.ProviderCard.disc(ds.Icon { name = "plus", size = 16 }),
+							on_click = function()
+								go("add")
+							end,
+						},
+					},
 				},
-			}),
+			},
 		}
 	)
 end
@@ -966,11 +954,12 @@ end
 local function agents_page(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.providers.title"),
+		-- Only for another device: where its credentials stay, and the one trap of signing in from afar.
 		description = function(): string
 			if now().target and not on_cloud() then
 				return ui.t("settings.providers.managed", { device = device_name() }):get()
 			end
-			return ui.t("settings.providers.description"):get()
+			return ""
 		end,
 		trail = devices_page.picker(shown_device, choose_device, cloud_choice),
 		trail_top = true,

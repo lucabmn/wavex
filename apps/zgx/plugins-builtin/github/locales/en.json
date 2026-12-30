@@ -125,9 +125,7 @@
     "failed_title": "Couldn't load the pull request",
     "try_again": "Try again",
     "no_pr": "This tab has no pull request.",
-    "description": "Description",
     "no_description": "No description provided.",
-    "review": "Your review",
     "comment": "Comment",
     "approve": "Approve",
     "approving": "Approving…",
@@ -177,20 +175,18 @@
       "ready": "Ready for review",
       "marking_ready": "Marking ready…",
       "conflicts_title": "Conflicts with {base}",
-      "conflicts_body": "Files it changes changed on {base} too. Resolve them on the branch, then merge.",
+      "conflicts_body": "Resolve them on the branch, then merge.",
       "behind_title": "Behind {base}",
-      "behind_body": "{base} has moved on, and this repository wants the branch up to date first.",
+      "behind_body": "This repository wants the branch up to date first.",
       "update": "Update branch",
       "updating": "Updating…",
-      "not_yet_title": "Not yet",
-      "not_yet_body": "It can't be merged yet: {said}.",
       "why": {
-        "changes": "changes were asked for",
-        "review": "it needs an approving review",
-        "check_failed": "a check failed",
-        "checks_running": "checks are still running",
-        "rules": "the repository's rules aren't met yet",
-        "join": ", and "
+        "changes": "Changes requested",
+        "review": "Needs an approving review",
+        "check_failed": "{n, plural, one {# check failed} other {# checks failed}}",
+        "checks_running": "Checks still running",
+        "rules": "The repository's rules aren't met yet",
+        "join": " · "
       },
       "checking_title": "Checking",
       "checking_body": "GitHub is working out whether it can be merged.",
@@ -223,13 +219,12 @@
       "closed_plain": "Closed without merging.",
       "reopen": "Reopen pull request",
       "squash": "Squash and merge",
-      "squash_body": "{n, plural, =0 {The commits become} one {The commit becomes} other {The # commits become}} one on {base}, with the title as its message.",
+      "squash_body": "One commit on {base}",
       "merge_commit": "Merge commit",
-      "merge_commit_body": "The commits as they are, joined by a merge commit.",
+      "merge_commit_body": "{n, plural, one {Keeps its commit} other {Keeps all # commits}}",
       "rebase": "Rebase and merge",
-      "rebase_body": "The commits replayed onto {base}, one by one.",
-      "delete_branch": "Delete the branch after",
-      "delete_branch_body": "{branch} goes from GitHub. Its chats keep their history.",
+      "rebase_body": "{n, plural, one {Replays it onto {base}} other {Replays all # onto {base}}}",
+      "delete_branch": "Delete {branch} after merging",
       "merging": "Merging…",
       "merge_pr": "Merge pull request",
       "branch_kept": "{branch} couldn't be deleted: {why}.",
@@ -323,11 +318,9 @@
       "update": "Update branch",
       "update_body": "Bring in what's new on the base branch.",
       "auto_on": "Enable auto-merge",
-      "auto_on_body": "{method} as soon as GitHub allows it.",
       "auto_off": "Disable auto-merge",
-      "auto_off_body": "Wait for someone to merge it by hand.",
       "force": "Merge without waiting",
-      "force_body": "Skips the base branch's rules. Only for people allowed to.",
+      "force_body": "Skips the branch rules",
       "force_title": "Merge without waiting?",
       "force_ask": "GitHub still says: {why}. You're allowed to skip the base branch's rules, so it merges anyway.",
       "force_yes": "Merge anyway",
@@ -364,9 +357,8 @@
       "all_commits": "{n, plural, one {The commit} other {All # commits}}",
       "choose_range": "Showing: {now}. Choose commits",
       "show_all": "Show all",
-      "keys_files": "files",
-      "keys_comments": "comments",
-      "comment_on_all": "Comment on all commits: choose Show all first."
+      "comment_on_all": "Comment on all commits: choose Show all first.",
+      "keys_hint": "J and K for files, N and P for comments"
     },
     "review": {
       "comment": "Comment",
@@ -457,8 +449,7 @@
       "open_label": "Show {path} in Files",
       "seen_file": "Reviewed {path}",
       "checks_title": "Try it yourself",
-      "keys_files": "files",
-      "keys_chapters": "chapters"
+      "keys_hint": "J and K for files, N and P for chapters"
     },
     "findings": {
       "title": "Review by an agent",
@@ -479,7 +470,7 @@
         "once": "Once",
         "everyPush": "Every push"
       },
-      "send_high": "Send {n, plural, one {the high finding} other {all # high findings}} to the chat",
+      "send_high": "Send {n} high to chat",
       "severity": {
         "high": "High",
         "medium": "Medium",
@@ -502,14 +493,18 @@
       "reopen": "Reopen",
       "reopen_busy": "Reopening…",
       "state": {
-        "sent": "Sent to the chat.",
-        "resolved": "Resolved.",
-        "irrelevant": "Dismissed.",
+        "sent": "Sent",
+        "resolved": "Resolved",
+        "irrelevant": "Dismissed",
         "irrelevant_why": "Dismissed: {why}"
       },
-      "show_in_diff": "Show {where} in the diff",
       "finding_label": "{severity}: {title}",
-      "post_failed": "GitHub didn't take the comment: {why}"
+      "post_failed": "GitHub didn't take the comment: {why}",
+      "show": "Show in the diff",
+      "dismiss_more": "Dismiss…",
+      "more": "Actions for {title}",
+      "more_tip": "Actions",
+      "review_more": "Review options"
     },
     "care": {
       "status": {
@@ -565,20 +560,20 @@
       },
       "settings": "What wakes this chat",
       "settings_title": "What wakes this chat",
-      "settings_body": "React wakes it, Keep as context tells it next time, Ignore drops it.",
       "event": {
         "checks": "Checks",
         "reviews": "Reviews",
         "conflicts": "Conflicts"
       },
-      "react": "React",
-      "context": "Keep as context",
+      "react": "Wake it",
+      "context": "Tell it next time",
       "ignore": "Ignore",
       "line_label": "Pull request #{number}: {status}",
       "ask_now": "Look after it? Yes starts the chat on it right away.",
-      "stop": "Stop looking after it",
       "review": "Review with an agent",
-      "review_started": "An agent is reviewing it. What it finds shows on the pull request."
+      "review_started": "An agent is reviewing it. What it finds shows on the pull request.",
+      "care_switch": "Look after this pull request",
+      "woke_short": "Woke {when}"
     },
     "engine": {
       "unknown": "This device's Wavex doesn't know this yet. Update it to use it."
@@ -600,7 +595,6 @@
       "base_label": "Into",
       "bases_loading": "Loading branches…",
       "draft": "Open as a draft",
-      "draft_body": "Nobody is asked to review it until you mark it ready.",
       "browser": "Open on GitHub instead",
       "create": "Create pull request",
       "create_draft": "Create draft",

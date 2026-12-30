@@ -78,6 +78,8 @@ export type Props = Merge<ContainerProps, {
 	-- so the hover fill reaches past the edge and the words line up with
 	-- the text above and below. Meant for ghost buttons at a row's end.
 	flush: ("start" | "end")?,
+	-- A fold's button: whether what it opens is open, said to a screen reader.
+	expanded: (State<boolean> | () -> boolean | boolean)?,
 	[number]: Child,
 }>
 

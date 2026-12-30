@@ -52,12 +52,11 @@ end
 function M.view(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.activity.title"),
-		description = ui.t("settings.activity.description"),
 		ds.Settings.Section {
 			ds.Settings.Group {
 				row("view", {
 					label = ui.t("settings.activity.view.label"),
-					description = ui.t("settings.activity.view.description"),
+					tip = ui.t("settings.activity.view.description"),
 					control = ds.Switch { value = activity.on, label = ui.t("settings.activity.view.label") },
 				}),
 			},
@@ -71,12 +70,13 @@ function M.view(): Node
 			ds.Settings.Group {
 				while_on("working", {
 					label = ui.t("settings.activity.working.label"),
-					description = ui.t("settings.activity.working.description"),
+					tip = ui.t("settings.activity.working.description"),
 					control = ds.Switch { value = activity.working_shelf, label = ui.t("settings.activity.working.label") },
 				}),
 				while_on("sleep", {
 					label = ui.t("settings.activity.sleep.label"),
-					description = ui.t("settings.activity.sleep.description"),
+					description = ui.t("settings.activity.sleep.short"),
+					tip = ui.t("settings.activity.sleep.description"),
 				}),
 			},
 		},
@@ -85,7 +85,7 @@ function M.view(): Node
 			ds.Settings.Group {
 				while_on("archive_after", {
 					label = ui.t("settings.activity.archive_after.label"),
-					description = ui.t("settings.activity.archive_after.description"),
+					tip = ui.t("settings.activity.archive_after.description"),
 					control = ds.Select {
 						value = activity.archive_after,
 						name = ui.t("settings.activity.archive_after.label"),

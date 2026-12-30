@@ -144,7 +144,8 @@ local function page_head(title: any, line: any?, ...: Node?): Node
 			grow = 1,
 			min_w = 0,
 			gap = "$wavex.space.hair",
-			ds.Text { title, style = "title", truncate = true },
+			-- The page's title as Settings sets it: one size for every page's head.
+			ui.text { title, heading = 1, text_size = "$font.size.xl", line_height = "$font.line.xl", weight = "$font.weight.semibold", color = "$text.primary", truncate = true, min_w = 0 },
 			if line then ds.Text { line, style = "caption", tone = "tertiary", truncate = true } else nil,
 		},
 	}
@@ -310,12 +311,7 @@ end
 local function needs_page(): Node
 	return framed(
 		"needs-page",
-		page_head(ui.t("agents.tabs.inbox"), ui.t("agents.nav.needs_line"), ds.Button {
-			ui.t("agents.nav.back_to_office") :: any,
-			tone = "ghost",
-			size = "md",
-			on_click = route.office,
-		}),
+		page_head(ui.t("agents.tabs.inbox")),
 		when_ready(function(): Node
 			return ui.column { w_full = true, grow = 1, min_h = 0, inbox.Inbox { on_open = open_chat } }
 		end)
@@ -335,7 +331,7 @@ end
 local function routines_page(): Node
 	return framed(
 		"routines-page",
-		page_head(ui.t("agents.routines.overview.title")),
+		page_head(ui.t("agents.routines.overview.title"), nil, routines.New {}),
 		when_ready(function(): Node
 			return routines.Overview()
 		end)

@@ -344,8 +344,9 @@ function M.view(): Node
 				color = "$text.primary",
 				pt = "$space.1",
 			},
+			-- A card is narrow: the hours alone, what "small machine" means is said under Credits.
 			quiet(function(): string
-				return M.hours(p.monthly_credits)
+				return ui.t("settings.billing.hours_short", { n = group(math.floor(p.monthly_credits / 60 + 0.5)) }):get()
 			end),
 			ui.div {
 				w_full = true,
@@ -450,7 +451,6 @@ function M.view(): Node
 		end
 		return ds.Settings.Section {
 			title = ui.t("settings.billing.extra.title"),
-			description = ui.t("settings.billing.extra.description"),
 			row(
 				"extra",
 				ds.Settings.Group {
@@ -500,7 +500,6 @@ function M.view(): Node
 
 	return ds.Settings.Page {
 		title = ui.t("settings.billing.title"),
-		description = ui.t("settings.billing.description"),
 		ui.show(function(): boolean
 			return failed:get() ~= nil and not ready()
 		end, ds.Callout {

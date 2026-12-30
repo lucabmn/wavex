@@ -52,14 +52,22 @@ test("personal pairing keeps the code out of the Linux and Windows installer com
 	app:frames(30)
 	expect(asked(app, "roster.add_server")).to_be(true)
 	expect(shows(app, "#server-code", "ABCD-EFGH")).to_be(true)
+	expect(shows(app, "#server-code-state", "Works once, for 10 minutes. Only on a computer you trust.")).to_be(true)
+	-- One command at a time: Linux first, the others a switch away.
 	expect(shows(app, "#server-install", "curl -fsS https://wavex.codes/install.sh | sh -s -- --pair")).to_be(true)
-	expect(shows(app, "#server-command", "wavex pair")).to_be(true)
+	expect(app:has("#server-command")).to_be(false)
 	expect(shows(app, "#server-install", "ABCD-EFGH")).to_be(false)
 	app:click('role:dialog >> role:button "Copy Linux installer"')
 	expect(app:clipboard()).to_be("curl -fsS https://wavex.codes/install.sh | sh -s -- --pair")
+	app:click('role:dialog >> role:radio "Windows"')
+	app:frames(10)
 	app:click('role:dialog >> role:button "Copy Windows installer"')
 	expect(app:clipboard()).to_be("& ([scriptblock]::Create((Invoke-RestMethod https://wavex.codes/pair.ps1)))")
 	expect(shows(app, "#server-windows", "ABCD-EFGH")).to_be(false)
+	app:click('role:dialog >> role:radio "Already installed"')
+	app:frames(10)
+	-- Without stopping the engine first, pairing an installed computer fails: that line stays.
+	expect(app:has('role:dialog >> "Stop the engine first, and restart it afterwards."')).to_be(true)
 	app:click('role:dialog >> role:button "Copy the command"')
 	expect(app:clipboard()).to_be("wavex pair")
 	app:click('role:dialog >> role:button "Done"')
@@ -153,7 +161,7 @@ test("another device is removed after a confirm that says what stays", function(
 	app:frames(20)
 	local dialog = 'role:dialog "Remove “devbox”?"'
 	expect(app:has(dialog)).to_be(true)
-	expect(app:has(`{dialog} >> ~"Its sessions and projects stay"`)).to_be(true)
+	expect(app:has(`{dialog} >> ~"Its chats and projects stay"`)).to_be(true)
 	expect(app:has(`{dialog} >> ~"If Wavex opens on it again, it comes back."`)).to_be(true)
 	app:click(`{dialog} >> role:button "Remove device"`)
 	app:frames(30)
@@ -196,8 +204,8 @@ test("Projects lists each device's projects under it, this one first", function(
 	local _, mac_y = box(app, `{PAGE} >> "MacBook Pro"`)
 	local _, box_y = box(app, `{PAGE} >> "devbox"`)
 	expect(mac_y < box_y).to_be(true)
-	expect(shows(app, PAGE, "4 sessions · /work/atlas")).to_be(true)
-	expect(shows(app, PAGE, "2 sessions · /srv/borealis")).to_be(true)
+	expect(shows(app, PAGE, "4 chats · /work/atlas")).to_be(true)
+	expect(shows(app, PAGE, "2 chats · /srv/borealis")).to_be(true)
 	expect(shows(app, PAGE, "This device")).to_be(true)
 end)
 
@@ -222,7 +230,7 @@ test("a project is removed after a confirm that says its folder stays, its runni
 	app:frames(20)
 	local dialog = 'role:dialog "Remove “Atlas”?"'
 	expect(app:has(dialog)).to_be(true)
-	expect(app:has(`{dialog} >> ~"Its 4 sessions are deleted for good, on every device."`)).to_be(true)
+	expect(app:has(`{dialog} >> ~"Its 4 chats are deleted for good, on every device."`)).to_be(true)
 	expect(app:has(`{dialog} >> ~"One of them is running now and is stopped first."`)).to_be(true)
 	expect(app:has(`{dialog} >> ~"The folder /work/atlas stays on MacBook Pro with all its files. Wavex just forgets it."`)).to_be(true)
 	app:click(`{dialog} >> role:button "Remove project"`)
@@ -336,7 +344,7 @@ test("the confirm says how many of a project's sessions are running, or that its
 	app:click('role:menu >> role:button "Remove…"')
 	app:frames(20)
 	dialog = 'role:dialog "Remove “Solo”?"'
-	expect(app:has(`{dialog} >> ~"Its session is deleted for good, on every device. It's running now and is stopped first."`)).to_be(true)
+	expect(app:has(`{dialog} >> ~"Its chat is deleted for good, on every device. It's running now and is stopped first."`)).to_be(true)
 end)
 
 test("This device stands right after its name on Projects, as on Devices", function()

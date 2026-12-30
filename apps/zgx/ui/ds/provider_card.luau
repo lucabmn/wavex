@@ -76,6 +76,14 @@ end
 
 local METER = { label = 52, bar = 88, percent = 34 }
 
+-- How wide the cards' rows stand: below NARROW a meter drops its bar and keeps its share, so the account's address stays readable.
+local row_w = ui.state("ds_provider_card_row_w", 0)
+local NARROW = 560
+local function narrow(): boolean
+	local w = row_w:get()
+	return w > 0 and w < NARROW
+end
+
 local function meter(label: string, fraction: () -> number): Node
 	local function tone(): string
 		return level(fraction())
@@ -85,7 +93,9 @@ local function meter(label: string, fraction: () -> number): Node
 		items = "center",
 		shrink = 0,
 		ui.text { locale.t(label), w = METER.label, shrink = 0, text_size = "$font.size.xs", line_height = "$font.line.xs", color = "$text.tertiary" },
-		ui.div {
+		ui.show(function(): boolean
+			return not narrow()
+		end, ui.div {
 			w = METER.bar,
 			shrink = 0,
 			progress.ProgressBar {
@@ -95,7 +105,7 @@ local function meter(label: string, fraction: () -> number): Node
 				w_full = true,
 				label = locale.s("ds.provider_card.usage", { label = locale.s(label) }),
 			},
-		},
+		}),
 		ui.text {
 			function()
 				return `{math.floor(fraction() * 100 + 0.5)}%`
@@ -345,7 +355,11 @@ local function account(c: CardProps, row: State<Account>, group: { read_only: bo
 		return row:get().email
 	end
 	local hub = M.is_hub(row:peek())
-	return Settings.Row {
+	return ui.column { w_full = true, on_resize = function(size: any)
+		if size.w >= 1 and math.abs(row_w:peek() - size.w) >= 1 then
+			row_w:set(size.w)
+		end
+	end, Settings.Row {
 		label = email,
 		private_label = row:peek().key ~= true,
 		-- A long address fades before its badge, never under it.
@@ -399,7 +413,7 @@ local function account(c: CardProps, row: State<Account>, group: { read_only: bo
 				end, Actions { card = c, account = row }, ui.div { w = ui.raw(24, "the actions button's width"), shrink = 0, aria_hidden = true })
 				else Actions { card = c, account = row, rename = if group then group.rename else nil },
 		},
-	}
+	} }
 end
 
 local WHY: { [string]: string } = {
@@ -441,6 +455,14 @@ local function banked(c: CardProps, row: State<Account>): Node
 			c.on_reset(row:peek())
 		end
 	end
+	-- What a banked reset does now: start the windows over, or wait for the next limit.
+	local function explain(): string
+		if at_limit() then
+			local when = until_when()
+			return if when then locale.s("ds.provider_card.banked_now", { at = when }) else locale.s("ds.provider_card.banked_now_soon")
+		end
+		return locale.s("ds.provider_card.banked_kept")
+	end
 	return Settings.Row {
 		label = function()
 			if state() == "failed" then
@@ -448,7 +470,8 @@ local function banked(c: CardProps, row: State<Account>): Node
 			end
 			return locale.s("ds.provider_card.banked", { n = count(row:get()) })
 		end,
-		description = function()
+		-- A second line only when something happened to a reset; what a banked one does is said on hover.
+		detail = function(): string?
 			local a = row:get()
 			local s = word(a)
 			if s == "using" then
@@ -462,20 +485,17 @@ local function banked(c: CardProps, row: State<Account>): Node
 				return locale.s("ds.provider_card.reset_gone")
 			elseif s == "reset" and count(a) == 0 then
 				return locale.s("ds.provider_card.reset_last")
-			elseif at_limit() then
-				local when = until_when()
-				return if when then locale.s("ds.provider_card.banked_now", { at = when }) else locale.s("ds.provider_card.banked_now_soon")
 			end
-			return locale.s("ds.provider_card.banked_kept")
+			return nil
 		end,
-		lead = ui.presence(lead, function(kind: string): Node
+		lead = ui.div { tooltip = Tooltip { explain }, ui.presence(lead, function(kind: string): Node
 			if kind == "using" then
 				return M.disc(progress.ProgressRing { size = 16, tone = "neutral", label = locale.s("ds.provider_card.reset_using") })
 			elseif kind == "danger" then
 				return M.disc(Icon { name = "danger-triangle", size = 16 }, "danger")
 			end
 			return M.disc(Icon { name = "refresh", size = 16 }, if kind == "warning" then "warning" else nil)
-		end),
+		end) },
 		control = ui.row {
 			gap = "$space.2",
 			items = "center",
@@ -495,7 +515,7 @@ local function banked(c: CardProps, row: State<Account>): Node
 			ui.show(function()
 				return state() == "failed"
 			end, Button { locale.t("ds.provider_card.try_again"), tone = "secondary", size = "sm", on_click = use }),
-			ui.show(at_limit, Button { locale.t("ds.provider_card.use_reset"), tone = "secondary", size = "sm", on_click = use }),
+			ui.show(at_limit, Button { locale.t("ds.provider_card.use_reset"), tone = "secondary", size = "sm", tooltip = Tooltip { explain }, on_click = use }),
 		},
 	}
 end

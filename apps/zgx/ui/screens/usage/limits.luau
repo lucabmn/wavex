@@ -10,6 +10,9 @@ local parts = require("@app/screens/usage/parts")
 
 local M = {}
 
+-- A reading is said to be old, and its time shown, from this many seconds on.
+M.OLD = 15 * 60
+
 export type Window = { label: string, used: number, resets: number? }
 export type Account = {
 	id: string,
@@ -186,7 +189,8 @@ local function resets_words(at: number?, now: number): string?
 	elseif left < 3600 then
 		return ui.t("usage.limits.resets_in_minutes", { n = math.max(1, math.floor(left / 60 + 0.5)) }):get()
 	elseif left < 22 * 3600 then
-		return ui.t("usage.limits.resets_in_hours", { n = math.floor(left / 3600 + 0.5), at = locale.clock(at) }):get()
+		-- Within the day, the time alone: "Resets 8:25 PM".
+		return ui.t("usage.limits.resets_on", { when = locale.clock(at) }):get()
 	elseif left < 7 * 86400 then
 		return ui.t("usage.limits.resets_on", { when = `{locale.weekday(at)} {locale.clock(at)}` }):get()
 	end
@@ -222,7 +226,16 @@ local function window_row(w: Window): Node
 			shrink = 0,
 			gap = "$space.1",
 			items = "center",
-			if warned then ui.div { color = ink, ds.Icon { name = "danger-triangle", size = 12 } } else nil,
+			-- Near or at its limit, said by the mark and the ink; in words on hover and to a screen reader.
+			if warned
+				then ui.div {
+					color = ink,
+					role = "img",
+					label = level_words(w.used),
+					tooltip = level_words(w.used),
+					ds.Icon { name = "danger-triangle", size = 12 },
+				}
+				else nil,
 			ui.text {
 				model.percent(w.used),
 				literal = true,
@@ -247,23 +260,9 @@ local function window_row(w: Window): Node
 			min_w = 0,
 			items = "center",
 			gap = "$space.1",
-			if warned
-				then ui.text {
-					level_words(w.used) or "",
-					literal = true,
-					shrink = 0,
-					text_size = "$font.size.sm",
-					weight = "$font.weight.medium",
-					color = ink,
-				}
-				else nil,
 			ui.text {
 				function(): string
-					local words = resets_words(w.resets, model.clock:get())
-					if not words then
-						return ""
-					end
-					return if warned then `· {words}` else words
+					return resets_words(w.resets, model.clock:get()) or ""
 				end,
 				literal = true,
 				truncate = true,
@@ -297,7 +296,7 @@ local function window_row(w: Window): Node
 			bar(),
 			-- A window that never starts over (a credit) has no line under it.
 			ui.show(function(): boolean
-				return warned or resets_words(w.resets, model.clock:get()) ~= nil
+				return resets_words(w.resets, model.clock:get()) ~= nil
 			end, ui.row { w_full = true, h = 18, items = "center", when() }),
 		}
 	end, { w_full = true })
@@ -312,7 +311,8 @@ local function place(harness: string, group: string?, id: string): string
 	return `{harness}/{group or ""}/{id}`
 end
 
-local function badge_row(a: Account, key: string): Node
+-- `several`: the provider has more than one account, so which is in use is worth saying.
+local function badge_row(a: Account, key: string, several: boolean): Node
 	return ui.row {
 		w_full = true,
 		h = 24,
@@ -330,13 +330,15 @@ local function badge_row(a: Account, key: string): Node
 				weight = "$font.weight.medium",
 			},
 		if a.plan ~= "" then ds.Badge { a.plan, tone = "neutral" } else nil,
-		if a.active then ds.Badge { ui.t("usage.limits.in_use") :: any, tone = "neutral" } else nil,
+		if a.active and several then ds.Badge { ui.t("usage.limits.in_use") :: any, tone = "neutral" } else nil,
 		ui.div { grow = 1 },
+		-- When it was asked, once that is old: a fresh reading is what the page shows anyway.
 		if a.fetched
 			then ui.text {
 				function(): string
 					local at = checked:get()[key] or (a.fetched :: number)
-					return ui.t("usage.limits.checked", { ago = locale.ago(model.clock:get() - at) }):get()
+					local age = model.clock:get() - at
+					return if age >= M.OLD then ui.t("usage.limits.checked", { ago = locale.ago(age) }):get() else ""
 				end,
 				literal = true,
 				shrink = 0,
@@ -394,12 +396,12 @@ local function error_row(a: Account): Node
 	}
 end
 
-local function account_block(a: Account, key: string): Node
+local function account_block(a: Account, key: string, several: boolean): Node
 	local rows: { [any]: any } = {
 		class = "usage-account",
 		w_full = true,
 		gap = "$space.2",
-		badge_row(a, key),
+		badge_row(a, key, several),
 	}
 	if a.error then
 		table.insert(rows, error_row(a))
@@ -450,7 +452,7 @@ local function provider_block(p: Provider): Node
 				table.insert(inner, parts.rule())
 			end
 			first = false
-			table.insert(inner, account_block(a, place(p.harness, g.name, a.id)))
+			table.insert(inner, account_block(a, place(p.harness, g.name, a.id), p.count > 1))
 		end
 	end
 	return parts.frame {
@@ -579,7 +581,6 @@ function M.Section(): Node
 	return parts.Section {
 		id = "usage-limits",
 		title = ui.t("usage.limits.title"),
-		line = ui.t("usage.limits.line"),
 		trail = ds.Button {
 			id = "usage-manage-providers",
 			ui.t("usage.limits.manage") :: any,

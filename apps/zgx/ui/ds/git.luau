@@ -7,6 +7,7 @@ local Select = require("@self/select")
 local FadeText = require("@self/fade_text")
 local progress = require("@self/progress")
 local layout = require("@self/layout")
+local Tooltip = require("@self/tooltip")
 local Settings = require("@self/settings")
 local Inline = require("@self/inline_block")
 local people = require("@self/people")
@@ -27,8 +28,21 @@ function M.end_inset(): number
 	return ((ui.theme.get("space.2") :: number?) or 8) + M.EDGE
 end
 
+-- A state's symbol: by itself, 16 and in its tone, beside a row's words. With
+-- `size` it sits in a filled circle of that size, as on a timeline beside faces.
 function M.glyph(inside: any, tone: string?, size: number?): Node
-	local d = size or 32
+	if not size then
+		return ui.row {
+			w = 16,
+			h = 16,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			color = if tone then `$wavex.tone.{tone}.ink` else "$text.tertiary",
+			if type(inside) == "string" then Icon { name = inside :: any, size = 16 } else inside,
+		}
+	end
+	local d = size
 	return ui.row {
 		w = d,
 		h = d,
@@ -806,18 +820,49 @@ local function check_lead(state: string, size: number?): Node
 	elseif state == "failing" then
 		return M.glyph("close-circle", "danger", size)
 	elseif state == "running" then
-		return M.glyph(progress.ProgressRing { size = if (size or 32) >= 32 then 16 else 14, tone = "neutral", label = locale.s("ds.git.running") }, nil, size)
+		return M.glyph(progress.ProgressRing { size = if size == nil or size >= 32 then 16 else 14, tone = "neutral", label = locale.s("ds.git.running") }, nil, size)
 	end
 	return M.glyph("minus", nil, size)
 end
 
+-- The one word a check's row shows, only where it isn't the usual (a pass says
+-- nothing: its symbol and name tell it).
+function M.check_word(c: Check): string?
+	if c.state == "passing" then
+		return nil
+	elseif c.state == "failing" then
+		return locale.s("ds.git.state_failed")
+	elseif c.state == "running" then
+		return locale.s("ds.git.running")
+	end
+	return if c.detail ~= "" then c.detail else nil
+end
+
+-- A check's symbol, with its state as name and tooltip.
+function M.check_glyph(c: Check): Node
+	local said = if c.state == "passing" then locale.s("ds.git.state_passed") else (M.check_word(c) or c.detail)
+	return ui.div {
+		shrink = 0,
+		role = "img",
+		label = said,
+		tooltip = Tooltip { said },
+		check_lead(c.state),
+	}
+end
+
+-- One line: symbol, name, a word where it differs, and the link to its log.
 local function check_row(c: Check): Node
 	local link = c.link or (if c.state == "failing" then locale.s("ds.git.see_what_failed") else locale.s("ds.git.log"))
+	local word = M.check_word(c)
 	return Settings.Row {
 		label = c.name,
-		description = c.detail,
-		lead = check_lead(c.state),
-		control = if link ~= "" then layout.Link { link, tone = "quiet", size = "sm", on_click = c.on_open } else nil,
+		lead = M.check_glyph(c),
+		control = ui.row {
+			gap = "$space.3",
+			items = "center",
+			if word then ui.text { word, literal = true, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
+			if link ~= "" then layout.Link { link, tone = "quiet", size = "sm", on_click = c.on_open } else nil,
+		},
 	}
 end
 M.check_row = check_row
@@ -883,10 +928,10 @@ function M.checks_block(o: ChecksBlock): Node
 	end
 	if #o.list == 0 and o.empty then
 		table.insert(rows, ui.div { h = 1, w_full = true, shrink = 0, bg = "$wavex.settings.rule", aria_hidden = true })
-		table.insert(rows, ui.div { w_full = true, px = "$space.4", py = "$space.3", ui.text { o.empty, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" } })
+		table.insert(rows, ui.div { w_full = true, px = "$space.3", py = "$space.3", ui.text { o.empty, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" } })
 	end
 	if o.log then
-		table.insert(rows, ui.div { w_full = true, px = "$space.4", pb = "$space.4", o.log })
+		table.insert(rows, ui.div { w_full = true, px = "$space.3", pb = "$space.3", o.log })
 	end
 	local header = ui.button {
 		id = "checks-head",
@@ -895,8 +940,8 @@ function M.checks_block(o: ChecksBlock): Node
 			else locale.t("ds.git.checks_label", { summary = summary }),
 		expanded = open,
 		w_full = true,
-		h = 60,
-		px = "$space.4",
+		h = "$wavex.settings.row",
+		px = "$space.3",
 		gap = "$space.3",
 		items = "center",
 		cursor = "pointer",

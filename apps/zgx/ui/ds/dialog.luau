@@ -155,7 +155,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 		end
 	end
 	local function room(): number
-		local pad = (ui.theme.get("space.5") :: number?) or 20
+		local pad = (ui.theme.get("wavex.dialog.pad") :: number?) or 20
 		return math.max(MIN_ROOM, window_height() - 2 * MARGIN - 4 * pad - head_h:get() - foot_h:get())
 	end
 	local function content_height(): number?
@@ -165,8 +165,10 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 	return ui.column(panel {
 		w_full = true,
 		min_h = 0,
-		p = "$space.5",
-		gap = "$space.5",
+		-- 20 round, the title 16 from what follows, the buttons 20 (16 and
+		-- the foot's own 4).
+		p = "$wavex.dialog.pad",
+		gap = "$space.4",
 		opacity = function()
 			return phase:get()
 		end,
@@ -183,6 +185,18 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 			end
 			return false
 		end,
+		-- With nothing to type, the dialog itself takes the focus, without a ring: Enter still
+		-- confirms (above), Escape closes, and the ring shows on a button only once Tab reaches it,
+		-- so a dialog opened with the mouse doesn't greet with a ring on Cancel.
+		focusable = not has_field,
+		focus = if has_field then nil else { outline = 0 },
+		on_mount = if has_field
+			then nil
+			else function(el: Element)
+				ui.after(0, function()
+					el:focus()
+				end)
+			end,
 		ui.column {
 			on_resize = measured(head_h),
 			gap = "$wavex.space.tight",
@@ -208,7 +222,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 				ui.column {
 					w_full = true,
 					p = ui.raw(RING, "a focus ring's reach"),
-					gap = "$space.3",
+					gap = "$space.4",
 					on_resize = measured(content_h),
 					table.unpack(children),
 				},
@@ -242,6 +256,7 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 			else nil,
 		ui.row {
 			on_resize = measured(foot_h),
+			mt = "$space.1",
 			gap = "$space.2",
 			justify = "end",
 			items = "center",
@@ -281,13 +296,6 @@ local DialogBody = ui.component(function(args: { props: DialogProps, close: () -
 					disabled = function()
 						return not ready()
 					end,
-					on_mount = if has_field or danger
-						then nil
-						else function(el: Element)
-							ui.after(0, function()
-								el:focus()
-							end)
-						end,
 					on_click = go,
 				}
 				else nil,
@@ -382,8 +390,8 @@ M.Sheet = ui.component(function(props: SheetProps): Node
 				gap = 0,
 				overflow = "hidden",
 				ui.row {
-					px = "$space.5",
-					pt = "$space.5",
+					px = "$wavex.dialog.pad",
+					pt = "$wavex.dialog.pad",
 					pb = "$space.4",
 					gap = "$space.3",
 					items = "start",
@@ -418,12 +426,12 @@ M.Sheet = ui.component(function(props: SheetProps): Node
 					w_full = true,
 					fade = { 12, 12 },
 					fade_overflow = true,
-					ui.column { w_full = true, px = "$space.5", pb = "$space.5", gap = "$space.4", table.unpack(children) },
+					ui.column { w_full = true, px = "$wavex.dialog.pad", pb = "$wavex.dialog.pad", gap = "$space.4", table.unpack(children) },
 				},
 				if props.foot
 					then ui.row {
 						shrink = 0,
-						px = "$space.5",
+						px = "$wavex.dialog.pad",
 						py = "$space.4",
 						gap = "$space.2",
 						justify = "end",

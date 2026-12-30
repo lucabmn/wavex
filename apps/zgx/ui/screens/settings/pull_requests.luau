@@ -303,7 +303,7 @@ local function auto_options(): { any }
 end
 
 -- A Select that follows a value the engine may change, and writes through `write`.
-local function choice(name: Message, w: number, read: () -> string?, opts: () -> { any }, write: (v: string) -> ()): Node
+local function choice(name: Message, read: () -> string?, opts: () -> { any }, write: (v: string) -> ()): Node
 	return ui.component(function(): Node
 		local chosen = ui.use_state(read() or "")
 		ui.effect(function()
@@ -315,7 +315,6 @@ local function choice(name: Message, w: number, read: () -> string?, opts: () ->
 		return ds.Select {
 			value = chosen,
 			name = name,
-			w = w,
 			options = opts,
 			on_change = write,
 		}
@@ -345,16 +344,11 @@ local AutoRow = ui.component(function(props: { p: sessions.Project }): Node
 		local a = M.autos:get()[p.id]
 		return if a == nil or a == "loading" then "loading" elseif a == "failed" then "failed" else "ready"
 	end, function(key: string): Node
-		local base = {
-			label = p.name,
-			description = p.github,
-			private_description = true,
-		}
+		local base: { [string]: any } = { label = p.name }
 		if key == "loading" then
 			base.control = ds.ProgressRing { size = 16, tone = "neutral", label = ui.t("settings.pull_requests.auto.loading", { name = p.name }) }
 		elseif key == "failed" then
 			base.description = ui.t("settings.pull_requests.auto.failed"):get()
-			base.private_description = false
 			base.control = ds.Button {
 				ui.t("settings.pull_requests.try_again"),
 				tone = "secondary",
@@ -365,7 +359,7 @@ local AutoRow = ui.component(function(props: { p: sessions.Project }): Node
 				end,
 			}
 		else
-			base.control = choice(ui.t("settings.pull_requests.auto.name", { name = p.name }), 140, function(): string?
+			base.control = choice(ui.t("settings.pull_requests.auto.name", { name = p.name }), function(): string?
 				local a = M.autos:get()[p.id]
 				return if AUTOS[a] then a else nil
 			end, auto_options, function(v: string)
@@ -398,10 +392,7 @@ local Autos = ui.component(function(): Node
 	end, function(key: string): Node
 		if key == "" then
 			return ds.Settings.Group {
-				row(nil, {
-					label = ui.t("settings.pull_requests.auto.none"),
-					description = ui.t("settings.pull_requests.auto.none_body"),
-				}),
+				row(nil, { label = ui.t("settings.pull_requests.auto.none") }),
 			}
 		end
 		local rows: { Node } = {}
@@ -418,13 +409,9 @@ function M.Section(): Node
 		local p = M.phase:get()
 		return if p == "ready" then "ready" elseif p == "failed" then "failed" else "loading"
 	end, function(key: string): Node
-		-- Pull requests' first part: its title and words, over `group`.
+		-- Pull requests' first part: its title over `group`.
 		local function first(group: Node): Node
-			return ds.Settings.Section {
-				title = ui.t("settings.pull_requests.title"),
-				description = ui.t("settings.pull_requests.description"),
-				group,
-			}
+			return ds.Settings.Section { title = ui.t("settings.pull_requests.title"), group }
 		end
 		if key == "loading" then
 			return first(ds.Settings.Group {
@@ -437,7 +424,6 @@ function M.Section(): Node
 			return first(ds.Settings.Group {
 				row(nil, {
 					label = ui.t("settings.pull_requests.failed"),
-					description = ui.t("settings.pull_requests.failed_body"),
 					control = ds.Button {
 						ui.t("settings.pull_requests.try_again"),
 						id = "settings-pr-retry",
@@ -451,8 +437,7 @@ function M.Section(): Node
 		local function reaction(event: string): Node
 			return row(`pr_{event}`, {
 				label = ui.t(`settings.pull_requests.event.{event}`),
-				description = ui.t(`settings.pull_requests.event.{event}_when`),
-				control = choice(ui.t(`settings.pull_requests.event.{event}`), 160, function(): string?
+				control = choice(ui.t(`settings.pull_requests.event.{event}`), function(): string?
 					local v = M.values:get()
 					return if v then (v.reactions :: any)[event] else nil
 				end, reaction_options, function(v: string)
@@ -466,11 +451,7 @@ function M.Section(): Node
 			first(ds.Settings.Group {
 				row("pr_new_chats", {
 					label = ui.t("settings.pull_requests.new_chats.label"),
-					description = function(): string
-						local v = M.values:get()
-						return ui.t(`settings.pull_requests.new_chats.{if v then v.default else "ask"}_said`):get()
-					end,
-					control = choice(ui.t("settings.pull_requests.new_chats.label"), 120, function(): string?
+					control = choice(ui.t("settings.pull_requests.new_chats.label"), function(): string?
 						local v = M.values:get()
 						return if v then v.default else nil
 					end, default_options, M.set_default),
@@ -478,21 +459,18 @@ function M.Section(): Node
 			}),
 			ds.Settings.Section {
 				title = ui.t("settings.pull_requests.wake_title"),
-				description = ui.t("settings.pull_requests.wake_body"),
 				ds.Settings.Group {
 					reaction("checks"),
 					reaction("reviews"),
 					reaction("conflicts"),
 					row("pr_wakes", {
 						label = ui.t("settings.pull_requests.wakes.label"),
-						description = ui.t("settings.pull_requests.wakes.description"),
 						control = Wakes {},
 					}),
 				},
 			},
 			search.anchor("pr_auto_review", ds.Settings.Section {
 				title = ui.t("settings.pull_requests.auto.title"),
-				description = ui.t("settings.pull_requests.auto.body"),
 				Autos {},
 			}),
 		}

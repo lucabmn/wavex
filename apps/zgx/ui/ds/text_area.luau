@@ -41,10 +41,12 @@ return ui.component(function(props: Props): Node
 	local line = ui.theme.get("wavex.field.line") :: number? or 20
 	local rows, max_rows = props.rows or 3, props.max_rows or 10
 	local font = if props.mono then "$font.mono" else nil
+	-- One row stands as tall as a TextField or Select beside it (control height); more rows keep the roomier pad.
+	local pad_y = if rows == 1 then math.max(0, (control.H[size] - 2 - line) / 2) else PAD_Y
 
 	local height = ui.computed(function(): number
 		local h = measure.height or line
-		return math.clamp(h, line * rows, line * max_rows) + PAD_Y * 2 + 2
+		return math.clamp(h, line * rows, line * max_rows) + pad_y * 2 + 2
 	end)
 
 	local count: field.Count? = props.count
@@ -73,10 +75,33 @@ return ui.component(function(props: Props): Node
 				if at and n <= subject.soft then
 					return locale.s("ds.text_area.line_over", { line = tostring(at), length = tostring(len), limit = tostring(body_limit) }), true
 				end
+				-- Nothing to count until the first line runs past its soft limit.
+				if n <= subject.soft then
+					return "", nil
+				end
 				return nil, nil
 			end,
 		}
 		count = subject_count
+	elseif count and (count.max or count.soft) then
+		-- A count shows from 80% of its limit on: "9600/12000", not "0/12000". Its own words, if any, after that.
+		local plain = count :: field.Count
+		local limit = (plain.max or plain.soft) :: number
+		local own = plain.say
+		count = {
+			of = plain.of,
+			soft = plain.soft,
+			max = plain.max,
+			say = function(n: number): (string?, boolean?)
+				if n < limit * 0.8 then
+					return "", nil
+				end
+				if own then
+					return own(n)
+				end
+				return nil, nil
+			end,
+		}
 	end
 	local highlight = props.highlight
 	if subject and not highlight then
@@ -131,7 +156,7 @@ return ui.component(function(props: Props): Node
 		hovered = hovered,
 		error = props.error,
 		h = ui.tween(height, { duration = 160, ease = "out(3)" }),
-		py = "$wavex.space.tight",
+		py = if rows == 1 then ui.raw(pad_y, "one row as tall as a field beside it: (control height - border - line) / 2") else "$wavex.space.tight",
 		items = "stretch",
 		relative = true,
 		overflow = "hidden",

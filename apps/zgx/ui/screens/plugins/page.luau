@@ -634,7 +634,6 @@ function M.View(): Node
 	end)
 	return ds.Settings.Catalog {
 		title = ui.t("plugins.page.title"),
-		description = ui.t("plugins.page.description"),
 		trail = devices_page.picker(device, choose),
 		trail_top = true,
 		search = { value = query, placeholder = ui.t("plugins.page.search") },

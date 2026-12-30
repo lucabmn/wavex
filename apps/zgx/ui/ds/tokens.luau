@@ -291,6 +291,8 @@ function M.setup()
 				shadow = "{shadow.lg}",
 				stage = "0 0 0 0 #00000000",
 				radius = 16,
+				-- The edge all round a dialog or sheet: its own 20, between the scale's 16 and 24.
+				pad = 20,
 				scrim = "{backdrop}",
 				sm = 380,
 				md = 460,
@@ -301,7 +303,10 @@ function M.setup()
 			lightbox = { inset = 40, foot = 72, island_inset = 16, blur = 24, scrim = "{backdrop}", shadow = "{wavex.dialog.stage}" },
 			settings = {
 				measure = 640,
-				row = 52,
+				-- One line 44, two 56; a select in a row, its width.
+				line = 44,
+				row = 56,
+				select = 180,
 				control = 240,
 				card = "{surface.base}",
 				tint = "{wavex.settings.card}",

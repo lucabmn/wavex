@@ -1376,7 +1376,7 @@ pub(crate) mod tests {
         app.click(target);
     }
 
-    /// Unfolds what the editor keeps folded away: what the agent may do and reach, its voice, and its template file.
+    /// Unfolds what the editor keeps folded away: its group, its model, what the agent may do and reach, its voice, and its template file.
     fn more(app: &mut zgx_script::testing::TestApp) {
         press(app, "#agent-edit >> role:button \"More options\"");
         app.frames(10);
@@ -1577,27 +1577,28 @@ pub(crate) mod tests {
         app.frames(30);
         assert_eq!(app.error(), None);
         let texts = app.texts();
-        for words in [
-            "Morning brief",
-            "Mon, Wed at 09:00 · in its main chat",
-            "Inbox sweep",
-            "Every 2 hours · as a new task",
-            "Paused",
-            "Year-end report",
-            "Couldn't run: Scout runs on another device now",
-        ] {
+        // One line each: its name, how often, and how it stands only where that isn't as usual.
+        for words in ["Morning brief", "Mon, Wed at 09:00", "Inbox sweep", "Every 2 hours", "Paused", "Year-end report", "Once", "Couldn't run"] {
             assert!(texts.iter().any(|t| t == words), "missing {words}: {texts:?}");
         }
-        assert!(texts.iter().any(|t| t.starts_with("Next: ")) && texts.iter().any(|t| t.starts_with("Once, ")), "{texts:?}");
+        assert!(texts.iter().any(|t| t.starts_with("in ")), "{texts:?}");
 
-        // Fired by hand, and paused with its switch.
-        app.click("#agent-routines-list >> role:button \"Run now\"[2]");
+        // Fired by hand from its "⋯" (shown on hover and focus), and paused from there.
+        app.hover("#agent-routines-list >> .agent-routine[2]");
+        app.frames(5);
+        app.click("#agent-routines-list >> .agent-routine[2] >> role:button \"More\"");
+        app.frames(10);
+        app.click("role:menu >> role:button \"Run now\"");
         app.frames(20);
         assert_eq!(
             asked.borrow().last().cloned(),
             Some(("roster.run_routine".to_owned(), json!({ "agent": "scout", "id": "r-sweep" })))
         );
-        app.click("#agent-routines-list >> role:switch \"On\"[1]");
+        app.hover("#agent-routines-list >> .agent-routine[1]");
+        app.frames(5);
+        app.click("#agent-routines-list >> .agent-routine[1] >> role:button \"More\"");
+        app.frames(10);
+        app.click("role:menu >> role:button \"Pause\"");
         app.frames(20);
         assert_eq!(app.error(), None);
         {
@@ -1638,7 +1639,11 @@ pub(crate) mod tests {
         }
 
         // Deleting asks first.
-        app.click("#agent-routines-list >> role:button \"Delete\"[1]");
+        app.hover("#agent-routines-list >> .agent-routine[1]");
+        app.frames(5);
+        app.click("#agent-routines-list >> .agent-routine[1] >> role:button \"More\"");
+        app.frames(10);
+        app.click("role:menu >> role:button \"Delete\"");
         app.frames(20);
         assert!(app.texts().iter().any(|t| t.contains("Morning brief") && t.starts_with("Delete")), "{:?}", app.texts());
         app.click("role:dialog >> role:button \"Delete\"");
@@ -2221,7 +2226,7 @@ pub(crate) mod tests {
         assert_eq!(app.error(), None);
         let texts = app.texts();
         assert!(texts.iter().any(|t| t == "https://mcp.context7.com/mcp"), "{texts:?}");
-        assert!(texts.iter().any(|t| t == "Context7"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("Context7")), "{texts:?}");
 
         // Settings → MCP says the same of each, as fully.
         app.host.run_command("agents_page.mcp_asked_full");
@@ -2348,9 +2353,13 @@ pub(crate) mod tests {
         app.click("role:button \"New routine\"");
         app.frames(20);
         assert!(app.find("role:button \"Create routine\"").is_none(), "no routine is made: {}", app.tree());
-        app.click("#agent-routines-list >> role:switch \"On\"[1]");
-        app.click("#agent-routines-list >> role:button \"Run now\"[1]");
-        app.click("#agent-routines-list >> role:button \"Edit\"[1]");
+        // Its line doesn't open the editor, and pointing at it offers no "⋯": there is nothing it could do.
+        app.click("#agent-routines-list >> role:button \"Edit Morning brief\"");
+        app.hover("#agent-routines-list >> .agent-routine[1]");
+        app.frames(5);
+        let list = tree_under(&mut app, "#agent-routines-list");
+        let more: Vec<&str> = list.lines().filter(|l| l.contains("button \"More\"")).collect();
+        assert!(!more.is_empty() && more.iter().all(|l| l.ends_with("hidden")), "{list}");
         app.frames(20);
         assert!(app.find("role:button \"Save\"").is_none(), "{}", app.tree());
         let after: Vec<String> = asked.borrow()[before..].iter().map(|(name, _)| name.clone()).collect();
@@ -2565,7 +2574,7 @@ pub(crate) mod tests {
             assert!(has(&mut app, words), "missing {words}: {:?}", app.texts());
         }
 
-        // Added, it shows its code, the line to run on the server, and how long the code works.
+        // Added, it shows its code, how long the code works, and the one line for where it runs: a new Linux server first.
         app.fill("role:textbox \"Name\"", "  rack 2 ");
         app.click("role:button \"Get a code\"");
         app.frames(30);
@@ -2574,16 +2583,20 @@ pub(crate) mod tests {
         for words in [
             "Sign in on the server",
             "ABCD-EFGH",
-            "wavex pair",
             "curl -fsS https://wavex.codes/install.sh | sh -s -- --pair",
             "The code works once and runs out in 10 minutes.",
         ] {
             assert!(has(&mut app, words), "missing {words}: {:?}", app.texts());
         }
-        app.click("role:button \"Copy the command\"");
-        assert!(app.wait_until(|_| desktop.clipboard() == "wavex pair"));
+        assert!(!has(&mut app, "wavex pair"), "one command at a time: {:?}", app.texts());
         app.click("role:button \"Copy Linux installer\"");
         assert!(app.wait_until(|_| desktop.clipboard() == "curl -fsS https://wavex.codes/install.sh | sh -s -- --pair"));
+        // Already installed: the command for that, alone.
+        app.click("role:dialog >> role:radio \"Already installed\"");
+        app.frames(10);
+        assert!(has(&mut app, "wavex pair"), "{:?}", app.texts());
+        app.click("role:button \"Copy the command\"");
+        assert!(app.wait_until(|_| desktop.clipboard() == "wavex pair"));
         app.click("role:dialog >> role:button \"Done\"");
         app.frames(30);
         assert_eq!(app.error(), None);
@@ -3052,7 +3065,7 @@ pub(crate) mod tests {
         more(&mut app);
         // What it may do is kept with its model: none chosen, none to set.
         assert!(has(&mut app, "Choose a model to set this."), "{:?}", app.texts());
-        app.click("#agent-edit >> role:button \"Model\"");
+        press(&mut app, "#agent-edit >> role:button \"Model\"");
         app.frames(20);
         assert_eq!(app.error(), None, "the picker opened");
         app.click("role:option \"Opus\"");
@@ -3138,8 +3151,9 @@ pub(crate) mod tests {
         // Back to the default model, full access with it; the emoji taken away leaves the colour.
         app.host.run_command("agents_page.edit_scout");
         app.frames(30);
-        app.click("#agent-edit >> role:button \"Use the default\"");
-        app.click("#agent-edit >> role:button \"Remove emoji\"");
+        more(&mut app);
+        press(&mut app, "#agent-edit >> role:button \"Use the default\"");
+        press(&mut app, "#agent-edit >> role:button \"Remove emoji\"");
         app.frames(10);
         app.click("role:dialog >> role:button \"Save\"");
         app.frames(20);
@@ -3193,6 +3207,7 @@ pub(crate) mod tests {
 
         // A new agent from that file starts with all of it, on this computer.
         making(&mut app, "");
+        more(&mut app);
         desktop.pick([file.clone()]);
         app.click("#agent-edit >> role:button \"From a file…\"");
         assert!(app.wait_until(|app| app.find("#agent-edit >> role:button \"Use the default\"").is_some()), "{:?} {:?}", app.error(), app.texts());

@@ -164,12 +164,12 @@ end
 
 test("the device choice sits at the top right, centred on the title's line; short of room, under it", function()
 	local app = open()
-	local _, ty, _, th = box(app, 'role:heading "Plugins"')
-	local px, py, pw, ph = box(app, 'role:button "Device"')
+	local tx, ty, tw, th = box(app, 'role:heading "Plugins"')
+	local px, py, _, ph = box(app, 'role:button "Device"')
 	expect(th > 0 and ph > 0).to_be(true)
 	expect(math.abs((py + ph / 2) - (ty + th / 2)) <= 1).to_be(true)
-	local dx, _, dw = box(app, '"What plugins add to Wavex on each of your computers, and the tools they give your agents."')
-	expect(px + pw > dx + dw or dw == 0).to_be(true)
+	-- At the right, past the title (the page has no description under it now).
+	expect(px >= tx + tw).to_be(true)
 	app:resize(420, 900)
 	app:frames(20)
 	local _, ty2, _, th2 = box(app, 'role:heading "Plugins"')

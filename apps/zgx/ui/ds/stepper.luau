@@ -11,6 +11,8 @@ export type Props = {
 	step: number?,
 	decimals: number?,
 	unit: (string | Message)?,
+	-- Said in place of the number and its unit at the lowest value, where that means none: "No limit".
+	none: (string | Message)?,
 	label: (string | Message)?,
 	hint: (string | Message)?,
 	name: (string | Message)?,
@@ -76,9 +78,17 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
+	local function is_none(): boolean
+		return props.none ~= nil and value:get() <= lo
+	end
+	local function none_words(): string
+		local n = props.none :: any
+		return if type(n) == "string" then n else n:get()
+	end
+
 	local input_props = field.input({
 		value = function()
-			return fmt(value:get())
+			return if is_none() then none_words() else fmt(value:get())
 		end,
 		label = props.label or props.name or "",
 		inputmode = "decimal",
@@ -124,7 +134,9 @@ return ui.component(function(props: Props): Node
 		stepper("minus", locale.t("ds.stepper.decrease"), -step),
 		input,
 		if props.unit
-			then ui.text { props.unit, shrink = 0, text_size = control.TEXT[size], color = "$text.tertiary", pr = "$space.1" }
+			then ui.show(function(): boolean
+				return not is_none()
+			end, ui.text { props.unit, shrink = 0, text_size = control.TEXT[size], color = "$text.tertiary", pr = "$space.1" })
 			else nil,
 		stepper("plus", locale.t("ds.stepper.increase"), step),
 	}

@@ -217,7 +217,6 @@ M.Form = ui.component(function(props: Props): Node
 		Checkbox {
 			value = props.draft,
 			label = say("draft"),
-			description = say("draft_body"),
 			disabled = false,
 		},
 	}

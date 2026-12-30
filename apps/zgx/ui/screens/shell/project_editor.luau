@@ -339,19 +339,17 @@ local function default_panel(): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.3",
-		ui.text {
-			function(): string
-				local p = project()
-				local art = if p then look.artwork(p) else nil
-				return if art
-					then ui.t("shell.sidebar.project.edit.default_artwork"):get()
-					else ui.t("shell.sidebar.project.edit.default_initial"):get()
-			end,
+		-- The tile above shows the initial on its colour; only a repository's own logo needs saying.
+		ui.show(function(): boolean
+			local p = project()
+			return p ~= nil and look.artwork(p) ~= nil
+		end, ui.text {
+			ui.t("shell.sidebar.project.edit.default_artwork"),
 			text_size = "$font.size.sm",
 			color = "$text.tertiary",
 			wrap = true,
 			w_full = true,
-		},
+		}),
 		colours(),
 	}
 end

@@ -112,7 +112,7 @@ local function appshot(): Node?
 		ds.Settings.Group {
 			search.anchor("key_appshot", ds.Settings.Row {
 				label = ui.t("settings.shortcuts.appshot.label") :: any,
-				description = ui.t("settings.shortcuts.appshot.description") :: any,
+				tip = ui.t("settings.shortcuts.appshot.description") :: any,
 				control = ui.row {
 					gap = "$space.2",
 					items = "center",
@@ -157,7 +157,8 @@ local function sending(): Node?
 		ds.Settings.Group {
 			search.anchor("key_enter_steers", ds.Settings.Row {
 				label = ui.t("settings.shortcuts.sending.enter_steers") :: any,
-				description = ui.t("settings.shortcuts.sending.description") :: any,
+				description = ui.t("settings.shortcuts.sending.short") :: any,
+				tip = ui.t("settings.shortcuts.sending.description") :: any,
 				control = ds.Switch {
 					value = on,
 					label = ui.t("settings.shortcuts.sending.enter_steers"),
@@ -290,7 +291,7 @@ function M.view(): Node
 			if recording:get() then
 				return ui.t("settings.shortcuts.recording"):get()
 			end
-			return notice:get() or ui.t("settings.shortcuts.description"):get()
+			return notice:get() or ""
 		end :: any,
 		trail = restore(),
 		table.unpack(sections),

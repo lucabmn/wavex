@@ -8,6 +8,7 @@ local ds = require("@ds")
 local move_chat = require("@account/move_chat")
 local material = require("@ds/material")
 local git = require("@ds/git")
+local control = require("@ds/control")
 
 local M = {}
 
@@ -220,46 +221,10 @@ function M.reason_words(r: { code: string, path: string? }, device: string?, rep
 	return ui.t(key, { device = name(device), path = r.path or "", repo = repo or "" }):get()
 end
 
-local function reason_row(r: { code: string, path: string? }, p: move_chat.Plan): Node
+-- A problem in a line: the mark, and what stands in the way and what to do. One "Check again" stands under them all.
+local function problem_row(id: string, words: string, action: Node?): Node
 	return ui.row {
-		id = `chat-move-reason-{r.code}`,
-		w_full = true,
-		gap = "$space.2",
-		items = "start",
-		ui.div { shrink = 0, h = "$font.line.md", items = "center", color = "$wavex.tone.warning.ink", ds.Icon { name = "danger-triangle", size = 14 } },
-		ui.column {
-			grow = 1,
-			min_w = 0,
-			gap = "$space.1",
-			items = "start",
-			ds.Text { M.reason_words(r, p.to, p.folder.repo), style = "body", wrap = true },
-			if LOOK_AGAIN[r.code] then ds.Button { ui.t("chat.move.check_again"), size = "sm", tone = "secondary", on_click = ask } else nil,
-		},
-	}
-end
-
--- What stands in the way, and its way out where Wavex has one.
-local function blocker_row(b: string, p: move_chat.Plan): Node
-	local there = name(p.to)
-	local agent = p.agent.label or ui.t("chat.move.the_agent"):get()
-	local words = ui.t(`chat.move.blocker.{b}`, { device = there, agent = agent }):get()
-	local action: { label: string, run: () -> () }? = nil
-	if b == "offline" or b == "targetDirty" or b == "conflict" then
-		action = { label = ui.t("chat.move.check_again"):get(), run = ask }
-	elseif b == "agentMissing" or b == "agentSignedOut" then
-		action = {
-			label = ui.t(if b == "agentMissing" then "chat.move.set_up_there" else "chat.move.sign_in_there", { device = there }):get(),
-			run = function()
-				open:set(false)
-				pcall(function()
-					require("@account/agents").target(p.to)
-					require("@app/screens/shell/route").settings("providers")
-				end)
-			end,
-		}
-	end
-	return ui.row {
-		id = `chat-move-blocker-{b}`,
+		id = id,
 		w_full = true,
 		gap = "$space.2",
 		items = "start",
@@ -270,10 +235,68 @@ local function blocker_row(b: string, p: move_chat.Plan): Node
 			gap = "$space.1",
 			items = "start",
 			ds.Text { words, style = "body", wrap = true },
-			if action
-				then ds.Button { action.label, size = "sm", tone = "secondary", on_click = action.run }
-				else nil,
+			action,
 		},
+	}
+end
+
+local function reason_row(r: { code: string, path: string? }, p: move_chat.Plan): Node
+	return problem_row(`chat-move-reason-{r.code}`, M.reason_words(r, p.to, p.folder.repo))
+end
+
+-- Whether looking again may clear a blocker: the person sets it right there, then checks.
+local CHECK_BLOCKERS: { [string]: boolean } = { offline = true, targetDirty = true, conflict = true }
+
+-- What stands in the way, and, where Wavex has a way out other than looking again, that way.
+local function blocker_row(b: string, p: move_chat.Plan): Node
+	local there = name(p.to)
+	local agent = p.agent.label or ui.t("chat.move.the_agent"):get()
+	local words = ui.t(`chat.move.blocker.{b}`, { device = there, agent = agent }):get()
+	local action: Node? = nil
+	if b == "agentMissing" or b == "agentSignedOut" then
+		action = ds.Button {
+			ui.t(if b == "agentMissing" then "chat.move.set_up_there" else "chat.move.sign_in_there", { device = there }),
+			size = "sm",
+			tone = "secondary",
+			on_click = function()
+				open:set(false)
+				pcall(function()
+					require("@account/agents").target(p.to)
+					require("@app/screens/shell/route").settings("providers")
+				end)
+			end,
+		}
+	end
+	return problem_row(`chat-move-blocker-{b}`, words, action)
+end
+
+-- Whether any problem in the plan clears by looking again.
+local function looks_again(p: move_chat.Plan?): boolean
+	if not p then
+		return false
+	end
+	for _, b in blockers(p) do
+		if CHECK_BLOCKERS[b] then
+			return true
+		end
+	end
+	for _, r in p.reasons or {} do
+		if LOOK_AGAIN[r.code] then
+			return true
+		end
+	end
+	return false
+end
+
+-- A fact of the move: what it is about on the left, quiet; what it is on the right.
+local FACT_W = 88
+local function fact(key: string, ...: Node?): Node
+	return ui.row {
+		w_full = true,
+		gap = "$space.3",
+		items = "start",
+		ds.Text { ui.t(`chat.move.fact.{key}`), style = "body", tone = "tertiary", w = FACT_W, shrink = 0 },
+		ui.column { grow = 1, min_w = 0, gap = "$space.1", items = "start", ... },
 	}
 end
 
@@ -284,122 +307,151 @@ local SKIPPED: { [string]: string } = {
 }
 
 local function plan_view(p: move_chat.Plan): Node
-	local there = name(p.to)
 	local agent = p.agent.label or ui.t("chat.move.the_agent"):get()
-	local lines: { Node } = {}
-	-- Where it goes.
+	local facts: { Node } = {}
+	-- Where it works there.
 	if p.folder.state == "same" or p.folder.state == "found" then
-		table.insert(lines, said(ui.t(`chat.move.folder_{p.folder.state}`, { device = there, path = p.folder.path or "" }):get(), "chat-move-folder"))
+		table.insert(facts, fact("works", said(ui.t("chat.move.folder_copy", { path = p.folder.path or "" }):get(), "chat-move-folder")))
 	elseif p.folder.state == "clone" then
-		table.insert(lines, said(ui.t("chat.move.folder_clone", { device = there, repo = p.folder.repo or "" }):get(), "chat-move-folder"))
+		table.insert(facts, fact("works", said(ui.t("chat.move.folder_clone", { repo = p.folder.repo or "" }):get(), "chat-move-folder")))
 	end
-	-- What goes along.
+	-- What goes along: the chat always, its work when there is some.
 	local changes = M.changes_words(p)
-	table.insert(lines, said(if changes
-		then ui.t(if p.changes.branch then "chat.move.takes_on" else "chat.move.takes", { what = changes, branch = p.changes.branch or "" }):get()
-		else ui.t("chat.move.takes_nothing"):get(), "chat-move-changes"))
-	-- What happens on the way.
+	local branch = p.changes.branch
+	table.insert(facts, fact(
+		"takes",
+		ui.row {
+			w_full = true,
+			gap = "$space.1",
+			items = "start",
+			flex_wrap = true,
+			said(if changes
+				then ui.t(if branch then "chat.move.takes_on" else "chat.move.takes", { what = changes }):get()
+				else ui.t("chat.move.takes_nothing"):get(), "chat-move-changes"),
+			-- The branch in one piece: on the line, or whole on the next.
+			if changes and branch
+				then ds.Text { ui.t("chat.move.branch_on", { branch = branch }):get(), id = "chat-move-branch", style = "body", tone = "secondary", shrink = 0 }
+				else nil,
+		}
+	))
+	-- What stays: the folder here as it is, and the files that don't go, folded.
+	local skipped = p.changes.skipped
+	table.insert(facts, fact(
+		"stays",
+		ui.row {
+			w_full = true,
+			gap = "$space.1",
+			items = "start",
+			flex_wrap = true,
+			said(ui.t("chat.move.stays_folder"):get(), "chat-move-stays-folder"),
+			-- The files that stay, as words on the line that unfold: no button's height to set the line apart.
+			if #skipped > 0
+				then ui.button {
+					id = "chat-move-stays",
+					label = ui.t("chat.move.stays", { n = #skipped }),
+					expanded = skipped_open,
+					items = "center",
+					gap = "$space.1",
+					px = "$space.1",
+					py = 0,
+					rounded = "$radius.sm",
+					bg = "#00000000",
+					color = "$text.primary",
+					hover = { bg = "$hover" },
+					active = { bg = "$pressed" },
+					focus = control.ring,
+					cursor = "pointer",
+					selectable = false,
+					on_click = function()
+						skipped_open:set(not skipped_open:peek())
+					end,
+					ui.text { ui.t("chat.move.stays_files", { n = #skipped }), text_size = "$font.size.md", line_height = "$font.line.md" },
+					git.chevron(function(): number
+						return git.fold_angle(skipped_open:get())
+					end, 12),
+				}
+				else nil,
+		},
+		if #skipped > 0
+			then ui.show(function(): boolean
+				return skipped_open:get()
+			end, function(): Node
+				local rows: { Node } = {}
+				for _, sk in skipped do
+					table.insert(rows, ui.row {
+						w_full = true,
+						gap = "$space.2",
+						ui.text { sk.path, literal = true, grow = 1, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.primary" },
+						ui.text { ui.t(SKIPPED[sk.why] or SKIPPED.ignored), shrink = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
+					})
+				end
+				return ui.column { id = "chat-move-skipped-list", w_full = true, gap = "$space.1", table.unpack(rows) }
+			end)
+			else nil
+	))
+	-- What the agent there does differently.
+	local notes: { Node } = {}
 	for _, w in p.warnings do
 		if w ~= "changesLeft" and w ~= "turnStops" then
-			table.insert(lines, said(ui.t(`chat.move.warning.{w}`, { agent = agent, device = there }):get(), `chat-move-warning-{w}`))
+			table.insert(notes, said(ui.t(`chat.move.warning.{w}`, { agent = agent }):get(), `chat-move-warning-{w}`))
 		end
 	end
-	local skipped = p.changes.skipped
+	if #notes > 0 then
+		table.insert(facts, fact("agent", table.unpack(notes)))
+	end
 	return ui.column {
 		w_full = true,
-		gap = "$space.3",
-		ui.column { w_full = true, gap = "$space.2", table.unpack(lines) },
+		gap = "$space.4",
+		ui.column { id = "chat-move-facts", w_full = true, gap = "$space.2", table.unpack(facts) },
 		ui.show(function(): boolean
 			return asks_folder(p)
 		end, function(): Node
+			local there = name(p.to)
 			return ds.TextField {
 				id = "chat-move-folder-field",
 				value = folder,
 				label = ui.t("chat.move.folder_label", { device = there }),
-				placeholder = ui.t("chat.move.folder_placeholder"),
-				hint = ui.t(if p.folder.state == "clone" then "chat.move.folder_clone_hint" else "chat.move.folder_hint", { device = there }),
+				placeholder = ui.t(if p.folder.state == "clone" then "chat.move.folder_clone_placeholder" else "chat.move.folder_placeholder"),
 				w_full = true,
 			}
 		end),
-		-- What stays here, folded.
-		if #skipped > 0
-			then ui.column {
-				id = "chat-move-skipped",
+		-- What stands in the way, each in a line, and one look again for them all.
+		ui.show(function(): boolean
+			return #blockers(plan:get()) > 0 or #(p.reasons or {}) > 0
+		end, function(): Node
+			local rows: { Node } = {}
+			for _, r in p.reasons or {} do
+				table.insert(rows, reason_row(r, p))
+			end
+			return ui.column {
+				id = "chat-move-problems",
 				w_full = true,
-				gap = "$space.1",
+				gap = "$space.2",
 				items = "start",
-				-- A fold: its chevron points right while folded, down while open.
-				ds.Button {
-					ui.text {
-						function(): string
-							return ui.t("chat.move.stays", { n = #skipped }):get()
-						end,
-						literal = true,
-					},
-					git.chevron(function(): number
-						return git.fold_angle(skipped_open:get())
-					end, 12),
-					id = "chat-move-stays",
-					label = function(): string
-						return ui.t("chat.move.stays", { n = #skipped }):get()
-					end,
-					expanded = function(): boolean
-						return skipped_open:get()
-					end,
-					size = "sm",
-					tone = "ghost",
-					flush = "start",
-					gap = "$space.1",
-					on_click = function()
-						skipped_open:set(not skipped_open:peek())
-					end,
-				},
 				ui.show(function(): boolean
-					return skipped_open:get()
+					return #blockers(plan:get()) > 0
 				end, function(): Node
-					local rows: { Node } = {}
-					for _, s in skipped do
-						table.insert(rows, ui.row {
-							w_full = true,
-							gap = "$space.2",
-							ui.text { s.path, literal = true, grow = 1, min_w = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.primary" },
-							ui.text { ui.t(SKIPPED[s.why] or SKIPPED.ignored), shrink = 0, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" },
-						})
-					end
-					return ui.column { id = "chat-move-skipped-list", w_full = true, gap = "$space.1", table.unpack(rows) }
+					return ui.column {
+						id = "chat-move-blockers",
+						w_full = true,
+						gap = "$space.2",
+						ui.each(ui.computed(function(): { string }
+							return blockers(plan:get())
+						end), function(b: string): Node
+							return blocker_row(b, p)
+						end, { key = function(b: string): string
+							return b
+						end }),
+					}
+				end),
+				if #rows > 0 then ui.column { id = "chat-move-reasons", w_full = true, gap = "$space.2", table.unpack(rows) } else nil,
+				ui.show(function(): boolean
+					return looks_again(plan:get())
+				end, function(): Node
+					return ds.Button { ui.t("chat.move.check_again"), id = "chat-move-check-again", size = "sm", tone = "secondary", on_click = ask }
 				end),
 			}
-			else nil,
-		ui.show(function(): boolean
-			return #blockers(plan:get()) > 0
-		end, function(): Node
-			return ui.column {
-				id = "chat-move-blockers",
-				w_full = true,
-				gap = "$space.3",
-				ui.each(ui.computed(function(): { string }
-					return blockers(plan:get())
-				end), function(b: string): Node
-					return blocker_row(b, p)
-				end, { key = function(b: string): string
-					return b
-				end }),
-			}
 		end),
-		if #(p.reasons or {}) > 0
-			then ui.column {
-				id = "chat-move-reasons",
-				w_full = true,
-				gap = "$space.3",
-				table.unpack((function(): { Node }
-					local rows: { Node } = {}
-					for _, r in p.reasons or {} do
-						table.insert(rows, reason_row(r, p))
-					end
-					return rows
-				end)()),
-			}
-			else nil,
 		-- A reply under way stops first, once the person says so.
 		ui.show(function(): boolean
 			return stops_turn(p)
@@ -407,7 +459,6 @@ local function plan_view(p: move_chat.Plan): Node
 			return ds.Checkbox {
 				value = stop_ok,
 				label = ui.t("chat.move.stop_turn"),
-				description = ui.t("chat.move.stop_turn_hint"),
 			}
 		end),
 	}
@@ -423,9 +474,6 @@ function M.Dialog(): Node
 		title = function(): string
 			local t = target:get()
 			return if t and t.title ~= "" then ui.t("chat.move.title_named", { title = t.title }):get() else ui.t("chat.move.title"):get()
-		end,
-		body = function(): string
-			return ui.t("chat.move.body"):get()
 		end,
 		confirm = {
 			label = function(): string

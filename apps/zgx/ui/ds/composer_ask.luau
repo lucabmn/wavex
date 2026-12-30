@@ -342,33 +342,16 @@ M.Approval = ui.component(function(props: ApprovalProps): Node
 				} },
 			}
 			else nil,
-		-- Where it runs, and what Allow does: before the choice, in a line.
-		if a.cwd or a.command
+		-- Where it runs, before the choice, in a line. That Allow runs it once is in Allow's tooltip.
+		if a.cwd
 			then ui.row {
 				w_full = true,
 				gap = "$space.1",
 				items = "center",
 				min_w = 0,
-				if a.cwd
-					then ui.row {
-						gap = "$space.1",
-						items = "center",
-						shrink = 1,
-						min_w = 0,
-						color = "$text.secondary",
-						Icon { name = "folder", size = 14 },
-						ui.text { a.cwd, literal = true, truncate = true, shrink = 1, min_w = 0, font = "$font.mono", text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary" },
-					}
-					else nil,
-				if a.command
-					then ui.text {
-						locale.t(if a.cwd then "ds.composer_ask.allow_runs_there" else "ds.composer_ask.allow_runs"),
-						shrink = 0,
-						text_size = "$font.size.sm",
-						line_height = "$font.line.sm",
-						color = "$text.secondary",
-					}
-					else nil,
+				color = "$text.secondary",
+				Icon { name = "folder", size = 14 },
+				ui.text { a.cwd, literal = true, truncate = true, shrink = 1, min_w = 0, font = "$font.mono", text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary" },
 			}
 			else nil,
 		if a.detail
@@ -424,16 +407,7 @@ M.Plan = ui.component(function(props: PlanProps): Node
 				line_height = "$font.line.sm",
 				color = "$text.secondary",
 			},
-		if props.bare
-			then nil
-			else ui.text {
-				locale.t("ds.composer_ask.plan_changes"),
-				wrap = true,
-				w_full = true,
-				text_size = "$font.size.sm",
-				line_height = "$font.line.sm",
-				color = "$text.secondary",
-			},
+		-- What should change is asked by the field's own placeholder, under the plan.
 	}
 end)
 

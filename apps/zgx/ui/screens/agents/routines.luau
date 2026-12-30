@@ -124,6 +124,103 @@ local function standing(r: roster.Routine): string
 	return if r.next then locale.s("agents.routines.next", { time = locale.exact(r.next) }) else ""
 end
 
+-- A moment ahead in a list's short words: "in 2h".
+local function soon(at: number): string
+	local d = at - os.time()
+	return if d < 60 then locale.s("time.now") else locale.s("agents.routines.in", { t = locale.ago_short(d) })
+end
+
+-- A moment past in a list's short words: "3h ago".
+local function ago(at: number): string
+	local d = os.time() - at
+	return if d < 60 then locale.s("time.now") else locale.s("agents.routines.ago", { t = locale.ago_short(d) })
+end
+
+-- How often it runs, short enough for a list's line: "Daily at 09:00", "Once", "example/atlas on GitHub".
+local function rhythm(r: roster.Routine): string
+	local t = (r :: any).trigger
+	if t then
+		return locale.s("agents.routines.on_github", { repo = t.repo or "" })
+	end
+	return if r.schedule.kind == "at" then locale.s("agents.routines.kind.at") else M.schedule_words(r.schedule)
+end
+
+-- When it runs next, or when it last ran where it won't again; "" for neither.
+local function upcoming(r: roster.Routine): string
+	if (r :: any).trigger then
+		return ""
+	end
+	if r.enabled and r.next then
+		return soon(r.next)
+	end
+	if not r.enabled and r.schedule.kind == "at" and r.last then
+		return ago(r.last)
+	end
+	return ""
+end
+
+-- How it went last: from the run history where its computer keeps one, else from what the routine itself says.
+local function last_words(r: roster.Routine, run: routines.Run?): string?
+	if run then
+		local said = routines.result_words(run)
+		return if run.at then locale.s("agents.routines.overview.last", { time = locale.exact(run.at), result = said }) else said
+	end
+	if r.lastError then
+		return ui.t("agents.routines.failed", { why = r.lastError }):get()
+	end
+	if r.last then
+		return locale.s("agents.routines.ran", { time = locale.exact(r.last) })
+	end
+	return nil
+end
+
+-- How it stands where that isn't as usual: "failed", "couldnt", "skipped", "paused"; "" when all is well.
+local function trouble(r: roster.Routine, run: routines.Run?): string
+	if run and run.status == "failed" then
+		return "failed"
+	elseif not run and r.lastError ~= nil then
+		return "couldnt"
+	elseif run and run.status == "skipped" then
+		return "skipped"
+	elseif not r.enabled and not (r.schedule.kind == "at" and r.last) then
+		return "paused"
+	end
+	return ""
+end
+
+local TROUBLE_WORD: { [string]: string } = {
+	failed = "agents.routines.runs.failed",
+	couldnt = "agents.routines.state.couldnt",
+	skipped = "agents.routines.state.skipped",
+	paused = "agents.routines.paused",
+}
+local TROUBLE_INK: { [string]: string } = {
+	failed = "$danger",
+	couldnt = "$danger",
+	skipped = "$wavex.tone.warning.ink",
+	paused = "$text.tertiary",
+}
+
+-- Everything a routine's line leaves out, for its tooltip: where, its whole schedule and where it goes, next, and how it went last.
+local function details(r: roster.Routine, run: routines.Run?, where: string?): string
+	local out: { string } = {}
+	if where then
+		table.insert(out, where)
+	end
+	local t = (r :: any).trigger
+	local when = if t then routines.trigger_words(t) else M.schedule_words(r.schedule)
+	table.insert(out, `{when} · {locale.s(`agents.routines.to.{if r.target == "task" then "task" else "main"}`)}`)
+	local ahead = standing(r)
+	if ahead ~= "" then
+		table.insert(out, ahead)
+	end
+	local said = last_words(r, run)
+	if said then
+		table.insert(out, said)
+	end
+	return table.concat(out, "\n")
+end
+
 -- Whether the computer `agent` runs on is known not to keep routines: it is in the list and online, and its Wavex says what it does without routines among it. One that isn't known or is away is taken to keep them, as before.
 function M.unable(agent: string): boolean
 	local a = roster.agent(agent)
@@ -783,69 +880,113 @@ local function remove_dialog(): Node
 	}
 end
 
--- One run in a routine's history: what started it, when, how it went, and the ways to the chat and the event.
-local function run_row(r: routines.Run): Node
+-- Shows `side` while the pointer is over the line or the keyboard is in it: what a line keeps beside it, out of sight otherwise.
+local function revealing(): (() -> boolean, (inside: boolean) -> (), (on: boolean) -> ())
+	local over = ui.use_state(false)
+	local focused = ui.use_state(0)
+	return function(): boolean
+		return over:get() or focused:get() > 0
+	end, function(inside: boolean)
+		over:set(inside)
+	end, function(on: boolean)
+		focused:set(math.max(0, focused:peek() + (if on then 1 else -1)))
+	end
+end
+
+-- One run in a routine's history, on one line: what started it (or why it was skipped), how it went, and when. The line opens the run's chat; GitHub's page of what started it is beside it, on hover and focus. The exact moment and the whole of how it went are in the tooltip.
+local RunRow = ui.component(function(props: { run: routines.Run }): Node
+	local r = props.run
 	local skipped = r.status == "skipped"
-	local when = if r.at then locale.exact(r.at) else ""
-	local tone = if r.status == "failed" then "danger" elseif skipped then "tertiary" else "secondary"
-	if skipped then
-		-- Skipped runs stay quiet: one line, why, and when.
-		return ui.row {
-			class = "agent-routine-run",
-			w_full = true,
-			h = 28,
-			gap = "$space.3",
-			items = "center",
-			ds.Text { routines.result_words(r), style = "caption", tone = "tertiary", grow = 1, min_w = 0, truncate = true, literal = true },
-			ds.Text { when, style = "caption", tone = "tertiary", tabular = true, shrink = 0, literal = true },
-		}
+	local shown, hover, focus = revealing()
+	local result = routines.result_words(r)
+	local exact = if r.at then locale.exact(r.at) else ""
+	local what = if skipped then result else routines.cause_words(r)
+	-- How it went, short: a failure says only that, its why is in the tooltip.
+	local word = if skipped
+		then ""
+		elseif r.status == "failed" then locale.s("agents.routines.runs.failed")
+		elseif r.status == "running" then locale.s("agents.routines.runs.running")
+		else result
+	local chat = r.chatId
+	local url = if r.event then r.event.url else nil
+	local said = if skipped then exact else `{exact}\n{result}`
+	local line: { [any]: any } = {
+		w_full = true,
+		h = "$wavex.settings.line",
+		tooltip = said,
+		items = "center",
+		gap = "$space.3",
+		label = if skipped then `{result} · {exact}` else `{what} · {result} · {exact}`,
+		ui.show(r.status == "running", ds.ProgressRing { size = 12, tone = "neutral", label = ui.t("agents.routines.runs.running") }),
+		ds.Text { what, style = "body", tone = if skipped then "tertiary" else "primary", grow = 1, basis = 0, min_w = 0, truncate = true, literal = true },
+		if word ~= ""
+			then ds.Text { word, style = "caption", tone = if r.status == "failed" then "danger" else "tertiary", shrink = 0, literal = true }
+			else nil,
+		if r.at
+			then ui.text { ago(r.at), text_size = "$font.size.xs", line_height = "$font.line.xs", color = "$text.tertiary", tabular = true, shrink = 0, literal = true }
+			else nil,
+	}
+	if chat then
+		line.role = "button"
+		line.focusable = true
+		line.cursor = "pointer"
+		line.on_focus = function()
+			focus(true)
+		end
+		line.on_blur = function()
+			focus(false)
+		end
+		local function go()
+			history_open:set(false)
+			route.open_session(chat)
+		end
+		line.on_click = go
+		line.on_key = function(e: KeyEvent): boolean?
+			if (e.key == "Enter" or e.key == " " or e.key == "Space") and not (e.cmd or e.ctrl or e.alt) then
+				go()
+				return true
+			end
+			return nil
+		end
+	else
+		line.role = "listitem"
 	end
-	local ways: { Node } = {}
-	if r.chatId then
-		table.insert(ways, ds.Button {
-			ui.t("agents.routines.runs.open_chat") :: any,
-			tone = "ghost",
-			size = "xs",
-			flush = if #ways == 0 then "start" else nil,
-			on_click = function()
-				history_open:set(false)
-				route.open_session(r.chatId :: string)
-			end,
-		})
-	end
-	if r.event and r.event.url then
-		table.insert(ways, ds.Button {
-			ui.t("agents.routines.runs.open_event") :: any,
-			tone = "ghost",
-			size = "xs",
-			flush = if #ways == 0 then "start" else nil,
-			on_click = function()
-				links.open(r.event.url :: string)
-			end,
-		})
-	end
-	return ui.column {
+	return ui.row {
 		class = "agent-routine-run",
 		w_full = true,
-		py = "$space.2",
-		gap = "$space.1",
-		ui.row {
-			w_full = true,
-			gap = "$space.3",
-			items = "center",
-			ds.Text { routines.cause_words(r), style = "body", grow = 1, min_w = 0, truncate = true, literal = true },
-			ds.Text { when, style = "caption", tone = "tertiary", tabular = true, shrink = 0, literal = true },
-		},
-		ui.row {
-			w_full = true,
-			gap = "$space.2",
-			items = "center",
-			ui.show(r.status == "running", ds.ProgressRing { size = 12, tone = "neutral", label = ui.t("agents.routines.runs.running") }),
-			ds.Text { routines.result_words(r), style = "caption", tone = tone :: any, grow = 1, min_w = 0, wrap = true, literal = true },
-		},
-		if #ways > 0 then ui.row { w_full = true, gap = "$space.2", items = "center", table.unpack(ways) } else nil,
+		h = "$wavex.settings.line",
+		px = "$space.3",
+		gap = "$space.2",
+		items = "center",
+		bg = function(): string
+			return if chat and shown() then "$hover" else "#00000000"
+		end,
+		on_hover = hover,
+		-- The tooltip goes on a box stretched across a column that grows: one that carries it keeps its own size in a row.
+		ui.column { grow = 1, basis = 0, min_w = 0, ui.row(line) },
+		if url
+			then ds.IconButton {
+				icon = "arrow-up-right",
+				label = ui.t("agents.routines.runs.open_event"),
+				size = "sm",
+				tone = "quiet",
+				opacity = function(): number
+					return if shown() then 1 else 0
+				end,
+				on_focus = function()
+					focus(true)
+				end,
+				on_blur = function()
+					focus(false)
+				end,
+				on_click = function()
+					links.open(url :: string)
+				end,
+			}
+			-- Where a run has no page on GitHub, its place stays: every time ends on one edge.
+			else ui.div { w = "$wavex.icon_button.sm", shrink = 0, aria_hidden = true },
 	}
-end
+end)
 
 -- A routine's history while it is open: its runs as they come, older ones on asking.
 local History = ui.component(function(props: { routine: roster.Routine }): Node
@@ -920,18 +1061,23 @@ local History = ui.component(function(props: { routine: roster.Routine }): Node
 			}
 		end
 		local rows: { Node } = {}
-		for i, r in all() do
-			if i > 1 then
-				table.insert(rows, ds.Divider {})
-			end
-			table.insert(rows, run_row(r))
+		for _, r in all() do
+			table.insert(rows, RunRow { run = r })
 		end
-		-- The older-runs button goes last, after every row (unpack only spreads at the end of a list).
-		table.insert(rows, ui.show(function(): boolean
+		return ui.column {
+			w_full = true,
+			gap = "$space.2",
+			ui.column {
+				id = "agent-routine-runs",
+				w_full = true,
+				role = "list",
+				label = ui.t("agents.routines.runs.title", { title = props.routine.title }),
+				ds.Settings.Group(rows),
+			},
+			ui.show(function(): boolean
 				return #all() >= 50 and more:get() ~= "end"
 			end, ui.row {
 				w_full = true,
-				pt = "$space.2",
 				ds.Button {
 					ui.t("agents.routines.runs.older") :: any,
 					tone = "ghost",
@@ -942,13 +1088,7 @@ local History = ui.component(function(props: { routine: roster.Routine }): Node
 					end,
 					on_click = load_older,
 				},
-			}))
-		return ui.column {
-			id = "agent-routine-runs",
-			w_full = true,
-			role = "list",
-			label = ui.t("agents.routines.runs.title", { title = props.routine.title }),
-			table.unpack(rows),
+			}),
 		}
 	end, { w_full = true })
 end)
@@ -970,18 +1110,7 @@ local function history_dialog(): Node
 			if key == "" or not r then
 				return ui.div {}
 			end
-			return ui.column {
-				w_full = true,
-				gap = "$space.3",
-				ds.Text {
-					if (r :: any).trigger then routines.trigger_words((r :: any).trigger) else M.schedule_words(r.schedule),
-					style = "caption",
-					tone = "tertiary",
-					wrap = true,
-					literal = true,
-				},
-				History { routine = r },
-			}
+			return History { routine = r }
 		end, { w_full = true }),
 	}
 end
@@ -999,144 +1128,259 @@ function M.Dialogs(): Node
 	return ui.column { edit_dialog(), remove_dialog(), history_dialog() }
 end
 
+type LineProps = {
+	class: string,
+	agent: string,
+	-- The routine, read in step and read once.
+	routine: () -> roster.Routine,
+	peek: () -> roster.Routine,
+	-- Its newest run, where its computer keeps a history.
+	run: (() -> routines.Run?)?,
+	-- Whose it is and where, for the tooltip of a list of every agent's.
+	where: (() -> string)?,
+	-- The muted words after its name.
+	muted: () -> string,
+	locked: () -> boolean,
+	-- Something here changed it.
+	on_change: (() -> ())?,
+}
+
+-- One routine on one line: its name, a muted word of how often, and at the end how it stands where that isn't as usual
+-- and when it runs. The line opens it in the editor; what else can be done is in its "⋯", shown on hover and focus.
+-- What the line leaves out (its whole schedule, where it goes, next and last) is in its tooltip.
+local function line(p: LineProps): Node
+	local agent = p.agent
+	local shown, hover, focus = revealing()
+	local menu_open = ui.use_state(false)
+	local function run_of(): routines.Run?
+		return if p.run then p.run() else nil
+	end
+	local function how(): string
+		return trouble(p.routine(), run_of())
+	end
+	local function changed()
+		if p.on_change then
+			p.on_change()
+		end
+	end
+	local function set_on(to: boolean)
+		if p.locked() then
+			return
+		end
+		local r = table.clone(p.peek())
+		r.enabled = to
+		roster.save_routine(r):after(changed, function(err: any)
+			toast.show { title = ui.t("agents.routines.switch_failed"):get(), body = parts.why(err), tone = "danger" }
+		end)
+	end
+	local function run()
+		if p.locked() then
+			return
+		end
+		local r = p.peek()
+		roster.run_routine(agent, r.id):after(function()
+			toast.show { title = ui.t("agents.routines.ran_now"):get(), body = r.title }
+			changed()
+		end, function(err: any)
+			toast.show { title = ui.t("agents.routines.run_failed"):get(), body = parts.why(err), tone = "danger" }
+		end)
+	end
+	-- A row of the menu; one that writes is greyed where its computer can't keep routines.
+	local function item(icon: any, label: any, on_click: () -> (), writes: boolean, danger: boolean?): Node
+		local function made(off: boolean): Node
+			return Menu.Row {
+				icon = icon,
+				label = label,
+				danger = danger,
+				disabled = if off then true else nil,
+				on_click = if off
+					then nil
+					else function()
+						menu_open:set(false)
+						on_click()
+					end,
+			}
+		end
+		if not writes then
+			return made(false)
+		end
+		return ui.show(function(): boolean
+			return not p.locked()
+		end, made(false), made(true))
+	end
+	local more = ds.IconButton {
+		icon = "more-horizontal",
+		label = ui.t("common.more"),
+		size = "sm",
+		tone = "quiet",
+		opacity = function(): number
+			return if shown() or menu_open:get() then 1 else 0
+		end,
+		on_focus = function()
+			focus(true)
+		end,
+		on_blur = function()
+			focus(false)
+		end,
+		on_click = function()
+			menu_open:set(not menu_open:peek())
+		end,
+	}
+	local menu = ui.menu(Menu.panel {
+		open = menu_open,
+		anchor = more,
+		placement = { side = "bottom", align = "end", offset = 4 },
+		w = 200,
+		Menu.Group {
+			item("action-play", ui.t("agents.routines.run_now"), run, true),
+			ui.show(function(): boolean
+				return p.routine().enabled
+			end, item("pause-circle", ui.t("agents.routines.pause"), function()
+				set_on(false)
+			end, true), item("action-play", ui.t("agents.routines.resume"), function()
+				set_on(true)
+			end, true)),
+			-- What it did lately, where its computer keeps a history.
+			ui.show(function(): boolean
+				return routines.can_trigger(agent)
+			end, item("clock-circle", ui.t("agents.routines.runs.open"), function()
+				M.open_history(p.peek())
+			end, false)),
+		},
+		Menu.Rule {},
+		Menu.Group {
+			item("trash-bin-minimalistic", ui.t("common.delete"), function()
+				ui.batch(function()
+					removing:set(p.peek())
+					removing_busy:set(false)
+					removing_open:set(true)
+				end)
+			end, true, true),
+		},
+	})
+	return ui.row {
+		class = p.class,
+		w_full = true,
+		h = "$wavex.settings.line",
+		px = "$space.3",
+		gap = "$space.2",
+		items = "center",
+		bg = function(): string
+			return if shown() and not p.locked() then "$hover" else "#00000000"
+		end,
+		on_hover = hover,
+		-- The tooltip goes on a box stretched across a column that grows: one that carries it keeps its own size in a row.
+		ui.column { grow = 1, basis = 0, min_w = 0, ui.button {
+			w_full = true,
+			h = "$wavex.settings.line",
+			p = 0,
+			bg = "#00000000",
+			-- The line itself lights up, edge to edge.
+			hover = { bg = "#00000000" },
+			active = { bg = "#00000000" },
+			items = "center",
+			justify = "start",
+			gap = "$space.3",
+			disabled = p.locked,
+			opacity = function(): any
+				return if p.locked() then "$wavex.disabled" else nil
+			end,
+			label = function(): string
+				return ui.t("agents.routines.overview.edit", { title = p.routine().title }):get()
+			end,
+			tooltip = ds.Tooltip { function(): string
+				return details(p.routine(), run_of(), if p.where then p.where() else nil)
+			end },
+			on_focus = function()
+				focus(true)
+			end,
+			on_blur = function()
+				focus(false)
+			end,
+			on_click = function()
+				if not p.locked() then
+					M.open(agent, p.peek())
+				end
+			end,
+			ui.row {
+				grow = 1,
+				basis = 0,
+				min_w = 0,
+				gap = "$space.2",
+				items = "center",
+				ds.Text {
+					function(): string
+						return p.routine().title
+					end,
+					style = "body",
+					truncate = true,
+					literal = true,
+					min_w = 0,
+					shrink = 1,
+				},
+				ds.Text { p.muted, style = "caption", tone = "tertiary", truncate = true, literal = true, min_w = 0, grow = 1, basis = 0, shrink = 3 },
+			},
+			-- How it stands, only where that isn't as usual: the whole of it is in the tooltip, and what a reader hears.
+			ui.show(function(): boolean
+				return how() ~= ""
+			end, ui.text {
+				function(): string
+					local word = TROUBLE_WORD[how()]
+					return if word then locale.s(word) else ""
+				end,
+				label = function(): string
+					local word = TROUBLE_WORD[how()]
+					local said = if how() ~= "paused" then last_words(p.routine(), run_of()) else nil
+					return said or (if word then locale.s(word) else "")
+				end,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = function(): string
+					return TROUBLE_INK[how()] or "$text.tertiary"
+				end,
+				shrink = 0,
+				literal = true,
+			}),
+			ui.show(function(): boolean
+				return upcoming(p.routine()) ~= ""
+			end, ui.text {
+				function(): string
+					return upcoming(p.routine())
+				end,
+				text_size = "$font.size.xs",
+				line_height = "$font.line.xs",
+				color = "$text.tertiary",
+				tabular = true,
+				shrink = 0,
+				literal = true,
+			}),
+		} },
+		menu,
+	}
+end
+
 local function row(agent: string, locked: () -> boolean)
 	return function(_r: roster.Routine, _i: number, now: State<roster.Routine>): Node
-		local on = ui.use_state(now:peek().enabled)
-		ui.effect(function()
-			on:set(now:get().enabled)
-		end)
-		local function switched(to: boolean)
-			if locked() then
-				on:set(not to)
-				return
-			end
-			local r = table.clone(now:peek())
-			r.enabled = to
-			roster.save_routine(r):after(function() end, function(err: any)
-				on:set(not to)
-				toast.show { title = ui.t("agents.routines.switch_failed"):get(), body = parts.why(err), tone = "danger" }
-			end)
-		end
-		local function run()
-			local r = now:peek()
-			roster.run_routine(agent, r.id):after(function()
-				toast.show { title = ui.t("agents.routines.ran_now"):get(), body = r.title }
-			end, function(err: any)
-				toast.show { title = ui.t("agents.routines.run_failed"):get(), body = parts.why(err), tone = "danger" }
-			end)
-		end
-		return ds.Surface {
-			kind = "raised",
+		return line {
 			class = "agent-routine",
-			w_full = true,
-			px = "$space.3",
-			py = "$space.3",
-			ui.row {
-				w_full = true,
-				items = "center",
-				gap = "$space.3",
-				ui.column {
-					grow = 1,
-					min_w = 0,
-					gap = "$space.1",
-					ds.Text {
-						function(): string
-							return now:get().title
-						end,
-						style = "body",
-						truncate = true,
-						literal = true,
-					},
-					ds.Text {
-						function(): string
-							local r = now:get()
-							local t = (r :: any).trigger
-							local when = if t then routines.trigger_words(t) else M.schedule_words(r.schedule)
-							return `{when} · {ui.t(`agents.routines.to.{if r.target == "task" then "task" else "main"}`):get()}`
-						end,
-						style = "caption",
-						tone = "secondary",
-						wrap = true,
-						literal = true,
-					},
-					ui.show(
-						function(): boolean
-							return now:get().lastError ~= nil
-						end,
-						ds.Text {
-							function(): string
-								return ui.t("agents.routines.failed", { why = now:get().lastError or "" }):get()
-							end,
-							style = "caption",
-							tone = "danger",
-							wrap = true,
-							literal = true,
-						},
-						ds.Text {
-							function(): string
-								return standing(now:get())
-							end,
-							style = "caption",
-							tone = "tertiary",
-							truncate = true,
-							literal = true,
-						}
-					),
-				},
-				-- What it did lately, where its computer keeps a history.
-				ui.show(function(): boolean
-					return routines.can_trigger(agent)
-				end, ds.IconButton {
-					icon = "clock-circle",
-					label = ui.t("agents.routines.runs.open"),
-					size = "sm",
-					tone = "quiet",
-					on_click = function()
-						M.open_history(now:peek())
-					end,
-				}),
-				ds.IconButton {
-					icon = "action-play",
-					label = ui.t("agents.routines.run_now"),
-					size = "sm",
-					tone = "quiet",
-					disabled = locked,
-					on_click = run,
-				},
-				ds.IconButton {
-					icon = "pen",
-					label = ui.t("common.edit"),
-					size = "sm",
-					tone = "quiet",
-					disabled = locked,
-					on_click = function()
-						M.open(agent, now:peek())
-					end,
-				},
-				ds.IconButton {
-					icon = "trash-bin-minimalistic",
-					label = ui.t("common.delete"),
-					size = "sm",
-					tone = "quiet",
-					disabled = locked,
-					on_click = function()
-						ui.batch(function()
-							removing:set(now:peek())
-							removing_busy:set(false)
-							removing_open:set(true)
-						end)
-					end,
-				},
-				-- The switch takes no `disabled`: dimmed, and turned back where it can't be written.
-				ui.div { dim = locked, shrink = 0, ds.Switch { value = on, label = ui.t("agents.routines.on"), on_change = switched } },
-			},
+			agent = agent,
+			routine = function(): roster.Routine
+				return now:get()
+			end,
+			peek = function(): roster.Routine
+				return now:peek()
+			end,
+			muted = function(): string
+				return rhythm(now:get())
+			end,
+			locked = locked,
 		}
 	end
 end
 
--- Every agent's routines on one page, on whichever device each agent runs (route "routines", the palette's Routines):
--- what failed last time, then what was skipped, then the rest. A row opens the routine's editor; Run now and the switch
--- are the agent tab's. Each agent's are read once when the page opens (roster.list_routines), and again after a change.
+-- Every agent's routines on one page, on whichever device each agent runs (route "routines", the palette's Routines), in one list:
+-- what failed last time first, then what was skipped, then the rest. Each agent's are read once when the page opens
+-- (roster.list_routines), and again after a change.
 type Shown = { r: roster.Routine, agent: roster.Agent, last: routines.Run?, sorted: string }
 type Read = { state: string, rows: { Shown }, unread: { string } }
 
@@ -1145,151 +1389,86 @@ local function where_words(a: roster.Agent): string
 	return if device then `{a.name} · {device}` else a.name
 end
 
--- How it went last: from the run history where its computer keeps one, else from what the routine itself says.
-local function last_words(s: Shown): string?
-	local run = s.last
-	if run then
-		local said = routines.result_words(run)
-		return if run.at then locale.s("agents.routines.overview.last", { time = locale.exact(run.at), result = said }) else said
-	end
-	if s.r.lastError then
-		return ui.t("agents.routines.failed", { why = s.r.lastError }):get()
-	end
-	if s.r.last then
-		return locale.s("agents.routines.ran", { time = locale.exact(s.r.last) })
-	end
-	return nil
-end
-
 local function sorted_as(r: roster.Routine, last: routines.Run?): string
-	if (last and last.status == "failed") or (not last and r.lastError ~= nil) then
-		return "failed"
-	elseif last and last.status == "skipped" then
-		return "skipped"
-	end
-	return "rest"
+	local how = trouble(r, last)
+	return if how == "failed" or how == "couldnt" then "failed" elseif how == "skipped" then "skipped" else "rest"
 end
 
 local function overview_row(on_change: () -> ())
 	return function(_s: Shown, _i: number, now: State<Shown>): Node
-		local s0 = now:peek()
-		local agent = s0.agent.id
-		local function locked(): boolean
-			return M.unable(agent)
-		end
-		local on = ui.use_state(s0.r.enabled)
-		ui.effect(function()
-			on:set(now:get().r.enabled)
-		end)
-		local function switched(to: boolean)
-			if locked() then
-				on:set(not to)
-				return
-			end
-			local r = table.clone(now:peek().r)
-			r.enabled = to
-			roster.save_routine(r):after(on_change, function(err: any)
-				on:set(not to)
-				toast.show { title = ui.t("agents.routines.switch_failed"):get(), body = parts.why(err), tone = "danger" }
-			end)
-		end
-		local function run()
-			local r = now:peek().r
-			roster.run_routine(agent, r.id):after(function()
-				toast.show { title = ui.t("agents.routines.ran_now"):get(), body = r.title }
-				on_change()
-			end, function(err: any)
-				toast.show { title = ui.t("agents.routines.run_failed"):get(), body = parts.why(err), tone = "danger" }
-			end)
-		end
-		return ds.Surface {
-			kind = "raised",
+		local agent = now:peek().agent.id
+		return line {
 			class = "routine-overview-row",
-			w_full = true,
-			px = "$space.3",
-			py = "$space.3",
-			ui.row {
-				w_full = true,
-				items = "center",
-				gap = "$space.3",
-				ui.button {
-					grow = 1,
-					min_w = 0,
-					p = 0,
-					bg = "#00000000",
-					rounded = "$radius.sm",
-					label = function(): string
-						return ui.t("agents.routines.overview.edit", { title = now:get().r.title }):get()
-					end,
-					on_click = function()
-						local s = now:peek()
-						M.open(s.agent.id, s.r)
-					end,
-					ui.column {
-						w_full = true,
-						min_w = 0,
-						gap = "$space.1",
-						ds.Text {
-							function(): string
-								return now:get().r.title
-							end,
-							style = "body",
-							truncate = true,
-							literal = true,
-						},
-						ds.Text {
-							function(): string
-								return where_words(now:get().agent)
-							end,
-							style = "caption",
-							tone = "secondary",
-							truncate = true,
-							literal = true,
-						},
-						ds.Text {
-							function(): string
-								local r = now:get().r
-								local t = (r :: any).trigger
-								local when = if t then routines.trigger_words(t) else M.schedule_words(r.schedule)
-								local ahead = standing(r)
-								return if ahead ~= "" then `{when} · {ahead}` else when
-							end,
-							style = "caption",
-							tone = "secondary",
-							wrap = true,
-							literal = true,
-						},
-						-- How it went last time: red when it failed, amber when it was skipped.
-						ui.show(function(): boolean
-							return last_words(now:get()) ~= nil
-						end, ui.text {
-							function(): string
-								return last_words(now:get()) or ""
-							end,
-							text_size = "$font.size.sm",
-							line_height = "$font.line.sm",
-							color = function(): string
-								local sorted = now:get().sorted
-								return if sorted == "failed" then "$danger" elseif sorted == "skipped" then "$wavex.tone.warning.ink" else "$text.tertiary"
-							end,
-							wrap = true,
-							literal = true,
-						}),
-					},
-				},
-				ds.IconButton {
-					icon = "action-play",
-					label = ui.t("agents.routines.run_now"),
-					size = "sm",
-					tone = "quiet",
-					disabled = locked,
-					on_click = run,
-				},
-				ui.div { dim = locked, shrink = 0, ds.Switch { value = on, label = ui.t("agents.routines.on"), on_change = switched } },
-			},
+			agent = agent,
+			routine = function(): roster.Routine
+				return now:get().r
+			end,
+			peek = function(): roster.Routine
+				return now:peek().r
+			end,
+			run = function(): routines.Run?
+				return now:get().last
+			end,
+			where = function(): string
+				return where_words(now:get().agent)
+			end,
+			muted = function(): string
+				local s = now:get()
+				return `{s.agent.name} · {rhythm(s.r)}`
+			end,
+			locked = function(): boolean
+				return M.unable(agent)
+			end,
+			on_change = on_change,
 		}
 	end
 end
+
+-- New routine for whichever agent: the one there is, else the one picked from its menu.
+M.New = ui.component(function(_props: {}): Node
+	local menu_open = ui.use_state(false)
+	local button = ds.Button {
+		ui.t("agents.routines.new") :: any,
+		id = "routines-overview-new",
+		tone = "secondary",
+		size = "sm",
+		disabled = function(): boolean
+			return #model.live:get() == 0
+		end,
+		on_click = function()
+			local live = model.live:peek()
+			if #live == 1 then
+				M.open(live[1].id, nil)
+			else
+				menu_open:set(not menu_open:peek())
+			end
+		end,
+	}
+	return ui.menu(Menu.panel {
+		open = menu_open,
+		anchor = button,
+		placement = { side = "bottom", align = "end", offset = 6 },
+		w = 240,
+		Menu.Group {
+			heading = ui.t("agents.routines.overview.for_whom"),
+			ui.each(model.live, function(_a: roster.Agent, _i: number, a: State<roster.Agent>): Node
+				return Menu.Row {
+					label = function(): string
+						return where_words(a:get())
+					end,
+					on_click = function()
+						menu_open:set(false)
+						M.open(a:peek().id, nil)
+					end,
+				}
+			end, {
+				key = function(a: roster.Agent): string
+					return a.id
+				end,
+			}),
+		},
+	})
+end)
 
 M.Overview = ui.component(function(): Node
 	local read = ui.use_state({ state = "loading", rows = {}, unread = {} } :: Read)
@@ -1384,114 +1563,12 @@ M.Overview = ui.component(function(): Node
 	local list = ui.computed(function(): { Shown }
 		return read:get().rows
 	end)
-	local function count(which: string): number
-		local n = 0
-		for _, s in read:get().rows do
-			if s.sorted == which then
-				n += 1
-			end
-		end
-		return n
-	end
-	-- New routine: for the one agent there is, else for the one picked.
-	local menu_open = ui.use_state(false)
-	local function new_routine()
-		local live = model.live:peek()
-		if #live == 1 then
-			M.open(live[1].id, nil)
-		else
-			menu_open:set(not menu_open:peek())
-		end
-	end
-	local new_button = ds.Button {
-		ui.t("agents.routines.new") :: any,
-		id = "routines-overview-new",
-		tone = "secondary",
-		size = "sm",
-		disabled = function(): boolean
-			return #model.live:get() == 0
-		end,
-		on_click = new_routine,
-	}
-	local new_menu = ui.menu(Menu.panel {
-		open = menu_open,
-		anchor = new_button,
-		placement = { side = "bottom", align = "end", offset = 6 },
-		w = 240,
-		Menu.Group {
-			heading = ui.t("agents.routines.overview.for_whom"),
-			ui.each(model.live, function(_a: roster.Agent, _i: number, a: State<roster.Agent>): Node
-				return Menu.Row {
-					label = function(): string
-						return where_words(a:get())
-					end,
-					on_click = function()
-						menu_open:set(false)
-						M.open(a:peek().id, nil)
-					end,
-				}
-			end, {
-				key = function(a: roster.Agent): string
-					return a.id
-				end,
-			}),
-		},
-	})
-	local function section(which: string, words: string): Node
-		return ui.show(function(): boolean
-			return count(which) > 0
-		end, ui.column {
-			id = `routines-overview-{which}`,
-			w_full = true,
-			gap = "$space.2",
-			ds.Text {
-				function(): string
-					return ui.t(words, { n = count(which) }):get()
-				end,
-				style = "caption",
-				tone = "tertiary",
-			},
-			ui.each(
-				ui.computed(function(): { Shown }
-					local out: { Shown } = {}
-					for _, s in list:get() do
-						if s.sorted == which then
-							table.insert(out, s)
-						end
-					end
-					return out
-				end),
-				overview_row(load),
-				{
-					key = function(s: Shown): string
-						return `{s.agent.id}:{s.r.id}`
-					end,
-					w_full = true,
-					gap = "$space.2",
-				}
-			),
-		})
-	end
 	return ui.column {
 		id = "routines-overview",
 		w_full = true,
 		grow = 1,
 		min_h = 0,
 		gap = "$space.3",
-		ui.row {
-			w_full = true,
-			items = "center",
-			gap = "$space.3",
-			ds.Text {
-				ui.t("agents.routines.overview.line") :: any,
-				style = "caption",
-				tone = "tertiary",
-				grow = 1,
-				min_w = 0,
-				wrap = true,
-			},
-			new_menu,
-		},
 		ui.presence(function(): string
 			local r = read:get()
 			return if r.state == "ready" then table.concat(r.unread, ", ") else ""
@@ -1539,11 +1616,12 @@ M.Overview = ui.component(function(): Node
 					id = "routines-overview-list",
 					w_full = true,
 					max_w = WIDE,
-					gap = "$space.5",
 					pb = "$space.6",
-					section("failed", "agents.routines.overview.failed"),
-					section("skipped", "agents.routines.overview.skipped"),
-					section("rest", "agents.routines.overview.rest"),
+					ds.Settings.Each(list, overview_row(load), {
+						key = function(s: Shown): string
+							return `{s.agent.id}:{s.r.id}`
+						end,
+					}),
 				},
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
@@ -1596,17 +1674,7 @@ M.Section = ui.component(function(props: { agent: string, disabled: (() -> boole
 		ui.row {
 			w_full = true,
 			items = "center",
-			gap = "$space.3",
-			ds.Text {
-				function(): string
-					return locale.s(if routines.can_trigger(agent) then "agents.routines.hint_github" else "agents.routines.hint")
-				end,
-				style = "caption",
-				tone = "tertiary",
-				grow = 1,
-				min_w = 0,
-				wrap = true,
-			},
+			justify = "end",
 			ds.Button {
 				ui.t("agents.routines.new") :: any,
 				tone = "secondary",
@@ -1669,16 +1737,17 @@ M.Section = ui.component(function(props: { agent: string, disabled: (() -> boole
 				w_full = true,
 				h_full = true,
 				min_h = 0,
-				ui.each(list, row(agent, locked), {
-					key = function(r: roster.Routine): string
-						return r.id
-					end,
+				ui.column {
 					id = "agent-routines-list",
 					w_full = true,
 					max_w = WIDE,
-					gap = "$space.2",
 					pb = "$space.6",
-				}),
+					ds.Settings.Each(list, row(agent, locked), {
+						key = function(r: roster.Routine): string
+							return r.id
+						end,
+					}),
+				},
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
 	}

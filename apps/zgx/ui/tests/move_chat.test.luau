@@ -88,9 +88,13 @@ test("move chat: picking a device opens one look at the move: where, what goes a
 	expect(calls(app)).to_contain("plan:a3:studio")
 	expect(app:has(DIALOG)).to_be(true)
 	expect(app:has(`role:dialog >> ~"Move “{CHAT}”"`)).to_be(true)
-	expect(app:text("#chat-move-folder")).to_be("Works in its own copy of /work/atlas on Studio; that folder stays as it is.")
-	expect(app:text("#chat-move-changes")).to_be("Takes 3 commits and 7 changed files along, on tidy/tests.")
-	expect(app:text("#chat-move-warning-freshSession")).to_be("Claude Code starts afresh there and reads this chat so far.")
+	-- A short list of facts: where it works there, what goes along, what stays here.
+	expect(app:text("#chat-move-folder")).to_be("Its own copy of /work/atlas")
+	expect(app:text("#chat-move-changes")).to_be("The chat, 3 commits and 7 changed files,")
+	-- The branch in one piece, never broken at its slash.
+	expect(app:text("#chat-move-branch")).to_be("on tidy/tests")
+	expect(app:text("#chat-move-stays-folder")).to_be("This folder, as it is")
+	expect(app:text("#chat-move-warning-freshSession")).to_be("Claude Code starts afresh and reads this chat so far")
 	expect(app:has(CONFIRM)).to_be(true)
 	expect(disabled(app, CONFIRM)).to_be(false)
 	-- No word of bundles or worktrees.
@@ -158,7 +162,9 @@ test("move chat: what stands in the way in the project says what to do, file by 
 	expect(shows(app, "#chat-move-reason-unsupportedFile", "tools/build.lnk can't be moved.")).to_be(true)
 	expect(shows(app, "#chat-move-reason-detachedHead", "isn't on a branch.")).to_be(true)
 	expect(disabled(app, CONFIRM)).to_be(true)
-	expect(app:has('#chat-move-reason-detachedHead >> role:button "Check again"')).to_be(true)
+	-- One look again for them all, not one each.
+	expect(app:has('#chat-move-reasons >> role:button "Check again"')).to_be(false)
+	expect(app:has('#chat-move-check-again')).to_be(true)
 	app = dialog("no_space")
 	expect(shows(app, "#chat-move-reason-noSpace", "Studio has no room left for the project.")).to_be(true)
 	expect(app:tree("role:dialog")).never.to_contain("chat.move.")
@@ -166,7 +172,7 @@ end)
 
 test("move chat: another model says so, and what stays is said once", function()
 	local app = dialog("model")
-	expect(app:text("#chat-move-warning-modelChanges")).to_be("Claude Code on Studio uses another model.")
+	expect(app:text("#chat-move-warning-modelChanges")).to_be("Claude Code there uses another model")
 	-- What stays here is said in the fold, not twice.
 	app = dialog("left")
 	expect(app:has("#chat-move-warning-changesLeft")).to_be(false)
@@ -174,22 +180,25 @@ end)
 
 test("move chat: nothing to take along, or only files, is said plainly", function()
 	local app = dialog("clean")
-	expect(app:text("#chat-move-changes")).to_be("No unsaved work to take along.")
+	expect(app:text("#chat-move-changes")).to_be("The chat")
+	-- That the folder here stays is said even with nothing else to take.
+	expect(app:text("#chat-move-stays-folder")).to_be("This folder, as it is")
 	expect(app:has("#chat-move-stays")).to_be(false)
 	app = dialog("files_only")
-	expect(app:text("#chat-move-changes")).to_be("Takes 2 changed files along, on tidy/tests.")
+	expect(app:text("#chat-move-changes")).to_be("The chat, 2 changed files,")
+	expect(app:text("#chat-move-branch")).to_be("on tidy/tests")
 end)
 
 test("move chat: where the project is elsewhere on the device, it says where it goes", function()
 	local app = dialog("found")
-	expect(app:text("#chat-move-folder")).to_be("Works in its own copy of the project at /Users/example/code/atlas on Studio; that folder stays as it is.")
+	expect(app:text("#chat-move-folder")).to_be("Its own copy of /Users/example/code/atlas")
 	expect(app:has("#chat-move-folder-field")).to_be(false)
 	expect(disabled(app, CONFIRM)).to_be(false)
 end)
 
 test("move chat: a project that isn't there is copied from where it lives, into a folder to confirm", function()
 	local app = dialog("clone")
-	expect(app:text("#chat-move-folder")).to_be("The project isn't on Studio yet. Wavex copies it there from github.com/example/atlas.")
+	expect(app:text("#chat-move-folder")).to_be("A new copy from github.com/example/atlas")
 	expect(app:has("#chat-move-folder-field")).to_be(true)
 	expect(disabled(app, CONFIRM)).to_be(false)
 	app:click(CONFIRM)
@@ -235,7 +244,8 @@ test("move chat: every blocker says what to do, in words of its own", function()
 		conflict = "This chat's work clashes with the project on Studio.",
 		children = "Chats this one started are still working.",
 		not_yours = "Only the person who started this chat can move it.",
-		offline = "Studio is offline. Open Wavex there, then check again.",
+		-- What to do, without "then check again": the one button under them says that.
+		offline = "Studio is offline. Open Wavex there.",
 	}
 	local codes: { [string]: string } = { missing = "agentMissing", dirty = "targetDirty", conflict = "conflict", children = "childChats", not_yours = "notYours", offline = "offline" }
 	for plan, words in said do
@@ -252,7 +262,8 @@ test("move chat: Check again asks the device anew, and a cleared blocker lets th
 	local app = dialog("dirty")
 	expect(calls(app)).to_contain("plan:a3:studio")
 	app:command("move.plan.ready")
-	app:click('#chat-move-blocker-targetDirty >> role:button "Check again"')
+	expect(app:has('#chat-move-blocker-targetDirty >> role:button "Check again"')).to_be(false)
+	app:click("#chat-move-check-again")
 	settle(app)
 	local _, asked = string.gsub(calls(app), "plan:a3:studio", "")
 	expect(asked).to_be(2)

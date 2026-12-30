@@ -9,7 +9,9 @@ local Button = require("@self/button")
 local IconButton = require("@self/icon_button").IconButton
 local Icon = require("@self/icon")
 local FadeText = require("@self/fade_text")
-local Segmented = require("@self/segmented")
+local Select = require("@self/select")
+local Switch = require("@self/switch")
+local Tooltip = require("@self/tooltip")
 local Glass = require("@self/glass")
 
 local M = {}
@@ -135,6 +137,7 @@ local REACTIONS = { "checks", "reviews", "conflicts" }
 local Settings = ui.component(function(props: { care: () -> Care?, say: Say, on_reactions: (r: { [string]: string }) -> (), on_stop: () -> (), on_review: (() -> ())? }): Node
 	local say = props.say
 	local open = ui.use_state(false)
+	local looking = ui.use_state(true)
 	local states: { [string]: State<string> } = {}
 	-- What the engine last said for each event: the choices follow it, and only a
 	-- choice of the person's own that differs from it is sent.
@@ -182,24 +185,46 @@ local Settings = ui.component(function(props: { care: () -> Care?, say: Say, on_
 		anchor = trigger,
 		label = say("settings"),
 		placement = { side = "top", align = "end", offset = 6 },
-		w = ui.raw(340, "three choices side by side with their labels"),
-		p = "$space.4",
-		gap = "$space.3",
+		w = ui.raw(300, "an event's name and its choice on one line"),
+		p = "$space.3",
+		gap = "$space.2",
 		rounded = "$radius.lg",
 		build = function(): Node
+			-- One line per event, its choice beside it; the words of a choice say what it does.
+			-- First whether it is looked after at all; turning it off closes this.
 			local rows: { Node } = {
-				ui.text { say("settings_title"), weight = "$font.weight.medium", color = "$text.primary" },
-				ui.text { say("settings_body"), wrap = true, text_size = "$font.size.sm", color = "$text.secondary" },
+				ui.row {
+					w_full = true,
+					h = "$wavex.menu.row",
+					gap = "$space.3",
+					items = "center",
+					ui.text { say("care_switch"), grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary" },
+					Switch {
+						value = looking,
+						label = say("care_switch"),
+						on_change = function(on: boolean)
+							if not on then
+								open:set(false)
+								props.on_stop()
+							end
+						end,
+					},
+				},
+				ui.div { h = 1, w_full = true, my = "$space.1", bg = "$wavex.settings.rule", aria_hidden = true },
+				ui.text { say("settings_title"), text_size = "$font.size.xs", weight = "$font.weight.medium", color = "$text.tertiary" },
 			}
 			for _, key in REACTIONS do
-				table.insert(rows, ui.column {
+				table.insert(rows, ui.row {
 					w_full = true,
-					gap = "$space.1",
-					ui.text { say(`event.{key}`), text_size = "$font.size.sm", color = "$text.primary" },
-					Segmented {
+					h = "$wavex.menu.row",
+					gap = "$space.3",
+					items = "center",
+					ui.text { say(`event.{key}`), grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm", color = "$text.primary" },
+					Select {
 						value = states[key],
-						fill = true,
-						label = say(`event.{key}`),
+						name = say(`event.{key}`),
+						size = "sm",
+						w = 168,
 						options = {
 							{ value = "react", label = say("react") },
 							{ value = "context", label = say("context") },
@@ -208,39 +233,28 @@ local Settings = ui.component(function(props: { care: () -> Care?, say: Say, on_
 					},
 				})
 			end
-			table.insert(rows, ui.row {
-				w_full = true,
-				pt = "$space.1",
-				gap = "$space.2",
-				ui.show(function(): boolean
-					return props.on_review ~= nil
-				end, Button {
-					say("review"),
-					id = "pr-care-review-menu",
-					tone = "ghost",
-					size = "sm",
-					flush = "start",
-					on_click = function()
-						open:set(false)
-						local review = props.on_review
-						if review then
-							review()
-						end
-					end,
-				}),
-				Button {
-					say("stop"),
-					id = "pr-care-stop-menu",
-					tone = "ghost",
-					size = "sm",
-					flush = "start",
-					on_click = function()
-						open:set(false)
-						props.on_stop()
-					end,
-				},
-			})
-			return ui.column { w_full = true, gap = "$space.3", table.unpack(rows) }
+			-- Stopping is on the line itself; here only what the line has no room for.
+			if props.on_review then
+				table.insert(rows, ui.div { h = 1, w_full = true, my = "$space.1", bg = "$wavex.settings.rule", aria_hidden = true })
+				table.insert(rows, ui.row {
+					w_full = true,
+					Button {
+						say("review"),
+						id = "pr-care-review-menu",
+						tone = "ghost",
+						size = "sm",
+						flush = "start",
+						on_click = function()
+							open:set(false)
+							local review = props.on_review
+							if review then
+								review()
+							end
+						end,
+					},
+				})
+			end
+			return ui.column { w_full = true, gap = "$space.1", table.unpack(rows) }
 		end,
 	}, "menu"))
 end)
@@ -313,10 +327,7 @@ function M.Line(props: LineProps): Node
 		local function off()
 			props.on_care("off")
 		end
-		local function stop(): Node
-			return Button { say("stop"), id = "pr-care-stop", tone = "ghost", size = "xs", on_click = off }
-		end
-		local trail: { Node } = {}
+				local trail: { Node } = {}
 		if c.care == "ask" then
 			table.insert(trail, ui.text { say(if M.acts_at_once(c) then "ask_now" else "ask"), shrink = 0, text_size = "$font.size.sm", color = "$text.primary" })
 			table.insert(trail, Button {
@@ -354,17 +365,19 @@ function M.Line(props: LineProps): Node
 			if c.paused == "limit" then
 				table.insert(trail, Button { say("resume"), tone = "secondary", size = "xs", on_click = props.on_resume })
 			end
-			table.insert(trail, stop())
 			table.insert(trail, Settings { care = props.care, say = say, on_reactions = props.on_reactions, on_stop = off, on_review = props.on_review })
 		elseif c.care == "on" then
+			-- When it last woke, in a word; why in the tooltip. Stopping is in the menu.
+			local woke = c.last_wake
 			table.insert(trail, ui.text {
-				if c.last_wake then say(`woke.{c.last_wake.reason}`, { when = props.ago(c.last_wake.at) }) else say("watching"),
+				if woke then say("woke_short", { when = props.ago(woke.at) }) else say("watching"),
+				id = "pr-care-woke",
 				shrink = 1,
 				min_w = 0,
 				text_size = "$font.size.sm",
 				color = "$text.tertiary",
+				tooltip = if woke then Tooltip { say(`woke.{woke.reason}`, { when = props.ago(woke.at) }) } else nil,
 			})
-			table.insert(trail, stop())
 			table.insert(trail, Settings { care = props.care, say = say, on_reactions = props.on_reactions, on_stop = off, on_review = props.on_review })
 		else
 			if props.on_review then

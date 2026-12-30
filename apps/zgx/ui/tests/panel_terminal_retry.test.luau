@@ -17,7 +17,7 @@ test("a terminal whose device was away opens on Try again once it answers", func
 	app:set_state("test_term_refuse", "offline")
 	app:command("test.show_terminal")
 	expect(app:wait('"The terminal didn\'t open"', { timeout_ms = 5000 })).to_be(true)
-	expect(app:has('"Wavex can\'t reach this session\'s device right now."')).to_be(true)
+	expect(app:has('"Wavex can\'t reach this chat\'s device right now."')).to_be(true)
 	expect(app:has('role:button "Try again"')).to_be(true)
 	app:set_state("test_term_refuse", "")
 	app:click('role:button "Try again"')

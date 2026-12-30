@@ -236,7 +236,7 @@ function M.view(): Node
 			ds.Settings.Group {
 				row("keep_history", {
 					label = ui.t("settings.browser.keep_history.label"),
-					description = ui.t("settings.browser.keep_history.description"),
+					tip = ui.t("settings.browser.keep_history.description"),
 					control = ds.Switch { value = data.keep_history, label = ui.t("settings.browser.keep_history.label") },
 				}),
 				row("clear_history", {

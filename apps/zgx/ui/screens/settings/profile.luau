@@ -559,7 +559,7 @@ local function today(): string
 end
 local function signed_out(narrow: () -> boolean): Node
 	local function gives(icon: string, label: Message, description: Message): Node
-		return ds.Settings.Row { icon = icon :: any, label = label, description = description }
+		return ds.Settings.Row { icon = icon :: any, label = label, tip = description }
 	end
 	return ds.Settings.Page {
 		title = ui.t("settings.profile.title"),
@@ -643,12 +643,6 @@ function M.view(): Node
 		end, signed_out(narrow)),
 		ui.show(auth.signed_in, ds.Settings.Page {
 				title = ui.t("settings.profile.title"),
-				description = function()
-					local o = store.org:get()
-					return if o
-						then ui.t("settings.profile.description_org", { org = o.name }):get()
-						else ui.t("settings.profile.description_team"):get()
-				end,
 				aside = aside(),
 				aside_w = CARD_W,
 				aside_top = narrow,
@@ -658,9 +652,7 @@ function M.view(): Node
 							label = ui.t("settings.profile.photo.label"),
 							truncate = true,
 							description = function(): string
-								return if own_photo()
-									then ui.t("settings.profile.photo.own"):get()
-									else ui.t("settings.profile.photo.from_sign_in"):get()
+								return if own_photo() then "" else ui.t("settings.profile.photo.from_sign_in"):get()
 							end,
 							lead = ui.presence(function(): string
 								local u = auth.user:get()
@@ -691,12 +683,11 @@ function M.view(): Node
 						}),
 						row("name", {
 							label = ui.t("settings.profile.name.label"),
-							description = ui.t("settings.profile.name.description"),
-							stacked = true,
+							tip = ui.t("settings.profile.name.description"),
 							control = ds.TextField {
 								value = draft,
 								name = ui.t("settings.profile.name.label"),
-								w_full = true,
+								w = "$wavex.settings.select",
 								error = name_error,
 								on_commit = function()
 									save()
@@ -705,13 +696,12 @@ function M.view(): Node
 						}),
 						row("title", {
 							label = ui.t("settings.profile.job_title.label"),
-							description = ui.t("settings.profile.job_title.description"),
-							stacked = true,
+							tip = ui.t("settings.profile.job_title.description"),
 							control = ds.TextField {
 								value = title_draft,
 								name = ui.t("settings.profile.job_title.label"),
 								placeholder = ui.t("settings.profile.job_title.placeholder"),
-								w_full = true,
+								w = "$wavex.settings.select",
 								error = title_error,
 								disabled = function(): boolean
 									return not auth.signed_in:get()
@@ -763,9 +753,7 @@ function M.view(): Node
 										return ui.t("settings.profile.email.local"):get()
 									end
 									local o = store.org:get()
-									return if o
-										then ui.t("settings.profile.email.org", { org = o.name }):get()
-										else ui.t("settings.profile.email.sync"):get()
+									return if o then ui.t("settings.profile.email.org", { org = o.name }):get() else ""
 								end,
 								icon = "user-rounded",
 								truncate = true,

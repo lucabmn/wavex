@@ -86,7 +86,6 @@ function M.view(): Node
 				"agents",
 				ds.Settings.Section {
 					title = ui.t("settings.agents.list"),
-					description = ui.t("settings.agents.list_hint"),
 					ui.presence(kind, function(shown: string): Node
 						if shown == "offline" then
 							return ds.Callout { tone = "danger", title = ui.t("agents.offline_title") :: any, body = ui.t("settings.engine.offline") :: any }
@@ -117,7 +116,6 @@ function M.view(): Node
 			),
 			ds.Settings.Section {
 				title = ui.t("settings.agents.setup"),
-				description = ui.t("settings.agents.setup_hint"),
 				ds.Settings.Group {
 					ds.Settings.Row {
 						icon = "plug-circle",

@@ -17,9 +17,7 @@ local light = ui.state("github_list_fixture.light", false)
 local heard = ui.state("github_list_fixture.heard", {} :: { string })
 
 local function hear(what: string)
-	local list = table.clone(heard:peek())
-	table.insert(list, what)
-	heard:set(list)
+	heard:push(what)
 end
 
 local WORDS: { [string]: string } = {

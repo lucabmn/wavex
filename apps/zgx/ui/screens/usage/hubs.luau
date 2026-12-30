@@ -89,7 +89,8 @@ local function head_row(a: usage_hubs.Account): Node
 		if a.fetched
 			then ui.text {
 				function(): string
-					return ui.t("usage.limits.checked", { ago = locale.ago(model.clock:get() - (a.fetched :: number)) }):get()
+					local age = model.clock:get() - (a.fetched :: number)
+					return if age >= limits.OLD then ui.t("usage.limits.checked", { ago = locale.ago(age) }):get() else ""
 				end,
 				literal = true,
 				shrink = 0,
@@ -285,7 +286,9 @@ local function line_of(hub: usage_hubs.Hub): () -> string
 			return ui.t("usage.hubs.reading"):get()
 		end
 		local n = ui.t("usage.limits.accounts", { n = #hub.accounts }):get()
-		return if read then ui.t("usage.hubs.line", { accounts = n, ago = read }):get() else n
+		-- When it was read, once that is old.
+		local old = hub.fetched ~= nil and now - (hub.fetched :: number) >= limits.OLD
+		return if read and old then ui.t("usage.hubs.line", { accounts = n, ago = read }):get() else n
 	end
 end
 

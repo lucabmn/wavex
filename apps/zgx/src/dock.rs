@@ -1462,7 +1462,6 @@ pub(crate) mod tests {
         let pin = "role:switch \"Pin the dock to the primary display\"";
         let mut app = settings_made(true);
         assert!(app.find(switch).is_some(), "{}", app.tree());
-        assert!(app.texts().iter().any(|t| t.starts_with("Show progress and questions in a floating sidebar")), "{:?}", app.texts());
         assert!(!asked_of_the_host(&app).iter().any(|call| call == "dock.set"));
         assert!(app.find(pin).is_some(), "{}", app.tree());
         app.click(pin);

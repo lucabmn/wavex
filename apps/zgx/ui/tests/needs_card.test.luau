@@ -289,3 +289,17 @@ test("a plan a subagent made is approved, changed or rejected from Needs you", f
 	app:frames(30)
 	expect(answered(app)).to_contain("t-report:p9:deny:Only the summary")
 end)
+
+test("Needs you: a chat with nothing to answer here is one line, 44 high, with Open chat at its end", function()
+	local app = needs_page()
+	local card = 'role:group "Ship the release"'
+	expect(app:has(`{card} >> role:button "Open chat"`)).to_be(true)
+	-- Where the card answers in place, the name is the way to the chat, and no second button says so.
+	expect(app:has('role:group "Fix the lint warnings" >> role:button "Open chat"')).to_be(false)
+	local line = string.match(app:tree(card), "[^\n]+") or ""
+	expect(tonumber(line:match(" %-?[%d.]+,%-?[%d.]+ [%d.]+x([%d.]+)"))).to_be(44)
+	app:click(`{card} >> role:button "Open chat"`)
+	app:frames(30)
+	expect(app:has(card)).to_be(false)
+	expect(app:error()).to_be(nil)
+end)

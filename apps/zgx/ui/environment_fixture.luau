@@ -1,6 +1,6 @@
 -- A project's worktree environment and a chat's preparation line, made-up data only.
 -- Commands: `environment.open`, `environment.open_empty`, `environment.open_unread`,
--- `environment.preparing`,
+-- `environment.open_offline`, `environment.preparing`,
 -- `environment.unfolded`, `environment.failed`, `environment.ready`, `environment.old_device`,
 -- `theme_light`. Every write is only heard (`environment_fixture.heard`); nothing reaches an engine.
 
@@ -14,7 +14,7 @@ local Line = require("@app/screens/chat/environment")
 local heard = ui.state("environment_fixture.heard", {} :: { string })
 local saved = ui.state("environment_fixture.saved", nil :: any)
 local width = ui.state("environment_fixture.width", 0)
--- full | empty | unread
+-- full | empty | unread | offline
 local kept = ui.state("environment_fixture.kept", "full")
 
 local function hear(what: string)
@@ -65,6 +65,8 @@ local SUGGESTED = {
 	local k = kept:peek()
 	if k == "unread" then
 		return settled(nil, { message = "unsupported" })
+	elseif k == "offline" then
+		return settled(nil, { message = "offline" })
 	end
 	return settled(if k == "empty" then { copy = {}, startup = {}, waitForReady = true, timeoutSeconds = 300 } else KEPT)
 end
@@ -112,6 +114,7 @@ local function line(state: string?, failed: boolean?)
 end
 
 ui.command { id = "theme_light", title = "Light theme", run = function()
+	ui.theme.follow_system(false)
 	ui.theme.current:set("wavex-light")
 end }
 ui.command { id = "environment.open", title = "Open the environment", run = function()
@@ -124,6 +127,10 @@ ui.command { id = "environment.open_empty", title = "Open an environment not set
 end }
 ui.command { id = "environment.open_unread", title = "Open an environment that can't be read", run = function()
 	kept:set("unread")
+	Environment.open(CONTEXT :: any)
+end }
+ui.command { id = "environment.open_offline", title = "Open an environment whose computer is offline", run = function()
+	kept:set("offline")
 	Environment.open(CONTEXT :: any)
 end }
 ui.command { id = "environment.preparing", title = "Preparing", run = function()

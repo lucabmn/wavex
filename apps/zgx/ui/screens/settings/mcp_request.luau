@@ -14,6 +14,8 @@ export type Fact = {
 	value: string,
 	-- A command or an address: set in the fixed-width face, whole, wrapping.
 	mono: boolean?,
+	-- Said in place of the key's own label: the kind of server, for its command or address.
+	label: string?,
 }
 
 local function preset_of(id: string?): mcp.Preset?
@@ -128,9 +130,9 @@ end
 -- All that is known of what the request would do, in the order it is shown. Values of a server's environment and headers are never read here: only their names.
 function M.facts(r: mcp.Request, review: any?): { Fact }
 	local out: { Fact } = {}
-	local function add(key: string, value: string?, mono: boolean?)
+	local function add(key: string, value: string?, mono: boolean?, label: string?)
 		if value and value ~= "" then
-			table.insert(out, { key = key, value = value, mono = mono })
+			table.insert(out, { key = key, value = value, mono = mono, label = label })
 		end
 	end
 	add("computer", M.shown(M.computer()))
@@ -138,7 +140,6 @@ function M.facts(r: mcp.Request, review: any?): { Fact }
 	local command: string? = nil
 	local args: { string }? = nil
 	local url: string? = nil
-	local preset: string? = nil
 	local account: string? = nil
 	local envs: { string }? = nil
 	local headers: { string } = {}
@@ -150,7 +151,6 @@ function M.facts(r: mcp.Request, review: any?): { Fact }
 		elseif r.url and r.url ~= "" then
 			transport, url = "http", r.url
 		elseif r.preset then
-			preset = if p then p.name else r.preset
 			if p then
 				transport, url = p.transport, p.url
 				if p.headerName and p.headerName ~= "" then
@@ -162,26 +162,24 @@ function M.facts(r: mcp.Request, review: any?): { Fact }
 		local s = if review then review.server else server_of(r.server)
 		if s then
 			transport, command, args, url = s.transport, s.command, s.args, s.url
-			local p = if review then nil else preset_of(s.preset)
-			preset = if p then p.name else s.preset
 			account = s.accountLabel
 			envs = s.envKeys
 			headers = s.headerKeys or {}
 		end
 	end
-	add("kind", kind_of(transport))
+	-- The kind of server names the line of its command or address ("Local command", "Remote server (HTTP)"): no line of its own.
+	local kind = kind_of(transport)
 	-- All but the computer's name and the kind may be an agent's words: each is shown with what would hide or turn it written out.
 	if M.withheld({ command = command, args = args, url = url }) then
-		add(if command then "command" else "address", ui.t("agents.requests.review.private"):get())
+		add(if command then "command" else "address", ui.t("agents.requests.review.private"):get(), nil, kind)
 	elseif command and command ~= "" then
-		add("command", M.command_line(command, args), true)
+		add("command", M.command_line(command, args), true, kind)
 	elseif url then
-		add("address", M.shown(url), true)
+		add("address", M.shown(url), true, kind)
 	elseif r.action == "add" and r.preset then
 		-- A preset this computer doesn't know: the engine refuses it, and nothing is reached.
 		add("address", ui.t("settings.mcp.requests.facts.unknown_preset", { preset = M.shown(r.preset) }):get())
 	end
-	add("preset", if preset then M.shown(preset) else nil)
 	add("account", if account then M.shown(account) else nil)
 	local function names(list: { string }): string
 		local shown: { string } = {}
@@ -296,7 +294,7 @@ function M.Facts(props: { now: State<mcp.Request> }): Node
 		ui.each(facts :: any, function(_f: Fact, _i: number, fact: State<Fact>): Node
 			local f = fact:peek()
 			return line(
-				ui.t(`settings.mcp.requests.facts.{f.key}`),
+				if f.label then f.label else ui.t(`settings.mcp.requests.facts.{f.key}`),
 				ds.Text {
 					function(): string
 						return fact:get().value

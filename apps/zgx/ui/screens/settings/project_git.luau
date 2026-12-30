@@ -263,9 +263,12 @@ local function contents(): Node
 								caption(function(): string
 									local s = status:get()
 									if not s then return "" end
-									local summary = { s.branch, string.sub(s.head, 1, 8), word(if s.dirty then "dirty" else "clean") }
+									-- Only what differs from a clean, even branch.
+									local summary = { s.branch, string.sub(s.head, 1, 8) }
+									if s.dirty then table.insert(summary, word("dirty")) end
 									if s.tracking then
-										table.insert(summary, word("counts", { ahead = s.ahead, behind = s.behind }))
+										if s.ahead > 0 then table.insert(summary, word("ahead", { n = s.ahead })) end
+										if s.behind > 0 then table.insert(summary, word("behind", { n = s.behind })) end
 										if s.ahead > 0 and s.behind > 0 then table.insert(summary, word("diverged")) end
 									end
 									return table.concat(summary, " · ")
@@ -371,9 +374,25 @@ local function contents(): Node
 		ui.show(function(): boolean return #devices:get() < 2 end, function(): Node
 			return caption(function(): string return word("pair_first") end)
 		end),
-		if compact then ds.Button {
-			function(): string return word(if advanced:get() then "hide_options" else "more_options") end,
-			size = "sm", tone = "ghost", on_click = function() advanced:set(not advanced:peek()) end,
+		-- A quiet line, not a second main action: the arrow says it unfolds.
+		if compact then ui.button {
+			self = "start",
+			gap = "$space.1",
+			items = "center",
+			py = "$space.1",
+			bg = "#00000000",
+			hover = { bg = "#00000000", opacity = 0.8 },
+			active = { bg = "#00000000" },
+			rounded = "$radius.sm",
+			cursor = "pointer",
+			expanded = advanced,
+			label = function(): string return word(if advanced:get() then "hide_options" else "more_options") end,
+			on_click = function() advanced:set(not advanced:peek()) end,
+			ui.div {
+				color = "$text.secondary",
+				ds.Icon { name = function(): any return if advanced:get() then "alt-arrow-down" else "alt-arrow-right" end, size = 14 },
+			},
+			ds.Text { function(): string return word(if advanced:get() then "hide_options" else "more_options") end, style = "caption", tone = "secondary" },
 		} else nil,
 	}
 end
@@ -386,7 +405,7 @@ function M.dialog(sidebar: boolean?): Node
 			local p = source:get()
 			return word("title") .. (if p then " · " .. p.name else "")
 		end,
-		body = ui.t(if sidebar then "settings.projects.git.share_intro" else "settings.projects.git.intro"),
+		body = if sidebar then nil else ui.t("settings.projects.git.intro"),
 		cancel = ui.t("settings.projects.git.done"),
 		build = contents,
 	}

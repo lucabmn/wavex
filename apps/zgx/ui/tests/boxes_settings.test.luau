@@ -52,7 +52,8 @@ end)
 test("boxes: Settings says why this computer can't, and then offers no sizes", function()
 	local app = page("unavailable")
 	expect(says(app, "Turn on virtualization")).to_be(true)
-	expect(says(app, "For each new Box.")).to_be(false)
+	-- No sizes to choose.
+	expect(says(app, "Stop when idle")).to_be(false)
 	expect(says(app, "Cubicle")).to_be(true)
 end)
 
@@ -128,9 +129,8 @@ test("boxes: env files are named, and logins stay here until the person says oth
 		expect(says(app, name)).to_be(true)
 	end
 	expect(app:state("settings_boxes_carryLoginsToCubicle")).to_be(false)
-	expect(says(app, "To Cubicle only with the switch below.")).to_be(true)
 	expect(app:has('role:switch "Bring logins and env files to Cubicle"')).to_be(true)
-	expect(says(app, "Agent logins, your Git sign-in and env files are then on a machine at Cubicle, where everyone in your organization with write access can read them.")).to_be(true)
+	expect(says(app, "Readable at Cubicle by your org's members with write access.")).to_be(true)
 end)
 
 test("boxes: a token goes in once and is never shown again", function()

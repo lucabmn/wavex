@@ -238,8 +238,7 @@ M.Merge = ui.component(function(props: Props): Node
 			if auto and props.on_auto and (auto == "on" or props.blocked() ~= nil) then
 				table.insert(extra, row {
 					label = if auto == "on" then say("auto_off") else say("auto_on"),
-					description = if auto == "on" then say("auto_off_body") else say("auto_on_body", { method = label_of(props.method:peek()) }),
-					run = function()
+										run = function()
 						(props.on_auto :: any)(auto ~= "on", props.method:peek())
 					end,
 				})

@@ -261,6 +261,12 @@ local function open_versions(s: skill_sync.Skill)
 end
 M.open_versions = open_versions
 
+-- Whether this computer syncs its skills: off, the rows say nothing of sync.
+local function syncing(): boolean
+	local s = M.status:get()
+	return s ~= nil and s.enabled == true
+end
+
 local function skill_row(_s: skill_sync.Skill, _i: number, now: State<skill_sync.Skill>): Node
 	local key = now:peek().key
 	local menu_open = ui.use_state(false)
@@ -310,25 +316,38 @@ local function skill_row(_s: skill_sync.Skill, _i: number, now: State<skill_sync
 		label = function(): string
 			return skill().name
 		end,
+		-- A second line only for a problem, and then its reason; with sync off, no sync states at all.
 		description = function(): string
 			local s = skill()
-			local why = if s.state == "error" then nil else M.detail(s)
-			local changed = where_when("changed", s.changedAt, s.changedOn)
-			if why and changed ~= "" then
-				return `{why} · {changed}`
+			if not syncing() or s.state == "error" then
+				return ""
 			end
-			return why or changed
+			return M.detail(s) or ""
 		end,
 		-- A failure's own sentence wraps under the row, never cut short.
 		detail = function(): string?
 			local s = skill()
-			return if s.state == "error" then M.detail(s) else nil
+			return if syncing() and s.state == "error" then M.detail(s) else nil
 		end,
 		truncate = true,
 		control = ui.row {
-			gap = "$space.2",
+			gap = "$space.3",
 			items = "center",
-			StateMark(skill),
+			-- Where and when it last changed, quiet on the right.
+			ui.text {
+				function(): string
+					local s = skill()
+					return where_when("changed", s.changedAt, s.changedOn)
+				end,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.tertiary",
+				literal = true,
+			},
+			-- Synced is the usual state: only the others are said.
+			ui.show(function(): boolean
+				return syncing() and skill().state ~= "synced"
+			end, StateMark(skill)),
 			menu,
 		},
 	}
@@ -442,8 +461,6 @@ function M.summary(s: skill_sync.Status?, broken: string, busy: string): { icon:
 	local last = if type(s.lastSyncAt) == "number" then word("status.last", { ago = ago(s.lastSyncAt) }) else word("status.never")
 	if broken ~= "" then
 		return { icon = "danger-triangle", label = word("status.unreachable"), description = broken }
-	elseif not s.enabled then
-		return { icon = "minus", label = word("status.off"), description = word("status.off_hint") }
 	elseif busy == "syncNow" then
 		return { icon = "refresh", label = word("status.syncing"), description = last }
 	end
@@ -481,7 +498,7 @@ local function sync_group(): Node
 	return ds.Settings.Group {
 		search.anchor("skills-sync", ds.Settings.Row {
 			label = ui.t("settings.skills.sync.label"),
-			description = ui.t("settings.skills.sync.description"),
+			tip = ui.t("settings.skills.sync.description"),
 			control = ds.Switch {
 				value = on,
 				label = ui.t("settings.skills.sync.label"),
@@ -500,21 +517,22 @@ local function sync_group(): Node
 			id = "skills-status",
 			w_full = true,
 			live = "polite",
-			ds.Settings.Row {
+			-- Off, the switch above says it all: no status, nothing to sync now.
+			ui.show(function(): boolean
+				local s = M.status:get()
+				return not (s and not s.enabled and failure:get() == "")
+			end, ds.Settings.Row {
 				label = function(): string
 					return summary().label
 				end,
 				description = function(): string
 					return summary().description
 				end,
+				-- The glyph alone, as the rows' icons are: no tile behind it.
 				lead = ui.row {
-					w = 28,
-					h = 28,
 					shrink = 0,
 					items = "center",
 					justify = "center",
-					rounded = "$radius.lg",
-					bg = "$wavex.secondary.bg",
 					color = function(): string
 						return if summary().icon == "danger-triangle" then "$wavex.tone.danger.ink" else "$text.secondary"
 					end,
@@ -543,7 +561,7 @@ local function sync_group(): Node
 						end
 					end,
 				},
-			},
+			}),
 		},
 	}
 end
@@ -716,7 +734,6 @@ function M.view(): Node
 		items = "center",
 		ds.Settings.Page {
 			title = ui.t("settings.skills.title"),
-			description = ui.t("settings.skills.description"),
 			ui.presence(kind, function(shown: string): Node
 				if shown == "loading" then
 					return ui.column {

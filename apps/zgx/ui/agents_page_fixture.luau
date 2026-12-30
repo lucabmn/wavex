@@ -1134,6 +1134,10 @@ for _, open in { { "theo", "chat" }, { "theo", "tasks" }, { "theo", "routines" }
 		end,
 	}
 end
+-- Scout's routines on its own page, for pictures of the team's agents (`agents_page.team`, then `agents_page.routines`).
+ui.command { id = "agents_page.nav_scout_routines", title = "agents_page.nav_scout_routines", run = function()
+	route.agent("scout", "routines")
+end }
 for name, go in { office = route.office, tasks = route.tasks, routines = route.routines, devices = route.devices, needs = route.needs_you } :: { [string]: () -> () } do
 	ui.command {
 		id = `agents_page.nav_page_{name}`,
