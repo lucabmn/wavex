@@ -59,6 +59,11 @@ pub mod methods {
     pub const RELAY_COMMAND: &str = "RelayCommand";
     pub const RETRY_DELIVERY: &str = "RetryDelivery";
     pub const FORK_SIDE_CHAT: &str = "ForkSideChat";
+
+    // Person-only edits to sent chat messages, on the chat host.
+    pub const PLAN_CHAT_REWIND: &str = "PlanChatRewind";
+    pub const REWIND_CHAT: &str = "RewindChat";
+    pub const UNDO_CHAT_REWIND: &str = "UndoChatRewind";
     pub const WATCH_DOC_MESSAGES: &str = "WatchDocMessages";
     pub const FOCUS_CHAT: &str = "FocusChat";
     pub const SET_VIEWPORT_FOCUS: &str = "SetViewportFocus";

@@ -460,6 +460,7 @@ impl Default for SidecarUploadSlot {
 }
 
 struct DocHostInner {
+    rewinds: Arc<crate::rewind::Store>,
     store: Arc<DocsStore>,
     config: DocHostConfig,
     sessions: Mutex<Option<SessionsEngine>>,
@@ -653,7 +654,23 @@ enum QueueSend {
 const ATTACHMENT_ONLY_PROMPT: &str = "See the attached image(s).";
 const ATTACHMENT_PROMPT_HEADER: &str = "Attached images (local files — open them to view):";
 
-fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
+pub(crate) fn previous_attachments(entry: &SessionMessageEntry) -> Vec<String> {
+    let mut files = vec![];
+    for part in &entry.parts {
+        match part {
+            MessagePart::Image { path,.. } => files.push(path.clone()),
+            MessagePart::Text { text,.. } => {
+                if let Some((_,tail)) = text.rsplit_once(ATTACHMENT_PROMPT_HEADER) {
+                    files.extend(tail.lines().filter_map(|line| line.strip_prefix("- ")).map(String::from));
+                }
+            }
+            _ => {}
+        }
+    }
+    files
+}
+
+pub(crate) fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
     if attachments.is_empty() {
         return text.to_string();
     }
@@ -760,8 +777,8 @@ pub struct ChatDocHandle {
     transcript_history: Arc<Mutex<crate::transcript_history::TranscriptHistory>>,
     queue_tx: watch::Sender<Vec<QueuedMessage>>,
     changes: watch::Receiver<u64>,
-    drain_lock: tokio::sync::Mutex<()>,
-    command_drain_lock: tokio::sync::Mutex<()>,
+    pub(crate) drain_lock: tokio::sync::Mutex<()>,
+    pub(crate) command_drain_lock: tokio::sync::Mutex<()>,
     steered_rows: Mutex<Vec<String>>,
     held_sends: Mutex<HashMap<String, wavex_proto::RunRequest>>,
     stopped_by: Mutex<Option<String>>,
@@ -1376,6 +1393,7 @@ impl DocHost {
     pub fn new(store: Arc<DocsStore>, config: DocHostConfig) -> Self {
         let host = Self {
             inner: Arc::new(DocHostInner {
+                rewinds: Arc::new(crate::rewind::Store::new(store.path().with_file_name("rewind"))),
                 store,
                 config,
                 sessions: Mutex::new(None),
@@ -4216,6 +4234,21 @@ impl DocHost {
     }
 
     // Only the host needs the stopped IDs. Keep them beside this profile's docs store.
+    pub(crate) fn rewinds(&self) -> &Arc<crate::rewind::Store> {
+        &self.inner.rewinds
+    }
+
+    pub(crate) fn hold_rewind_queue(&self, handle: &ChatDocHandle, queued: &[String]) -> Result<(),EngineError> {
+        let mut stopped = lock(&handle.stopped_rows);
+        stopped.extend(queued.iter().cloned());
+        stopped.extend(handle.doc.read_queue()?.into_iter().map(|q| q.id));
+        self.save_stopped_rows(&handle.chat_id,&stopped)?;
+        drop(stopped);
+        lock(&handle.held_sends).clear();
+        handle.publish_queue();
+        Ok(())
+    }
+
     fn stopped_rows_path(&self, chat_id: &str) -> std::path::PathBuf {
         self.inner.store.path().with_file_name("stopped-queues")
             .join(format!("{:x}.json", Sha256::digest(chat_id.as_bytes())))
@@ -5064,6 +5097,7 @@ impl DocHost {
         chat_id: &str,
         message_id: &str,
         text: &str,
+        generation: u64,
     ) -> Result<bool, EngineError> {
         let Some(_dispatch) = self.dispatch_guard() else {
             return Ok(false);
@@ -5077,6 +5111,9 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        if self.rewinds().generation(chat_id) != generation {
+            return Err(EngineError::Other("The chat was rewound".into()));
+        }
         if sessions.turn_in_flight(chat_id) {
             return Ok(false);
         }
@@ -6277,7 +6314,13 @@ impl DocHost {
             let messages = handle.doc.read_entries_shared().unwrap_or_default();
             let current_turn_id = messages.last().map(|m| m.id.clone());
             let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
-            let disposition = evaluate_command(
+            // An offline device can still be replying to a prompt that
+            // was cut away. Its independent sends remain valid.
+            let removed_turn = matches!(entry.payload, SessionCommandPayload::Interrupt {} | SessionCommandPayload::RespondInput { .. })
+                && handle.doc.rewind_id().is_some()
+                && entry.based_on.as_ref().and_then(|b| b.turn_id.as_deref())
+                    .is_some_and(|id| !turn_is_past(id));
+            let disposition = if removed_turn { CommandDisposition::Superseded } else { evaluate_command(
                 &entry,
                 &EvaluationContext {
                     is_processed: &is_processed,
@@ -6286,7 +6329,7 @@ impl DocHost {
                     current_turn_id: current_turn_id.as_deref(),
                     turn_is_past: &turn_is_past,
                 },
-            );
+            ) };
             if matches!(disposition, CommandDisposition::Execute) {
                 let missing = self.missing_attachments(&entry);
                 if !missing.is_empty() {

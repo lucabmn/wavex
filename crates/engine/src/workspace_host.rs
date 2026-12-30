@@ -1374,6 +1374,10 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_chat_checkout(chat_id, checkout_id))?)
     }
 
+    pub(crate) fn persist_registry(&self) -> Result<(), EngineError> {
+        self.inner.persist(false).map(|_| ())
+    }
+
     pub fn flush(&self) {
         self.inner.save_compacted();
     }

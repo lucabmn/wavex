@@ -62,6 +62,7 @@ pub mod capabilities {
 
     /// Device-hosted pull request care and agent reviews.
     pub const PR_CARE_V1: &str = "pr-care-v1";
+    pub const CHAT_REWIND_V1: &str = "chat-rewind-v1";
 
     #[test]
     fn current_advertises_pr_care() {
@@ -87,6 +88,7 @@ pub mod capabilities {
         AGENTS_V1,
         ROUTINES_V1,
         PR_CARE_V1,
+        CHAT_REWIND_V1,
         AGENT_REQUESTS_V1,
         INTEGRATIONS_V1,
         VOICE_TARGET_V1,
@@ -199,6 +201,7 @@ mod tests {
                     "agents-v1",
                     "routines-v1",
                     "pr-care-v1",
+                    "chat-rewind-v1",
                     "agent-requests-v1",
                     "integrations-v1",
                     "voice-target-v1",

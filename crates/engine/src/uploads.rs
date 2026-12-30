@@ -1187,7 +1187,7 @@ fn same_generated_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(unix)]
-fn open_generated_file(
+pub(crate) fn open_generated_file(
     root: &Path,
     relative: &Path,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
@@ -1224,7 +1224,7 @@ fn open_generated_file(
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_generated_file(
+pub(crate) fn open_generated_file(
     root: &Path,
     relative: &Path,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
@@ -1232,7 +1232,7 @@ fn open_generated_file(
 }
 
 #[cfg(windows)]
-fn open_generated_file(
+pub(crate) fn open_generated_file(
     root: &Path,
     relative: &Path,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {

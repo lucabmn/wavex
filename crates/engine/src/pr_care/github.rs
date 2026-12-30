@@ -380,6 +380,7 @@ impl Service {
     }
 
     async fn wake(&self, id: &str) {
+        let generation = self.docs.rewinds().generation(id);
         if self.sessions.turn_in_flight(id) { return }
         let at = now();
         let candidate = {
@@ -404,7 +405,7 @@ impl Service {
             Ok((events,last))
         }) else { return };
         let message = format!("pr-care-{}",uuid::Uuid::new_v4());
-        if matches!(self.docs.deliver_wake(id,&message,&body).await,Ok(false)) {
+        if matches!(self.docs.deliver_wake(id,&message,&body,generation).await,Ok(false)) {
             let _ = self.care.update(|data| {
                 let l = data.links.get_mut(id).ok_or("No link")?;
                 l.wakes = l.wakes.saturating_sub(1);

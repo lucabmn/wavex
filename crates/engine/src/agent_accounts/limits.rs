@@ -150,6 +150,19 @@ impl AgentAccounts {
         }).cloned().collect()
     }
 
+    pub(crate) fn hold_after_rewind(&self, chat: &str) -> Result<(),String> {
+        if self.limit(chat).is_none() { return Ok(()) }
+        self.change_limits(Some(chat), |data| {
+            if let Some(row) = data.pending.get_mut(chat) {
+                row.token = super::new_id();
+                row.message.clear();
+                row.view.state = LimitState::Asking;
+                row.view.wait_until = None;
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn cancel_limit(&self, chat: &str) {
         if self.limit(chat).is_some() && self.change_limits(Some(chat), |data| {
             data.pending.remove(chat);

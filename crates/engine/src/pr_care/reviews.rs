@@ -396,7 +396,7 @@ impl Service {
         let _ = self.workspace.rename_chat(chat,string(row,"title"));
         self.care.lock().active.insert(chat.into(),scope);
         if !self.care.running(id) { return Err("Review cancelled".into()) }
-        if !self.docs.deliver_wake(chat,&uuid(),&prompt).await.map_err(|e| e.to_string())? {
+        if !self.docs.deliver_wake(chat,&uuid(),&prompt,self.docs.rewinds().generation(chat)).await.map_err(|e| e.to_string())? {
             return Err("Could not start the reviewing chat".into());
         }
         while self.sessions.turn_in_flight(chat) {

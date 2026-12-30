@@ -721,6 +721,7 @@ impl Supervisor {
 
     fn deliver(&self, parent: &str, kind: WakeKind, tasks: Vec<DelegatedTask>, held: Vec<DelegatedTask>) {
         lock(&self.tasks.inner.waking).insert(parent.to_owned());
+        let generation = self.doc_host.rewinds().generation(parent);
         let message_id = format!("delegated-{}", uuid::Uuid::new_v4());
         let told: HashSet<&str> = tasks.iter().map(|t| t.task_id.as_str()).collect();
         let open: Vec<&DelegatedTask> = held
@@ -755,7 +756,7 @@ impl Supervisor {
         let this = self.clone();
         let parent = parent.to_owned();
         self.doc_host.spawn_worker(async move {
-            let sent = this.doc_host.deliver_wake(&parent, &message_id, &text).await;
+            let sent = this.doc_host.deliver_wake(&parent, &message_id, &text, generation).await;
             let sent = match sent {
                 Ok(true) => true,
                 Ok(false) => {

@@ -228,6 +228,20 @@ impl Care {
         Ok(result)
     }
 
+    pub(crate) fn rewind(&self, id: &str) -> Result<()> {
+        if !self.lock().data.links.contains_key(id) { return Ok(()) }
+        self.update(|data| {
+            if let Some(link) = data.links.get_mut(id) {
+                link.pending.clear();
+                link.wakes = 0;
+                link.first_failure = None;
+                link.catch_up = false;
+                link.since = now();
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn input(&self, id: &str, prompt: &str) -> Option<String> {
         if prompt.is_empty() || automatic(prompt) || wavex_proto::delegation::wake_notice(prompt).is_some() {
             return None;
