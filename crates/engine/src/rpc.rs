@@ -124,6 +124,8 @@ struct SetHarnessUpdatePolicyParams {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct QueueCommandParams {
+    #[serde(default)]
+    restricted_setup: bool,
     chat_id: String,
     command: SessionCommandPayload,
     #[serde(default)]
@@ -147,6 +149,8 @@ struct TakeProjectActionSetupParams {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct QueueMessageParams {
+    #[serde(default)]
+    restricted_setup: bool,
     chat_id: String,
     text: String,
     #[serde(default)]
@@ -3611,9 +3615,26 @@ impl EngineRpc {
     }
 }
 
+impl EngineRpc {
+    fn require_personal_owner(&self) -> Result<(), RpcError> {
+        let owner = match wavex_rpc::caller() {
+            wavex_rpc::Caller::Local => true,
+            wavex_rpc::Caller::Peer { runner: false, user: Some(user), .. } => user == self.workspace.owner(),
+            _ => false,
+        };
+        if !owner || self.workspace.team_device().is_some() || wavex_proto::team::is_team_owner(self.workspace.owner()) {
+            return Err(RpcError::Failed("Only the owner can do this on a personal device".into()));
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl RpcService for EngineRpc {
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        if params.is_array() {
+            return Err(RpcError::BadParams("Use named parameters".into()));
+        }
         // On a team's device, another device is answered a short list.
         box_gate(&wavex_rpc::caller(),method,&params)?;
         self.peer_gate(method, &params)?;
@@ -3646,16 +3667,9 @@ impl RpcService for EngineRpc {
         // Check before routing. A forwarded tool call can arrive as a peer.
         if environment::handles(method)
             || matches!(method, methods::CHECK_ROUTINE_TRIGGER | methods::WATCH_ROUTINE_RUNS | methods::LIST_ROUTINE_RUNS)
-            || (method == methods::SAVE_ROUTINE && params["routine"]["trigger"]["from"] == "anyone")
+            || (method == methods::SAVE_ROUTINE && routines::public_trigger(&params)?)
         {
-            let owner = match wavex_rpc::caller() {
-                wavex_rpc::Caller::Local => true,
-                wavex_rpc::Caller::Peer { runner: false, user: Some(user), .. } => user == self.workspace.owner(),
-                _ => false,
-            };
-            if !owner || self.workspace.team_device().is_some() {
-                return Err(RpcError::Failed("Only the owner can do this on a personal device".into()));
-            }
+            self.require_personal_owner()?;
         }
         if method == methods::SHARE_USAGE_HUB
             || (method == methods::ADD_USAGE_HUB && !params["viaDeviceId"].is_null())
@@ -4178,13 +4192,16 @@ impl RpcService for EngineRpc {
                 let mut p: QueueCommandParams = parse_params(params)?;
                 if wavex_rpc::caller().is_person() {
                     self.workspace.person_wrote(&p.chat_id);
+                    if matches!(&p.command, SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }) {
+                        self.sessions.clear_limit(&p.chat_id);
+                    }
                     if let Some(care) = self.sessions.care() {
                         care.command(&p.chat_id, &mut p.command);
                     }
                 }
                 let command_id = self
                     .doc_host
-                    .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
+                    .queue_command_as(&p.chat_id, p.command, p.transfers, p.restricted_setup)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
             }
@@ -4547,6 +4564,7 @@ impl RpcService for EngineRpc {
                         p.transfers,
                         p.config,
                         wavex_rpc::caller().is_person(),
+                        p.restricted_setup,
                     )
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "id": id }))

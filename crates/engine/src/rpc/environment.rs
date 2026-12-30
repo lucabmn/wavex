@@ -87,7 +87,7 @@ async fn environment_owner_and_personal_device_only() {
     core.workspace.create_space(other,"peer","repo",None,false).unwrap();
     assert_eq!(rpc.routed_environment(methods::GET_PROJECT_ENVIRONMENT,json!({"spaceId":other}))["targetDeviceId"],"peer");
     assert_eq!(json!(worker.envs.get("project"))["copy"],json!([".env"]));
-    let p = json!({"routine":{"trigger":{"from":"anyone"}}});
+    let p = json!({"routine":{"trigger":{"kind":"github","repo":"org/project","events":["comment"],"from":"anyone"}}});
     let result = with_caller(Caller::Agent { chat: None },rpc.handle(methods::SAVE_ROUTINE,p)).await;
     assert!(matches!(result,Err(RpcError::Failed(e)) if e.contains("owner")));
 }
@@ -103,7 +103,7 @@ async fn preparing_keeps_messages_and_blocks_immediate_send() {
     core.workspace.create_chat("pending",Some("project"),Some(here),None,Some(root.clone())).unwrap();
     let worker = core.doc_host.preparation().unwrap();
     worker.envs.set("project",serde_json::from_value(json!({"copy":[".env"]})).unwrap()).unwrap();
-    assert!(worker.plan("pending","request","project",&root,&root).unwrap());
+    assert!(worker.plan("pending","request","project",&root,&root,false).unwrap());
     assert_eq!(worker.envs.view("pending")["state"],"preparing");
     let handle = core.doc_host.open("pending").unwrap();
     let id = core.doc_host.queue_message_with_behavior("pending","Also check this",vec![],false).unwrap();

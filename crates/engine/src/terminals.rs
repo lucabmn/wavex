@@ -713,6 +713,14 @@ impl Terminals {
 fn dispose(session: &Arc<Mutex<LiveTerminal>>, kill: bool) -> bool {
     let mut session = lock(session);
     session.subscribers.clear();
+    #[cfg(unix)]
+    if kill && !session.exited {
+        if let Some(group) = session.master.as_ref().and_then(|m| m.process_group_leader())
+            && group > 1 && group != unsafe { libc::getpgrp() }
+        {
+            unsafe { libc::killpg(group, libc::SIGKILL); }
+        }
+    }
     if kill
         && !session.exited
         && let Err(err) = session.killer.kill()

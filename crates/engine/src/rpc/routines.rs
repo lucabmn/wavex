@@ -75,6 +75,18 @@ struct SaveParams {
     routine: Draft,
 }
 
+pub(super) fn public_trigger(params: &Value) -> Result<bool, RpcError> {
+    let trigger = &params["routine"]["trigger"];
+    if trigger.is_null() { return Ok(false) }
+    let trigger: wavex_proto::GithubTrigger = parse_params(trigger.clone())?;
+    Ok(trigger.from == "anyone")
+}
+
+#[test]
+fn positional_trigger_is_also_public() {
+    assert!(public_trigger(&json!({"routine":{"trigger":["github","org/project",["comment"],null,[],"anyone"]}})).unwrap());
+}
+
 fn of(routines: Vec<Routine>, agent: Option<&str>) -> Vec<Routine> {
     match agent {
         Some(agent) => routines.into_iter().filter(|routine| routine.agent_id == agent).collect(),
@@ -146,6 +158,9 @@ impl EngineRpc {
                     return Err(RpcError::Failed(crate::team_device::TEAM_RUNS_NO_ROUTINES.into()));
                 }
                 let SaveParams { routine: draft } = parse_params(params)?;
+                if draft.trigger.as_ref().is_some_and(|t| t.from == "anyone") {
+                    self.require_personal_owner()?;
+                }
                 let Some(agent) = self.workspace.agent(&draft.agent_id) else {
                     return Err(RpcError::Failed("No such agent: a routine belongs to one".into()));
                 };
@@ -185,8 +200,8 @@ impl EngineRpc {
                 if known.is_none() {
                     return Err(RpcError::Failed("No such routine".into()));
                 }
-                routines.fire_manual(&p.id, |routine| {
-                    crate::routines::deliver(&self.workspace, &self.doc_host, here, routine).map(Some)
+                routines.fire_manual(&p.id, |routine,id| {
+                    crate::routines::deliver(&routines,&self.workspace, &self.doc_host, here, routine,id).map(Some)
                 })
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&json!({ "ok": true }))

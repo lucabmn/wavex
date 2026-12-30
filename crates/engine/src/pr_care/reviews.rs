@@ -95,7 +95,9 @@ impl Scope {
     pub(super) async fn untracked(&mut self, cwd: &str) -> Result<()> {
         let files = git(cwd,&["ls-files","--others","--exclude-standard","-z"]).await?;
         let mut left = 16 * 1024 * 1024;
+        let private = crate::environment::private_files(Path::new(cwd)).map_err(|e| e.to_string())?;
         for file in files.split_terminator('\0') {
+            if crate::environment::excluded(&private, file) { continue }
             let path = Path::new(cwd).join(file);
             let Ok(meta) = tokio::fs::symlink_metadata(&path).await else { continue };
             if !meta.is_file() || meta.len() > left { continue }
@@ -404,6 +406,10 @@ Task
                     r["error"] = json!(outcome.err().unwrap_or_else(|| format!("Reviewer ended without calling {tool}.")));
                     r["state"] = json!("failed");
                 }
+                if auto && let Some(project) = project.as_ref() {
+                    let finished = r.clone();
+                    data.record_review(project,&finished);
+                }
                 Ok(if guide { data.trim_guides() } else { vec![] })
             });
             for old in evicted.unwrap_or_default() { service.remove_reviewer(&old); }
@@ -431,7 +437,11 @@ Task
             Some(t) => t.path(),
             None => git(root,&["rev-parse","--show-toplevel"]).await?,
         };
-        let diff = git(&cwd,&["-c","core.quotePath=false","diff","--src-prefix=a/","--dst-prefix=b/","--no-ext-diff","--no-textconv","--no-renames","-U0",&range,"--"]).await?;
+        let private = crate::environment::private_files(Path::new(&cwd)).map_err(|e| e.to_string())?;
+        let exclude: Vec<_> = private.iter().map(|p| format!(":(exclude,icase,literal){p}")).collect();
+        let mut args = vec!["-c","core.quotePath=false","diff","--src-prefix=a/","--dst-prefix=b/","--no-ext-diff","--no-textconv","--no-renames","-U0",&range,"--"];
+        args.extend(exclude.iter().map(String::as_str));
+        let diff = git(&cwd,&args).await?;
         if diff.len() > 16*1024*1024 { return Err("Diff exceeds the 16 MiB review limit".into()) }
         let previous = self.care.update(|data| {
             let r = data.running_mut(id).ok_or("Cancelled")?;
@@ -493,18 +503,19 @@ Task
         let target = json!({"kind":"pr","repo":link.pr["repo"],"number":link.pr["number"]});
         let key = format!("{}:{}",link.project,target);
         let head = string(&link.pr,"headSha");
-        let cancel = {
+        {
             let state = self.care.lock();
             let data = &state.data;
             let Some(settings) = data.projects.get(&link.project) else { return };
             let mode = string(settings,"auto");
             if mode == "off" || data.reviewed.get(&key).is_some_and(|last| mode=="once" || last==head) { return }
-            data.reviews.iter().find(|r| r["target"]==target && r["state"]=="running" && r["trigger"]=="auto")
-                .map(|r| string(r,"id").to_owned())
-        };
-        if let Some(id) = cancel { let _ = self.cancel(&id).await; }
-        if self.start_review(json!({"target":target,"cwd":chat.cwd,"projectId":link.project}),true).is_ok() {
-            let _ = self.care.update(|data| { data.reviewed.insert(key,head.into()); Ok(()) });
+            if data.reviews.iter().any(|r| r["target"]==target && r["state"]=="running" && r["trigger"]=="auto") { return }
+            if data.review_given_up(&target,head,mode=="once",now()) { return }
+        }
+        let _ = self.start_review(json!({"target":target,"cwd":chat.cwd,"projectId":link.project}),true);
+        let mut state = self.care.lock();
+        if let Some(l) = state.data.links.get_mut(&chat.id) {
+            l.auto_at = now()+300_000;
         }
     }
 }

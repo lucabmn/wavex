@@ -103,6 +103,13 @@ impl EngineRpc {
                 methods::RELAY_COMMAND => Some(&params["entry"]["payload"]),
                 _ => None,
             };
+            if let Some(payload) = payload {
+                if payload.is_array() || (payload["kind"] == "run" && !payload["request"].is_object())
+                    || payload["answers"].as_array().is_some_and(|a| a.iter().any(|v| !v.is_object()))
+                {
+                    return Err(refused("Expected named command fields."));
+                }
+            }
             if let Some(payload) = payload
                 && payload["kind"] == "respondInput"
                 && serde_json::from_value::<Vec<wavex_proto::UserInputAnswer>>(payload["answers"].clone())
@@ -248,6 +255,12 @@ impl EngineRpc {
         }
         let chats = self.workspace.read_chats().unwrap_or_default();
         let calling = chat.as_deref().map(|id| self.calling(id, &chats));
+        if matches!(method, methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE)
+            && !calling.as_ref().is_some_and(|c| c.ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess))
+        {
+            if !params.is_object() { return Err(refused("Expected named parameters.")) }
+            params["restrictedSetup"] = json!(true);
+        }
         let background = self.sessions.async_delegation().enabled();
         let attributed = |target: &str, text: &str| {
             let delegated = background
@@ -369,6 +382,7 @@ impl EngineRpc {
                 let target = params["chatId"].as_str().unwrap_or_default().to_owned();
                 let text = params["text"].as_str().unwrap_or_default();
                 params["text"] = json!(attributed(&target, text));
+                if let Some(object) = params.as_object_mut() { object.remove("config"); }
                 Ok(params)
             }
             _ => {
@@ -471,6 +485,16 @@ mod tests {
 
     fn agent(chat: &str) -> Caller {
         Caller::Agent { chat: Some(chat.into()) }
+    }
+
+    #[tokio::test]
+    async fn positional_answers_and_requests_are_not_named_fields() {
+        let (_dir,core) = core().await;
+        let rpc = core.rpc_service();
+        for command in [json!({"kind":"run","request":[]}), json!({"kind":"respondInput","answers":[["id",["Yes"]]]})] {
+            let p = json!({"chatId":"chat","command":command});
+            assert!(with_caller(agent("chat"),async { rpc.agent_gate(methods::QUEUE_COMMAND,p) }).await.is_err());
+        }
     }
 
     #[tokio::test]

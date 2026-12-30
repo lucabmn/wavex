@@ -1176,6 +1176,7 @@ fn probe_alive(marker: &str) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[cfg(unix)]
 #[ignore = "uses real model quota; select harness and inexpensive model explicitly"]
 async fn restart_durability() {
     if std::env::var_os("RUST_LOG").is_some() {

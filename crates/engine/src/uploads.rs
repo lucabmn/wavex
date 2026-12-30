@@ -1247,8 +1247,19 @@ pub(crate) fn open_beneath(
     relative: &Path,
     create: bool,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
+    open_for_publication(root, relative, create, false)
+}
+
+#[cfg(windows)]
+pub(crate) fn open_for_publication(
+    root: &Path,
+    relative: &Path,
+    create: bool,
+    rename: bool,
+) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -1256,7 +1267,9 @@ pub(crate) fn open_beneath(
     let open_directory = |path: &Path| -> std::io::Result<std::fs::File> {
         let file = std::fs::OpenOptions::new()
             .read(true)
-            .share_mode(FILE_SHARE_READ)
+            // Publishing a staged file requests write access to its directory.
+            // Keep denying delete access so no ancestor can be replaced.
+            .share_mode(if rename { FILE_SHARE_READ | FILE_SHARE_WRITE } else { FILE_SHARE_READ })
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         let metadata = file.metadata()?;

@@ -341,6 +341,11 @@ async fn an_actual_limit_yields_to_the_account_policy() {
     let mut limit = core.agent_accounts.watch_limit("a");
     tokio::time::timeout(Duration::from_secs(10),limit.wait_for(Option::is_some)).await.unwrap().unwrap();
     assert_eq!(view()["spent"]["turns"],1);
+    service.docs.queue_routine("a","tick","scheduled").unwrap();
+    service.docs.queue_routine("a","tick","scheduled").unwrap();
+    let handle = service.docs.open("a").unwrap();
+    assert_eq!(handle.watch_queue().borrow().len(),1);
+    assert!(core.sessions.pending_limit("a"));
     core.sessions.resolve_limit("a","cancel",None).await.unwrap();
 }
 

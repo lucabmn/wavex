@@ -3,20 +3,20 @@ use crate::source_control::ChangeRequestError;
 
 // One connection per repository batch. Never interpolate branch names into the query.
 const FIELDS: &str = r#"
-    number title url state isDraft headRefName baseRefName headRefOid baseRefOid
+    id __typename author { ... on User { id } login } number title url state isDraft headRefName baseRefName headRefOid baseRefOid
     headRepository { nameWithOwner } authorAssociation viewerDidAuthor createdAt
     mergeStateStatus mergeable reviewDecision
-    comments(last:30) { nodes { ...comment } }
-    reviews(last:20) { nodes { id body state submittedAt authorAssociation viewerDidAuthor author { login __typename } } }
-    reviewThreads(last:40) { nodes { isResolved comments(last:5) { nodes {
-        id body createdAt path line authorAssociation viewerDidAuthor author { login __typename }
+    comments(last:30) { pageInfo { startCursor hasPreviousPage } nodes { ...comment } }
+    reviews(last:20) { pageInfo { startCursor hasPreviousPage } nodes { id body state submittedAt authorAssociation viewerDidAuthor author { ... on User { id } login __typename } } }
+    reviewThreads(last:40) { pageInfo { startCursor hasPreviousPage } nodes { id __typename isResolved comments(last:5) { pageInfo { startCursor hasPreviousPage } nodes {
+        id body createdAt path line authorAssociation viewerDidAuthor author { ... on User { id } login __typename }
     } } } }
     commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts(first:100) { nodes {
         ... on CheckRun { name status conclusion detailsUrl }
         ... on StatusContext { context state }
     } } } } } }
 "#;
-const COMMENT: &str = "fragment comment on IssueComment { id body createdAt authorAssociation viewerDidAuthor author { login __typename } }";
+const COMMENT: &str = "fragment comment on IssueComment { id body createdAt authorAssociation viewerDidAuthor author { ... on User { id } login __typename } }";
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Selector {
@@ -48,7 +48,91 @@ pub(crate) async fn query_repository(gh: &GitHubCli, repo: &str, fields: &str, f
     vars["owner"] = json!(owner);
     vars["name"] = json!(name);
     let query = format!("query($owner:String!,$name:String!{types}) {{ repository(owner:$owner,name:$name) {{ {fields} }} }} {fragments} {COMMENT}");
-    gh.graphql_request(&query,vars).await.map(|v| v["data"]["repository"].clone())
+    let mut root = gh.poll_request(&query,vars).await?["data"]["repository"].clone();
+    if root.is_object() {
+        if pages::expand(gh,&mut root).await? {
+            root["incomplete"] = json!(true);
+            if let Some(fields) = root.as_object_mut() {
+                for (key,pr) in fields {
+                    if !key.starts_with('p') || !pr.is_object() { continue }
+                    if let Some(nodes) = pr["nodes"].as_array_mut() {
+                        for node in nodes { node["incomplete"] = json!(true); }
+                    } else { pr["incomplete"] = json!(true); }
+                }
+            }
+        }
+        let writers = permissions(gh,repo).await?;
+        annotate(&mut root,writers.as_ref());
+    }
+    Ok(root)
+}
+
+#[path="pages.rs"]
+mod pages;
+
+type Writers = HashMap<String,bool>;
+
+async fn permissions(gh:&GitHubCli, repo:&str) -> std::result::Result<Option<Writers>,ChangeRequestError> {
+    type Cache = Mutex<HashMap<String,(std::time::Instant,Option<Writers>)>>;
+    static CACHE: std::sync::LazyLock<Cache> = std::sync::LazyLock::new(Default::default);
+    let key = repo.to_ascii_lowercase();
+    if let Some((_,rights)) = CACHE.lock().unwrap().get(&key).filter(|(t,_)| t.elapsed().as_secs()<600) {
+        return Ok(rights.clone());
+    }
+    let (owner,name) = repo.split_once('/').ok_or(ChangeRequestError::UnsupportedRepository)?;
+    let mut cursor = Value::Null;
+    let mut rights = None;
+    for _ in 0..5 {
+        let page = gh.poll_request("query($owner:String!,$name:String!,$cursor:String) {
+            repository(owner:$owner,name:$name) { collaborators(first:100,after:$cursor) {
+            edges { permission node { id } } pageInfo { endCursor hasNextPage } } } }",
+            json!({"owner":owner,"name":name,"cursor":cursor})).await;
+        let page = match page {
+            Err(ChangeRequestError::RateLimited) => return Err(ChangeRequestError::RateLimited),
+            Err(_) => break,
+            Ok(v) => v,
+        };
+        let list = &page["data"]["repository"]["collaborators"];
+        let Some(edges) = list["edges"].as_array() else { break };
+        let map = rights.get_or_insert_with(Writers::new);
+        for edge in edges {
+            if let Some(id) = edge["node"]["id"].as_str() {
+                map.insert(id.into(),matches!(string(edge,"permission"),"ADMIN"|"MAINTAIN"|"WRITE"));
+            }
+        }
+        if list["pageInfo"]["hasNextPage"] != true { break }
+        cursor = list["pageInfo"]["endCursor"].clone();
+    }
+    let mut cache = CACHE.lock().unwrap();
+    cache.retain(|_,(t,_)| t.elapsed().as_secs()<600);
+    cache.insert(key,(std::time::Instant::now(),rights.clone()));
+    Ok(rights)
+}
+
+fn annotate(value: &mut Value, writers: Option<&Writers>) {
+    match value {
+        Value::Array(values) => for v in values { annotate(v,writers) },
+        Value::Object(map) => {
+            for v in map.values_mut() { annotate(v,writers); }
+            if let Some(user) = map.get("actor").or_else(|| map.get("author"))
+                && let Some(writers) = writers
+            {
+                let allowed = writers.get(string(user,"id")).copied().unwrap_or(false);
+                map.insert("mayWrite".into(),json!(allowed));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn known_read_only_member_cannot_wake_even_after_rename() {
+    let mut c = json!({"authorAssociation":"MEMBER","author":{"id":"a","login":"new"}});
+    assert!(trusted(&c));
+    annotate(&mut c,Some(&HashMap::from([("a".into(),false)])));
+    assert!(!trusted(&c));
+    annotate(&mut c,Some(&HashMap::from([("a".into(),true)])));
+    assert!(trusted(&c));
 }
 
 pub(crate) fn nodes(v: &Value) -> impl Iterator<Item=&Value> {
@@ -60,7 +144,7 @@ pub(crate) fn timestamp(v: &Value) -> i64 {
 }
 
 pub(crate) fn trusted(v: &Value) -> bool {
-    matches!(string(v,"authorAssociation"),"OWNER"|"MEMBER"|"COLLABORATOR")
+    v["mayWrite"].as_bool().unwrap_or_else(|| matches!(string(v,"authorAssociation"),"OWNER"|"MEMBER"|"COLLABORATOR"))
 }
 
 fn human(v: &Value) -> bool {
@@ -145,7 +229,7 @@ pub(super) fn ingest(link: &mut Link, defaults: &Value, repo: &str, pr: &Value, 
     if link.own && link.turn_start > 0 && (link.turn_start-1000..=end+1000).contains(&created) {
         link.opened = true;
     }
-    if link.closed() { link.pending.clear(); return }
+    if link.closed() { link.pending.clear(); link.wake_id = None; return }
     let mut fresh = false;
     let catch_up = link.catch_up || (first && link.opened && link.mode(defaults) == "on");
     link.catch_up = false;
@@ -162,6 +246,9 @@ pub(super) fn ingest(link: &mut Link, defaults: &Value, repo: &str, pr: &Value, 
         if link.mode(defaults) != "on" || !link.handled.insert(key) { continue }
         let body = format!("{} {} {} {}\n{}",string(&c["author"],"login"),string(c,"state"),
             string(c,"path"),c["line"],string(c,"body"));
+        let body = if pr["incomplete"] == true {
+            format!("Additional GitHub pages could not be included. Check the PR for remaining events.\n{body}")
+        } else { body };
         link.add(defaults,"reviews",body,at);
         fresh = true;
     }
@@ -208,14 +295,18 @@ async fn logs(gh: &GitHubCli, repo: &str, pr: &Value, link: &Link) -> HashMap<St
     {
         return logs;
     }
+    let mut attempts = 0;
+    let started = std::time::Instant::now();
     for c in nodes(&rollup(pr)["contexts"]).filter(|c| failed(c)) {
         let key = failure_key(pr,c);
         if link.handled.contains(&key) || (!link.catch_up && link.seen.contains(&key)) { continue }
         let url = string(c,"detailsUrl").to_ascii_lowercase();
         let Some(rest) = url.strip_prefix(&format!("https://github.com/{repo}/actions/runs/")) else { continue };
         let Some(id) = rest.split("/job/").nth(1).and_then(|s| s.split('?').next()?.parse::<u64>().ok()) else { continue };
-        if let Some(tail) = gh.job_tail(repo,id).await { logs.insert(key,tail); }
-        if logs.len() >= 4 { break }
+        if attempts >= 4 || gh.polling_paused() { break }
+        attempts += 1;
+        let Some(left) = Duration::from_secs(8).checked_sub(started.elapsed()) else { break };
+        if let Ok(Some(tail)) = tokio::time::timeout(left,gh.job_tail(repo,id)).await { logs.insert(key,tail); }
     }
     logs
 }
@@ -241,15 +332,30 @@ impl Care {
     }
 }
 
+pub(super) fn same_checkout(link: &Link, repo: &str, branch: &str) -> bool {
+    !branch.is_empty() && link.pr["headRef"] == branch && string(&link.pr,"repo").eq_ignore_ascii_case(repo)
+}
+
+pub(super) fn confirm(link: &mut Link, snapshot: &Value) {
+    if !link.pr.is_null() && (link.pr["repo"] != snapshot["repo"] || link.pr["number"] != snapshot["number"]) {
+        *link = Link {
+            catch_up:link.care.as_deref()==Some("on"), care:link.care.take(), reactions:link.reactions.take(),
+            pushed:link.pushed, created:link.created, turn_start:link.turn_start, turn_end:link.turn_end,
+            ..Default::default()
+        };
+    }
+    link.recheck = false;
+}
+
 impl Service {
     async fn lookup(&self, chat: &Chat, link: &Link) -> Result<(String,Selector)> {
-        if let Some(n) = link.pr["number"].as_u64() {
+        if !link.recheck && let Some(n) = link.pr["number"].as_u64() {
             return Ok((string(&link.pr,"repo").into(),Selector::Number(n)));
         }
         let cwd = chat.cwd.as_deref().ok_or("Missing checkout")?;
         let repo = repository(cwd).await?;
         let mut branch = chat.source_context.as_ref().map(|s| s.branch.clone()).or_else(|| chat.branch.clone()).unwrap_or_default();
-        if branch.is_empty() || link.pushed.max(link.created) > link.since {
+        if link.recheck || branch.is_empty() || link.pushed.max(link.created) > link.since {
             branch = git(cwd,&["branch","--show-current"]).await?;
         }
         if branch.is_empty() { return Err("Detached checkout".into()) }
@@ -266,12 +372,66 @@ impl Service {
         });
     }
 
+    pub(super) async fn dispatch_ready(&self) {
+        let ids = {
+            let state = self.care.lock();
+            let data = &state.data;
+            data.links.iter().filter_map(|(id,l)| {
+                let ready = !l.closed() && !l.recheck && l.paused.is_none() && !l.pr.is_null()
+                    && (l.pending.iter().any(|e| !e.context && now()-e.at >= 12_000)
+                        || data.projects.get(&l.project).is_some_and(|p| p["auto"] != "off") && l.own && now() >= l.auto_at);
+                (ready && !state.waking.contains(id) && data.owner(&l.pr).as_ref() == Some(id))
+                    .then(|| (id.clone(),l.clone()))
+            }).collect::<Vec<_>>()
+        };
+        for (id,link) in ids {
+            let Ok(Some(chat)) = self.workspace.chat(&id) else { continue };
+            if chat.archived || chat.device_id != self.workspace.device_id() || chat.child_kind.is_some()
+                || chat.member_id.is_some() || chat.agent_id.is_some() { continue }
+            if link.own && now() >= link.auto_at { self.auto_review(&chat,&link).await }
+            if chat.sleep.is_some() || !self.care.wants_wake(&id)
+                || self.sessions.pending_limit(&id) || self.sessions.settling(&id) || self.sessions.turn_in_flight(&id) { continue }
+            {
+                let mut state = self.care.lock();
+                if state.waking.len() >= 4 || !state.waking.insert(id.clone()) { continue }
+            }
+            let worker = self.clone();
+            self.docs.spawn_worker(async move {
+                let cwd = chat.cwd.as_deref().unwrap_or("");
+                let checkout = tokio::time::timeout(Duration::from_secs(8),async {
+                    let repo = repository(cwd).await?;
+                    let branch = git(cwd,&["branch","--show-current"]).await?;
+                    Ok::<_,String>((repo,branch))
+                }).await;
+                if let Ok(Ok((repo,branch))) = checkout {
+                    if same_checkout(&link,&repo,&branch) {
+                        worker.wake(&id,&link.pr).await;
+                    } else {
+                        let _ = worker.care.update(|data| {
+                            if let Some(l) = data.links.get_mut(&id) && l.pr == link.pr {
+                                l.recheck = true;
+                                l.due = 0;
+                                l.paused = Some("checkoutChanged".into());
+                            }
+                            Ok(())
+                        });
+                    }
+                }
+                else {
+                    worker.delay(&id,Some("checkoutUnavailable"));
+                }
+                worker.care.lock().waking.remove(&id);
+            });
+        }
+    }
+
     pub(super) async fn tick(&self, gh: &GitHubCli) {
         {
             let state = self.care.lock();
             if state.watching.is_empty() && state.data.links.is_empty()
                 && state.data.projects.values().all(|v| v["auto"] == "off") { return }
         }
+        if gh.polling_paused() { return }
         let at = now();
         let mut groups = BTreeMap::<String,BTreeMap<Selector,Vec<Chat>>>::new();
         let Ok(mut chats) = self.workspace.read_chats() else { return };
@@ -285,7 +445,7 @@ impl Service {
             let id = &chat.id;
             if chat.archived || chat.device_id != self.workspace.device_id() || chat.child_kind.is_some()
                 || chat.member_id.is_some() || chat.agent_id.is_some() { continue }
-            let (link,auto,watching,enabled,owner) = {
+            let (link,auto,watching,enabled,_owner) = {
                 let state = self.care.lock();
                 let data = &state.data;
                 let watching = state.watching.contains_key(id);
@@ -297,13 +457,9 @@ impl Service {
                 let enabled = l.mode(&data.defaults) == "on";
                 (l,auto,watching,enabled,owner)
             };
-            if link.closed() { continue }
+            if link.closed() && !link.recheck { continue }
             let fresh = link.due > at && link.due-at <= 900_000;
-            if owner && fresh && !link.pr.is_null() && link.paused.is_none() {
-                if enabled && chat.sleep.is_none() { self.wake(id).await }
-                if auto && link.own && at >= link.auto_at { self.auto_review(&chat,&link).await }
-            }
-            let pushed = link.pr.is_null() && link.pushed.max(link.created) > at-180_000;
+            let pushed = (link.recheck || link.pr.is_null()) && link.pushed.max(link.created) > at-180_000;
             if fresh { continue }
             if !watching && !enabled && !pushed {
                 if !auto { continue }
@@ -315,7 +471,9 @@ impl Service {
                 Err(_) => self.delay(id,None),
             }
         }
+        let mut log_budget = Duration::from_secs(8);
         for (repo,mut group) in groups {
+            if gh.polling_paused() { return }
             if group.keys().any(|key| matches!(key,Selector::Branch(_))) {
                 let cached = self.care.lock().indexes.get(&repo).cloned().unwrap_or_default();
                 if let Some((etag,mut heads)) = gh.open_heads(&repo,&cached.0).await {
@@ -332,6 +490,7 @@ impl Service {
             }
             for keys in group.keys().cloned().collect::<Vec<_>>().chunks(6) {
                 let result = batch(gh,&repo,keys).await;
+                if matches!(result,Err(ChangeRequestError::RateLimited)) { return }
                 for (i,key) in keys.iter().enumerate() {
                     let chats = &group[key];
                     let responses = match &result {
@@ -356,7 +515,9 @@ impl Service {
                         let state = self.care.lock();
                         state.data.owner(&snapshot).and_then(|id| state.data.links.get(&id).cloned())
                     };
-                    let tails = match &previous {
+                    let start = std::time::Instant::now();
+                    let tails = if log_budget.is_zero() { HashMap::new() } else {
+                        tokio::time::timeout(log_budget,async { match &previous {
                         Some(l) => logs(gh,&repo,pr,l).await,
                         None if chats.iter().any(|chat| {
                             let state = self.care.lock();
@@ -364,10 +525,15 @@ impl Service {
                                 || (l.turn_start > 0 && state.data.defaults["default"] == "always"))
                         }) => logs(gh,&repo,pr,&Link { catch_up:true, ..Default::default() }).await,
                         None => HashMap::new(),
+                        }}).await.unwrap_or_default()
                     };
+                    log_budget = log_budget.saturating_sub(start.elapsed());
                     let _ = self.care.update(|data| {
                         for chat in chats {
                             let l = data.links.entry(chat.id.clone()).or_default();
+                            if matches!(key,Selector::Branch(_)) && l.created.max(l.pushed) <= at {
+                                confirm(l,&snapshot);
+                            }
                             l.project = chat.space_id.clone().unwrap_or_default();
                             l.cwd = chat.cwd.clone().unwrap_or_default();
                         }
@@ -386,6 +552,7 @@ impl Service {
                             if l.pr["repo"] == snapshot["repo"] && l.pr["number"] == snapshot["number"]
                                 && Some(id) != owner.as_ref() {
                                 l.pending.clear();
+                                l.wake_id = None;
                             }
                         }
                         Ok(())
@@ -395,45 +562,38 @@ impl Service {
         }
     }
 
-    async fn wake(&self, id: &str) {
+    async fn wake(&self, id: &str, expected: &Value) {
         let generation = self.docs.rewinds().generation(id);
-        if self.sessions.turn_in_flight(id) { return }
         let at = now();
-        let candidate = {
-            let state = self.care.lock();
-            let data = &state.data;
-            let Some(l) = data.links.get(id) else { return };
-            if l.reason(&data.defaults).is_some() || data.owner(&l.pr).as_deref() != Some(id) { return }
-            let Some(first) = l.pending.iter().find(|e| !e.context) else { return };
-            if at - first.at < 12_000 { return }
-            (l.message(false),first.reason.clone())
+        let claim = |data: &mut Data| {
+            let l = data.links.get_mut(id).ok_or("No link")?;
+            if l.recheck || l.pr != *expected || l.mode(&data.defaults) != "on" || l.reason(&data.defaults).is_some() {
+                return Err("Paused".into());
+            }
+            let first = l.pending.iter().find(|e| !e.context).ok_or("Empty")?;
+            if at - first.at < 12_000 { return Err("Settling".into()) }
+            let reason = first.reason.clone();
+            let body = l.message(false).ok_or("Empty")?;
+            if l.wake_id.is_none() || l.wake_count == 0 { l.wake_count = l.batch_size(false); }
+            let message = l.wake_id.get_or_insert_with(|| format!("pr-care-{}",uuid::Uuid::new_v4())).clone();
+            Ok((message,body,reason,l.wake_count))
         };
-        let (Some(body),reason) = candidate else { return };
-        // Claim the batch durably before dispatch. Restore it only on a definite refusal.
-        self.care.lock().waking.insert(id.into());
-        let Ok((events,last)) = self.care.update(|data| {
-            let link = data.links.get_mut(id).ok_or("No link")?;
-            if link.mode(&data.defaults) != "on" || link.reason(&data.defaults).is_some() { return Err("Paused".into()) }
-            let last = link.last.clone();
-            link.wakes += 1;
-            link.last = json!({"at":at,"reason":reason});
-            let (events,rest) = std::mem::take(&mut link.pending).into_iter().partition::<Vec<_>,_>(|e| !e.context);
-            link.pending = rest;
-            Ok((events,last))
-        }) else {
-            self.care.lock().waking.remove(id);
-            return;
-        };
-        let message = format!("pr-care-{}",uuid::Uuid::new_v4());
-        if matches!(self.docs.deliver_wake(id,&message,&body,generation).await,Ok(false)) {
+        let existing = self.care.lock().data.links.get(id).is_some_and(|l| l.wake_id.is_some());
+        let order = if existing { claim(&mut self.care.lock().data) } else { self.care.update(claim) };
+        let Ok((message,body,reason,count)) = order else { return };
+        if matches!(self.docs.deliver_wake(id,&message,&body,generation).await,Ok(true))
+            && self.docs.open(id).is_ok_and(|handle| handle.saved_receipt(&message))
+        {
             let _ = self.care.update(|data| {
                 let l = data.links.get_mut(id).ok_or("No link")?;
-                l.wakes = l.wakes.saturating_sub(1);
-                l.last = last;
-                if l.mode(&data.defaults) == "on" { l.pending.extend(events) }
+                if l.wake_id.as_ref() == Some(&message) {
+                    l.wake_id = None;
+                    l.consume(false,count);
+                    l.wakes += 1;
+                    l.last = json!({"at":at,"reason":reason});
+                }
                 Ok(())
             });
         }
-        self.care.lock().waking.remove(id);
     }
 }

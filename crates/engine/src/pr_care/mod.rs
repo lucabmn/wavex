@@ -73,6 +73,9 @@ struct Link {
     since: i64,
     seen: BTreeSet<String>,
     pending: Vec<Event>,
+    wake_id: Option<String>,
+    wake_count: usize,
+    recheck: bool,
     first_failure: Option<i64>,
     due: i64,
     interval: i64,
@@ -125,10 +128,32 @@ impl Link {
             "context" => true,
             _ => false,
         };
-        if self.pending.len() >= 40 { self.pending.remove(0); }
+        if self.pending.len() >= 500 {
+            if self.pending.len() == 500 {
+                self.pending.push(Event { reason:reason.into(), body:"More events exceeded the local backlog. Check the PR for remaining changes.".into(),
+                    at, context, head:String::new() });
+            }
+            return;
+        }
         self.pending.push(Event {
             reason: reason.into(), body: cap(&body, 3500), at, context,
             head: string(&self.pr,"headSha").to_owned(),
+        });
+    }
+
+    fn batch_size(&self, context: bool) -> usize {
+        let mut size = 0;
+        self.pending.iter().filter(|e| e.context == context).take_while(|e| {
+            size += e.body.chars().count()+e.reason.len()+3;
+            size <= 14_500
+        }).count()
+    }
+
+    fn consume(&mut self, context: bool, mut count: usize) {
+        self.pending.retain(|e| {
+            if e.context != context || count == 0 { return true }
+            count -= 1;
+            false
         });
     }
 
@@ -137,7 +162,11 @@ impl Link {
         let first = events.first()?;
         let repo = string(&self.pr,"repo");
         let number = self.pr["number"].as_u64()?;
-        let data = events.iter().map(|e| format!("{}: {}", e.reason, e.body)).collect::<Vec<_>>().join("\n");
+        let n = if !context && self.wake_id.is_some() && self.wake_count != 0 {
+            self.wake_count.min(events.len())
+        } else { self.batch_size(context) };
+        let mut data = events.iter().take(n).map(|e| format!("{}: {}", e.reason, e.body)).collect::<Vec<_>>().join("\n");
+        if events.len() > n { data.push_str(&format!("\n{} more events follow.",events.len()-n)); }
         let branch = string(&self.pr,"headRef");
         let body = quote(&format!("PR branch: {branch}\n{data}"));
         if context {
@@ -168,6 +197,31 @@ impl Default for Data {
 }
 
 impl Data {
+    fn record_review(&mut self, project: &str, row: &Value) {
+        let head = string(row,"headSha");
+        if row["state"] == "done" && !head.is_empty() {
+            self.reviewed.insert(format!("{project}:{}",row["target"]),head.into());
+        }
+    }
+
+    /// Whether an automatic review of this commit should not start again: the
+    /// person cancelled it, or it failed three times. Without this, a reviewer
+    /// that can't run would be started every few minutes for good.
+    fn review_given_up(&self, target: &Value, head: &str, once: bool, at: i64) -> bool {
+        let mut failed = 0;
+        for r in self.reviews.iter().filter(|r| r["trigger"] == "auto" && r["target"] == *target) {
+            let seen = string(r,"headSha");
+            // One that ended before it knew its commit counts for a day.
+            let same = seen == head || (seen.is_empty() && at-r["startedAt"].as_i64().unwrap_or(0) < 86_400_000);
+            match string(r,"state") {
+                "cancelled" if same || once => return true,
+                "failed" if same => failed += 1,
+                _ => {}
+            }
+        }
+        failed >= 3
+    }
+
     fn runs(&self) -> impl Iterator<Item=&Value> {
         self.reviews.iter().chain(&self.guides)
     }
@@ -212,7 +266,7 @@ impl Care {
         let state = self.lock();
         let data = &state.data;
         state.waking.contains(id) || data.links.get(id).is_some_and(|link| {
-            link.mode(&data.defaults) == "on" && link.reason(&data.defaults).is_none()
+            !link.recheck && link.mode(&data.defaults) == "on" && link.reason(&data.defaults).is_none()
                 && link.pending.iter().any(|e| !e.context) && data.owner(&link.pr).as_deref() == Some(id)
         })
     }
@@ -275,6 +329,7 @@ impl Care {
         self.update(|data| {
             if let Some(link) = data.links.get_mut(id) {
                 link.pending.clear();
+                link.wake_id = None;
                 link.wakes = 0;
                 link.first_failure = None;
                 link.catch_up = false;
@@ -294,7 +349,7 @@ impl Care {
             let Some(link) = data.links.get_mut(id) else { return Ok(None) };
             link.wakes = 0;
             let context = link.message(true);
-            link.pending.retain(|e| !e.context);
+            if context.is_some() { link.consume(true,link.batch_size(true)); }
             Ok(context.map(|s| format!("{prompt}\n\n{s}")))
         }).ok().flatten()
     }
@@ -339,15 +394,9 @@ impl Care {
         let _ = self.update(|data| {
             let l = data.links.entry(id.into()).or_default();
             let at = now();
-            if create || l.closed() {
-                let care = l.care.take();
-                *l = Link {
-                    catch_up: care.as_deref() == Some("on"),
-                    care,
-                    reactions: l.reactions.take(),
-                    ..Default::default()
-                };
-            }
+            // A tool call is only a hint. GitHub must confirm a new PR before
+            // we forget receipts or replenish the wake budget.
+            l.recheck = true;
             if create { l.created = at } else { l.pushed = at }
             l.turn_start = started.unwrap_or(at);
             l.turn_end = 0;
@@ -384,6 +433,14 @@ pub(crate) fn start(root: &Path, sessions: &SessionsEngine, docs: &DocHost, work
         let interrupted: Vec<_> = service.care.lock().data.runs()
             .filter(|r| r["state"] != "running").map(|r| string(r,"chatId").to_owned()).collect();
         for chat in interrupted { service.archive_reviewer(&chat); }
+        let dispatch = service.clone();
+        let host = service.docs.clone();
+        host.spawn_worker(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                dispatch.dispatch_ready().await;
+            }
+        });
         let github = GitHubCli::new();
         loop {
             tokio::time::sleep(Duration::from_secs(3)).await;

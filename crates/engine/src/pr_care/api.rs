@@ -75,6 +75,7 @@ impl Care {
                 if !matches!(mode,"ask"|"on"|"off") { return Err("Invalid care setting".into()) }
                 if link.mode(&data.defaults) != mode {
                     link.pending.clear();
+                    link.wake_id = None;
                     link.since = 0;
                     link.catch_up = mode == "on";
                     link.due = 0;
@@ -115,6 +116,7 @@ impl Care {
             for l in data.links.values_mut() {
                 if l.mode(defaults) != "on" {
                     l.pending.clear();
+                    l.wake_id = None;
                 } else if l.reactions.is_null() {
                     l.pending.retain_mut(|event| {
                         let action = string(&defaults["reactions"],&event.reason);

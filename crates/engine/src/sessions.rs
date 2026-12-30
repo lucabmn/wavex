@@ -1421,6 +1421,14 @@ impl SessionsEngine {
         request: RunRequest,
         message_id: Option<String>,
     ) -> Result<String, EngineError> {
+        self.clear_limit(chat_id);
+        self.dispatch_from_doc(chat_id, harness_id, request, message_id).await
+    }
+
+    // The document has already distinguished a person from a scheduled wake.
+    pub(crate) async fn dispatch_from_doc(
+        &self, chat_id: &str, harness_id: HarnessId, request: RunRequest, message_id: Option<String>,
+    ) -> Result<String, EngineError> {
         self.dispatch_with(chat_id, harness_id, request, message_id, false, 0, None)
             .await
     }
@@ -1513,9 +1521,6 @@ impl SessionsEngine {
         }
         let pickup = message_id.as_deref().is_some_and(|id| self.inner.reviving(chat_id, id));
         if !idle && !startup_retry && !pickup && spawn_attempt == 0 {
-            if !message_id.as_deref().is_some_and(|id| id.starts_with("rewind-")) {
-                self.clear_limit(chat_id);
-            }
             self.choose_account(chat_id, harness_id, &request).await;
         }
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {

@@ -988,8 +988,22 @@ impl ChatDocHandle {
         }
     }
 
+    pub(crate) fn received(&self, id: &str) -> Result<bool,EngineError> {
+        Ok(self.doc.read_queue()?.iter().any(|q| q.id == id)
+            || self.doc.read_entries_shared()?.iter().any(|entry| entry.id == id))
+    }
+
+    // Do not retire a durable order on an in-memory receipt alone.
+    pub(crate) fn saved_receipt(&self, id: &str) -> bool {
+        if !self.received(id).unwrap_or(false) { return false }
+        let Some(persistence) = self.persistence.as_ref() else { return true };
+        if persistence.saved_generation() >= persistence.generation() { return true }
+        persistence.request_flush();
+        false
+    }
+
     pub(crate) fn human_pending(&self) -> bool {
-        self.next_queued().is_some() || self.continues_with_sent_message()
+        self.next_queued().is_some_and(|q| !q.id.starts_with("routine-")) || self.continues_with_sent_message()
     }
 
     fn next_queued(&self) -> Option<QueuedMessage> {
@@ -1848,7 +1862,10 @@ impl DocHost {
         // Nobody sits at a cloud machine or reaches a team's device who
         // could send on what a restart left waiting.
         let unattended = wavex_proto::is_chat_machine(&self.inner.config.device_id)
-            || self.is_members_own_chat(&handle.chat_id);
+            || self.is_members_own_chat(&handle.chat_id)
+            || (handle.queue_frozen_by_recovery.load(Ordering::Acquire)
+                && handle.doc.read_queue().is_ok_and(|queue| !queue.is_empty()
+                    && queue.iter().all(|row| row.id.starts_with("routine-"))));
         if !handle.queue_frozen_by_recovery.load(Ordering::Acquire)
             || !unattended
             || !self.inner.boot_recovery_finished.load(Ordering::Acquire)
@@ -4361,6 +4378,12 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        self.queue_command_as(chat_id, payload, transfers, false)
+    }
+
+    pub(crate) fn queue_command_as(&self, chat_id: &str, payload: SessionCommandPayload,
+        transfers: Vec<crate::uploads::AttachmentTransfer>, restricted: bool,
+    ) -> Result<String, EngineError> {
         tracing::debug!(target: "first_word", chat = %chat_id, "queue command");
         let handle = self.open(chat_id)?;
         if matches!(
@@ -4371,7 +4394,7 @@ impl DocHost {
             self.unarchive_on_send(chat_id);
             return Ok(id);
         }
-        let id = new_id();
+        let id = if restricted { format!("restricted-{}",new_id()) } else { new_id() };
         let now = now_ms();
         let based_on = handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
             turn_id: Some(m.id.clone()),
@@ -4473,7 +4496,7 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<wavex_proto::ChatConfig>,
     ) -> Result<String, EngineError> {
-        self.queue_message_as(chat_id, text, attachments, hold_for_turn_end, transfers, config, false)
+        self.queue_message_as(chat_id, text, attachments, hold_for_turn_end, transfers, config, false, false)
     }
 
     /// Queues a message; `typed` says it is one a person typed. In a team's
@@ -4492,9 +4515,10 @@ impl DocHost {
         transfers: Vec<crate::uploads::AttachmentTransfer>,
         config: Option<wavex_proto::ChatConfig>,
         typed: bool,
+        restricted: bool,
     ) -> Result<String, EngineError> {
         let handle = self.open(chat_id)?;
-        let id = new_id();
+        let id = if restricted { format!("restricted-{}",new_id()) } else { new_id() };
         let item = QueuedMessage {
             id: id.clone(),
             text: queued_row_text(text, !attachments.is_empty()).to_string(),
@@ -4516,7 +4540,7 @@ impl DocHost {
             let _typed = (typed && self.is_guest_chat(chat_id)).then(TypedMessage::mark);
             handle.doc.push_queued(&item)?;
         }
-        if let Some(sessions) = self.sessions() {
+        if typed && let Some(sessions) = self.sessions() {
             sessions.clear_limit(chat_id);
         }
         handle.publish_queue();
@@ -5040,7 +5064,7 @@ impl DocHost {
             && let Some(worker) = self.preparation()
             && let Some(cwd) = self.workspace().and_then(|ws| ws.chat(&handle.chat_id).ok().flatten()).and_then(|c| c.cwd)
         {
-            match worker.attach(&handle.chat_id, &new_id(), &cwd) {
+            match worker.attach(&handle.chat_id, &new_id(), &cwd, handle.next_queued().is_some_and(|q| q.id.starts_with("restricted-"))) {
                 Ok(true) => worker.start(&handle.chat_id),
                 Ok(false) => {}
                 Err(_) => return,
@@ -5056,6 +5080,8 @@ impl DocHost {
             let Some(head) = handle.next_queued() else {
                 return;
             };
+            if sessions.pending_limit(&handle.chat_id)
+                || (head.id.starts_with("routine-") && sessions.settling(&handle.chat_id)) { return }
             match &head.delivery_gate {
                 Some(QueueDeliveryGate::Editing {
                     lease_id,
@@ -5170,6 +5196,28 @@ impl DocHost {
         }
     }
 
+    pub(crate) fn resume_routine(&self, handle: &Arc<ChatDocHandle>) {
+        if handle.next_queued().is_some_and(|row| row.id.starts_with("routine-")) {
+            let docs = self.clone();
+            let handle = handle.clone();
+            self.spawn_worker(async move { docs.drain_queue(&handle).await; });
+        }
+    }
+
+    pub(crate) fn queue_routine(&self, chat: &str, id: &str, text: &str) -> Result<String,EngineError> {
+        let handle = self.open(chat)?;
+        let id = format!("routine-{id}");
+        if !handle.received(&id)? {
+            let mut item = QueuedMessage::new(&id, text, self.inner.config.device_id.clone());
+            item.hold_for_turn_end = true;
+            handle.doc.push_queued(&item)?;
+            handle.publish_queue();
+            self.unarchive_on_send(chat);
+            self.nudge_remote_host(chat);
+        }
+        Ok(id)
+    }
+
     pub(crate) async fn deliver_wake(
         &self,
         chat_id: &str,
@@ -5192,6 +5240,7 @@ impl DocHost {
         if self.rewinds().generation(chat_id) != generation {
             return Err(EngineError::Other("The chat was rewound".into()));
         }
+        if handle.received(message_id)? { return Ok(true) }
         if self.preparing(chat_id) || sessions.turn_in_flight(chat_id) { return Ok(false) }
         let priority = crate::goals::next(
             handle.human_pending(), sessions.pending_limit(chat_id),
@@ -6769,18 +6818,19 @@ impl DocHost {
                         tracing::warn!(chat = %chat_id, error = %err, "run-config backfill failed");
                     }
                 }
+                let restricted = entry.id.starts_with("restricted-");
                 let preparation = self.preparation();
                 let mut started = match (&preparation, &fresh_worktree) {
-                    (Some(worker), None) => worker.attach(chat_id, &entry.id, &request.cwd)?,
+                    (Some(worker), None) => worker.attach(chat_id, &entry.id, &request.cwd, restricted)?,
                     _ => false,
                 };
                 if let Some(spec) = worktree_spec.as_ref()
                     && let Some(space) = spec.space_id.as_deref()
                 {
                     if let (Some(worker), Some(wt)) = (&preparation, &fresh_worktree) {
-                        started = worker.plan(chat_id, &entry.id, space, &spec.repo_path, &wt.path)?;
+                        started = worker.plan(chat_id, &entry.id, space, &spec.repo_path, &wt.path, restricted)?;
                     }
-                    if !started {
+                    if !started && !restricted {
                         self.complete_worktree_setup_handoff(&entry.id, chat_id, spec, fresh_worktree.as_ref());
                     }
                 }
@@ -7123,7 +7173,7 @@ impl DocHost {
             });
         }
         sessions
-            .dispatch(chat_id, harness, request, message_id)
+            .dispatch_from_doc(chat_id, harness, request, message_id)
             .await
     }
 

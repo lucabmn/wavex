@@ -1,6 +1,6 @@
 //! One read per due repository, filtered independently for each routine.
 use super::*;
-use crate::pr_care::github::{backoff, failed, name, nodes, person, query_repository, rollup, trusted};
+use crate::pr_care::github::{backoff, failed, name, nodes, person, query_repository, rollup};
 use crate::source_control::{ChangeRequestError, GitHubCli};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -9,28 +9,27 @@ use wavex_proto::GithubTrigger;
 pub(super) use crate::pr_care::github::timestamp as time;
 
 const FIELDS: &str = r#"
-  owner { login }
-  collaborators(first:100) @include(if:$actors) { nodes { login } }
-  releases(first:30,orderBy:{field:CREATED_AT,direction:DESC}) @include(if:$releases) { nodes {
-    id name tagName url publishedAt author { login __typename }
+  id __typename owner { id login }
+  releases(first:30,orderBy:{field:CREATED_AT,direction:DESC}) @include(if:$releases) { pageInfo { endCursor hasNextPage } nodes {
+    id name tagName url publishedAt author { ... on User { id } login __typename }
   } }
-  issues(first:50,orderBy:{field:UPDATED_AT,direction:DESC}) @include(if:$issues) { nodes {
-    id title url createdAt authorAssociation author { login __typename }
-    labels(first:50) @include(if:$labels) { nodes { name } }
-    comments(last:20) @include(if:$comments) { nodes { ...comment } }
-    timelineItems(last:20,itemTypes:[LABELED_EVENT]) @include(if:$labeled) { nodes {
-      ... on LabeledEvent { id createdAt actor { login __typename } label { name } }
+  issues(first:50,orderBy:{field:UPDATED_AT,direction:DESC}) @include(if:$issues) { pageInfo { endCursor hasNextPage } nodes {
+    id __typename title url createdAt authorAssociation author { ... on User { id } login __typename }
+    labels(first:50) @include(if:$labels) { pageInfo { endCursor hasNextPage } nodes { name } }
+    comments(last:20) @include(if:$comments) { pageInfo { startCursor hasPreviousPage } nodes { ...comment } }
+    timelineItems(last:20,itemTypes:[LABELED_EVENT]) @include(if:$labeled) { pageInfo { startCursor hasPreviousPage } nodes {
+      ... on LabeledEvent { id createdAt actor { ... on User { id } login __typename } label { name } }
     } }
   } }
-  pullRequests(first:50,orderBy:{field:UPDATED_AT,direction:DESC}) @include(if:$pulls) { nodes {
-    id title url createdAt headRefName baseRefName authorAssociation author { login __typename }
-    labels(first:50) @include(if:$labels) { nodes { name } }
-    comments(last:20) @include(if:$comments) { nodes { ...comment } }
-    timelineItems(last:20,itemTypes:[READY_FOR_REVIEW_EVENT,REVIEW_REQUESTED_EVENT,MERGED_EVENT]) @include(if:$timeline) { nodes {
+  pullRequests(first:50,orderBy:{field:UPDATED_AT,direction:DESC}) @include(if:$pulls) { pageInfo { endCursor hasNextPage } nodes {
+    id __typename title url createdAt headRefName baseRefName authorAssociation author { ... on User { id } login __typename }
+    labels(first:50) @include(if:$labels) { pageInfo { endCursor hasNextPage } nodes { name } }
+    comments(last:20) @include(if:$comments) { pageInfo { startCursor hasPreviousPage } nodes { ...comment } }
+    timelineItems(last:20,itemTypes:[READY_FOR_REVIEW_EVENT,REVIEW_REQUESTED_EVENT,MERGED_EVENT]) @include(if:$timeline) { pageInfo { startCursor hasPreviousPage } nodes {
       __typename
-      ... on ReadyForReviewEvent { id createdAt actor { login __typename } }
-      ... on ReviewRequestedEvent { id createdAt actor { login __typename } }
-      ... on MergedEvent { id createdAt actor { login __typename } }
+      ... on ReadyForReviewEvent { id createdAt actor { ... on User { id } login __typename } }
+      ... on ReviewRequestedEvent { id createdAt actor { ... on User { id } login __typename } }
+      ... on MergedEvent { id createdAt actor { ... on User { id } login __typename } }
     } }
     commits(last:1) @include(if:$checks) { nodes { commit { statusCheckRollup { contexts(first:100) { nodes {
       ... on CheckRun { id name status conclusion completedAt }
@@ -65,12 +64,8 @@ fn matches(repo: &Value, t: &GithubTrigger) -> Vec<Event> {
                 // Timeline events have an actor, but no authorAssociation.
                 // Never borrow the PR author's permission for another actor.
                 let actor = if author["actor"].is_object() { &author["actor"] } else { &author["author"] };
-                let allowed = if author["authorAssociation"].is_string() {
-                    trusted(author)
-                } else {
-                    repo["owner"]["login"] == actor["login"]
-                        || nodes(&repo["collaborators"]).any(|c| c["login"] == actor["login"])
-                };
+                let allowed = author["mayWrite"] == true || (repo["owner"]["id"].is_string()
+                    && repo["owner"]["id"] == actor["id"]);
                 // Only someone who may write to the repository can merge or publish, and that is
                 // often a workflow or a merge queue rather than a person.
                 let writes = matches!(kind, "prMerged" | "releasePublished");
@@ -106,6 +101,11 @@ fn matches(repo: &Value, t: &GithubTrigger) -> Vec<Event> {
             }
         }
     }
+    if repo["incomplete"] == true {
+        for event in &mut result {
+            event.body.push_str("\nGitHub returned more pages than could be read. Check the repository for additional events.");
+        }
+    }
     result.sort_by_key(|e| std::cmp::Reverse(e.at));
     result
 }
@@ -118,7 +118,6 @@ fn selection(triggers: &[&GithubTrigger]) -> Value {
     let asked = wants("reviewRequested") || wants("prReady");
     let timeline = asked || wants("prMerged");
     json!({
-        "actors": (asked || labeled) && triggers.iter().any(|t| t.from != "anyone"),
         "labels": triggers.iter().any(|t| !t.labels.is_empty()),
         "issues": wants("issueOpened") || comments || labeled,
         "pulls": wants("prOpened") || comments || timeline || wants("checksFailed"),
@@ -160,6 +159,7 @@ impl Scheduler {
         }
         if groups.is_empty() { return }
         let gh = GitHubCli::new();
+        if gh.polling_paused() { return }
         let mut limited = false;
         for (repo, group) in groups {
             let triggers: Vec<_> = group.iter().filter_map(|r| r.trigger.as_ref()).collect();
@@ -180,7 +180,7 @@ impl Scheduler {
                             h.delay = 0;
                             if h.since == 0 { h.since = r.created_at.timestamp_millis(); }
                             h.collect(&events, now.timestamp_millis())
-                        }, |routine| self.deliver(routine))
+                        }, |routine,id| self.deliver(routine,id))
                     }
                     _ => {
                         let delay = self.routines.record(&r.id, |h| {
@@ -193,12 +193,13 @@ impl Scheduler {
                         Err(result.as_ref().err().map(ToString::to_string).unwrap_or_else(|| "Repository unavailable".into()))
                     }
                 };
-                self.routines.update(|list| {
+                let _ = self.routines.update(|list| {
                     if let Some(kept) = list.iter_mut().find(|k| **k == r) {
                         kept.next_run_at = next;
                         if let Ok(true) = outcome { kept.last_run_at = Some(at); }
                         kept.last_error = outcome.err();
                     }
+                    Ok(())
                 });
             }
         }
@@ -217,6 +218,9 @@ fn filters_each_actor_and_fences_foreign_text() {
     }]}});
     let mut t: GithubTrigger = serde_json::from_value(json!({"kind":"github","repo":"example/project",
         "events":["comment","issueLabeled"]})).unwrap();
+    assert!(matches(&repo,&t).is_empty());
+    let mut repo = repo;
+    repo["issues"]["nodes"][0]["comments"]["nodes"][1]["mayWrite"] = json!(true);
     let events = matches(&repo,&t);
     assert_eq!(events.len(),1);
     let quote = crate::pr_care::quote(&events[0].body);
@@ -228,7 +232,7 @@ fn filters_each_actor_and_fences_foreign_text() {
 #[cfg(test)]
 #[test]
 fn one_selection_and_all_nine_event_types() {
-    let actor = json!({"login":"maintainer","__typename":"User"});
+    let actor = json!({"id":"owner","login":"maintainer","__typename":"User"});
     let at = "2026-03-01T10:00:00Z";
     let action = |kind: &str| json!({"actor":actor,"id":kind,"__typename":kind,"createdAt":at});
     let repo = json!({
@@ -279,5 +283,5 @@ fn a_workflow_may_publish_or_merge_but_not_speak() {
     let mut kinds: Vec<_> = matches(&repo,&t).iter().map(|e| e.kind).collect();
     kinds.sort();
     assert_eq!(kinds, ["prMerged","releasePublished"]);
-    assert_eq!(selection(&[&t])["actors"], false);
+    assert!(selection(&[&t]).get("actors").is_none());
 }

@@ -1092,6 +1092,9 @@ fn decode_diff_source(
 }
 
 async fn read_worktree_source(root: &Path, path: &Path) -> Result<Capture, EngineError> {
+    if crate::environment::excluded(&crate::environment::private_files(root)?, &path.to_string_lossy().replace('\\', "/")) {
+        return Err(EngineError::Other("Private worktree file".into()));
+    }
     let canonical_root = tokio::fs::canonicalize(root)
         .await
         .map_err(|error| EngineError::Other(format!("canonical checkout: {error}")))?;
@@ -1250,29 +1253,36 @@ pub async fn capture_diff_against(
         .await
         .unwrap_or_else(|_| "HEAD".into());
 
+    let private = crate::environment::private_files(root)?;
+    let exclude: Vec<_> = private.iter().map(|p| format!(":(exclude,icase,literal){p}")).collect();
+    let filtered = |options: Vec<&'static str>| {
+        let mut args: Vec<&str> = options.into_iter().collect();
+        args.push(base);
+        args.push("--");
+        args.extend(exclude.iter().map(String::as_str));
+        args
+    };
     let names = capture_git(
         root,
-        &["diff", "--name-status", "-z", "--find-renames", base, "--"],
+        &filtered(vec!["diff", "--name-status", "-z", "--find-renames"]),
         2 * 1024 * 1024,
     )
     .await?;
     let nums = capture_git(
         root,
-        &["diff", "--numstat", "-z", "--find-renames", base, "--"],
+        &filtered(vec!["diff", "--numstat", "-z", "--find-renames"]),
         2 * 1024 * 1024,
     )
     .await?;
     let tracked = capture_git(
         root,
-        &[
+        &filtered(vec![
             "diff",
             "--no-ext-diff",
             "--no-color",
             "--find-renames",
             "--unified=3",
-            base,
-            "--",
-        ],
+        ]),
         MAX_PATCH_BYTES,
     )
     .await?;
@@ -1320,10 +1330,13 @@ pub async fn capture_diff_against(
             untracked.push(path.trim_start().to_string());
         }
     }
+    // A preparation can publish files during the Git calls above.
+    let private = crate::environment::private_files(root)?;
     untracked.sort();
 
     let mut untracked_budget = MAX_PATCH_BYTES;
     for path in untracked {
+        if crate::environment::excluded(&private, &path) { continue }
         if untracked_budget == 0 {
             truncated = true;
             break;

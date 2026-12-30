@@ -11,10 +11,22 @@ pub(super) type Receipt = Result<Option<(String, String)>, String>;
 pub(super) struct History {
     pub since: i64,
     seen: BTreeMap<String, i64>,
+    #[serde(default)]
+    days: BTreeMap<String,u32>,
+    #[serde(default)]
+    slot: Option<DateTime<Utc>>,
+    #[serde(default)]
+    orders: BTreeMap<String,Routine>,
+    #[serde(skip)]
+    live: std::collections::BTreeSet<String>,
+    #[serde(skip)]
+    delivered: std::collections::BTreeSet<String>,
     day: String,
     used: u32,
     runs: Vec<Value>,
     waiting: Vec<Pending>,
+    #[serde(default)]
+    overflow: Vec<Pending>,
     pub delay: i64,
 }
 
@@ -32,31 +44,61 @@ impl Pending {
 }
 
 impl History {
+    pub(super) fn schedule(&mut self, r: &Routine) -> Option<Pending> {
+        if self.slot == r.next_run_at { return None }
+        self.slot = r.next_run_at;
+        Some(Pending::new("schedule"))
+    }
+
     pub fn reset(&mut self, since: i64) {
+        self.slot = None;
         self.since = since;
         self.delay = 0;
         self.seen.clear();
         self.waiting.clear();
+        self.overflow.clear();
     }
 
     pub fn collect(&mut self, events: &[github::Event], now: i64) -> Option<Pending> {
-        let mut batch = Pending::new("github");
+        // Keep the remaining pages with the receipt. An event can disappear
+        // from the next GitHub response even while this run is in progress.
+        let queued = !self.overflow.is_empty();
+        let mut pages = Vec::new();
+        let mut page = Pending::new("github");
         let mut count = 0;
+        let mut excess = false;
         for e in events {
             if e.at <= self.since || self.seen.contains_key(&e.id) { continue }
-            self.seen.insert(e.id.clone(), e.at);
-            count += 1;
-            batch.event.get_or_insert_with(|| json!({"kind":e.kind,"title":e.title,"url":e.url}));
-            if batch.data.len() < 16000 {
-                batch.data.push_str(&format!("{} {}\n{}\n{}\n", e.kind, e.url, e.title, e.body));
+            let text = format!("{} {}\n{}\n{}\n",e.kind,e.url,e.title,e.body);
+            if !page.data.is_empty() && page.data.len()+text.len() > 15_800 {
+                pages.push((page,count));
+                page = Pending::new("github");
+                count = 0;
             }
+            if self.overflow.len()+pages.len() >= 50 {
+                excess = true;
+                break;
+            }
+            self.seen.insert(e.id.clone(),e.at);
+            page.event.get_or_insert_with(|| json!({"kind":e.kind,"title":e.title,"url":e.url}));
+            count += 1;
+            page.data.push_str(&text);
         }
+        if count > 0 { pages.push((page,count)); }
+        let mut remaining = 0;
+        for (page,count) in pages.iter_mut().rev() {
+            if remaining > 0 { page.data.push_str(&format!("{remaining} more events follow.\n")); }
+            if excess { page.data.push_str("More events may be available on GitHub.\n"); }
+            remaining += *count;
+            page.event.as_mut()?["count"] = json!(count);
+        }
+        self.overflow.extend(pages.into_iter().map(|(page,_)| page));
         // Keep a lookback for delayed GitHub updates. Never forget a receipt
         // without advancing the floor which excludes that event for good.
         self.since = self.since.max(now - 7 * 86_400_000);
         self.seen.retain(|_, t| *t > self.since);
-        batch.event.as_mut()?["count"] = json!(count);
-        Some(batch)
+        if self.busy() && queued { return None }
+        (!self.overflow.is_empty()).then(|| self.overflow.remove(0))
     }
 
     fn busy(&self) -> bool {
@@ -83,14 +125,22 @@ impl History {
 
     fn push(&mut self, run: Value) {
         self.runs.insert(0, run);
-        self.runs.truncate(50);
+        // Do not evict an outstanding delivery to make room for a skip.
+        let mut finished = 0;
+        self.runs.retain(|row| {
+            if row["status"] == "running" { return true }
+            finished += 1;
+            finished <= 50
+        });
     }
 
     fn claim(&mut self, r: &Routine, pending: Pending, now: DateTime<Utc>) -> Option<(String, Pending)> {
         let day = now.with_timezone(&Local).date_naive().to_string();
         if self.day != day {
+            if !self.day.is_empty() { self.days.insert(self.day.clone(),self.used); }
+            self.used = self.days.remove(&day).unwrap_or_default();
             self.day = day;
-            self.used = 0;
+            while self.days.len() > 6 { self.days.pop_first(); }
         }
         let id = uuid::Uuid::new_v4().to_string();
         let mut run = json!({"id":id,"routineId":r.id,"at":now,"cause":pending.cause,"status":"running"});
@@ -114,6 +164,8 @@ impl History {
     }
 
     fn finish(&mut self, id: &str, error: Option<String>) {
+        self.orders.remove(id);
+        self.delivered.remove(id);
         if let Some(run) = self.runs.iter_mut().find(|r| r["id"] == id) {
             run["endedAt"] = json!(Utc::now());
             run["status"] = json!(if error.is_some() { "failed" } else { "done" });
@@ -144,6 +196,17 @@ impl Routines {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(History::default()),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    pub(super) fn destination(&self, routine:&Routine, id:&str, chat:&str) -> Result<String,String> {
+        self.record(&routine.id, |history| {
+            let row = history.runs.iter_mut().find(|r| r["id"] == id).ok_or("Unknown delivery")?;
+            if row["chatId"].is_null() {
+                row["chatId"] = json!(chat);
+                row["message"] = json!(format!("routine-{id}"));
+            }
+            row["chatId"].as_str().map(str::to_string).ok_or_else(|| "Missing destination".into())
+        })?
     }
 
     fn history(&self, id: &str) -> Result<History, String> {
@@ -185,31 +248,43 @@ impl Routines {
 
     pub(super) fn launch(&self, routine: &Routine, now: DateTime<Utc>,
         pending: impl FnOnce(&mut History) -> Option<Pending>,
-        fire: impl FnOnce(&Routine) -> Receipt,
+        fire: impl FnOnce(&Routine,&str) -> Receipt,
     ) -> Result<bool, String> {
         let claimed = self.record(&routine.id, |history| {
             let item = pending(history)?;
-            history.claim(routine, item, now)
+            let (id,item) = history.claim(routine, item, now)?;
+            let mut request = routine.clone();
+            if !item.data.is_empty() {
+                request.prompt.push_str("\n\n");
+                request.prompt.push_str(&crate::pr_care::quote(&item.data));
+            }
+            history.orders.insert(id.clone(), request.clone());
+            history.live.insert(id.clone());
+            Some((id,request))
         })?;
-        let Some((id, item)) = claimed else { return Ok(false) };
-        let mut request = routine.clone();
-        if !item.data.is_empty() {
-            request.prompt.push_str("\n\n");
-            request.prompt.push_str(&crate::pr_care::quote(&item.data));
-        }
-        let result = fire(&request);
+        let Some((id,request)) = claimed else { return Ok(false) };
+        let result = fire(&request,&id);
+        self.ack(routine,id,result)
+    }
+
+    fn ack(&self, routine: &Routine, id: String, result: Receipt) -> Result<bool,String> {
         if self.get(&routine.id).as_ref().is_none_or(|r| r.created_at != routine.created_at) {
             return result.map(|_| true);
         }
-        self.record(&routine.id, |h| match &result {
-            Ok(None) => h.finish(&id, None),
-            Ok(Some((chat, message))) => {
-                if let Some(run) = h.runs.iter_mut().find(|r| r["id"] == id) {
-                    run["chatId"] = json!(chat);
-                    run["message"] = json!(message);
+        self.record(&routine.id, |h| {
+            h.live.remove(&id);
+            if !matches!(result,Ok(Some(_))) { h.orders.remove(&id); }
+            match &result {
+                Ok(None) => h.finish(&id, None),
+                Ok(Some((chat, message))) => {
+                    h.delivered.insert(id.clone());
+                    if let Some(run) = h.runs.iter_mut().find(|r| r["id"] == id) {
+                        run["chatId"] = json!(chat);
+                        run["message"] = json!(message);
+                    }
                 }
+                Err(why) => h.finish(&id, Some(why.clone())),
             }
-            Err(why) => h.finish(&id, Some(why.clone())),
         })?;
         result.map(|_| true)
     }
@@ -222,11 +297,38 @@ impl Scheduler {
             let Ok(h) = self.routines.history(&r.id) else { continue };
             for run in h.runs.iter().filter(|v| v["status"] == "running") {
                 let Some(id) = run["id"].as_str() else { continue };
+                if h.live.contains(id) { continue }
+                if let Some(order) = h.orders.get(id) {
+                    if let Some(chat) = run["chatId"].as_str() {
+                        if self.workspace.chat_deleted(chat) {
+                            let _ = self.routines.record(&r.id, |h| h.finish(id,Some("The destination chat was deleted.".into())));
+                            continue;
+                        }
+                        let Some(sessions) = self.doc_host.sessions() else { continue };
+                        if sessions.pending_limit(chat) || sessions.turn_in_flight(chat) || sessions.settling(chat) { continue }
+                        let Ok(handle) = self.doc_host.open(chat) else { continue };
+                        match handle.received(&format!("routine-{id}")) {
+                            Ok(true) => {
+                                self.doc_host.resume_routine(&handle);
+                                if !handle.saved_receipt(&format!("routine-{id}")) { continue }
+                            }
+                            Ok(false) if !h.delivered.contains(id) => {
+                                let _ = self.routines.ack(&r,id.into(),self.deliver(order,id));
+                                continue;
+                            }
+                            Ok(false) => {}
+                            Err(_) => continue,
+                        }
+                    } else {
+                        let _ = self.routines.ack(&r,id.into(),self.deliver(order,id));
+                        continue;
+                    }
+                }
                 let error = if let Some(chat) = run["chatId"].as_str() {
                     let Some(sessions) = self.doc_host.sessions() else { continue };
                     let Ok(handle) = self.doc_host.open(chat) else { continue };
                     if handle.watch_queue().borrow().iter().any(|q| run["message"] == q.id)
-                        || sessions.turn_in_flight(chat) { continue }
+                        || sessions.turn_in_flight(chat) || sessions.pending_limit(chat) || sessions.settling(chat) { continue }
                     sessions.session_status(chat).filter(|s| s.status == wavex_proto::SessionStatus::Errored)
                         .map(|_| "The chat run failed".to_owned())
                 } else {
@@ -235,10 +337,15 @@ impl Scheduler {
                 };
                 let _ = self.routines.record(&r.id, |h| h.finish(id, error));
             }
-            if !h.waiting.is_empty() {
+            if !h.busy() && h.waiting.is_empty() && !h.overflow.is_empty() && r.enabled {
+                let _ = self.routines.launch(&r, Utc::now(),
+                    |h| (!h.busy() && !h.overflow.is_empty()).then(|| h.overflow.remove(0)),
+                    |routine,id| self.deliver(routine,id));
+            }
+            if !h.waiting.is_empty() && !h.busy() {
                 let _ = self.routines.launch(&r, Utc::now(),
                     |h| (!h.busy() && !h.waiting.is_empty()).then(|| h.waiting.remove(0)),
-                    |routine| self.deliver(routine));
+                    |routine,id| self.deliver(routine,id));
 
             }
         }
@@ -314,6 +421,49 @@ mod tests {
             assert!(h.claim(&r,run(),next).is_none());
         }
         assert_eq!(h.runs.len(),50);
+    }
+
+    #[test]
+    fn rollback_keeps_daily_budget_for_seven_dates() {
+        let mut r = routine();
+        r.max_runs_per_day = Some(1);
+        let mut h = History::default();
+        for d in (0..7).chain(0..7).enumerate() {
+            let at = Utc::now() - Span::days(d.1);
+            let claimed = h.claim(&r,Pending::new("manual"),at);
+            assert_eq!(claimed.is_some(),d.0 < 7);
+            if let Some((id,_)) = claimed { h.finish(&id,None); }
+        }
+    }
+
+    #[test]
+    fn overflow_is_available_to_the_next_message() {
+        let mut h = History::default();
+        let events: Vec<_> = (1..=12).map(|i| {
+            let mut e = event(&i.to_string(),i);
+            e.body = "a".repeat(2000);
+            e
+        }).collect();
+        let first = h.collect(&events,13).unwrap();
+        assert!(first.data.contains("more events follow"));
+        let mut h: History = serde_json::from_slice(&serde_json::to_vec(&h).unwrap()).unwrap();
+        assert!(h.collect(&[],14).is_some());
+        assert_eq!(h.seen.len(),12);
+    }
+
+    #[test]
+    fn interrupted_slot_recovers_original_order_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Routines::open(tmp.path());
+        let mut r = routine();
+        r.trigger = None;
+        let r = store.save(r,&Utc::now()).unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.fire_due(&r.next_run_at.unwrap(), |_| panic!("power loss"))));
+        let reopened = Routines::open(tmp.path());
+        let mut h = reopened.history(&r.id).unwrap();
+        assert!(h.schedule(&r).is_none());
+        assert_eq!(h.orders.len(),1);
+        assert!(h.live.is_empty());
     }
 
     #[test]

@@ -270,8 +270,8 @@ fn settings_and_review_methods_are_not_agent_calls() {
 }
 
 #[test]
-fn creating_or_pushing_after_close_starts_a_new_link() {
-    for (command,state) in [("gh pr create","open"),("git push","merged")] {
+fn tool_text_preserves_budget_until_new_pr_confirmed() {
+    for (command,state) in [("echo gh pr create","open"),("git push","merged")] {
         let dir = tempfile::tempdir().unwrap();
         let care = Care::open(dir.path()).unwrap();
         let mut l = link();
@@ -290,14 +290,73 @@ fn creating_or_pushing_after_close_starts_a_new_link() {
         care.observe("author",&AgentEvent::ToolResult {
             id:"1".into(),is_error:false,output:None,diff:None,preview_paths:vec![],image_payloads:vec![],exit_code:Some(0),
         },Some(100));
-        let state = care.lock();
-        let l = &state.data.links["author"];
+        let mut state = care.lock();
+        let l = state.data.links.get_mut("author").unwrap();
+        assert_eq!(l.wakes,5);
+        let old = l.pr.clone();
+        github::confirm(l,&old);
+        assert_eq!(l.wakes,5);
+        github::confirm(l,&json!({"repo":"org/repo","number":18}));
         assert!(l.pr.is_null() && !l.opened && l.seen.is_empty() && l.pending.is_empty());
         assert_eq!((l.wakes,l.since,l.first_failure),(0,0,None));
         assert!(l.last.is_null());
         assert_eq!(l.care.as_deref(),Some("on"));
         assert_eq!(l.reactions["reviews"],"context");
     }
+}
+
+#[test]
+fn branch_and_origin_must_still_match() {
+    let l = link();
+    assert!(github::same_checkout(&l,"org/repo","topic"));
+    assert!(!github::same_checkout(&l,"org/repo","another"));
+    assert!(!github::same_checkout(&l,"fork/repo","topic"));
+}
+
+#[test]
+fn failed_review_does_not_consume_the_actual_head() {
+    let mut data = Data::default();
+    let mut row = json!({"state":"failed","target":"pr","headSha":"b"});
+    data.record_review("project",&row);
+    assert!(data.reviewed.is_empty());
+    row["state"] = json!("done");
+    data.record_review("project",&row);
+    assert_eq!(data.reviewed.values().next().unwrap(),"b");
+}
+
+#[test]
+fn automatic_review_stops_after_three_failures_or_a_cancel() {
+    let target = json!({"kind":"pr","repo":"example/project","number":7});
+    let at = 10*86_400_000;
+    let row = |head:&str,state:&str,ago:i64| json!({"target":target,"trigger":"auto","headSha":head,"state":state,"startedAt":at-ago});
+    let mut data = Data::default();
+    data.reviews = vec![row("a","failed",0),row("","failed",0),row("old","failed",0),row("","failed",2*86_400_000)];
+    assert!(!data.review_given_up(&target,"a",false,at));
+    data.reviews.push(row("a","failed",0));
+    assert!(data.review_given_up(&target,"a",false,at));
+    data.reviews = vec![row("a","cancelled",0)];
+    assert!(data.review_given_up(&target,"a",false,at));
+    assert!(!data.review_given_up(&target,"b",false,at));
+    assert!(data.review_given_up(&target,"b",true,at));
+    data.reviews[0]["trigger"] = json!("manual");
+    assert!(!data.review_given_up(&target,"a",true,at));
+}
+
+#[test]
+fn interrupted_wake_keeps_id_and_only_consumes_the_sent_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let care = Care::open(dir.path()).unwrap();
+    let mut l = link();
+    for _ in 0..45 { l.add(&settings(),"reviews","x".repeat(3000),1); }
+    l.wake_id = Some("pr-care-run".into());
+    care.update(|d| { d.links.insert("chat".into(),l); Ok(()) }).unwrap();
+    let care = Care::open(dir.path()).unwrap();
+    let mut state = care.lock();
+    let l = state.data.links.get_mut("chat").unwrap();
+    assert_eq!(l.wake_id.as_deref(),Some("pr-care-run"));
+    assert!(l.message(false).unwrap().contains("41 more events follow"));
+    l.consume(false,l.batch_size(false));
+    assert_eq!(l.pending.len(),41);
 }
 
 fn broken() -> Value {

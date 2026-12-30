@@ -582,8 +582,12 @@ impl GitHubCli {
 
     /// One conditional index request can rule out a large set of idle branches.
     /// Incomplete pages fall back to the exact branch query.
+    pub(crate) fn polling_paused(&self) -> bool {
+        POLL_AFTER.load(std::sync::atomic::Ordering::Relaxed) > chrono::Utc::now().timestamp()
+    }
+
     pub(crate) async fn open_heads(&self, repo: &str, etag: &str) -> Option<(String, Vec<String>)> {
-        if !valid_pr_repository(repo) { return None }
+        if self.polling_paused() || !valid_pr_repository(repo) { return None }
         let mut args = vec!["api".into(), "--include".into(),
             format!("repos/{repo}/pulls?state=open&per_page=100")];
         if !etag.is_empty() {
@@ -592,6 +596,7 @@ impl GitHubCli {
         let response = self.runner.run(ProcessRequest {
             args, output_limit: 4 * 1024 * 1024, ..github_request()
         }).await.ok()?;
+        note_limit(&response);
         if response.stdout_truncated { return None }
         let text = std::str::from_utf8(&response.stdout).ok()?;
         if text.lines().next()?.split_whitespace().nth(1)? == "304" {
@@ -608,22 +613,35 @@ impl GitHubCli {
     }
 
     pub(crate) async fn job_tail(&self, repo: &str, id: u64) -> Option<String> {
-        if !valid_pr_repository(repo) { return None }
+        if self.polling_paused() || !valid_pr_repository(repo) { return None }
         let output = self.runner.run(ProcessRequest {
             args: vec!["api".into(), format!("repos/{repo}/actions/jobs/{id}/logs")],
             output_limit: 3000,
             ..github_request()
         }).await.ok()?;
-        if !output.success || output.stdout_truncated { return None }
-        let start = output.stdout.len().saturating_sub(3000);
-        Some(String::from_utf8_lossy(&output.stdout[start..]).into_owned())
+        if !output.success { note_limit(&output); return None }
+        if output.stdout_truncated { return None }
+        let body = &output.stdout;
+        let start = body.len().saturating_sub(3000);
+        Some(String::from_utf8_lossy(&body[start..]).into_owned())
+    }
+
+    pub(crate) async fn poll_request(&self, query: &str, variables: serde_json::Value) -> PrResult {
+        if self.polling_paused() { return Err(ChangeRequestError::RateLimited) }
+        self.graphql(query,variables,true).await
     }
 
     pub(crate) async fn graphql_request(&self, query: &str, variables: serde_json::Value) -> PrResult {
+        self.graphql(query,variables,false).await
+    }
+
+    async fn graphql(&self, query: &str, variables: serde_json::Value, poll: bool) -> PrResult {
+        let mut args = vec!["api".into(), "graphql".into(), "--input".into(), "-".into()];
+        if poll { args.push("--include".into()); }
         let output = self
             .runner
             .run(ProcessRequest {
-                args: vec!["api".into(), "graphql".into(), "--input".into(), "-".into()],
+                args,
                 output_limit: 4 * GITHUB_OUTPUT_LIMIT,
                 stdin: Some(
                     serde_json::to_vec(&serde_json::json!({ "query": query, "variables": variables }))
@@ -633,13 +651,16 @@ impl GitHubCli {
             })
             .await
             .map_err(classify_run_error)?;
+        if poll { note_limit(&output); }
         if !output.success {
+            if poll && self.polling_paused() { return Err(ChangeRequestError::RateLimited) }
             return Err(classify_github_failure(&output.stderr));
         }
         if output.stdout_truncated {
             return Err(ChangeRequestError::Decode);
         }
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| ChangeRequestError::Decode)?;
+        let body = if poll { split_headers(&output.stdout).1 } else { &output.stdout };
+        let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| ChangeRequestError::Decode)?;
         if value.get("errors").is_some() {
             return Err(ChangeRequestError::Decode);
         }
@@ -2100,6 +2121,44 @@ fn validated_pull_request_url(raw: &str) -> Result<String, ChangeRequestError> {
         "https://github.com/{}/{}/pull/{}",
         parts[0], parts[1], parts[3]
     ))
+}
+
+static POLL_AFTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn split_headers(bytes: &[u8]) -> (&str,&[u8]) {
+    if bytes.starts_with(b"HTTP/") {
+        for sep in [b"\r\n\r\n".as_slice(), b"\n\n"] {
+            if let Some(i) = bytes.windows(sep.len()).position(|w| w == sep) {
+                return (std::str::from_utf8(&bytes[..i]).unwrap_or_default(),&bytes[i+sep.len()..]);
+            }
+        }
+    }
+    ("",bytes)
+}
+
+fn retry_at(headers: &str, limited: bool, now: i64) -> Option<i64> {
+    let get = |name:&str| headers.lines().filter_map(|line| line.split_once(':'))
+        .find(|(k,_)| k.eq_ignore_ascii_case(name)).and_then(|(_,v)| v.trim().parse::<i64>().ok());
+    let retry = get("retry-after").map(|s| now.saturating_add(s));
+    let exhausted = get("x-ratelimit-remaining") == Some(0);
+    if !limited && !exhausted && retry.is_none() { return None }
+    let reset = get("x-ratelimit-reset").filter(|&t| t > now && (exhausted || retry.is_none()));
+    Some(retry.max(reset).unwrap_or(now+900))
+}
+
+fn note_limit(output: &ProcessOutput) {
+    let (headers,_) = split_headers(&output.stdout);
+    let limited = !output.success && matches!(classify_github_failure(&output.stderr), ChangeRequestError::RateLimited);
+    if let Some(at) = retry_at(headers,limited,chrono::Utc::now().timestamp()) {
+        POLL_AFTER.fetch_max(at,std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn polling_honors_retry_after_and_reset() {
+    assert_eq!(retry_at("Retry-After: 70",true,100),Some(170));
+    assert_eq!(retry_at("X-RateLimit-Remaining: 0\nX-RateLimit-Reset: 900",false,100),Some(900));
+    assert_eq!(retry_at("X-RateLimit-Remaining: 1",false,100),None);
 }
 
 fn classify_github_failure(stderr: &[u8]) -> ChangeRequestError {

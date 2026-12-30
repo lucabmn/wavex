@@ -32,6 +32,7 @@ pub struct Routines {
 }
 
 struct Store {
+    writable: bool,
     path: PathBuf,
     history: Mutex<std::collections::HashMap<String, history::History>>,
     runs: watch::Sender<u64>,
@@ -46,18 +47,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Routines {
     pub fn open(data_dir: &Path) -> Self {
         let path = data_dir.join("routines.json");
-        let routines: Vec<Routine> = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| match serde_json::from_slice(&bytes) {
-                Ok(routines) => Some(routines),
-                Err(error) => {
-                    tracing::error!(%error, "routines couldn't be read; starting with none");
-                    None
+        let (routines,writable) = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Vec<Routine>>(&bytes) {
+                Ok(list) => (list,true),
+                Err(_) => {
+                    let aside = path.with_extension(format!("unreadable-{}.json", uuid::Uuid::new_v4()));
+                    let kept = std::fs::rename(&path,aside).is_ok();
+                    tracing::warn!(kept,"Invalid routine settings");
+                    (Vec::new(),kept)
                 }
-            })
-            .unwrap_or_default();
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(),true),
+            Err(_) => (Vec::new(),false),
+        };
         Self {
             inner: Arc::new(Store {
+                writable,
                 path,
                 history: Mutex::default(),
                 runs: watch::channel(0).0,
@@ -79,29 +84,28 @@ impl Routines {
         lock(&self.inner.routines).iter().find(|routine| routine.id == id).cloned()
     }
 
-    fn update<T>(&self, change: impl FnOnce(&mut Vec<Routine>) -> T) -> T {
-        let (out, now) = {
-            let mut routines = lock(&self.inner.routines);
-            let out = change(&mut routines);
-            let written = serde_json::to_vec_pretty(&*routines).map_err(std::io::Error::other).and_then(|bytes| {
-                let tmp = self.inner.path.with_extension("json.tmp");
-                std::fs::write(&tmp, bytes)?;
-                std::fs::rename(&tmp, &self.inner.path)
-            });
-            if let Err(error) = written {
-                tracing::error!(%error, "routines weren't saved");
-            }
-            (out, routines.clone())
-        };
-        self.inner.changed.send_replace(now);
-        out
+    fn update<T>(&self, change: impl FnOnce(&mut Vec<Routine>) -> Result<T,String>) -> Result<T,String> {
+        if !self.inner.writable { return Err("Cannot read routine settings".into()) }
+        let mut current = lock(&self.inner.routines);
+        let mut next = current.clone();
+        let out = change(&mut next)?;
+        if *current == next { return Ok(out) }
+        let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+        crate::runner::write_private_atomic(&self.inner.path,&bytes).map_err(|_| "Cannot save routines")?;
+        for old in current.iter() {
+            if !next.iter().any(|r| r.id == old.id) { self.forget(&old.id); }
+        }
+        *current = next.clone();
+        self.inner.changed.send_replace(next);
+        Ok(out)
     }
 
     /// Keeps `routine`, new or changed, with its next time counted from
     /// `now`. When it last ran and when it was made stay as they were.
     pub fn save<Tz: TimeZone>(&self, routine: Routine, now: &DateTime<Tz>) -> Result<Routine, String> {
         let mut routine = routine.normalized(now).map_err(|error| error.to_string())?;
-        self.update(|routines| {
+        let mut reset = false;
+        let saved = self.update(|routines| {
             let of_agent = routines.iter().filter(|kept| kept.agent_id == routine.agent_id).count();
             let Some(at) = routines.iter().position(|kept| kept.id == routine.id) else {
                 if routines.len() >= MAX_ROUTINES {
@@ -113,7 +117,7 @@ impl Routines {
                 routine.last_run_at = None;
                 routine.last_error = None;
                 if routine.trigger.is_some() {
-                    self.record(&routine.id, |h| h.reset(now.timestamp_millis()))?;
+                    reset = true;
                 }
                 routines.push(routine.clone());
                 return Ok(routine);
@@ -125,14 +129,16 @@ impl Routines {
                 return Err("That routine is another agent's".to_owned());
             }
             if routine.trigger != kept.trigger || routine.enabled != kept.enabled {
-                self.record(&routine.id, |h| h.reset(now.timestamp_millis()))?;
+                reset = true;
             }
             routine.created_at = kept.created_at;
             routine.last_run_at = kept.last_run_at;
             routine.last_error = None;
             *kept = routine.clone();
             Ok(routine)
-        })
+        })?;
+        if reset { self.record(&saved.id, |h| h.reset(now.timestamp_millis()))?; }
+        Ok(saved)
     }
 
     /// Drops `id`; with `agent`, only when it is that agent's.
@@ -143,10 +149,8 @@ impl Routines {
         }
         self.update(|routines| {
             routines.retain(|routine| !mine(routine));
-            self.forget(id);
-            self.inner.runs.send_modify(|n| *n += 1);
-        });
-        true
+            Ok(())
+        }).is_ok()
     }
 
     /// How long until the next routine comes due; `None` when none is on.
@@ -165,20 +169,19 @@ impl Routines {
         if lock(&self.inner.routines).iter().all(|routine| lives(&routine.agent_id)) {
             return;
         }
-        self.update(|routines| routines.retain(|routine| {
-            if lives(&routine.agent_id) { return true }
-            self.forget(&routine.id);
-            false
-        }));
+        let _ = self.update(|routines| {
+            routines.retain(|routine| lives(&routine.agent_id));
+            Ok(())
+        });
     }
 
     /// Fires every routine that has come due at `now`, each moving on to its
     /// next time whether or not `fire` could deliver it.
     pub fn fire_due<Tz: TimeZone>(&self, now: &DateTime<Tz>, fire: impl Fn(&Routine) -> Result<(), String>) -> usize {
-        self.fire_scheduled(now, |r| fire(r).map(|_| None))
+        self.fire_scheduled(now, |r,_| fire(r).map(|_| None))
     }
 
-    fn fire_scheduled<Tz: TimeZone>(&self, now: &DateTime<Tz>, fire: impl Fn(&Routine) -> history::Receipt) -> usize {
+    fn fire_scheduled<Tz: TimeZone>(&self, now: &DateTime<Tz>, fire: impl Fn(&Routine,&str) -> history::Receipt) -> usize {
         let at = now.with_timezone(&Utc);
         let due: Vec<Routine> = lock(&self.inner.routines).iter().filter(|routine| routine.trigger.is_none() && routine.due(at)).cloned().collect();
         if due.is_empty() {
@@ -190,12 +193,12 @@ impl Routines {
         let outcomes: Vec<_> = due.into_iter()
             .filter(|routine| self.get(&routine.id).as_ref() == Some(routine))
             .map(|routine| {
-                let result = self.launch(&routine, at, |_| Some(Pending::new("schedule")), &fire);
+                let result = self.launch(&routine, at, |h| h.schedule(&routine), &fire);
                 (routine, result)
             })
             .collect();
         let fired = outcomes.iter().filter(|(_,r)| !matches!(r,Ok(false))).count();
-        self.update(|routines| {
+        let saved = self.update(|routines| {
             for (sent, outcome) in outcomes {
                 if let Some(routine) = routines.iter_mut().find(|routine| **routine == sent) {
                     if let Err(why) = &outcome {
@@ -209,17 +212,19 @@ impl Routines {
                     }
                 }
             }
+            Ok(())
         });
+        if saved.is_err() { tracing::warn!("Could not advance routine schedule"); }
         fired
     }
 
     /// Fires `id` now, whatever its schedule says, without moving its next
     /// time.
     pub fn fire_now(&self, id: &str, fire: impl Fn(&Routine) -> Result<(), String>) -> Result<(), String> {
-        self.fire_manual(id, |r| fire(r).map(|_| None))
+        self.fire_manual(id, |r,_| fire(r).map(|_| None))
     }
 
-    pub(crate) fn fire_manual(&self, id: &str, fire: impl Fn(&Routine) -> history::Receipt) -> Result<(), String> {
+    pub(crate) fn fire_manual(&self, id: &str, fire: impl Fn(&Routine,&str) -> history::Receipt) -> Result<(), String> {
         let routine = self.get(id).ok_or_else(|| format!("no such routine: {id}"))?;
         let outcome = self.launch(&routine, Utc::now(), |_| Some(Pending::new("manual")), fire);
         self.update(|routines| {
@@ -233,7 +238,8 @@ impl Routines {
                     Err(why) => kept.last_error = Some(why.clone()),
                 }
             }
-        });
+            Ok(())
+        })?;
         outcome.map(drop)
     }
 }
@@ -288,8 +294,9 @@ impl Scheduler {
                 continue;
             }
             self.reconcile();
-            self.routines.fire_scheduled(&Local::now(), |routine| self.deliver(routine));
-            let wait = self.routines.until_next(Utc::now()).map_or(LOOK_EVERY, |wait| wait.min(LOOK_EVERY));
+            self.routines.fire_scheduled(&Local::now(), |routine,id| self.deliver(routine,id));
+            let wait = self.routines.until_next(Utc::now())
+                .map_or(LOOK_EVERY, |wait| wait.clamp(Duration::from_secs(1),LOOK_EVERY));
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
                 heard = changed.changed() => if heard.is_err() { return },
@@ -299,16 +306,18 @@ impl Scheduler {
     }
 
     /// Sends a routine's prompt where it goes.
-    pub(super) fn deliver(&self, routine: &Routine) -> history::Receipt {
-        deliver(&self.workspace, &self.doc_host, &self.device_id, routine).map(Some)
+    pub(super) fn deliver(&self, routine: &Routine, id: &str) -> history::Receipt {
+        deliver(&self.routines, &self.workspace, &self.doc_host, &self.device_id, routine, id).map(Some)
     }
 }
 
 pub(crate) fn deliver(
+    routines: &Routines,
     workspace: &WorkspaceHost,
     doc_host: &DocHost,
     device_id: &str,
     routine: &Routine,
+    id: &str,
 ) -> Result<(String, String), String> {
     // Neither place a routine goes exists there: no main chat, and no task.
     if workspace.team_device().is_some() {
@@ -328,15 +337,22 @@ pub(crate) fn deliver(
             })
         }).ok_or_else(|| format!("{} has no main chat yet", agent.name))?,
         RoutineTarget::Task => {
-            let chat = uuid::Uuid::new_v4().to_string();
-            workspace
+            let chat = id.to_owned();
+            if workspace.chat(&chat).map_err(|e| e.to_string())?.is_none() {
+                workspace
                 .create_agent_task(&agent, &chat, Some(&routine.title), None)
                 .map_err(|error| error.to_string())?;
+            }
             chat
         }
     };
+    let chat = routines.destination(routine,id,&chat)?;
+    if !workspace.chat(&chat).ok().flatten().is_some_and(|c| c.device_id == device_id
+        && !c.archived && c.agent_id.as_deref() == Some(&agent.id)) {
+        return Err("The destination chat is no longer available.".into());
+    }
     doc_host
-        .queue_message_with_behavior(&chat, &routine_message(routine), Vec::new(), true)
+        .queue_routine(&chat, id, &routine_message(routine))
         .map(|message| (chat, message))
         .map_err(|error| error.to_string())
 }
@@ -369,6 +385,20 @@ mod tests {
             last_error: None,
             created_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn failed_settings_write_preserves_routine_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Routines::open(dir.path());
+        store.save(routine("a","agent",Schedule::Every { minutes:60 }),&Utc::now()).unwrap();
+        store.fire_now("a", |_| Ok(())).unwrap();
+        std::fs::remove_file(&store.inner.path).unwrap();
+        std::fs::create_dir(&store.inner.path).unwrap();
+        assert!(!store.delete("a",None));
+        assert!(store.get("a").is_some());
+        assert_eq!(store.runs("a",None,10).len(),1);
+        assert!(Routines::open(dir.path()).save(routine("b","agent",Schedule::Every { minutes:60 }),&Utc::now()).is_err());
     }
 
     #[test]
