@@ -67,11 +67,13 @@ pub mod capabilities {
     pub const USAGE_HUBS_SHARE_V1: &str = "usage-hubs-share-v1";
 
     /// Device-hosted pull request care and agent reviews.
+    pub const PR_GUIDE_V1: &str = "pr-guide-v1";
     pub const PR_CARE_V1: &str = "pr-care-v1";
 
     #[test]
     fn current_advertises_pr_care() {
         assert!(current().iter().any(|name| name == "pr-care-v1"));
+        assert!(current().iter().any(|name| name == "pr-guide-v1"));
     }
 
     pub const CURRENT: &[&str] = &[
@@ -95,6 +97,7 @@ pub mod capabilities {
         ROUTINES_V2,
         WORKTREE_ENVIRONMENT_V1,
         PR_CARE_V1,
+        PR_GUIDE_V1,
         AGENT_REQUESTS_V1,
         INTEGRATIONS_V1,
         VOICE_TARGET_V1,
@@ -211,6 +214,7 @@ mod tests {
                     "routines-v2",
                     "worktree-environment-v1",
                     "pr-care-v1",
+                    "pr-guide-v1",
                     "agent-requests-v1",
                     "integrations-v1",
                     "voice-target-v1",

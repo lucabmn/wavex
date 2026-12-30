@@ -191,7 +191,7 @@ impl Plan {
 
     fn fail(&mut self, why: &str) {
         self.state = "failed".into();
-        if let Some(step) = self.steps.iter_mut().find(|s| s["state"] != "ready") {
+        if let Some(step) = self.steps.iter_mut().find(|s| matches!(s["state"].as_str(),Some("running"|"waiting"))) {
             step["state"] = json!("failed");
             step["detail"] = json!(why);
         }
@@ -264,7 +264,7 @@ impl Environments {
         let Some(plan) = state.chats.get(chat) else { return Ok(true) };
         match plan.state.as_str() {
             "preparing" => Ok(false),
-            "failed" => Err(plan.steps.iter().find_map(|s| s["detail"].as_str())
+            "failed" => Err(plan.steps.iter().find(|s| s["state"] == "failed").and_then(|s| s["detail"].as_str())
                 .unwrap_or("Worktree preparation failed.").to_owned()),
             _ => Ok(true),
         }
@@ -409,6 +409,26 @@ impl Preparation {
         });
     }
 
+    async fn sibling_server(&self, chat: &str, command: &str, port: u16) -> bool {
+        let Some(sessions) = self.docs.sessions() else { return false };
+        let Some(goals) = sessions.goals() else { return false };
+        let others = goals.other_candidates(chat);
+        let ids: Vec<_> = {
+            let state = self.envs.read();
+            others.iter().filter_map(|other| {
+                let plan = state.chats.get(other)?;
+                plan.environment.startup.iter().find(|c| c.id == command
+                    && matches!(c.ready, Ready::Port { port: p } if p == port))?;
+                let step = plan.steps.iter().find(|s| s["id"] == command && s["state"] == "ready")?;
+                Some(step["terminalId"].as_str()?.to_owned())
+            }).collect()
+        };
+        if ids.is_empty() { return false }
+        // A ready step can outlive its server. Check the current listener, too.
+        let terminals = self.terminals.clone();
+        tokio::task::spawn_blocking(move || owns_port(&terminals,&ids,port)).await.unwrap_or(false)
+    }
+
     async fn run(&self, chat: &str, plan: &Plan) -> Result<(), String> {
         let root = self.project(&plan.space).map_err(|_| "Project unavailable")?;
         if plan.root != root || fs::canonicalize(&plan.worktree).ok().as_ref() != Some(&plan.worktree) {
@@ -437,6 +457,13 @@ impl Preparation {
                 if let Ready::Port { port } = ready
                     && tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST,*port)).await.is_ok()
                 {
+                    if self.sibling_server(chat,id,*port).await {
+                        self.envs.update(chat, |p| {
+                            p.steps[i]["state"] = json!("skipped");
+                            p.steps[i]["detail"] = json!(format!("Another candidate in this comparison is already serving port {port}."));
+                        })?;
+                        continue;
+                    }
                     return Err(format!("Port {port} is already in use. Stop the other service or change the startup port."));
                 }
                 let mut env = HashMap::from([
@@ -493,6 +520,40 @@ impl Preparation {
             }
         });
     }
+}
+
+#[cfg(not(windows))]
+fn owns_port(terminals: &Terminals, ids: &[String], port: u16) -> bool {
+    use wavex_preview::discovery::{Origins,listeners};
+    let Some(listeners) = listeners(&mut Origins::default()) else { return false };
+    listeners.iter().any(|l| l.address.port() == port
+        && (l.address.ip().is_unspecified() || l.address.ip().is_loopback())
+        && ids.iter().any(|id| l.origin.as_ref() == Some(&wavex_proto::terminal_origin(id))
+            && terminals.status(id).is_ok_and(|s| !s.exited)))
+}
+
+#[cfg(windows)]
+fn owns_port(terminals: &Terminals, ids: &[String], port: u16) -> bool {
+    use std::os::windows::process::CommandExt;
+    use sysinfo::{Pid,ProcessRefreshKind,RefreshKind,System};
+    let Some(root) = std::env::var_os("SystemRoot") else { return false };
+    let Ok(output) = std::process::Command::new(Path::new(&root).join("System32/netstat.exe"))
+        .args(["-ano"]).creation_flags(0x08000000).output() else { return false };
+    let system = System::new_with_specifics(RefreshKind::new().with_processes(ProcessRefreshKind::new()));
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        // The state column is localized. A listening TCP socket has no remote endpoint.
+        let ["TCP",local,"0.0.0.0:0" | "[::]:0",_,pid] = fields.as_slice() else { continue };
+        let Ok(addr) = local.parse::<std::net::SocketAddr>() else { continue };
+        if addr.port() != port || !(addr.ip().is_unspecified() || addr.ip() == std::net::Ipv4Addr::LOCALHOST) { continue }
+        let Ok(mut pid) = pid.parse::<u32>() else { continue };
+        for _ in 0..64 {
+            if ids.iter().any(|id| terminals.running_shell(id) == Some(pid)) { return true }
+            let Some(parent) = system.process(Pid::from_u32(pid)).and_then(|p| p.parent()) else { break };
+            pid = parent.as_u32();
+        }
+    }
+    false
 }
 
 // Interactive terminals normally stay open after the command. Here the
