@@ -1420,6 +1420,8 @@ async fn run_session(session: Session) {
     let mut steering_open = true;
     let mut interrupted = false;
     let mut interrupt_sent = false;
+    let mut plan_limit = None;
+    let hub = config.env.contains_key("ANTHROPIC_AUTH_TOKEN") && config.env.contains_key("ANTHROPIC_BASE_URL");
     let mut turn_open = true;
     turn.set_wakes_on_background(true);
     let mut restore_fallback = launched.resume.is_some();
@@ -1567,6 +1569,10 @@ async fn run_session(session: Session) {
                             );
                         }
                         continue;
+                    }
+                    wire::observe_limit(&mut plan_limit, &frame, hub);
+                    if matches!(frame, Frame::Result(_)) {
+                        turn.set_plan_limit(plan_limit.take());
                     }
                     let listed = shells.observe(&frame);
                     if listed {
@@ -2060,10 +2066,14 @@ fn permission_reply(
         response["updatedPermissions"] = Value::Array(rules);
         return response;
     }
-    if exit && let Some(message) = approval::feedback(question, answers) {
-        return deny_response(message);
-    }
     if !approval::approved(question, answers) {
+        if let Some(message) = approval::feedback(question, answers) {
+            return if exit {
+                deny_response(message)
+            } else {
+                deny_response(&format!("{APPROVAL_DENIED} {message}"))
+            };
+        }
         return deny_response(APPROVAL_DENIED);
     }
     if exit { wire::exit_plan_response(input, after_plan) } else { allow_response(input) }
@@ -2519,6 +2529,15 @@ mod access_tests {
         assert!(args.windows(2).any(|w| w == ["--setting-sources", ""]));
         assert!(!args.join(" ").contains("fixture-secret"));
         assert!(cmd.as_std().get_envs().any(|(k, v)| k == "ANTHROPIC_AUTH_TOKEN" && v.unwrap() == "fixture-secret"));
+    }
+
+    #[test]
+    fn refusal_includes_feedback_for_commands_and_file_changes() {
+        for q in [approval::command("Claude", "echo"), approval::edit("Claude", &["file"])] {
+            let answers = [UserInputAnswer { question_id: q.id.clone(), labels: vec!["No".into(), "Review first".into()] }];
+            let reply = permission_reply(&q, &answers, json!({}), vec![], "default", false);
+            assert_eq!(reply, json!({"behavior":"deny","message":format!("{APPROVAL_DENIED} Review first")}));
+        }
     }
 
     #[test]

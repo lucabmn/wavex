@@ -2847,6 +2847,10 @@ fn forwardable(method: &str) -> bool {
             | methods::STOP_COMMAND
             | methods::LIST_BACKGROUND_COMMANDS
             | methods::WATCH_BACKGROUND_COMMANDS
+            | methods::GET_ACCOUNT_POLICIES
+            | methods::SET_ACCOUNT_POLICY
+            | methods::WATCH_CHAT_LIMIT
+            | methods::RESOLVE_CHAT_LIMIT
             | methods::LIST_USAGE_HUBS
             | methods::SHARE_USAGE_HUB
             | methods::ADD_USAGE_HUB
@@ -3603,6 +3607,12 @@ impl RpcService for EngineRpc {
         // On a team's device, another device is answered a short list.
         box_gate(&wavex_rpc::caller(),method,&params)?;
         self.peer_gate(method, &params)?;
+        if matches!(method, methods::SET_ACCOUNT_POLICY | methods::RESOLVE_CHAT_LIMIT)
+            && (!wavex_rpc::caller().is_person() || self.workspace.team_device().is_some()
+                || wavex_proto::team::is_team_owner(self.workspace.owner()))
+        {
+            return Err(RpcError::Failed("Only the person can change how account limits are handled.".into()));
+        }
         if method == methods::SHARE_USAGE_HUB
             || (method == methods::ADD_USAGE_HUB && !params["viaDeviceId"].is_null())
         {
@@ -6368,6 +6378,39 @@ impl RpcService for EngineRpc {
                     async |payload| self.forward(&p.to_device_id, methods::ADD_USAGE_HUB, payload).await,
                 )).await
             }
+            methods::GET_ACCOUNT_POLICIES => {
+                RpcReply::value(&serde_json::json!({"policies": self.agent_accounts.policies()}))
+            }
+            methods::SET_ACCOUNT_POLICY => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct SetPolicy {
+                    harness: wavex_proto::HarnessId,
+                    order: Option<Vec<String>>,
+                    on_limit: Option<wavex_proto::OnLimit>,
+                }
+                let p: SetPolicy = parse_params(params)?;
+                let policy = self.agent_accounts.set_policy(p.harness, p.order, p.on_limit)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&policy)
+            }
+            methods::WATCH_CHAT_LIMIT => {
+                let chat = params["chatId"].as_str().ok_or_else(|| RpcError::BadParams("Missing chatId".into()))?;
+                Ok(RpcReply::Stream(watch_stream(self.agent_accounts.watch_limit(chat))))
+            }
+            methods::RESOLVE_CHAT_LIMIT => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Resolve {
+                    chat_id: String,
+                    action: String,
+                    account_id: Option<String>,
+                }
+                let p: Resolve = parse_params(params)?;
+                Box::pin(self.sessions.resolve_limit(&p.chat_id, &p.action, p.account_id.as_deref()))
+                    .await.map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({"ok":true}))
+            }
             methods::LIST_USAGE_HUBS
             | methods::ADD_USAGE_HUB
             | methods::UPDATE_USAGE_HUB
@@ -7392,6 +7435,8 @@ mod tests {
     #[test]
     fn usage_hubs_route_between_devices_but_are_not_exposed_to_agents() {
         for method in [
+            methods::GET_ACCOUNT_POLICIES, methods::SET_ACCOUNT_POLICY,
+            methods::WATCH_CHAT_LIMIT, methods::RESOLVE_CHAT_LIMIT,
             methods::LIST_USAGE_HUBS, methods::ADD_USAGE_HUB, methods::UPDATE_USAGE_HUB,
             methods::REMOVE_USAGE_HUB, methods::USE_USAGE_HUB_RESET, methods::SHARE_USAGE_HUB,
         ] {

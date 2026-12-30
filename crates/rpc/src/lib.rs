@@ -315,6 +315,10 @@ pub mod methods {
     pub const GET_CHECKOUT_DIFF: &str = "GetCheckoutDiff";
     pub const DISCARD_WORKING_TREE: &str = "DiscardWorkingTree";
     pub const GET_CHECKOUT_FILE_DIFF_TEXT: &str = "GetCheckoutFileDiffText";
+    pub const GET_ACCOUNT_POLICIES: &str = "GetAccountPolicies";
+    pub const SET_ACCOUNT_POLICY: &str = "SetAccountPolicy";
+    pub const WATCH_CHAT_LIMIT: &str = "WatchChatLimit";
+    pub const RESOLVE_CHAT_LIMIT: &str = "ResolveChatLimit";
     pub const LIST_USAGE_HUBS: &str = "ListUsageHubs";
     pub const SHARE_USAGE_HUB: &str = "ShareUsageHub";
     pub const ADD_USAGE_HUB: &str = "AddUsageHub";

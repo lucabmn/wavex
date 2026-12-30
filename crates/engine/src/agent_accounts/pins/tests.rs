@@ -288,7 +288,7 @@ async fn only_oauth_logins_of_a_harness_with_a_mechanism_can_be_pinned() {
     assert_eq!(d.accounts.pin_mechanism(&row("not-saved", AgentAuthKind::Oauth)), None);
     let mut codex = row(&d.saved, AgentAuthKind::Oauth);
     codex.harness = HarnessId::Codex;
-    assert_eq!(d.accounts.pin_mechanism(&codex), None, "no per-chat mechanism yet");
+    assert_eq!(d.accounts.pin_mechanism(&codex), None, "not saved under Codex");
 }
 
 #[cfg(unix)]
@@ -328,4 +328,237 @@ async fn a_pinned_muse_chat_runs_on_its_accounts_own_config_root() {
     assert!(root.contains("m1"), "{root}");
     assert_eq!(env.credential(HarnessId::Muse, Some("c1")).await.as_deref(), Some("m1"));
     assert_eq!(env.credential(HarnessId::Muse, Some("c2")).await.as_deref(), Some(OWN_LOGIN));
+}
+
+#[tokio::test]
+async fn limit_policy_orders_connections_and_a_wait_has_one_claim_after_restart() {
+    use wavex_proto::{LimitState, OnLimit};
+    let d = device();
+    let h = HarnessId::ClaudeCode;
+    let a = &d.accounts;
+    assert!(a.policies().is_empty());
+    let policy = a.set_policy(h, Some(vec![d.saved.clone(), d.saved.clone()]), None).unwrap();
+    assert_eq!(policy.on_limit, OnLimit::Ask);
+    assert_eq!(policy.order, [d.saved.clone()]);
+    a.set_policy(h, None, Some(OnLimit::Wait)).unwrap();
+    let mut snapshot = AgentAccountsSnapshot::default();
+    let mut first = row(&d.saved, AgentAuthKind::Oauth);
+    let at = now_ms() + 120_000;
+    first.usage_windows.push(serde_json::from_value(serde_json::json!({
+        "label":"weekly","usedFraction":1.0,
+        "resetsAt":chrono::DateTime::from_timestamp_millis(at)
+    })).unwrap());
+    snapshot.accounts = vec![row(&d.live, AgentAuthKind::Oauth), first];
+    a.published(Ok(snapshot)).unwrap();
+    let model = Some("claude-haiku-4-5-20251001");
+    let next = a.candidate(h, model, &[], None).await.unwrap();
+    assert_eq!(next.account_id, d.live);
+    assert_eq!(next.model, "claude-haiku-4-5");
+    assert_eq!(a.candidate(h, model, &[d.live.clone()], None).await.unwrap().account_id, d.saved);
+    assert!(a.candidate(h, Some("claude-unknown-model"), &[], None).await.is_none());
+    let pending = a.record_limit("one", h, Some(d.saved.clone()), model.map(str::to_owned),
+        "message".into(), true, None).await.unwrap();
+    assert_eq!(pending.view.resets_at, Some(at));
+    let watch = a.watch_limit("one");
+    a.publish_limit(&pending).unwrap();
+    a.transition(&pending, LimitState::Waiting, pending.view.next.clone()).unwrap();
+    assert_eq!(watch.borrow().as_ref().unwrap().state, LimitState::Waiting);
+    let restored = AgentAccounts::new(config(d._tmp.path()));
+    assert_eq!(restored.policy(h).unwrap().order, [d.saved.clone()]);
+    assert_eq!(restored.policy(h).unwrap().on_limit, OnLimit::Wait);
+    assert!(restored.wake_due(at).is_empty());
+    let due = restored.wake_due(at + 6000);
+    assert_eq!(due.len(), 1);
+    restored.transition(&due[0], LimitState::Switched, None).unwrap();
+    assert!(restored.transition(&due[0], LimitState::Switched, None).is_err());
+    assert!(restored.wake_due(at + 6000).is_empty());
+    restored.set_pin(h, "one", Some(&d.live));
+    assert!(restored.limit("one").is_none());
+    assert_eq!(restored.blocked(h, &d.saved), Some(Some(at)));
+}
+
+struct LimitedCodex(Arc<Mutex<Vec<(String, String, Option<String>)>>>);
+
+#[async_trait::async_trait]
+impl wavex_harness::Harness for LimitedCodex {
+    fn id(&self) -> HarnessId { HarnessId::Codex }
+    fn display_name(&self) -> &str { "Fixture" }
+    fn supports_steering(&self) -> bool { false }
+    fn steering_mode(&self) -> wavex_proto::SteeringMode { wavex_proto::SteeringMode::TurnBoundary }
+    fn reasoning_levels(&self) -> &[wavex_proto::ReasoningLevel] { &[] }
+    async fn models(&self) -> Result<Vec<wavex_proto::Model>, wavex_harness::HarnessError> {
+        Ok(wavex_harness::codex_models())
+    }
+
+    async fn run(
+        &self, request: wavex_proto::RunRequest, controls: wavex_harness::RunControls,
+    ) -> Result<futures::stream::BoxStream<'static, Result<wavex_proto::AgentEvent, wavex_harness::HarnessError>>, wavex_harness::HarnessError> {
+        use wavex_proto::{AgentEvent, DoneStatus};
+        let home = &request.env["CODEX_HOME"];
+        let auth: serde_json::Value = serde_json::from_slice(&std::fs::read(Path::new(home).join("auth.json")).unwrap()).unwrap();
+        let who = auth["fixture"].as_str().unwrap();
+        lock(&self.0).push((who.into(), request.prompt.clone(), request.resume));
+        let mut events = Vec::new();
+        let wait = request.prompt == "unsent";
+        let limited = if request.prompt.contains("both full") {
+            lock(&self.0).len() <= 2
+        } else {
+            who == "a" && (!wait || lock(&self.0).len() == 1)
+        };
+        if limited && wait {
+            controls.turn.set_plan_limit(Some(wavex_harness::PlanLimit { resets_at: Some(now_ms() + 2_000) }));
+            return Err(wavex_harness::HarnessError::Protocol("Usage limit reached".into()));
+        } else if limited {
+            controls.turn.set_plan_limit(Some(wavex_harness::PlanLimit { resets_at: Some(now_ms() + 60_000) }));
+            events.push(AgentEvent::TextDelta { text: "partial work".into() });
+        }
+        events.push(AgentEvent::Done {
+            status: if limited { DoneStatus::Errored } else { DoneStatus::Completed },
+            result: None, error: None, session_id: Some(format!("thread-{who}")),
+        });
+        Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
+    }
+}
+
+#[tokio::test]
+async fn a_limit_switch_preserves_partial_work_and_never_duplicates_the_message() {
+    exercise_limit(wavex_proto::OnLimit::Switch, false).await;
+}
+
+#[tokio::test]
+async fn waiting_runs_an_unsent_request_once_after_reset() {
+    exercise_limit(wavex_proto::OnLimit::Wait, false).await;
+}
+
+#[tokio::test]
+async fn asking_accepts_one_manual_switch_and_rejects_the_exhausted_account() {
+    exercise_limit(wavex_proto::OnLimit::Ask, false).await;
+}
+
+#[tokio::test]
+async fn switch_tries_both_full_accounts_once_then_asks() {
+    exercise_limit(wavex_proto::OnLimit::Switch, true).await;
+}
+
+async fn exercise_limit(policy: wavex_proto::OnLimit, both_full: bool) {
+    use wavex_proto::{HarnessId::Codex, OnLimit};
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let registry = crate::HarnessRegistry::new();
+    registry.register(Arc::new(LimitedCodex(calls.clone())));
+    let core = crate::EngineCore::assemble_with_profile(
+        crate::EngineProfile::local(dir.path()).unwrap(), Arc::new(registry), Codex, None,
+    ).unwrap();
+    core.workspace.create_chat("chat", None, Some(&core.device_id), None, None).unwrap();
+    let accounts = &core.agent_accounts;
+    let mut snapshot = AgentAccountsSnapshot::default();
+    let mut order = vec![];
+    for name in ["a", "b"] {
+        let mut slot = claude_slot(name, "fixture", "fixture", 0);
+        slot.harness = Codex;
+        slot.id = slot_id_for(Codex, name);
+        slot.credentials = serde_json::json!({"fixture":name});
+        accounts.write_slot(&slot).unwrap();
+        let mut account = row(&slot.id, AgentAuthKind::Oauth);
+        account.harness = Codex;
+        account.display_name = Some(name.into());
+        order.push(slot.id);
+        snapshot.accounts.insert(0, account);
+    }
+    accounts.published(Ok(snapshot)).unwrap();
+    accounts.set_policy(Codex, Some(order.clone()), Some(policy)).unwrap();
+    let mut r = request();
+    r.harness = Some(Codex);
+    r.cwd = dir.path().to_string_lossy().into_owned();
+    r.model = Some("gpt-6-astra".into());
+    r.prompt = if both_full {
+        "original request, both full"
+    } else if policy == OnLimit::Wait {
+        "unsent"
+    } else {
+        "original request"
+    }.into();
+    for id in &order {
+        if both_full || (policy == OnLimit::Ask && id == &order[1]) {
+            accounts.record_limit("other", Codex, Some(id.clone()), r.model.clone(), "old".into(),
+                true, Some(now_ms() + 120_000)).await.unwrap();
+        }
+    }
+    let mut watch = accounts.watch_limit("chat");
+    core.sessions.dispatch("chat", Codex, r, Some("original".into())).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        if policy == OnLimit::Ask {
+            let asking = watch.wait_for(Option::is_some).await.unwrap().clone().unwrap();
+            assert_eq!(asking.state, wavex_proto::LimitState::Asking);
+            assert_eq!(asking.next.unwrap().account_id, order[1]);
+            assert!(core.sessions.resolve_limit("chat", "switch", Some(&order[0])).await.is_err());
+            core.sessions.resolve_limit("chat", "switch", Some(&order[1])).await.unwrap();
+            assert!(core.sessions.resolve_limit("chat", "switch", Some(&order[1])).await.is_err());
+        }
+        if policy == OnLimit::Wait {
+            let waiting = watch.wait_for(|p| p.as_ref().is_some_and(|p| p.state == wavex_proto::LimitState::Waiting))
+                .await.unwrap().clone().unwrap();
+            assert!(waiting.unsent);
+            assert!(waiting.wait_until > waiting.resets_at);
+        }
+        if both_full {
+            let last = watch.wait_for(|p| p.as_ref().is_some_and(|p| p.account_id == order[1]))
+                .await.unwrap().clone().unwrap();
+            assert_eq!(last.state, wavex_proto::LimitState::Asking);
+            assert!(last.next.is_none());
+        }
+        while lock(&calls).len() < 2 || core.sessions.has_run("chat") {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    let observed = lock(&calls).clone();
+    assert_eq!(observed.len(), 2);
+    assert_eq!(observed[0].0, "a");
+    if policy == OnLimit::Wait {
+        assert_eq!(observed[1].0, "a");
+        assert_eq!(observed[1].1, "unsent");
+        assert!(accounts.limit("chat").is_none());
+        assert!(accounts.blocked(Codex, &order[0]).is_none());
+        core.sessions.shutdown().await;
+        return;
+    }
+    assert_eq!(observed[1].0, "b");
+    assert_eq!(accounts.blocked(Codex, &order[1]).is_some(), both_full);
+    assert!(observed[1].1.contains("original request") && observed[1].1.contains("partial work"));
+    assert_eq!(observed[1].2, None);
+    assert_eq!(accounts.pin_reader()(Codex, "chat").as_ref(), Some(&order[1]));
+    assert!(accounts.blocked(Codex, &order[0]).is_some());
+    let messages = core.doc_host.open("chat").unwrap().doc().read_entries().unwrap();
+    assert_eq!(messages.iter().filter(|e| e.role == wavex_doc::MessageRole::User).count(), 1);
+    assert_eq!(crate::doc_host::latest_switch(&messages), None);
+    assert_eq!(messages.iter().flat_map(|e| &e.parts)
+        .filter(|p| matches!(p, wavex_doc::MessagePart::Switch { .. })).count(), 1);
+    core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_limits_block_only_the_spent_account_and_fresh_usage_can_clear_an_unknown_reset() {
+    let d = device();
+    let a = &d.accounts;
+    let h = HarnessId::ClaudeCode;
+    let mut snapshot = AgentAccountsSnapshot::default();
+    snapshot.accounts = vec![row(&d.live, AgentAuthKind::Oauth), row(&d.saved, AgentAuthKind::Oauth)];
+    a.published(Ok(snapshot.clone())).unwrap();
+    let hit = |chat| a.record_limit(chat, h, Some(d.live.clone()), None, "message".into(), true, None);
+    let (left, right) = tokio::join!(hit("left"), hit("right"));
+    for pending in [left.unwrap(), right.unwrap()] {
+        assert_eq!(pending.view.next.as_ref().unwrap().account_id, d.saved);
+        a.publish_limit(&pending).unwrap();
+    }
+    a.set_pin(h, "left", Some(&d.saved));
+    assert!(a.limit("left").is_none());
+    assert!(a.limit("right").is_some());
+    assert_eq!(a.blocked(h, &d.live), Some(None));
+    let live = &mut snapshot.accounts[0];
+    live.usage_fetched_at = Some(now_ms() + 1);
+    live.usage_windows.push(serde_json::from_value(serde_json::json!({
+        "label":"weekly","usedFraction":0.1
+    })).unwrap());
+    a.published(Ok(snapshot)).unwrap();
+    assert_eq!(a.blocked(h, &d.live), None);
 }

@@ -175,6 +175,28 @@ pub(crate) fn codex_error_text(error: &Value, limits: Option<&Value>) -> String 
     }
 }
 
+pub(super) fn plan_limit(error: &Value, limits: Option<&Value>, hub: bool) -> Option<crate::PlanLimit> {
+    let mut hit = crate::PlanLimit::error(error, hub)?;
+    if hit.resets_at.is_none() {
+        hit.resets_at = limits.and_then(|v| limit_reset_in(v, 0)).map(|at| at.saturating_mul(1000));
+    }
+    Some(hit)
+}
+
+#[test]
+fn codex_plan_uses_only_exhausted_windows_and_prefers_provider_reset() {
+    use serde_json::json;
+    let full = json!({"primary":{"usedPercent":99,"resetsAt":3000000000_i64},
+        "secondary":{"usedPercent":100,"resetsAt":2000000000}});
+    let mut error = json!({"codexErrorInfo":"usageLimitExceeded"});
+    assert_eq!(plan_limit(&error, Some(&full), false).unwrap().resets_at, Some(2_000_000_000_000));
+    error["resets_at"] = json!(2100000000);
+    assert_eq!(plan_limit(&error, Some(&full), false).unwrap().resets_at, Some(2_100_000_000_000));
+    let rate = json!({"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":429}}});
+    assert_eq!(plan_limit(&rate, None, false), None);
+    assert!(plan_limit(&rate, None, true).is_some());
+}
+
 fn limit_reset_in(limits: &Value, now: i64) -> Option<i64> {
     ["primary", "secondary"]
         .iter()

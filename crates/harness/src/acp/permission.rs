@@ -99,12 +99,7 @@ pub(super) fn answered(
         return (json!({ "outcome": { "outcome": "selected", "optionId": id } }), None);
     }
     let allow = approval::approved(question, answers);
-    let feedback = if !allow && question.plan.is_some() {
-        approval::feedback(question, answers)
-            .map(|text| format!("Stay in plan mode and revise the plan with this feedback.\n{text}"))
-    } else {
-        None
-    };
+    let feedback = approval::decline_message(question, answers);
     (outcome(options, allow), feedback)
 }
 
@@ -181,6 +176,11 @@ mod tests {
         for (text, id) in [("Yes", "once"), ("Yes, always", "session")] {
             assert_eq!(answered(&options, &q, &[answer(&q, text)]).0["outcome"]["optionId"], id);
         }
+        let mut denial = answer(&q, "No");
+        denial.labels.push("Use a smaller command".into());
+        let (reply, changes) = answered(&options, &q, &[denial]);
+        assert_eq!(reply["outcome"]["optionId"], "no");
+        assert!(changes.unwrap().ends_with("Use a smaller command"));
         assert_eq!(session_option(&options[..1]), None);
         let scoped = [
             json!({"optionId":"prefix","kind":"allow_always","name":"Allow command prefix"}),
