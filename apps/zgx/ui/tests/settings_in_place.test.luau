@@ -388,7 +388,7 @@ test("Shortcuts lists the shell's shortcuts under their groups, each with its ke
 	for _, title in { "New chat", "Search", "Settings" } do
 		expect(shows(app, PAGE, title)).to_be(true)
 	end
-	expect(shows(app, PAGE, "Sessions")).to_be(true)
+	expect(shows(app, PAGE, "Chats")).to_be(true)
 end)
 
 test("Appearance's conversation width is a slider kept as set, within production's range", function()
