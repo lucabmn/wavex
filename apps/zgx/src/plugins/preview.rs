@@ -82,6 +82,19 @@ pub const BLOCKED: &[&str] = &[
     "integrations.connect",
     "integrations.disconnect",
     "integrations.answer",
+    "pr_care.set",
+    "pr_care.set_settings",
+    "reviews.start",
+    "reviews.cancel",
+    "reviews.triage",
+    "reviews.send",
+    "reviews.set_settings",
+    "limits.set",
+    "limits.resolve",
+    "usage_hubs.add",
+    "usage_hubs.update",
+    "usage_hubs.remove",
+    "usage_hubs.use_reset",
 ];
 
 pub fn blocked(action: &str) -> bool {
