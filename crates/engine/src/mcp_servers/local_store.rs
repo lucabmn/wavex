@@ -576,6 +576,9 @@ impl LocalStore {
             if !s.enabled {
                 return Err(format!("MCP server '{id}' is disabled"));
             }
+            if s.auth_kind == McpAuthKind::OAuth && s.reauth_required {
+                return Err(format!("MCP server '{id}' requires re-authentication"));
+            }
             if s.transport == McpTransport::Stdio {
                 return Err(format!("MCP server '{id}' uses stdio, not HTTP"));
             }
@@ -965,6 +968,7 @@ async fn refresh_local_oauth_token(
             code,
             "invalid_grant" | "invalid_client" | "unauthorized_client" | "access_denied"
         ) || status.as_u16() == 401
+            || (status.as_u16() == 403 && code == "invalid_token")
             || (status.as_u16() == 400
                 && !matches!(code, "temporarily_unavailable" | "server_error"));
         let detail = if !code.is_empty() {
@@ -1046,6 +1050,46 @@ mod tests {
             store_path_for(&local_profile, dir.path()),
             store_path_for(&synced_profile, dir.path())
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_grant_blocks_cached_and_forced_resolution() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let token_endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0u8; 4096]).await.unwrap();
+            socket.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{\"error\":\"invalid_token\"}"
+            ).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(dir.path().join("servers.json"));
+        store.upsert(LocalMcpServer {
+            id: "s".into(),
+            url: Some("https://mcp.example".into()),
+            oauth: Some(LocalOAuthState {
+                access_token: "expired".into(),
+                refresh_token: Some("refused".into()),
+                token_type: None,
+                expires_at: None,
+                token_endpoint,
+                client_id: "client".into(),
+                client_secret: None,
+                scopes: Vec::new(),
+                resource: None,
+            }),
+            ..Default::default()
+        }).unwrap();
+        let http = reqwest::Client::new();
+        assert!(store.resolve_upstream("s", true, &http).await.is_err());
+        assert_eq!(store.list_views()[0].status, McpServerStatus::ReauthRequired);
+        server.await.unwrap();
+        for force in [false, true] {
+            let error = store.resolve_upstream("s", force, &http).await.err().unwrap();
+            assert!(error.contains("requires re-authentication"));
+        }
     }
 
     #[test]

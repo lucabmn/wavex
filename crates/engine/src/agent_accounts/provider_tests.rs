@@ -298,6 +298,38 @@ fn grok_usage_uses_the_grok_build_share_of_the_period() {
 }
 
 #[tokio::test]
+async fn a_rejected_token_reprobes_after_codex_rotation_or_manual_retry_even_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start(|_, _, _| (401, "{}".into())).await;
+    let open = || accounts_with(dir.path(), mocked(&server.base));
+    let (accounts, config) = open();
+    let save = |access: &str| write(&config.codex_auth_file(), &serde_json::json!({
+        "tokens": {
+            "id_token": jwt(serde_json::json!({"email":"a@example.com"})),
+            "access_token": access
+        }
+    }).to_string());
+    save("old");
+    let listed = accounts.list(true).await.unwrap();
+    assert!(rows(&listed, HarnessId::Codex)[0].usage_error.as_ref().unwrap().contains("sign in again"));
+    let mut entries = lock(&accounts.inner.usage).clone();
+    for entry in entries.values_mut() {
+        entry.checked_at = 0;
+        entry.retry_at = Some(1);
+    }
+    accounts.persist_usage(&entries);
+    drop(accounts);
+    let (accounts, _) = open();
+    accounts.list(true).await.unwrap();
+    assert_eq!(server.hits("GET /backend-api/wham/usage"), 1);
+    accounts.retry_usage().await.unwrap();
+    assert_eq!(server.hits("GET /backend-api/wham/usage"), 2);
+    save("rotated");
+    accounts.list(true).await.unwrap();
+    assert_eq!(server.hits("GET /backend-api/wham/usage"), 3);
+}
+
+#[tokio::test]
 async fn grok_logins_snapshot_swap_and_forget() {
     let tmp = tempfile::tempdir().unwrap();
     let (accounts, config) = accounts_with(tmp.path(), ProbeEndpoints::default());

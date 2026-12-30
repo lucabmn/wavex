@@ -575,7 +575,12 @@ describe("VaultConnections OAuth single-flight refresh & SSRF defense", () => {
     expect(new URLSearchParams(upstream3.calls[0]!.body).get("refresh_token")).toBe("rt-2-rotated");
   });
 
-  it("marks connection reauth_required with lastError on 400 invalid_grant or 401", async () => {
+  it.each([
+    [400, "invalid_grant", "invalid_grant"],
+    [400, "", "HTTP 400"],
+    [403, "access_denied", "access_denied"],
+    [403, "invalid_token", "invalid_token"]
+  ] as const)("stops refreshing a rejected grant (%i %s)", async (status, error, expected) => {
     const { userId, caller, device } = await setup();
     value(
       await vault().putConnection(caller, "mcp:reauth", {
@@ -594,7 +599,7 @@ describe("VaultConnections OAuth single-flight refresh & SSRF defense", () => {
     );
 
     const upstream = mockUpstream({
-      [TOKEN_URL]: () => json({ error: "invalid_grant", error_description: "refresh token revoked" }, 400)
+      [TOKEN_URL]: () => json({ error }, status)
     });
 
     expect(await vault().grantConnection(caller, await signedConnGrant(device, userId, "mcp:reauth"))).toMatchObject({
@@ -612,7 +617,7 @@ describe("VaultConnections OAuth single-flight refresh & SSRF defense", () => {
     const listed = value(await vault().listConnections(caller));
     const conn = listed.connections.find((c) => c.id === "mcp:reauth");
     expect(conn?.status).toBe("reauth_required");
-    expect(conn?.lastError).toBe("invalid_grant");
+    expect(conn?.lastError).toBe(expected);
   });
 
   it("drops what a connection signs in with when it moves to another origin, and only then", async () => {
