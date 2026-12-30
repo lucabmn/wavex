@@ -56,7 +56,8 @@ impl Stream {
 }
 
 /// What the bundled GitHub plugin may ask through `plugin.github.agents`, and nothing else.
-const CALLS: [(&str, &str); 9] = [
+const CALLS: [(&str, &str); 10] = [
+    ("pr_care.list", "ListPrCare"),
     ("pr_care.set", "SetPrCare"),
     ("pr_care.get_settings", "GetPrCareSettings"),
     ("pr_care.set_settings", "SetPrCareSettings"),
@@ -198,7 +199,7 @@ pub fn install(host: &ScriptHost) {
             if !params.is_object() { params = json!({}) }
             async move {
                 allowed?;
-                let item = engine::get().call(method, params).await?;
+                let item = engine::get().call(method, params).await.map_err(|error| known(&error))?;
                 Ok(json_value(&rename(item, true)))
             }
         });
