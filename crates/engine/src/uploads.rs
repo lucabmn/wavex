@@ -1186,10 +1186,13 @@ fn same_generated_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     a.is_file() && b.is_file() && a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
+/// Opens each component without following links. Keep the returned directory
+/// handles alive through the operation on Windows. Creation is exclusive.
 #[cfg(unix)]
-fn open_generated_file(
+pub(crate) fn open_beneath(
     root: &Path,
     relative: &Path,
+    create: bool,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
     use std::os::{
         fd::{AsRawFd, FromRawFd},
@@ -1202,10 +1205,15 @@ fn open_generated_file(
     let components: Vec<_> = relative.components().collect();
     for (i, component) in components.iter().enumerate() {
         let std::path::Component::Normal(name) = component else {
-            return Err(std::io::Error::other("Invalid generated image path"));
+            return Err(std::io::Error::other("Unsafe relative file path"));
         };
         let name = std::ffi::CString::new(name.as_bytes())?;
-        let flags = libc::O_RDONLY
+        let access = if create && i + 1 == components.len() {
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL
+        } else {
+            libc::O_RDONLY
+        };
+        let flags = access
             | libc::O_CLOEXEC
             | libc::O_NOFOLLOW
             | libc::O_NONBLOCK
@@ -1214,7 +1222,7 @@ fn open_generated_file(
             } else {
                 0
             };
-        let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
+        let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags, 0o600 as libc::c_uint) };
         if fd < 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -1224,24 +1232,27 @@ fn open_generated_file(
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_generated_file(
+pub(crate) fn open_beneath(
     root: &Path,
     relative: &Path,
+    create: bool,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
-    Ok((std::fs::File::open(root.join(relative))?, Vec::new()))
+    let file = std::fs::OpenOptions::new().read(!create).write(create).create_new(create).open(root.join(relative))?;
+    Ok((file, Vec::new()))
 }
 
 #[cfg(windows)]
-fn open_generated_file(
+pub(crate) fn open_beneath(
     root: &Path,
     relative: &Path,
+    create: bool,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_SHARE_READ: u32 = 1;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    let invalid = || std::io::Error::other("Invalid generated image path");
+    let invalid = || std::io::Error::other("Unsafe relative file path");
     let open_directory = |path: &Path| -> std::io::Result<std::fs::File> {
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -1270,8 +1281,10 @@ fn open_generated_file(
         }
     }
     let file = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
+        .read(!create)
+        .write(create)
+        .create_new(create)
+        .share_mode(if create { 0 } else { FILE_SHARE_READ })
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)?;
     let metadata = file.metadata()?;
@@ -1424,7 +1437,7 @@ impl Uploads {
         if relative.as_os_str().is_empty() {
             return Err(invalid());
         }
-        let (mut input, _pinned_directories) = open_generated_file(&root, relative)?;
+        let (mut input, _pinned_directories) = open_beneath(&root, relative, false)?;
         let before = input.metadata()?;
         if !before.is_file() || before.len() > MAX_GENERATED_IMAGE_BYTES {
             return Err(invalid());

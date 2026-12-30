@@ -624,6 +624,7 @@ impl GitHubCli {
             .runner
             .run(ProcessRequest {
                 args: vec!["api".into(), "graphql".into(), "--input".into(), "-".into()],
+                output_limit: 4 * GITHUB_OUTPUT_LIMIT,
                 stdin: Some(
                     serde_json::to_vec(&serde_json::json!({ "query": query, "variables": variables }))
                         .map_err(|_| ChangeRequestError::Decode)?,
@@ -2105,6 +2106,8 @@ fn classify_github_failure(stderr: &[u8]) -> ChangeRequestError {
     let stderr = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     if stderr.contains("rate limit") || stderr.contains("secondary rate") {
         ChangeRequestError::RateLimited
+    } else if stderr.contains("could not resolve to a repository") || stderr.contains("http 404") {
+        ChangeRequestError::UnsupportedRepository
     } else if stderr.contains("not logged")
         || stderr.contains("authentication")
         || stderr.contains("authenticate")

@@ -23,6 +23,7 @@ pub(crate) fn pr_care_test_service() -> (tempfile::TempDir, crate::pr_care::Serv
 }
 
 mod routines;
+mod environment;
 mod team;
 mod voice_chat;
 mod voice_remote;
@@ -2721,7 +2722,7 @@ pub(crate) fn warm_signed_out(
 fn forwardable(method: &str) -> bool {
     // A computer's sandboxes are looked at, started and stopped from any of
     // the person's devices.
-    if wavex_proto::box_methods::ALL.contains(&method) || voice_remote::handles(method) || pr_care::handles(method) || routines::handles(method) || sandboxes::handles(method) {
+    if wavex_proto::box_methods::ALL.contains(&method) || voice_remote::handles(method) || pr_care::handles(method) || routines::handles(method) || environment::handles(method) || sandboxes::handles(method) {
         return true;
     }
     // An agent's main chat is archived and started anew on its home device.
@@ -2963,6 +2964,8 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_PR_CARE
             | methods::WATCH_REVIEWS
             | methods::WATCH_ROUTINES
+            | methods::WATCH_ROUTINE_RUNS
+            | methods::WATCH_CHAT_ENVIRONMENT
             | methods::WATCH_AGENT_REQUESTS
             | wavex_proto::box_methods::WATCH_BOXES
             | methods::WATCH_SANDBOXES
@@ -3613,6 +3616,20 @@ impl RpcService for EngineRpc {
         {
             return Err(RpcError::Failed("Only the person can change how account limits are handled.".into()));
         }
+        // Check before routing. A forwarded tool call can arrive as a peer.
+        if environment::handles(method)
+            || matches!(method, methods::CHECK_ROUTINE_TRIGGER | methods::WATCH_ROUTINE_RUNS | methods::LIST_ROUTINE_RUNS)
+            || (method == methods::SAVE_ROUTINE && params["routine"]["trigger"]["from"] == "anyone")
+        {
+            let owner = match wavex_rpc::caller() {
+                wavex_rpc::Caller::Local => true,
+                wavex_rpc::Caller::Peer { runner: false, user: Some(user), .. } => user == self.workspace.owner(),
+                _ => false,
+            };
+            if !owner || self.workspace.team_device().is_some() {
+                return Err(RpcError::Failed("Only the owner can do this on a personal device".into()));
+            }
+        }
         if method == methods::SHARE_USAGE_HUB
             || (method == methods::ADD_USAGE_HUB && !params["viaDeviceId"].is_null())
         {
@@ -3667,6 +3684,7 @@ impl RpcService for EngineRpc {
         if let Some(reply) = self.member_view(method, &params) {
             return reply;
         }
+        let params = self.routed_environment(method, params);
         let params = self.routed_routine(method, params);
         let params = self.routed_main_chat(method, params);
         self.check_machine_destination(method, &params)?;
@@ -3849,7 +3867,10 @@ impl RpcService for EngineRpc {
             return Box::pin(self.pr_care(method, params)).await;
         }
         if routines::handles(method) {
-            return self.routines(method, params);
+            return Box::pin(self.routines(method, params)).await;
+        }
+        if environment::handles(method) {
+            return Box::pin(self.environment(method, params)).await;
         }
         if main_chat::handles(method) {
             return Box::pin(self.main_chat(method, params)).await;
@@ -6089,6 +6110,11 @@ impl RpcService for EngineRpc {
                     setup_error: None,
                 };
                 if let Some((space, project_root)) = setup_space {
+                    if let Some(worker) = self.doc_host.preparation()
+                        && worker.envs.remember(&space.id, &outcome.worktree.path).map_err(RpcError::Failed)?
+                    {
+                        return RpcReply::value(&outcome);
+                    }
                     match self
                         .project_actions
                         .setup_action(&space.id, std::path::Path::new(&space.path))
