@@ -92,6 +92,7 @@ async fn live_registry_agents_install_and_answer_initialize() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "downloads agents and starts their sign-ins"]
 async fn live_registry_sign_ins_report_their_page() {

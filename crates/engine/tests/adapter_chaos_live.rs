@@ -1175,6 +1175,7 @@ fn probe_alive(marker: &str) -> bool {
         .is_ok_and(|o| !o.stdout.is_empty())
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "uses real model quota; select harness and inexpensive model explicitly"]
 async fn restart_durability() {
@@ -1337,6 +1338,7 @@ async fn restart_durability() {
         .status();
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "launched by restart_durability"]
 async fn crash_phase() {
