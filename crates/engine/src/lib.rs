@@ -70,6 +70,7 @@ pub mod registry;
 pub mod remote_terminals;
 pub mod repos;
 pub mod request_rows;
+mod pr_care;
 pub mod routines;
 pub mod rpc;
 pub mod run_journal;
@@ -406,6 +407,9 @@ impl EngineCore {
         }
         sessions.set_mcp_servers(mcp_servers.clone());
         sessions.set_doc_host(doc_host.clone());
+        if workspace.team_device().is_none() && !box_project {
+            pr_care::start(profile.store_root(), &sessions, &doc_host, &workspace);
+        }
         if let Some(jobs) = after_core {
             // Use the existing authenticated bridge until the path has
             // passed the same ownership checks as a synchronous install.
@@ -530,6 +534,9 @@ impl EngineCore {
         });
         let agent_accounts =
             AgentAccounts::with_callback_routes(agent_accounts_config, previews.callback_routes());
+        if let Some(care) = sessions.care() {
+            care.set_accounts(agent_accounts.watch_snapshots());
+        }
         let runtime = edge.as_ref().filter(|_| profile.scope() != WorkspaceScope::Local
             && workspace.team_device().is_none() && !wavex_proto::is_chat_machine(&device_id)
             && !wavex_proto::is_enrolled_computer(&device_id)).map(|edge| {

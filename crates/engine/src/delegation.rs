@@ -735,10 +735,12 @@ impl Supervisor {
         let body = match kind {
             WakeKind::Results => results_body(&tasks, &open),
             WakeKind::Question => questions_body(&self.doc_host, &tasks),
+            WakeKind::PrCare => return,
         };
         let text = delegation::wake_message(&notice, &body);
         for task in &tasks {
             self.tasks.update_task(&task.task_id, |task| match kind {
+                WakeKind::PrCare => unreachable!(),
                 WakeKind::Results => {
                     task.delivery_state = DeliveryState::Delivered;
                     task.delivery_message_id = Some(message_id.clone());
@@ -777,6 +779,7 @@ impl Supervisor {
             }
             for task in &tasks {
                 this.tasks.update_task(&task.task_id, |task| match kind {
+                    WakeKind::PrCare => unreachable!(),
                     WakeKind::Results if task.delivery_state != DeliveryState::Delivered => {}
                     WakeKind::Results if sent => task.delivery_state = DeliveryState::Acknowledged,
                     WakeKind::Results => {

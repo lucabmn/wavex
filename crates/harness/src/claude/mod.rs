@@ -83,6 +83,13 @@ fn config_root(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
     )
 }
 
+/// Set only for a dedicated reviewer before the harness is launched.
+pub const REVIEW_ENV: &str = "WAVEX_CLAUDE_REVIEW";
+
+fn reviewing(request: &RunRequest) -> bool {
+    request.env.get(REVIEW_ENV).is_some_and(|s| s == "1")
+}
+
 fn managed_mcp_config() -> bool {
     let path = if cfg!(target_os = "macos") {
         "/Library/Application Support/ClaudeCode/managed-mcp.json"
@@ -458,7 +465,7 @@ impl ClaudeHarness {
             args.extend(["--effort".into(), effort.into()]);
         }
         args.extend(["--permission-mode".into(), permission_mode(request).into()]);
-        if request.auto_approve {
+        if request.auto_approve && !reviewing(request) {
             args.push(if request.plan {
                 "--allow-dangerously-skip-permissions".into()
             } else {
@@ -466,6 +473,15 @@ impl ClaudeHarness {
             });
         }
         let mut settings = serde_json::Map::new();
+        if reviewing(request) {
+            // Not --bare: that never reads a subscription's login.
+            args.extend(["--restricted", "--setting-sources", "", "--disable-slash-commands", "--no-chrome",
+                "--tools", "Read,Grep,Glob", "--strict-mcp-config",
+                "--allowedTools", "mcp__wavex__report_review,mcp__wavex__review_diff",
+                "--disallowedTools=Agent,Task,Workflow,Bash,Edit,Write,WebFetch,WebSearch,mcp__claude-artifacts__*",
+            ].map(str::to_owned));
+            settings.insert("disableAllHooks".into(), Value::Bool(true));
+        }
         if option_is_on(&request.model_options, "fastMode") {
             settings.insert("fastMode".into(), Value::Bool(true));
         }
@@ -504,7 +520,10 @@ impl ClaudeHarness {
         if request.env.contains_key("ANTHROPIC_AUTH_TOKEN") && request.env.contains_key("ANTHROPIC_BASE_URL") {
             crate::clear_hub_conflicts(&mut cmd);
             // Settings files can reintroduce a subscription, helper or another endpoint.
-            cmd.args(["--setting-sources", ""]);
+            // A reviewer reads none to begin with.
+            if !reviewing(request) {
+                cmd.args(["--setting-sources", ""]);
+            }
         }
         crate::apply_run_env(&mut cmd, &request.env);
         if request.env.contains_key("ANTHROPIC_API_KEY") && request.env.contains_key("ANTHROPIC_BASE_URL") {
@@ -529,6 +548,12 @@ impl ClaudeHarness {
             if !managed_mcp_config() {
                 cmd.arg("--strict-mcp-config");
             }
+        } else if reviewing(request) {
+            let config = mcp_config_args(request.mcp.as_ref(), &[], private_mcp_config);
+            cmd.args(&config.args);
+            mcp_config_dir = config.dir;
+            cmd.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+            cmd.env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
         } else {
             let config =
                 mcp_config_args(request.mcp.as_ref(), &request.extra_mcp, private_mcp_config);
@@ -583,6 +608,14 @@ impl ClaudeHarness {
         title_only: bool,
     ) -> Result<Runtime, HarnessError> {
         let (mut command, mcp_config) = Self::build_command_with_config(exe, request, title_only);
+        if reviewing(request) && (managed_mcp_config() || mcp_config.is_none()
+            || !request.mcp.as_ref().is_some_and(|m| m.name == "wavex" && m.http.is_some())
+            || request.resume.is_some() || !approval::held(request) || request.auto_approve)
+        {
+            return Err(HarnessError::Protocol(
+                "Claude review requires an isolated, private Wavex MCP configuration.".into(),
+            ));
+        }
         tracing::debug!(target: "first_word", title_only, "claude spawning");
         let mut child = crate::process::spawn_agent(&mut command).map_err(|e| {
             let cwd = (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd));
@@ -2011,6 +2044,15 @@ fn handle_control_request(
         let _ = stdin_tx.send(StdinMsg::Line(line));
         return;
     }
+    if reviewing(config) {
+        // Never allow a permission question to extend this fixed tool list.
+        let response = match req.request.tool_name.as_str() {
+            "mcp__wavex__report_review" | "mcp__wavex__review_diff" => allow_response(req.request.input),
+            _ => deny_response("A reviewer cannot request additional permissions."),
+        };
+        let _ = stdin_tx.send(StdinMsg::Line(control_response_line(&req.request_id, response)));
+        return;
+    }
     if req.request.tool_name != "AskUserQuestion" {
         let body = req.request;
         if let Some(refusal) = held_refusal(&body.tool_name, &body.input, config) {
@@ -2745,6 +2787,33 @@ mod mcp_injection_tests {
                     .collect(),
             }),
         }
+    }
+
+    #[test]
+    fn pr_care_claude_actual_command_is_read_only() {
+        let mut req = access_tests_request();
+        req.auto_approve = false;
+        req.mcp = Some(engine_served());
+        let mut other = engine_served();
+        other.name = "project".into();
+        req.extra_mcp.push(other);
+        req.env.insert(REVIEW_ENV.into(), "1".into());
+        let (cmd, _dir) = ClaudeHarness::build_command_with_config(std::path::Path::new("claude"), &req, false);
+        let args: Vec<_> = cmd.as_std().get_args().map(|arg| arg.to_str().unwrap()).collect();
+        let value = |key| args[args.iter().position(|arg| *arg == key).unwrap()+1];
+        assert_eq!(value("--tools"), "Read,Grep,Glob");
+        assert_eq!(value("--setting-sources"), "");
+        assert_eq!(value("--allowedTools"), "mcp__wavex__report_review,mcp__wavex__review_diff");
+        assert!(args.contains(&"--strict-mcp-config") && args.contains(&"--restricted"));
+        assert!(args.contains(&"--disable-slash-commands") && args.contains(&"--no-chrome"));
+        assert!(!args.contains(&"--bare"), "a subscription's login must stay usable");
+        assert_eq!(args.iter().filter(|arg| **arg == "--setting-sources").count(), 1);
+        assert!(!args.contains(&"--dangerously-skip-permissions"));
+        let settings: Value = serde_json::from_str(value("--settings")).unwrap();
+        assert_eq!(settings["disableAllHooks"], true);
+        let servers: Value = serde_json::from_slice(&std::fs::read(value("--mcp-config")).unwrap()).unwrap();
+        assert_eq!(servers["mcpServers"].as_object().unwrap().len(), 1);
+        assert!(servers["mcpServers"]["wavex"].is_object());
     }
 
     #[test]

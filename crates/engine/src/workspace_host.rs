@@ -1072,7 +1072,7 @@ impl WorkspaceHost {
                 harness_session_harness: None,
                 space_id: space.as_ref().map(|s| s.id.clone()),
                 last_seen_at: None,
-                child_kind: child_kind.filter(|_| parent.is_some()),
+                child_kind: child_kind.filter(|_| parent.is_some() || chat_id.starts_with("review-")),
                 parent_chat_id: parent,
                 sleep: None,
                 agent_id: None,

@@ -354,6 +354,7 @@ struct Revival {
 }
 
 struct Inner {
+    care: OnceLock<crate::pr_care::Care>,
     // Set before wiring the doc host on a deferred boot. Reads and sync
     // proceed while only writers of a still-interrupted turn have to wait.
     recovery: OnceLock<crate::startup::Recovery>,
@@ -553,6 +554,7 @@ impl SessionsEngine {
                 device_id,
                 runtime_tasks: Mutex::new(HashMap::new()),
                 command_tasks: Mutex::new(HashMap::new()),
+                care: OnceLock::new(),
                 recovery: OnceLock::new(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 revive_after_shutdown: std::sync::atomic::AtomicBool::new(true),
@@ -749,8 +751,10 @@ impl SessionsEngine {
                     inner.note_auth_tool_dispatch(chat_id, dispatch);
                 }
             });
+        let care = self.care().cloned();
         let factory: wavex_mcp::http::ToolsFactory = Arc::new(move |origin: &wavex_mcp::Origin| {
             let chat = origin.chat_id.clone().unwrap_or_default();
+            let report = care.as_ref().and_then(|care| care.reporter(&chat));
             Arc::new(
                 wavex_mcp::Tools::with_pool(
                     Arc::new(wavex_mcp::Wavex::with_client(
@@ -759,6 +763,7 @@ impl SessionsEngine {
                     )),
                     tools_pool.clone(),
                 )
+                .with_reporter(report)
                 .with_wait_observer(wait_observer.clone())
                 .with_dispatch_observer(dispatch_observer.clone()),
             )
@@ -793,6 +798,14 @@ impl SessionsEngine {
             viewers: self.inner.viewers.clone(),
             chat_id: chat_id.to_owned(),
         }
+    }
+
+    pub(crate) fn set_care(&self, care: crate::pr_care::Care) {
+        let _ = self.inner.care.set(care);
+    }
+
+    pub(crate) fn care(&self) -> Option<&crate::pr_care::Care> {
+        self.inner.care.get()
     }
 
     pub fn set_plugins(&self, plugins: crate::plugins::Plugins) {
@@ -916,6 +929,13 @@ impl SessionsEngine {
 
     pub fn session_status(&self, chat_id: &str) -> Option<Session> {
         lock(&self.inner.statuses).get(chat_id).cloned()
+    }
+
+    pub(crate) fn review_harness(&self, accounts: Option<&wavex_proto::AgentAccountsSnapshot>) -> Option<HarnessId> {
+        self.inner.registry.descriptors().into_iter()
+            .filter(|d| d.installed && d.enabled != Some(false) && matches!(d.id,HarnessId::ClaudeCode | HarnessId::Codex))
+            .find(|d| !crate::rpc::warm_signed_out(accounts,d.id,|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())))
+            .map(|d| d.id)
     }
 
     pub fn steers_mid_turn(&self, harness: HarnessId) -> bool {
@@ -1423,6 +1443,19 @@ impl SessionsEngine {
             self.inner.drop_revival(chat_id, id);
             tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
             return Ok(String::new());
+        }
+        if let Some(care) = self.care() {
+            if care.reviewing(chat_id) {
+                if !matches!(harness_id,HarnessId::Codex | HarnessId::ClaudeCode) {
+                    return Err(EngineError::Other("Reviews require Codex or Claude Code.".into()));
+                }
+                request.sandbox = wavex_proto::SandboxLevel::ReadOnly;
+                request.access = wavex_proto::AccessMode::Supervised;
+                request.auto_approve = false;
+                request.plan = false;
+                request.worktree = None;
+                wavex_harness::approval::hold(&mut request, false);
+            }
         }
         request.mcp = None;
         request.extra_mcp.clear();
@@ -3055,6 +3088,14 @@ impl Inner {
         event: &AgentEvent,
         execution_key: Option<&str>,
     ) -> u64 {
+        if let Some(care) = self.care.get() {
+            let started = if matches!(event, AgentEvent::ToolResult { .. }) {
+                self.statuses.try_lock().ok()
+                    .and_then(|statuses| statuses.get(chat_id).and_then(|s| s.started_at))
+                    .map(|t| t.timestamp_millis())
+            } else { None };
+            care.observe(chat_id, event, started);
+        }
         let seq = match self
             .journal
             .append_with_execution_key(chat_id, event, execution_key)
@@ -3991,6 +4032,12 @@ impl Inner {
             }
         };
 
+        if self.care.get().is_some_and(|care| care.reviewing(chat_id)) {
+            let mut setup = fallback_mcp(false);
+            setup.disable_native_subagents = true;
+            setup.include_managed_external_mcp = false;
+            return setup;
+        }
         match mode {
             WavexToolsMode::None => WavexToolsSetup {
                 mode,
@@ -4285,7 +4332,7 @@ impl Inner {
     }
 
     fn note_message(&self, chat_id: &str, text: &str) {
-        if text.is_empty() || wavex_proto::delegation::wake_notice(text).is_some() {
+        if text.is_empty() || crate::pr_care::automatic(text) || wavex_proto::delegation::wake_notice(text).is_some() {
             return;
         }
         if let Some(ws) = self.workspace() {
@@ -6871,6 +6918,17 @@ async fn drive_run(
         request.extra_mcp = extra_mcp;
         _extra_mcp_grants = extra_grants;
     }
+    let reviewing = inner.care.get().is_some_and(|care| care.reviewing(&chat_id));
+    if reviewing {
+        if harness_id == HarnessId::ClaudeCode {
+            request.env.insert(wavex_harness::claude::REVIEW_ENV.into(), "1".into());
+        }
+        request.extra_mcp.clear();
+        _extra_mcp_grants.clear();
+        request.disable_native_subagents = true;
+        request.wavex_mcp_only = true;
+        wavex_harness::approval::hold(&mut request, false);
+    }
     let stamped_extra_mcp_key = extra_mcp_digest(&request.extra_mcp);
     if let Some(handle) = lock(&inner.runs)
         .get_mut(&chat_id)
@@ -6879,10 +6937,19 @@ async fn drive_run(
         handle.extra_mcp_key = stamped_extra_mcp_key;
     }
     request.code_mode = code_mode && !relay;
-    request.wavex_mcp_only = wavex_mcp_only || relay;
+    request.wavex_mcp_only |= wavex_mcp_only || relay;
     // A relay that couldn't be made one doesn't run: without Wavex's own
     // server the harness would start it as an ordinary chat, shell and all.
     let mut relay_fault = None;
+    if reviewing && (_mcp_grant.is_none() || request.mcp.is_none()
+        || !matches!(harness_id, HarnessId::ClaudeCode | HarnessId::Codex)
+        || request.sandbox != wavex_proto::SandboxLevel::ReadOnly
+        || request.effective_access() != wavex_proto::AccessMode::Supervised)
+    {
+        relay_fault = Some(wavex_harness::HarnessError::Protocol(
+            "Cannot start a read-only reviewer with the reporting tool".into(),
+        ));
+    }
     if relay {
         request.extra_mcp.clear();
         _extra_mcp_grants.clear();

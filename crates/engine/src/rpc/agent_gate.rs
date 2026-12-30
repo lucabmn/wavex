@@ -95,6 +95,11 @@ impl EngineRpc {
         let Caller::Agent { chat } = wavex_rpc::caller() else {
             return Ok(params);
         };
+        if super::pr_care::handles(method)
+            || chat.as_deref().is_some_and(|id| self.sessions.care().is_some_and(|c| c.reviewing(id)))
+        {
+            return Err(RpcError::Failed("This action requires the person".into()));
+        }
         // On a team's device an agent runs for a member, and is held to
         // that member's thread before anything else is weighed.
         self.member_gate(method, &mut params)?;

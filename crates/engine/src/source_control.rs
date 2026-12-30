@@ -545,7 +545,7 @@ impl GitHubCli {
             return Err(ChangeRequestError::Decode);
         }
         let value = self
-            .graphql_write(
+            .graphql_request(
                 "mutation($thread:ID!,$body:String!) { addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}) { comment { id url body createdAt author { login } } } }",
                 serde_json::json!({ "thread": thread, "body": body }),
             )
@@ -571,7 +571,7 @@ impl GitHubCli {
         }
         let mutation = if resolved { "resolveReviewThread" } else { "unresolveReviewThread" };
         let value = self
-            .graphql_write(
+            .graphql_request(
                 &format!("mutation($thread:ID!) {{ {mutation}(input:{{threadId:$thread}}) {{ thread {{ isResolved }} }} }}"),
                 serde_json::json!({ "thread": thread }),
             )
@@ -580,7 +580,46 @@ impl GitHubCli {
         value?["data"][mutation]["thread"]["isResolved"].as_bool().ok_or(ChangeRequestError::Decode)
     }
 
-    async fn graphql_write(&self, query: &str, variables: serde_json::Value) -> PrResult {
+    /// One conditional index request can rule out a large set of idle branches.
+    /// Incomplete pages fall back to the exact branch query.
+    pub(crate) async fn open_heads(&self, repo: &str, etag: &str) -> Option<(String, Vec<String>)> {
+        if !valid_pr_repository(repo) { return None }
+        let mut args = vec!["api".into(), "--include".into(),
+            format!("repos/{repo}/pulls?state=open&per_page=100")];
+        if !etag.is_empty() {
+            args.extend(["-H".into(), format!("If-None-Match: {etag}")]);
+        }
+        let response = self.runner.run(ProcessRequest {
+            args, output_limit: 4 * 1024 * 1024, ..github_request()
+        }).await.ok()?;
+        if response.stdout_truncated { return None }
+        let text = std::str::from_utf8(&response.stdout).ok()?;
+        if text.lines().next()?.split_whitespace().nth(1)? == "304" {
+            return Some((etag.to_owned(),vec![]));
+        }
+        if !response.success { return None }
+        let (header,body) = text.split_once("\r\n\r\n").or_else(|| text.split_once("\n\n"))?;
+        let tag = header.lines().filter_map(|s| s.split_once(':'))
+            .find(|(k,_)| k.eq_ignore_ascii_case("etag"))?.1.trim();
+        let pulls: Vec<serde_json::Value> = serde_json::from_str(body).ok()?;
+        if pulls.len() >= 100 { return None }
+        let heads = pulls.iter().filter_map(|p| p["head"]["ref"].as_str().map(str::to_owned)).collect();
+        Some((tag.to_owned(),heads))
+    }
+
+    pub(crate) async fn job_tail(&self, repo: &str, id: u64) -> Option<String> {
+        if !valid_pr_repository(repo) { return None }
+        let output = self.runner.run(ProcessRequest {
+            args: vec!["api".into(), format!("repos/{repo}/actions/jobs/{id}/logs")],
+            output_limit: 3000,
+            ..github_request()
+        }).await.ok()?;
+        if !output.success || output.stdout_truncated { return None }
+        let start = output.stdout.len().saturating_sub(3000);
+        Some(String::from_utf8_lossy(&output.stdout[start..]).into_owned())
+    }
+
+    pub(crate) async fn graphql_request(&self, query: &str, variables: serde_json::Value) -> PrResult {
         let output = self
             .runner
             .run(ProcessRequest {
@@ -2131,6 +2170,7 @@ impl ProcessRunner for SystemProcessRunner {
             use std::os::windows::process::CommandExt;
             command.as_std_mut().creation_flags(0x08000000);
         }
+        let tail = request.program == "gh" && request.args.last().is_some_and(|s| s.ends_with("/logs"));
         command.args(&request.args);
         if let Some(cwd) = &request.cwd {
             command.current_dir(cwd);
@@ -2155,8 +2195,8 @@ impl ProcessRunner for SystemProcessRunner {
         let completed = tokio::time::timeout(request.timeout, async {
             tokio::try_join!(
                 child.wait(),
-                read_capped(stdout, request.output_limit),
-                read_capped(stderr, request.output_limit),
+                read_capped(stdout, request.output_limit, tail),
+                read_capped(stderr, request.output_limit, false),
                 async {
                     if let Some((mut pipe, bytes)) = input {
                         let _ = pipe.write_all(&bytes).await;
@@ -2189,6 +2229,7 @@ impl ProcessRunner for SystemProcessRunner {
 async fn read_capped(
     mut reader: impl AsyncRead + Unpin,
     limit: usize,
+    tail: bool,
 ) -> io::Result<(Vec<u8>, bool)> {
     let mut output = Vec::with_capacity(limit.min(16 * 1024));
     let mut buffer = [0_u8; 8 * 1024];
@@ -2197,6 +2238,12 @@ async fn read_capped(
         let read = reader.read(&mut buffer).await?;
         if read == 0 {
             break;
+        }
+        if tail {
+            output.extend_from_slice(&buffer[..read]);
+            let drop = output.len().saturating_sub(limit);
+            output.drain(..drop);
+            continue;
         }
         let remaining = limit.saturating_sub(output.len());
         let keep = read.min(remaining);
@@ -2385,6 +2432,23 @@ mod tests {
             "git {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[tokio::test]
+    async fn pr_care_conditional_index_and_bounded_log_tail() {
+        let runner = FakeProcessRunner::with_responses([
+            command_success(b"HTTP/2 200 OK\r\nETag: example\r\n\r\n[{\"head\":{\"ref\":\"topic\"}}]".to_vec()),
+            command_success(b"HTTP/2 304 Not Modified\r\n\r\n".to_vec()),
+            command_success(format!("{}the-end","x".repeat(9000)).into_bytes()),
+        ]);
+        let gh = GitHubCli::with_runner(runner.clone());
+        let (tag,heads) = gh.open_heads("org/repo","").await.unwrap();
+        assert_eq!(heads,["topic"]);
+        assert_eq!(gh.open_heads("org/repo",&tag).await.unwrap().0,tag);
+        assert!(runner.requests()[1].args.contains(&"If-None-Match: example".to_string()));
+        let log = gh.job_tail("org/repo",33).await.unwrap();
+        assert_eq!(log.len(),3000);
+        assert!(log.ends_with("the-end"));
     }
 
     fn command_success(stdout: impl Into<Vec<u8>>) -> Result<ProcessOutput, ProcessRunError> {

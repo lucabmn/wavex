@@ -86,6 +86,18 @@ pub mod methods {
     pub const WATCH_SPACES: &str = "WatchSpaces";
     /// Streams every agent and group of the workspace (`AgentsState`).
     pub const WATCH_AGENTS: &str = "WatchAgents";
+    /// PR care and read-only agent reviews on the chat host.
+    pub const WATCH_PR_CARE: &str = "WatchPrCare";
+    pub const SET_PR_CARE: &str = "SetPrCare";
+    pub const GET_PR_CARE_SETTINGS: &str = "GetPrCareSettings";
+    pub const SET_PR_CARE_SETTINGS: &str = "SetPrCareSettings";
+    pub const START_REVIEW: &str = "StartReview";
+    pub const CANCEL_REVIEW: &str = "CancelReview";
+    pub const WATCH_REVIEWS: &str = "WatchReviews";
+    pub const TRIAGE_FINDING: &str = "TriageFinding";
+    pub const SEND_FINDINGS: &str = "SendFindings";
+    pub const GET_REVIEW_SETTINGS: &str = "GetReviewSettings";
+    pub const SET_REVIEW_SETTINGS: &str = "SetReviewSettings";
     /// Streams the routines the answering device keeps (`[Routine]`): all of
     /// them, or one agent's with `agentId`. A call that names an agent goes
     /// to the device its runs happen on, which is the one that keeps them.
@@ -686,6 +698,16 @@ pub fn memory_client(service: Arc<dyn RpcService>) -> RpcClient {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pr_methods_and_routines_have_separate_doc_comments() {
+        let source = include_str!("lib.rs");
+        for (comment, name) in [("/// PR care and read-only", "WATCH_PR_CARE"),
+            ("/// Streams the routines", "WATCH_ROUTINES")] {
+            let item = source.split_once(comment).unwrap().1.split_once("pub const ").unwrap().1;
+            assert!(item.starts_with(name));
+        }
+    }
+
     use super::*;
     use futures::StreamExt;
     use std::sync::Mutex;

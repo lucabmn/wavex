@@ -10,6 +10,18 @@ mod sandboxes;
 mod servers;
 mod integrations;
 mod main_chat;
+mod pr_care;
+
+#[cfg(test)]
+pub(crate) fn pr_care_test_service() -> (tempfile::TempDir, crate::pr_care::Service) {
+    let (dir, core) = member_gate::tests::own_device();
+    let service = crate::pr_care::Service {
+        care: core.sessions.care().unwrap().clone(), docs: core.doc_host.clone(),
+        sessions: core.sessions.clone(), workspace: core.workspace.clone(),
+    };
+    (dir, service)
+}
+
 mod routines;
 mod team;
 mod voice_chat;
@@ -2674,7 +2686,7 @@ fn forward_deadline(method: &str) -> std::time::Duration {
 
 const LOGIN_TUNNEL_TTL: Duration = Duration::from_secs(15 * 60);
 
-fn warm_signed_out(
+pub(crate) fn warm_signed_out(
     snapshot: Option<&wavex_proto::AgentAccountsSnapshot>,
     harness: wavex_proto::HarnessId,
     set: impl Fn(&str) -> bool,
@@ -2704,7 +2716,7 @@ fn warm_signed_out(
 fn forwardable(method: &str) -> bool {
     // A computer's sandboxes are looked at, started and stopped from any of
     // the person's devices.
-    if wavex_proto::box_methods::ALL.contains(&method) || voice_remote::handles(method) || routines::handles(method) || sandboxes::handles(method) {
+    if wavex_proto::box_methods::ALL.contains(&method) || voice_remote::handles(method) || pr_care::handles(method) || routines::handles(method) || sandboxes::handles(method) {
         return true;
     }
     // An agent's main chat is archived and started anew on its home device.
@@ -2938,6 +2950,8 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_HARNESS_UPDATES
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
+            | methods::WATCH_PR_CARE
+            | methods::WATCH_REVIEWS
             | methods::WATCH_ROUTINES
             | methods::WATCH_AGENT_REQUESTS
             | wavex_proto::box_methods::WATCH_BOXES
@@ -3779,6 +3793,9 @@ impl RpcService for EngineRpc {
             };
             return Box::pin(async move { plugins.dispatch(method, params).await }).await;
         }
+        if pr_care::handles(method) {
+            return Box::pin(self.pr_care(method, params)).await;
+        }
         if routines::handles(method) {
             return self.routines(method, params);
         }
@@ -4030,9 +4047,12 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&commands)
             }
             methods::QUEUE_COMMAND => {
-                let p: QueueCommandParams = parse_params(params)?;
+                let mut p: QueueCommandParams = parse_params(params)?;
                 if wavex_rpc::caller().is_person() {
                     self.workspace.person_wrote(&p.chat_id);
+                    if let Some(care) = self.sessions.care() {
+                        care.command(&p.chat_id, &mut p.command);
+                    }
                 }
                 let command_id = self
                     .doc_host
@@ -4367,9 +4387,12 @@ impl RpcService for EngineRpc {
                 ))
             }
             methods::QUEUE_MESSAGE => {
-                let p: QueueMessageParams = parse_params(params)?;
+                let mut p: QueueMessageParams = parse_params(params)?;
                 if wavex_rpc::caller().is_person() {
                     self.workspace.person_wrote(&p.chat_id);
+                    if let Some(text) = self.sessions.care().and_then(|c| c.input(&p.chat_id, &p.text)) {
+                        p.text = text;
+                    }
                 }
                 if let Some(cfg) = &p.config {
                     let switching = self

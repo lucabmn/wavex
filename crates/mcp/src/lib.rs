@@ -16,7 +16,7 @@ pub use pool::{
 };
 pub use tools::{
     AuthenticatedToolDispatch, BlockingWaitObserver, ListedTool, ToolDef, ToolDispatchObserver,
-    Tools,
+    Reporter, Tools,
 };
 pub use transcript::{RenderOptions, RenderedMessage, render_entries};
 pub use tools::member::{MEMBER_THREAD_ENV, NOTE as MEMBER_THREAD_NOTE};

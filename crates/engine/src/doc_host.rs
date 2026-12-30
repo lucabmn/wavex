@@ -5203,7 +5203,9 @@ impl DocHost {
             self.request_from_chat_row(chat_id, &prompt)
                 .map(|mut current| {
                     if let Some(previous) = &previous {
-                        current.auto_approve = previous.auto_approve;
+                        if !crate::pr_care::automatic(&prompt) {
+                            current.auto_approve = previous.auto_approve;
+                        }
                         current.worktree = previous.worktree.clone();
                     }
                     current

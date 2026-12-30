@@ -58,6 +58,14 @@ pub mod capabilities {
     /// (`WatchDevicePort`).
     pub const DEVICE_PORTS_V1: &str = "device-ports-v1";
 
+    /// Device-hosted pull request care and agent reviews.
+    pub const PR_CARE_V1: &str = "pr-care-v1";
+
+    #[test]
+    fn current_advertises_pr_care() {
+        assert!(current().iter().any(|name| name == "pr-care-v1"));
+    }
+
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,
         MESSAGE_QUEUE_V1,
@@ -76,6 +84,7 @@ pub mod capabilities {
         crate::voice::remote::CAPABILITY,
         AGENTS_V1,
         ROUTINES_V1,
+        PR_CARE_V1,
         AGENT_REQUESTS_V1,
         INTEGRATIONS_V1,
         VOICE_TARGET_V1,
@@ -185,6 +194,7 @@ mod tests {
                     "voice-client-media-v1",
                     "agents-v1",
                     "routines-v1",
+                    "pr-care-v1",
                     "agent-requests-v1",
                     "integrations-v1",
                     "voice-target-v1",

@@ -134,6 +134,7 @@ const QUOTED: &str = "[Quoted Wavex delegated ";
 pub enum WakeKind {
     Results,
     Question,
+    PrCare,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,9 +161,17 @@ pub fn wake_message(notice: &WakeNotice, body: &str) -> String {
     let kind = match notice.kind {
         WakeKind::Results => "results",
         WakeKind::Question => "question",
+        WakeKind::PrCare => "prCare",
     };
     let head = serde_json::to_string(notice).unwrap_or_default();
     format!("{PREFIX}{kind} {head}]\n\n{}", quote_wakes(body))
+}
+
+/// Keep PR metadata in the transcript header, separate from quoted provider data.
+pub fn pr_wake(repo: &str, number: u64, reason: &str, body: &str) -> String {
+    let head = serde_json::json!({"kind":"prCare","tasks":[],"open":0,
+        "repo":repo,"number":number,"reason":reason});
+    format!("{PREFIX}prCare {head}]\n\n{}", quote_wakes(body))
 }
 
 pub fn wake_notice(text: &str) -> Option<(WakeNotice, &str)> {

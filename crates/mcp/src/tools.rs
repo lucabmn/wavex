@@ -101,6 +101,7 @@ pub(crate) fn enrich_tool_schema(mut tool_json: Value) -> Value {
 }
 
 pub struct Tools {
+    reporter: Option<Reporter>,
     wavex: Arc<Wavex>,
     pool: Option<Arc<dyn crate::pool::ExternalMcpPool>>,
     revocation: std::sync::OnceLock<Arc<crate::pool::GrantRevocation>>,
@@ -113,6 +114,8 @@ pub struct Tools {
     plugins: plugins::PluginState,
     command_state: commands::CommandState,
 }
+
+pub type Reporter = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
 
 fn chat_key_schema(extra: Value) -> Value {
     let mut properties = json!({
@@ -992,6 +995,7 @@ impl Tools {
             grant_id: std::sync::OnceLock::new(),
             exec_target: std::sync::OnceLock::new(),
             dispatch_gates: std::sync::OnceLock::new(),
+            reporter: None,
             wait_observer: None,
             dispatch_observer: None,
             pending_turns: Default::default(),
@@ -1027,6 +1031,11 @@ impl Tools {
             }
             None => crate::pool::SessionScope::from_origin(self.wavex.origin()),
         }
+    }
+
+    pub fn with_reporter(mut self, reporter: Option<Reporter>) -> Self {
+        self.reporter = reporter;
+        self
     }
 
     pub fn with_wait_observer(mut self, observer: BlockingWaitObserver) -> Self {
@@ -1212,6 +1221,30 @@ impl Tools {
         full_override: bool,
         peer_pid: Option<u32>,
     ) -> Result<Vec<ListedTool>, String> {
+        if self.reporter.is_some() {
+            return Ok(vec![ListedTool::from(ToolDef {
+                name: "review_diff",
+                description: "Read a page of the prepared diff. Pass nextOffset as offset to continue.",
+                input_schema: json!({"type":"object","properties":{
+                    "file":{"type":"string"},"offset":{"type":"integer","minimum":0}
+                }}),
+            }), ListedTool::from(ToolDef {
+                name: "report_review",
+                description: "Submit the final review once. Use paths relative to the repository and changed line numbers.",
+                input_schema: json!({"type":"object","required":["summary","findings"],"properties":{
+                    "summary":{"type":"string","maxLength":4000},
+                    "findings":{"type":"array","maxItems":50,"items":{"type":"object",
+                        "required":["file","side","severity","category","confidence","title","body"],
+                        "properties":{
+                            "file":{"type":"string"},"line":{"type":"integer"},"endLine":{"type":"integer"},
+                            "side":{"enum":["new","old"]},"severity":{"enum":["high","medium","low"]},
+                            "category":{"type":"string"},"confidence":{"enum":["confirmed","investigate"]},
+                            "title":{"type":"string"},"body":{"type":"string"},"suggestion":{"type":"string"}
+                        }
+                    }}
+                }}),
+            })]);
+        }
         if full_override
             && !self.notify_authenticated_dispatch("wavex", "tool.list", None, true, peer_pid)
         {
@@ -1235,6 +1268,7 @@ impl Tools {
     }
 
     pub fn has(&self, name: &str) -> bool {
+        if self.reporter.is_some() { return matches!(name, "report_review" | "review_diff") }
         matches!(name, WAVEX_DISCOVER | WAVEX_CALL) || self.list().iter().any(|t| t.name == name)
     }
 
@@ -1249,6 +1283,12 @@ impl Tools {
         from_cli: bool,
         peer_pid: Option<u32>,
     ) -> Result<ToolOutcome, String> {
+        if let Some(report) = &self.reporter {
+            if !matches!(name, "report_review" | "review_diff") || !self.notify_authenticated_dispatch("wavex", name, None, from_cli, peer_pid) {
+                return Err("Only review_diff and report_review are available in this review".into());
+            }
+            return report(name, args).map(ToolOutcome::Value);
+        }
         let args = self.relayed(name, args).await?;
         match name {
             mcp_servers::MCP_CALL => {
