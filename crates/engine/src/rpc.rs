@@ -2729,7 +2729,7 @@ fn forwardable(method: &str) -> bool {
     if chat_move::public(method) { return true; }
     // A computer's sandboxes are looked at, started and stopped from any of
     // the person's devices.
-    if wavex_proto::box_methods::ALL.contains(&method) || voice_remote::handles(method) || pr_care::handles(method) || routines::handles(method) || environment::handles(method) || sandboxes::handles(method) {
+    if wavex_proto::box_methods::ALL.contains(&method) || voice_remote::handles(method) || crate::goals::handles(method) || pr_care::handles(method) || routines::handles(method) || environment::handles(method) || sandboxes::handles(method) {
         return true;
     }
     // An agent's main chat is archived and started anew on its home device.
@@ -2969,6 +2969,8 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_HARNESS_UPDATES
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
+            | methods::WATCH_CHAT_GOAL
+            | methods::WATCH_COMPARISON
             | methods::WATCH_PR_CARE
             | methods::WATCH_REVIEWS
             | methods::WATCH_ROUTINES
@@ -3621,6 +3623,16 @@ impl RpcService for EngineRpc {
         if chat_move::public(method) || method == chat_move::PEER {
             self.check_move_caller(method)?;
         }
+        if crate::goals::handles(method) {
+            let caller = wavex_rpc::caller();
+            if !caller.is_person() || self.workspace.team_device().is_some()
+                || wavex_proto::team::is_team_owner(self.workspace.owner())
+                || matches!(caller, wavex_rpc::Caller::Peer { user, .. }
+                    if user.as_deref() != Some(self.workspace.owner()))
+            {
+                return Err(RpcError::Failed("Goals and comparisons require your own device.".into()));
+            }
+        }
         if matches!(method, methods::SET_ACCOUNT_POLICY | methods::RESOLVE_CHAT_LIMIT)
             && (!wavex_rpc::caller().is_person() || self.workspace.team_device().is_some()
                 || wavex_proto::team::is_team_owner(self.workspace.owner()))
@@ -3685,6 +3697,14 @@ impl RpcService for EngineRpc {
         {
             let here = self.workspace.device_id();
             let target = params["deviceId"].as_str().unwrap_or(here);
+            if let Some(parent) = chat.as_deref()
+                && self.sessions.goals().is_some_and(|g| g.has_goal(parent))
+                && (target != here || params["targetDeviceId"].as_str().is_some_and(|id| id != here)
+                    || params["cloud"] == true || !params["box"].is_null()
+                    || params["parentChatId"].as_str() != Some(parent))
+            {
+                return Err(RpcError::Failed("Goal helpers must run on this device under the goal chat.".into()));
+            }
             if (wavex_proto::is_sandbox_device(here) || wavex_proto::is_sandbox_device(target))
                 && (!wavex_proto::is_sandbox_device(here) || target != here || params["cloud"] == true
                     || chat.is_none() || chat.as_deref() != params["parentChatId"].as_str()
@@ -3877,6 +3897,15 @@ impl RpcService for EngineRpc {
                 return Err(RpcError::Failed("Plugins aren't available here".into()));
             };
             return Box::pin(async move { plugins.dispatch(method, params).await }).await;
+        }
+        if crate::goals::handles(method) {
+            let goals = self.sessions.goals().cloned()
+                .ok_or_else(|| RpcError::Failed("Goals are unavailable here.".into()))?;
+            let service = crate::goals::Service {
+                goals, sessions: self.sessions.clone(), workspace: self.workspace.clone(),
+                docs: self.doc_host.clone(), commands: self.commands.clone(), repos: self.repos.clone(),
+            };
+            return Box::pin(service.handle(method, params)).await.map_err(RpcError::Failed);
         }
         if pr_care::handles(method) {
             return Box::pin(self.pr_care(method, params)).await;
@@ -5154,7 +5183,18 @@ impl RpcService for EngineRpc {
                     MutateParams::SaveAgent { agent_id, .. } => Some(agent_id.clone()),
                     _ => None,
                 };
-                self.mutate(p)?;
+                let mut reserved = None;
+                if let (Some(goals), Some(child), wavex_rpc::Caller::Agent { chat: Some(parent) })
+                    = (self.sessions.goals(), created.as_deref(), wavex_rpc::caller())
+                    && goals.reserve(&parent, child, matches!(&p, MutateParams::CreateChat { .. }))
+                        .map_err(RpcError::Failed)?
+                {
+                    reserved = Some((goals, parent, child));
+                }
+                if let Err(e) = self.mutate(p) {
+                    if let Some((goals, parent, child)) = reserved { goals.release(&parent, child); }
+                    return Err(e);
+                }
                 if let Some(agent) = saved_agent.and_then(|id| self.workspace.agent(&id)) {
                     return RpcReply::value(&serde_json::json!({ "ok": true, "agent": agent }));
                 }
@@ -8949,5 +8989,17 @@ impl EngineRpc {
         }.map_err(RpcError::Failed)?;
         keeper.changed();
         RpcReply::value(&serde_json::json!({"ok":true}))
+    }
+}
+
+#[test]
+fn goal_and_comparison_methods_reach_the_chat_device() {
+    use wavex_rpc::methods::*;
+    for method in [SET_CHAT_GOAL, CONTROL_CHAT_GOAL, WATCH_CHAT_GOAL, START_COMPARISON,
+        LIST_COMPARISONS, WATCH_COMPARISON, GET_COMPARISON_DIFF, JUDGE_COMPARISON, PICK_COMPARISON]
+    {
+        assert!(forwardable(method));
+        assert_eq!(is_stream_method(method),matches!(method,WATCH_CHAT_GOAL | WATCH_COMPARISON));
+        assert!(!peer_gate::passes(method) && !peer_gate::machine_passes(method));
     }
 }

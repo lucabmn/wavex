@@ -6578,6 +6578,7 @@ async fn run_session(session: Session) {
     let mut stopping = false;
     let mut stop_deadline: Option<tokio::time::Instant> = None;
     let mut questions = PendingQuestions { feedback: turn_control.clone(), ..Default::default() };
+    let mut usage_cost = None;
     let mut done_current = false;
     let mut done_after_interrupt = false;
     let mut escalation_target = None;
@@ -7239,6 +7240,20 @@ async fn run_session(session: Session) {
                         let update_kind = update
                             .and_then(|u| u.get("sessionUpdate"))
                             .and_then(Value::as_str);
+                        if update_kind == Some("usage_update")
+                            && let Some(cost) = update.and_then(|u| u.get("cost"))
+                            && cost["currency"] == "USD"
+                            && let Some(amount) = cost["amount"].as_f64().filter(|v| *v >= 0.)
+                        {
+                            // ACP usage updates give a session total, including previous prompts.
+                            let (generation, base, last) = usage_cost.get_or_insert((turn_gen, 0., 0.));
+                            if *generation != turn_gen {
+                                *generation = turn_gen;
+                                *base = *last;
+                            }
+                            *last = amount;
+                            turn_control.set_cost_usd(amount - *base);
+                        }
                         let tool_call_id = update
                             .and_then(|u| u.get("toolCallId"))
                             .and_then(Value::as_str);

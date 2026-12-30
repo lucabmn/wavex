@@ -974,6 +974,10 @@ impl ChatDocHandle {
         }
     }
 
+    pub(crate) fn human_pending(&self) -> bool {
+        self.next_queued().is_some() || self.continues_with_sent_message()
+    }
+
     fn next_queued(&self) -> Option<QueuedMessage> {
         let queue = self.doc.read_queue().ok()?;
         let stopped = lock(&self.stopped_rows);
@@ -5124,6 +5128,16 @@ impl DocHost {
         message_id: &str,
         text: &str,
     ) -> Result<bool, EngineError> {
+        self.deliver_task(chat_id, message_id, text, vec![]).await
+    }
+
+    pub(crate) async fn deliver_task(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        text: &str,
+        attachments: Vec<String>,
+    ) -> Result<bool, EngineError> {
         let Some(_dispatch) = self.dispatch_guard() else {
             return Ok(false);
         };
@@ -5136,10 +5150,23 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        if self.preparing(chat_id) || sessions.turn_in_flight(chat_id) {
+        if self.preparing(chat_id) || sessions.turn_in_flight(chat_id) { return Ok(false) }
+        let priority = crate::goals::next(
+            handle.human_pending(), sessions.pending_limit(chat_id),
+            sessions.settling(chat_id), sessions.care().is_some_and(|c| c.wants_wake(chat_id)),
+        );
+        match priority {
+            crate::goals::Next::Goal => {}
+            crate::goals::Next::Care if message_id.starts_with("pr-care-") => {}
+            _ => return Ok(false),
+        }
+        if let Some(revision) = message_id.strip_prefix("goal-")
+            && !sessions.goals().is_some_and(|g| g.ready(chat_id, revision))
+        {
             return Ok(false);
         }
-        let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
+        let mut item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
+        item.attachments = attachments;
         self.dispatch_queued(&handle, &item, QueueSend::NextTurn).await?;
         Ok(true)
     }
@@ -5317,7 +5344,9 @@ impl DocHost {
                         if !crate::pr_care::automatic(&prompt) {
                             current.auto_approve = previous.auto_approve;
                         }
-                        current.worktree = previous.worktree.clone();
+                        if !message_id.starts_with("goal-") {
+                            current.worktree = previous.worktree.clone();
+                        }
                     }
                     current
                 })

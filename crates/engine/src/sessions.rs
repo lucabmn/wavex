@@ -358,6 +358,8 @@ struct Revival {
 
 struct Inner {
     care: OnceLock<crate::pr_care::Care>,
+    goals: OnceLock<crate::goals::Goals>,
+    settling: Mutex<HashMap<String, String>>,
     limits: OnceLock<crate::agent_accounts::limits::Accounts>,
     // Set before wiring the doc host on a deferred boot. Reads and sync
     // proceed while only writers of a still-interrupted turn have to wait.
@@ -559,6 +561,8 @@ impl SessionsEngine {
                 runtime_tasks: Mutex::new(HashMap::new()),
                 command_tasks: Mutex::new(HashMap::new()),
                 care: OnceLock::new(),
+                goals: OnceLock::new(),
+                settling: Mutex::default(),
                 recovery: OnceLock::new(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 revive_after_shutdown: std::sync::atomic::AtomicBool::new(true),
@@ -756,9 +760,11 @@ impl SessionsEngine {
                     inner.note_auth_tool_dispatch(chat_id, dispatch);
                 }
             });
+        let goals = self.goals().cloned();
         let care = self.care().cloned();
         let factory: wavex_mcp::http::ToolsFactory = Arc::new(move |origin: &wavex_mcp::Origin| {
             let chat = origin.chat_id.clone().unwrap_or_default();
+            let goal = goals.as_ref().map(|g| g.reporter(chat.clone()));
             let report = care.as_ref().and_then(|care| care.reporter(&chat));
             Arc::new(
                 wavex_mcp::Tools::with_pool(
@@ -769,6 +775,7 @@ impl SessionsEngine {
                     tools_pool.clone(),
                 )
                 .with_reporter(report)
+                .with_goal_reporter(goal)
                 .with_wait_observer(wait_observer.clone())
                 .with_dispatch_observer(dispatch_observer.clone()),
             )
@@ -803,6 +810,26 @@ impl SessionsEngine {
             viewers: self.inner.viewers.clone(),
             chat_id: chat_id.to_owned(),
         }
+    }
+
+    pub(crate) fn set_goals(&self, goals: crate::goals::Goals) {
+        let _ = self.inner.goals.set(goals);
+    }
+
+    pub(crate) fn goals(&self) -> Option<&crate::goals::Goals> {
+        self.inner.goals.get()
+    }
+
+    fn begin_goal_turn(&self, chat: &str, message: &str) -> Result<(), EngineError> {
+        let Some(goals) = self.goals().filter(|g| !g.empty()) else { return Ok(()) };
+        let parent = self.inner.workspace().and_then(|ws| ws.chat(chat).ok().flatten())
+            .and_then(|chat| chat.parent_chat_id);
+        goals.begin(chat, message, parent.as_deref()).map_err(EngineError::Other)
+    }
+
+    pub(crate) fn settling(&self, chat: &str) -> bool {
+        lock(&self.inner.settling).contains_key(chat)
+            || self.inner.shutting_down.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(crate) fn set_care(&self, care: crate::pr_care::Care) {
@@ -1595,6 +1622,7 @@ impl SessionsEngine {
                         if pending.closed {
                             return Ok(false);
                         }
+                        self.begin_goal_turn(chat_id, &user_id)?;
                         handle.write_user_message(&user_id, &request.prompt, now_ms())?;
                         let scoped = turn.generation_scoped_stop();
                         let turn_gen = st.assign_steer_generation(scoped);
@@ -1847,6 +1875,7 @@ impl SessionsEngine {
             return Ok(String::new());
         }
         if !idle {
+            self.begin_goal_turn(chat_id, &user_id)?;
             self.inner.journal.clear_user_stop(chat_id);
         }
         runs.insert(
@@ -2229,6 +2258,7 @@ impl SessionsEngine {
             if pending.closed {
                 return Ok(false);
             }
+            self.begin_goal_turn(chat_id, &user_id)?;
             handle.write_user_message(&user_id, prompt, issued_at.min(now_ms()))?;
             let scoped = turn.generation_scoped_stop();
             let turn_gen = st.assign_steer_generation(scoped);
@@ -2404,6 +2434,7 @@ impl SessionsEngine {
     }
 
     fn note_user_stop(&self, chat_id: &str) {
+        if let Some(goals) = self.goals() { goals.stop(chat_id); }
         self.clear_limit(chat_id);
         *lock(&self.inner.user_stops)
             .entry(chat_id.to_string())
@@ -3170,6 +3201,7 @@ impl Inner {
         event: &AgentEvent,
         execution_key: Option<&str>,
     ) -> u64 {
+        if let Some(goals) = self.goals.get() { goals.input(chat_id, event); }
         if let Some(care) = self.care.get() {
             let started = if matches!(event, AgentEvent::ToolResult { .. }) {
                 self.statuses.try_lock().ok()
@@ -7481,6 +7513,11 @@ async fn drive_run(
             return;
         }
         Err(err) => {
+            if let Some(goals) = inner.goals.get() {
+                goals.finish(&chat_id, crate::goals::End {
+                    status: DoneStatus::Errored, limit: false, feedback: false, cost: None,
+                });
+            }
             if let Some(turn) = usage.take() { turn.finish(DoneStatus::Errored); }
             let message = err.to_string();
             tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "run failed to start");
@@ -8727,6 +8764,17 @@ async fn drive_run(
             event => event,
         };
 
+        if let AgentEvent::Done { status, .. } = &event {
+            let cost = turn.take_cost_usd();
+            if turn_was_active && !inner.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+                && let Some(goals) = inner.goals.get()
+            {
+                goals.finish(&chat_id, crate::goals::End {
+                    status: *status, cost, limit: plan_limit.is_some(), feedback: feedback.is_some(),
+                });
+            }
+        }
+
         // A parked runtime can serve many turns. A mid-turn steer splits
         // transcript segments only. Idle teardown can emit an extra Done.
         if usage.is_none() && idle_since.is_none() && !matches!(event, AgentEvent::Done { .. }) {
@@ -9211,6 +9259,9 @@ async fn drive_run(
                     }
                 }
                 let has_pending = !pending.entries.is_empty();
+                if stays_alive && let Some(next) = pending.entries.front() {
+                    let _ = (SessionsEngine { inner: inner.clone() }).begin_goal_turn(&chat_id, &next.message_id);
+                }
                 if stays_alive && has_pending {
                     st.generation += 1;
                     st.active = true;
@@ -9387,6 +9438,8 @@ async fn drive_run(
     } else {
         None
     };
+    // Keep lower priority wakes out until the direct continuation has claimed the chat.
+    lock(&inner.settling).insert(chat_id.clone(), run_id.clone());
     let orphans: Vec<RoutedSteer> = {
         let mut runs = lock(&inner.runs);
         if runs.get(&chat_id).is_some_and(|h| h.run_id == run_id)
@@ -9416,13 +9469,19 @@ async fn drive_run(
     } else {
         orphans
     };
-    if orphans.is_empty() && let Some(pending) = pending_limit {
-        engine.finish_limit(pending, resume_state.stops_seen).await;
-    } else if orphans.is_empty() && !interrupted
-        && let Some(text) = feedback.or_else(|| turn.take_feedback())
-    {
-        engine.continue_feedback(&chat_id, harness_id, text, resume_state.stops_seen).await;
+    let queued = !orphans.is_empty() || engine.doc_handle(&chat_id).is_ok_and(|h| h.human_pending());
+    let feedback = feedback.or_else(|| turn.take_feedback());
+    match crate::goals::next(queued, pending_limit.is_some(), !interrupted && feedback.is_some(), false) {
+        crate::goals::Next::Limit => engine.finish_limit(pending_limit.unwrap(), resume_state.stops_seen).await,
+        crate::goals::Next::Feedback => {
+            engine.continue_feedback(&chat_id, harness_id, feedback.unwrap(), resume_state.stops_seen).await;
+        }
+        _ => {}
     }
+    let (done_inner, done_chat) = (inner.clone(), chat_id.clone());
+    let settled = move || {
+        lock(&done_inner.settling).retain(|chat, run| chat != &done_chat || run != &run_id);
+    };
     if !orphans.is_empty() {
         let engine = SessionsEngine {
             inner: inner.clone(),
@@ -9462,7 +9521,10 @@ async fn drive_run(
                     break;
                 }
             }
+            settled();
         });
+    } else {
+        settled();
     }
 }
 

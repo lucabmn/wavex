@@ -221,6 +221,8 @@ impl RateLimitInfo {
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ResultFrame {
+    #[serde(default)]
+    pub total_cost_usd: Option<f64>,
     #[serde(default, rename = "modelUsage")]
     pub model_usage: std::collections::BTreeMap<String, Value>,
     #[serde(default)]
@@ -791,4 +793,15 @@ mod tests {
             user_message_line("hi")
         );
     }
+}
+
+#[test]
+fn goal_cost_is_optional_and_consumed_once() {
+    let absent: ResultFrame = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert!(absent.total_cost_usd.is_none());
+    let result: ResultFrame = serde_json::from_value(serde_json::json!({"total_cost_usd":0.45})).unwrap();
+    let turn = crate::TurnControl::default();
+    turn.set_cost_usd(result.total_cost_usd.unwrap());
+    assert_eq!(turn.take_cost_usd(),Some(0.45));
+    assert_eq!(turn.take_cost_usd(),None);
 }
