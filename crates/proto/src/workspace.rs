@@ -57,6 +57,7 @@ pub mod capabilities {
     /// Opens its loopback ports to the person's other devices
     /// (`WatchDevicePort`).
     pub const DEVICE_PORTS_V1: &str = "device-ports-v1";
+    pub const USAGE_HUBS_SHARE_V1: &str = "usage-hubs-share-v1";
 
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,
@@ -80,6 +81,7 @@ pub mod capabilities {
         INTEGRATIONS_V1,
         VOICE_TARGET_V1,
         DEVICE_PORTS_V1,
+        USAGE_HUBS_SHARE_V1,
     ];
 
     pub fn current() -> Vec<String> {

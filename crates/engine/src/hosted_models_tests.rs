@@ -500,6 +500,15 @@ fn production_is_v1_and_covers_the_builtin_agents() {
         "../../../edge/src/models/production-v1.json"
     ))
     .unwrap();
+    let claude = &list.harnesses["claude-code"].models;
+    assert_eq!(claude.iter().find(|m| m.default).unwrap().id, "claude-opus-5-5");
+    for family in ["opus", "sonnet"] {
+        let i = claude.iter().position(|m| m.id == format!("claude-{family}-5-6")).unwrap();
+        assert_eq!(claude[i + 1].id, format!("claude-{family}-5-5"));
+        assert_eq!(claude[i].efforts, claude[i + 1].efforts);
+        assert_eq!(claude[i].options, claude[i + 1].options);
+        assert!(claude[i].min_cli.is_none());
+    }
     for harness in HarnessId::ALL {
         if harness != HarnessId::Mock {
             assert!(list.harnesses.contains_key(harness.as_str()));

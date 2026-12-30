@@ -456,6 +456,7 @@ pub use wavex_proto::redact;
 pub use catalog_failure::{CatalogFailure, CatalogFailureCode};
 pub mod claude;
 pub mod codex;
+pub use codex::catalog::static_models as codex_models;
 pub mod agent_ports;
 pub mod cursor;
 pub(crate) mod executable;

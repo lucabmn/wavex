@@ -109,7 +109,7 @@ impl<'a> Api<'a> {
     fn endpoint(&self, route: &str) -> String {
         format!(
             "{}/{}/management/{route}",
-            self.entry.snapshot.url,
+            self.entry.endpoint(),
             self.version()
         )
     }
@@ -118,7 +118,7 @@ impl<'a> Api<'a> {
         let mut api = Self {
             client,
             entry,
-            legacy: entry.snapshot.api.as_deref() == Some("v0"),
+            legacy: false,
         };
         for attempt in 0..2 {
             let response = client
@@ -140,7 +140,7 @@ impl<'a> Api<'a> {
                 if id(file).is_none()
                     || provider(file).is_none()
                     || echoes(file, &entry.key)
-                    || entry.chat.as_ref().is_some_and(|c| echoes(file, &c.key))
+                    || entry.chat.as_ref().is_some_and(|c| !c.key.is_empty() && echoes(file, &c.key))
                 {
                     return Err(INVALID);
                 }
@@ -167,7 +167,7 @@ impl<'a> Api<'a> {
             .filter_map(|m| field(m, "id").or_else(|| m.as_str()))
             .filter(|m| {
                 !m.contains(&self.entry.key)
-                    && !self.entry.chat.as_ref().is_some_and(|c| m.contains(&c.key))
+                    && !self.entry.chat.as_ref().is_some_and(|c| !c.key.is_empty() && m.contains(&c.key))
             })
             .map(str::to_owned)
             .collect())

@@ -597,6 +597,7 @@ struct CachedClaudeCredentials {
 }
 
 struct Inner {
+    hub_ports: std::sync::OnceLock<usage_hubs::Ports>,
     hubs: tokio::sync::OnceCell<Arc<usage_hubs::Hubs>>,
     config: AgentAccountsConfig,
     http: reqwest::Client,
@@ -689,6 +690,7 @@ impl AgentAccounts {
             .unwrap_or_default();
         Self {
             inner: Arc::new(Inner {
+                hub_ports: Default::default(),
                 hubs: tokio::sync::OnceCell::new(),
                 config,
                 http,

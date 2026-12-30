@@ -1826,7 +1826,7 @@ impl SessionsEngine {
                 )
             });
 
-        tokio::spawn(drive_run(
+        tokio::spawn(crate::agent_accounts::usage_hubs::hold_for_run(drive_run(
             self.inner.clone(),
             chat_id.to_string(),
             run_id.clone(),
@@ -1853,7 +1853,7 @@ impl SessionsEngine {
             code_mode,
             wavex_mcp_only,
             title,
-        ));
+        )));
         Ok(run_id)
     }
 

@@ -2,14 +2,26 @@ use super::*;
 use crate::model_source::{ModelList, ModelSource};
 use wavex_proto::{AgentAccount, AgentAuthKind, HarnessId, Model};
 
-const NO_KEY: &str = "Add a key under access.api-keys in the hub's config";
-const REFUSED: &str = "The hub refused the client key.";
-const OFFLINE: &str = "The hub is unreachable.";
-const INVALID: &str = "The hub did not return a valid model list.";
+const NO_KEY: &str = "no_client_key";
+const REFUSED: &str = "client_key_refused";
+const UNREACHABLE: &str = "unreachable";
+const INVALID: &str = "no_models";
 const UNAVAILABLE: &str =
     "This hub account is unavailable. Choose another account or enable it for chats.";
 const LOCAL_ONLY: &str = "Hub accounts are unavailable on Boxes and Cloud machines.";
 const POLL_MS: i64 = 30 * 60 * 1000;
+
+pub(super) fn code(error: &str) -> &'static str {
+    match error {
+        NO_KEY => NO_KEY,
+        REFUSED => REFUSED,
+        "unauthorized" => "unauthorized",
+        UNREACHABLE => UNREACHABLE,
+        "offline" => "offline",
+        INVALID => INVALID,
+        _ => "unsupported",
+    }
+}
 
 pub(crate) fn check_target(device: &str) -> Result<()> {
     if wavex_proto::is_chat_machine(device)
@@ -41,16 +53,71 @@ pub(super) struct Chat {
     pub(super) key: String,
     pub(super) models: ModelList,
     pub(super) active: Vec<HarnessId>,
+    #[serde(default)]
+    pub(super) order: std::collections::HashMap<HarnessId, u64>,
+    #[serde(default)]
+    pub(super) manual: bool,
 }
 
-fn family(id: &str) -> Option<HarnessId> {
-    let name = id.rsplit('/').next()?.to_ascii_lowercase();
-    if name.starts_with("claude") {
-        Some(HarnessId::ClaudeCode)
-    } else if name.starts_with("gpt") || name.starts_with("codex") {
-        Some(HarnessId::Codex)
+const HARNESSES: [HarnessId; 2] = [HarnessId::ClaudeCode, HarnessId::Codex];
+
+// Native selection stays in the CLI's own persistent login store. Each hub
+// remembers its place above that login, including across restart.
+fn restore(entries: &mut [Stored], harness: HarnessId) {
+    let last = entries.iter().filter_map(|e| e.chat.as_ref()?.order.get(&harness)).max().copied();
+    for chat in entries.iter_mut().filter_map(|e| e.chat.as_mut()) {
+        chat.active.retain(|h| *h != harness);
+        if last.is_some() && chat.order.get(&harness).copied() == last {
+            chat.active.push(harness);
+        }
+    }
+}
+
+fn select(entries: &mut [Stored], harness: HarnessId, account: Option<&str>) {
+    let next = entries.iter().filter_map(|e| e.chat.as_ref()?.order.get(&harness))
+        .max().copied().unwrap_or(0) + 1;
+    for entry in entries.iter_mut() {
+        let id = entry.account_id(harness);
+        if let Some(chat) = &mut entry.chat {
+            if account.is_none() {
+                chat.order.remove(&harness);
+            } else if account == Some(id.as_str()) {
+                chat.order.insert(harness, next);
+            }
+        }
+    }
+    restore(entries, harness);
+}
+
+pub(super) fn remove(entries: &mut Vec<Stored>, id: &str) {
+    entries.retain(|e| e.snapshot.id != id);
+    for harness in HARNESSES {
+        restore(entries, harness);
+    }
+}
+
+pub(super) fn upsert(entries: &mut Vec<Stored>, mut entry: Stored) {
+    let id = entry.snapshot.id.clone();
+    let mut activate = entry.snapshot.chat_harnesses.clone();
+    if let Some(old) = entries.iter_mut().find(|e| e.snapshot.id == id) {
+        activate.retain(|h| !old.supports(*h));
+        if let (Some(next), Some(previous)) = (&mut entry.chat, &old.chat) {
+            next.order.clone_from(&previous.order);
+            if entry.snapshot.chat_error.is_none() {
+                next.order.retain(|h, _| entry.snapshot.chat_harnesses.contains(h));
+            }
+        }
+        *old = entry;
     } else {
-        None
+        entries.push(entry);
+    }
+    for harness in HARNESSES {
+        if activate.contains(&harness) {
+            let account = entries.iter().find(|e| e.snapshot.id == id).unwrap().account_id(harness);
+            select(entries, harness, Some(&account));
+        } else {
+            restore(entries, harness);
+        }
     }
 }
 
@@ -60,16 +127,14 @@ impl Stored {
     }
 
     fn supports(&self, harness: HarnessId) -> bool {
-        self.chat.is_some()
-            && (harness == HarnessId::ClaudeCode
-                || (harness == HarnessId::Codex && self.ids(harness).next().is_some()))
+        self.chat.is_some() && self.ids(harness).next().is_some()
     }
 
     fn ids(&self, harness: HarnessId) -> impl Iterator<Item = &String> {
         self.cached()
             .ids
             .iter()
-            .filter(move |id| family(id) == Some(harness))
+            .filter(move |id| models::family(id) == harness)
     }
 
     fn account(&self, harness: HarnessId) -> AgentAccount {
@@ -101,21 +166,20 @@ impl Stored {
             "v8/management/config/access/api-keys",
             "v0/management/api-keys",
         ] {
-            if self.snapshot.api.as_deref() == Some("v0") && route.starts_with("v8") {
-                continue;
-            }
             let response = client
-                .get(format!("{}/{route}", self.snapshot.url))
+                .get(format!("{}/{route}", self.endpoint()))
                 .bearer_auth(&self.key)
                 .send()
                 .await
-                .map_err(|_| OFFLINE)?;
+                .map_err(|_| UNREACHABLE)?;
             if matches!(response.status().as_u16(), 404 | 405 | 501) {
                 continue;
             }
-            let data = client::body(response)
-                .await
-                .map_err(|e| if e == "unreachable" { OFFLINE } else { e })?;
+            let data = client::body(response).await.map_err(|error| match error {
+                "unreachable" => UNREACHABLE,
+                "unauthorized" => "unauthorized",
+                _ => NO_KEY,
+            })?;
             return data
                 .get("api-keys")
                 .unwrap_or(&data)
@@ -139,24 +203,26 @@ impl ModelSource for Stored {
     }
 
     async fn refresh(&mut self, client: &reqwest::Client) -> Result<()> {
-        check_url(&self.snapshot.url)?;
+        let url = self.endpoint().to_owned();
+        check_url(&url)?;
         let chat = self.chat.as_mut().ok_or(UNAVAILABLE)?;
         let response = client
-            .get(format!("{}/v1/models", self.snapshot.url))
+            .get(format!("{url}/v1/models"))
             .bearer_auth(&chat.key)
             .send()
             .await
-            .map_err(|_| OFFLINE)?;
+            .map_err(|_| UNREACHABLE)?;
         let data = client::body(response).await.map_err(|e| match e {
             "unauthorized" => REFUSED,
-            "unreachable" => OFFLINE,
+            "unreachable" => UNREACHABLE,
             _ => INVALID,
         })?;
         let mut ids = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for row in data["data"].as_array().ok_or(INVALID)? {
             let id = row["id"].as_str().ok_or(INVALID)?;
-            if id.contains(&self.key)
+            if id.trim().is_empty()
+                || id.contains(&self.key)
                 || id.contains(&chat.key)
                 || id.starts_with('-')
                 || id.chars().any(char::is_control)
@@ -165,6 +231,9 @@ impl ModelSource for Stored {
                 continue;
             }
             ids.push(id.to_owned());
+        }
+        if ids.is_empty() {
+            return Err(INVALID);
         }
         chat.models = ModelList {
             ids,
@@ -180,38 +249,75 @@ impl Hubs {
         entry: &mut Stored,
         key: Option<String>,
     ) -> Result<()> {
+        entry.snapshot.chat_harnesses.clear();
+        entry.snapshot.chat_error = None;
         if !entry.snapshot.use_for_chats {
             entry.chat = None;
             return Ok(());
         }
-        let key = match (key.as_deref().map(str::trim), &entry.chat) {
-            (Some(key), _) if !key.is_empty() => key.to_owned(),
-            (None, Some(chat)) => chat.key.clone(),
-            _ => entry.discover(&self.client).await?,
-        };
-        if key == entry.key || reqwest::header::HeaderValue::from_str(&key).is_err() {
-            return Err(REFUSED);
+        let chat = entry.chat.get_or_insert_with(Chat::default);
+        if let Some(key) = key {
+            let key = key.trim();
+            if !key.is_empty() && client::echoes(&json!(entry.snapshot), key) {
+                return Err("Remove the client key from the hub details.");
+            }
+            if key != chat.key {
+                chat.models = ModelList::default();
+            }
+            chat.key = key.to_owned();
+            chat.manual = !key.is_empty();
         }
-        if client::echoes(&json!(entry.snapshot), &key) {
+        let outcome = self.fetch_chat(entry).await;
+        let chat = entry.chat.as_ref().unwrap();
+        if !chat.key.is_empty() && client::echoes(&json!(entry.snapshot), &chat.key) {
             return Err("Remove the client key from the hub details.");
         }
-        entry.chat.get_or_insert_with(Chat::default).key = key;
-        entry.refresh(&self.client).await
+        if let Err(error) = outcome {
+            entry.snapshot.chat_error = Some(code(entry.failure(error)).into());
+        } else {
+            entry.snapshot.chat_harnesses = HARNESSES.into_iter()
+                .filter(|h| entry.supports(*h)).collect();
+        }
+        Ok(())
+    }
+
+    async fn fetch_chat(&self, entry: &mut Stored) -> Result<()> {
+        entry.connect(self)?;
+        check_url(entry.endpoint()).map_err(|_| "unsupported")?;
+        if entry.chat.as_ref().unwrap().key.is_empty() {
+            let key = entry.discover(&self.client).await?;
+            entry.chat.as_mut().unwrap().key = key;
+        }
+        let chat = entry.chat.as_ref().unwrap();
+        if chat.key == entry.key || reqwest::header::HeaderValue::from_str(&chat.key).is_err() {
+            return Err(REFUSED);
+        }
+        let manual = chat.manual;
+        let outcome = entry.refresh(&self.client).await;
+        if outcome == Err(REFUSED) && !manual {
+            entry.chat.as_mut().unwrap().key.clear();
+        }
+        outcome
     }
 
     // One writer per hub, shared with address edits and usage refreshes.
-    async fn current(self: &Arc<Self>, id: &str, max_age: i64) -> Result<Stored> {
+    async fn current(self: &Arc<Self>, id: &str, max_age: i64) -> std::result::Result<Stored, String> {
         let (mut entry, _guard) = self.acquire(id).await?;
-        if entry.chat.is_none() {
-            return Err(UNAVAILABLE);
+        if !entry.snapshot.use_for_chats {
+            return Err(UNAVAILABLE.into());
         }
-        if !(0..max_age).contains(&now_ms().saturating_sub(entry.cached().fetched_at)) {
-            match entry.refresh(&self.client).await {
-                Ok(()) => {
-                    self.replace(entry.clone()).await?;
+        if entry.snapshot.via_device_id.is_some()
+            || entry.snapshot.chat_error.is_some()
+            || entry.chat.is_none()
+            || !(0..max_age).contains(&now_ms().saturating_sub(entry.cached().fetched_at))
+        {
+            self.configure_chat(&mut entry, None).await?;
+            self.replace(entry.clone()).await?;
+            if let Some(error) = &entry.snapshot.chat_error {
+                if entry.snapshot.via_device_id.is_none() && error == UNREACHABLE && entry.cached().fetched_at > 0 {
+                    return Ok(entry);
                 }
-                Err(OFFLINE) if entry.cached().fetched_at > 0 => {}
-                Err(e) => return Err(e),
+                return Err(entry.message(error));
             }
         }
         Ok(entry)
@@ -224,8 +330,8 @@ impl Hubs {
             .await
             .iter()
             .filter(|e| {
-                e.chat.is_some()
-                    && !(0..max_age).contains(&now_ms().saturating_sub(e.cached().fetched_at))
+                e.snapshot.use_for_chats && (e.chat.is_none() || e.snapshot.chat_error.is_some()
+                    || !(0..max_age).contains(&now_ms().saturating_sub(e.cached().fetched_at)))
             })
             .map(|e| e.snapshot.id.clone())
             .collect();
@@ -265,20 +371,8 @@ impl Hubs {
         }
         drop(entries);
         let selected = account.map(str::to_owned);
-        self.commit(move |entries| {
-            for entry in entries {
-                let active = selected
-                    .as_ref()
-                    .is_some_and(|id| *id == entry.account_id(harness));
-                if let Some(chat) = &mut entry.chat {
-                    chat.active.retain(|h| *h != harness);
-                    if active {
-                        chat.active.push(harness);
-                    }
-                }
-            }
-        })
-        .await
+        self.commit(move |entries| select(entries, harness, selected.as_deref()))
+            .await
     }
 }
 
@@ -332,7 +426,7 @@ impl AgentAccounts {
             .filter(|e| e.chat.is_some())
         {
             for harness in [HarnessId::ClaudeCode, HarnessId::Codex] {
-                if entry.supports(harness) {
+                if entry.supports(harness) || entry.chat.as_ref().is_some_and(|c| c.active.contains(&harness)) {
                     let row = entry.account(harness);
                     if row.active {
                         for other in accounts.iter_mut().filter(|a| a.harness == harness) {
@@ -367,7 +461,7 @@ impl AgentAccounts {
         harness: HarnessId,
         account: Option<&str>,
         age: Option<i64>,
-    ) -> Result<Option<Stored>> {
+    ) -> std::result::Result<Option<Stored>, String> {
         if !matches!(harness, HarnessId::ClaudeCode | HarnessId::Codex)
             || account.is_some_and(|id| !is_hub(id))
         {
@@ -375,7 +469,7 @@ impl AgentAccounts {
         }
         let Some(hubs) = self.saved_hubs().await? else {
             return if account.is_some() {
-                Err(UNAVAILABLE)
+                Err(UNAVAILABLE.into())
             } else {
                 Ok(None)
             };
@@ -390,7 +484,7 @@ impl AgentAccounts {
             })
         }) else {
             return if account.is_some() {
-                Err(UNAVAILABLE)
+                Err(UNAVAILABLE.into())
             } else {
                 Ok(None)
             };
@@ -408,24 +502,21 @@ impl AgentAccounts {
         &self,
         harness: HarnessId,
         account: Option<&str>,
-    ) -> Result<Option<Vec<Model>>> {
+    ) -> std::result::Result<Option<Vec<Model>>, String> {
         let Some(entry) = self.selected_hub(harness, account, Some(0)).await? else {
             return Ok(None);
         };
-        let models = entry
-            .ids(harness)
-            .enumerate()
-            .map(|(i, id)| Model {
-                id: id.clone(),
-                label: id.clone(),
-                default: i == 0,
-                provider: None,
-                description: None,
-                reasoning_levels: vec![],
-                options: vec![],
-            })
-            .collect();
-        Ok(Some(models))
+        let (hosted, catalog) = self.catalog(harness).await;
+        Ok(Some(models::rows(harness, entry.ids(harness), hosted.as_ref(), &catalog)))
+    }
+
+    async fn catalog(&self, harness: HarnessId) -> (Option<crate::hosted_models::HostedHarness>, Vec<Model>) {
+        let root = self.inner.config.data_dir.clone();
+        let hosted = crate::hosted_models::HostedModels::shared(&root).for_harness(harness);
+        let live = tokio::task::spawn_blocking(move || crate::model_catalogs::last_live(&root, harness))
+            .await.unwrap_or_default();
+        let catalog = models::catalog(harness, hosted.as_ref(), live);
+        (hosted, catalog)
     }
 
     pub(in crate::agent_accounts) async fn hub_credential(
@@ -437,7 +528,7 @@ impl AgentAccounts {
         let key = &entry.chat.as_ref()?.key;
         Some(super::super::pins::fingerprint(
             &entry.account_id(harness),
-            &format!("{}\0{key}", entry.snapshot.url),
+            &format!("{:?}\0{}\0{key}", entry.snapshot.via_device_id, entry.snapshot.url),
         ))
     }
 
@@ -446,24 +537,36 @@ impl AgentAccounts {
         harness: HarnessId,
         account: Option<&str>,
         request: &mut wavex_proto::RunRequest,
-    ) -> Result<bool> {
+    ) -> std::result::Result<bool, String> {
         let Some(entry) = self.selected_hub(harness, account, Some(AUTO_MS)).await? else {
+            if matches!(harness, HarnessId::ClaudeCode | HarnessId::Codex)
+                && let Some(id) = &request.model
+                && (id.contains('/') || id.ends_with("[1m]") || self.saved_hubs().await?.is_some())
+            {
+                let (hosted, catalog) = self.catalog(harness).await;
+                if let Some(native) = models::resolve(&catalog, id, hosted.as_ref()) {
+                    request.model = Some(native.id.clone());
+                }
+            }
             return Ok(false);
         };
-        check_url(&entry.snapshot.url)?;
-        if let Some(model) = request.model.as_ref().filter(|s| !s.is_empty()) {
-            if !entry.ids(harness).any(|id| id == model) {
-                return Err("This model is unavailable on the hub. Choose a model from the hub.");
-            }
-        } else {
-            request.model = entry.ids(harness).next().cloned();
-        }
-        if request.model.is_none() {
-            return Err("The hub offers no models for this agent.");
-        }
-        request.model_options.clear();
+        let url = entry.run_url();
+        check_url(&url)?;
+        let (hosted, catalog) = self.catalog(harness).await;
+        let rows = models::rows(harness, entry.ids(harness), hosted.as_ref(), &catalog);
+        let model = match request.model.as_deref().filter(|s| !s.is_empty()) {
+            Some(id) => models::resolve(&rows, id, hosted.as_ref())
+                .ok_or("This model is unavailable on the hub. Choose a model from the hub.")?,
+            None => rows.iter().find(|row| row.default)
+                .ok_or("The hub offers no models for this agent.")?,
+        };
+        request.model = Some(model.id.clone());
+        request.reasoning = request.reasoning.filter(|level| model.reasoning_levels.contains(level));
+        request.model_options.retain(|key, value| model.options.iter().any(|option| {
+            option.id == *key && (option.choices.iter().any(|choice| value.as_str() == Some(&choice.id))
+                || (value.is_boolean() && matches!(key.as_str(), "thinking" | "fastMode")))
+        }));
         let key = entry.chat.ok_or(UNAVAILABLE)?.key;
-        let url = entry.snapshot.url;
         request
             .env
             .retain(|name, _| !wavex_harness::hub_conflict(name));
