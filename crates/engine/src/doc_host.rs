@@ -5095,21 +5095,53 @@ impl DocHost {
         }
     }
 
+    pub(crate) fn queue_candidate(
+        &self,
+        chat: &str,
+        prompt: &str,
+        attachments: &[String],
+        spec: wavex_proto::WorktreeSpec,
+    ) -> Result<(), EngineError> {
+        let prompt = queued_message_prompt(prompt, attachments);
+        let mut request = self.request_from_chat_row(chat, &prompt)
+            .ok_or_else(|| EngineError::Other("Missing comparison chat.".into()))?;
+        request.attachments = attachments.to_vec();
+        request.worktree = Some(spec);
+        self.queue_command(chat, SessionCommandPayload::Run {
+            request, message_id: format!("comparison-{chat}"),
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn candidate_command(&self, chat: &str) -> Result<Option<String>, String> {
+        let handle = self.open(chat).map_err(|e| e.to_string())?;
+        let message = format!("comparison-{chat}");
+        let command = handle.doc.read_commands().map_err(|e| e.to_string())?.into_iter()
+            .find(|c| matches!(&c.payload, SessionCommandPayload::Run { message_id, .. } if message_id == &message))
+            .ok_or("Comparison interrupted before the first command was saved.")?;
+        match command.status {
+            SessionCommandStatus::Pending => {
+                // A crash between the processed ledger and the command outcome
+                // leaves a command that the host must never execute again.
+                if self.inner.store.is_processed(&command.id).unwrap_or(false)
+                    && !lock(&self.inner.executing).contains(&command.id)
+                    && handle.doc.read_commands().is_ok_and(|commands| commands.iter()
+                        .any(|c| c.id == command.id && c.status == SessionCommandStatus::Pending))
+                {
+                    return Err("Worktree creation was interrupted.".into());
+                }
+                Ok(None)
+            }
+            SessionCommandStatus::Applied => Ok(Some(command.id)),
+            _ => Err(command.resolution.unwrap_or_else(|| "The candidate could not start.".into())),
+        }
+    }
+
     pub(crate) async fn deliver_wake(
         &self,
         chat_id: &str,
         message_id: &str,
         text: &str,
-    ) -> Result<bool, EngineError> {
-        self.deliver_task(chat_id, message_id, text, vec![]).await
-    }
-
-    pub(crate) async fn deliver_task(
-        &self,
-        chat_id: &str,
-        message_id: &str,
-        text: &str,
-        attachments: Vec<String>,
     ) -> Result<bool, EngineError> {
         let Some(_dispatch) = self.dispatch_guard() else {
             return Ok(false);
@@ -5138,8 +5170,7 @@ impl DocHost {
         {
             return Ok(false);
         }
-        let mut item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
-        item.attachments = attachments;
+        let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
         self.dispatch_queued(&handle, &item, QueueSend::NextTurn).await?;
         Ok(true)
     }

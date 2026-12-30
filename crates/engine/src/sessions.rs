@@ -963,6 +963,17 @@ impl SessionsEngine {
         lock(&self.inner.statuses).get(chat_id).cloned()
     }
 
+    pub(crate) fn comparison_access(
+        &self, harness: HarnessId, requested: wavex_proto::AccessMode,
+    ) -> Result<wavex_proto::AccessMode, String> {
+        let provider = self.inner.registry.resolve(harness).map_err(|e| e.to_string())?;
+        let modes = provider.access_modes();
+        wavex_proto::AccessMode::WITH_AUTO.into_iter().rev()
+            .skip_while(|mode| *mode != requested)
+            .find(|mode| modes.contains(mode))
+            .ok_or_else(|| format!("{} cannot run with {} or stricter access.", provider.display_name(), requested.label()))
+    }
+
     pub(crate) fn review_harness(&self, accounts: Option<&wavex_proto::AgentAccountsSnapshot>) -> Option<HarnessId> {
         self.inner.registry.descriptors().into_iter()
             .filter(|d| d.installed && d.enabled != Some(false) && matches!(d.id,HarnessId::ClaudeCode | HarnessId::Codex))

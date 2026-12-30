@@ -259,6 +259,17 @@ impl Environments {
         self.edit(|s| { s.fresh.insert(path, space.into()); Ok(true) })
     }
 
+    pub fn finished(&self, chat: &str) -> Result<bool, String> {
+        let state = self.read();
+        let Some(plan) = state.chats.get(chat) else { return Ok(true) };
+        match plan.state.as_str() {
+            "preparing" => Ok(false),
+            "failed" => Err(plan.steps.iter().find_map(|s| s["detail"].as_str())
+                .unwrap_or("Worktree preparation failed.").to_owned()),
+            _ => Ok(true),
+        }
+    }
+
     pub fn blocked(&self, chat: &str) -> bool {
         self.read().chats.get(chat).is_some_and(|p| p.environment.wait_for_ready
             && matches!(p.state.as_str(), "preparing" | "failed"))
@@ -379,10 +390,10 @@ impl Preparation {
             let Some(plan) = worker.envs.read().chats.get(&chat).cloned() else { return };
             let timeout = Duration::from_secs(plan.environment.timeout_seconds);
             let result = tokio::time::timeout(timeout, worker.run(&chat,&plan)).await
-                .unwrap_or(Err("Preparation timed out"));
+                .unwrap_or_else(|_| Err("Preparation timed out".into()));
             if let Err(why) = result {
-                let _ = worker.envs.update(&chat, |p| p.fail(why));
-                worker.handoff(&chat,&plan,None,Some(why));
+                let _ = worker.envs.update(&chat, |p| p.fail(&why));
+                worker.handoff(&chat,&plan,None,Some(&why));
             } else if worker.envs.update(&chat, |p| p.state = "ready".into()).is_ok() {
                 if !plan.steps.iter().any(|s| s["id"] == "setup") {
                     worker.handoff(&chat,&plan,None,None);
@@ -398,10 +409,10 @@ impl Preparation {
         });
     }
 
-    async fn run(&self, chat: &str, plan: &Plan) -> Result<(), &'static str> {
+    async fn run(&self, chat: &str, plan: &Plan) -> Result<(), String> {
         let root = self.project(&plan.space).map_err(|_| "Project unavailable")?;
         if plan.root != root || fs::canonicalize(&plan.worktree).ok().as_ref() != Some(&plan.worktree) {
-            return Err("Project or checkout has moved");
+            return Err("Project or checkout has moved".into());
         }
         for (i,step) in plan.steps.iter().enumerate() {
             self.envs.update(chat, |p| p.steps[i]["state"] = json!("running")).map_err(|_| "Cannot save progress")?;
@@ -422,6 +433,12 @@ impl Preparation {
                         (&c.command, &c.ready)
                     }
                 };
+                // An existing listener would otherwise pass this command's readiness check.
+                if let Ready::Port { port } = ready
+                    && tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST,*port)).await.is_ok()
+                {
+                    return Err(format!("Port {port} is already in use. Stop the other service or change the startup port."));
+                }
                 let mut env = HashMap::from([
                     ("WAVEX_PROJECT_ROOT".into(), root.to_string_lossy().to_string()),
                     ("WAVEX_WORKTREE_PATH".into(), plan.worktree.to_string_lossy().to_string()),
@@ -434,7 +451,7 @@ impl Preparation {
                     || self.envs.update(chat, |p| p.steps[i]["terminalId"] = json!(tid)).is_err()
                 {
                     let _ = self.terminals.close(&tid);
-                    return Err("Cannot attach terminal to chat");
+                    return Err("Cannot attach terminal to chat".into());
                 }
                 if let Some(a) = setup {
                     self.handoff(chat,plan,Some(ProjectActionRun { action_id:a.id, action_name:a.name, terminal }),None);

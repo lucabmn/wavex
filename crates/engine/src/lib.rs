@@ -415,7 +415,10 @@ impl EngineCore {
         sessions.set_doc_host(doc_host.clone());
         if workspace.team_device().is_none() && !box_project {
             if !wavex_proto::team::is_team_owner(workspace.owner()) {
-                sessions.set_goals(goals::Goals::open(profile.store_root()));
+                match goals::Goals::open(profile.store_root()) {
+                    Ok(goals) => sessions.set_goals(goals),
+                    Err(error) => tracing::warn!(%error, "chat goals unavailable, leaving their file untouched"),
+                }
             }
             pr_care::start(profile.store_root(), &sessions, &doc_host, &workspace);
         }

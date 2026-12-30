@@ -7,12 +7,17 @@ pub(super) struct Comparison {
     space: String,
     prompt: String,
     attachments: Vec<String>,
+    #[serde(default = "previous_access")]
+    access: AccessMode,
     base: String,
     created: i64,
     entries: Vec<Entry>,
     picked: Option<String>,
     verdict: Option<Value>,
 }
+
+// Comparisons saved before access was selectable were always supervised.
+fn previous_access() -> AccessMode { AccessMode::Supervised }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
@@ -25,6 +30,8 @@ struct Entry {
     closing: bool,
     summary: Option<String>,
     stats: [usize; 3],
+    #[serde(default)]
+    preparing: bool,
     #[serde(skip)]
     recovering: bool,
 }
@@ -35,7 +42,7 @@ impl Entry {
         if !target["reasoning"].is_null() { options["reasoning"] = target["reasoning"].clone(); }
         Ok(Self {
             chat: new_id(), target: options, state: "starting".into(), error: None, start: None,
-            spent: Spent::default(), closing: false, summary: None, stats: [0;3], recovering: false,
+            spent: Spent::default(), closing: false, summary: None, stats: [0;3], preparing: false, recovering: false,
         })
     }
 
@@ -44,7 +51,7 @@ impl Entry {
         let [added,removed,files] = self.stats;
         let mut v = self.target.clone();
         v["chatId"] = json!(self.chat);
-        v["state"] = json!(self.state);
+        v["state"] = if self.preparing { json!("starting") } else { json!(self.state) };
         v["minutes"] = json!((self.spent.elapsed + live) as f64 / 60_000.);
         v["added"] = json!(added);
         v["removed"] = json!(removed);
@@ -66,7 +73,7 @@ impl Entry {
 
 impl Comparison {
     pub(super) fn pending(&self) -> bool {
-        self.entries.iter().any(Entry::open)
+        self.entries.iter().any(|e| e.preparing || e.open())
     }
 
     pub(super) fn view(&self) -> Value {
@@ -199,49 +206,78 @@ impl Service {
         let models = p["entries"].as_array().filter(|a| (2..=4).contains(&a.len()))
             .ok_or("Choose two to four models.")?;
         let entries = models.iter().map(Entry::new).collect::<Result<Vec<_>>>()?;
+        let access = parse::<Option<AccessMode>>(&p["access"])?.unwrap_or_default();
         let attachments: Option<Vec<String>> = parse(&p["attachments"])?;
         let branch = p["base"].as_str().filter(|s| !s.is_empty()).unwrap_or("HEAD");
         let commit = format!("{branch}^{{commit}}");
         let base = crate::pr_care::git(&project.path,&["rev-parse","--verify","--end-of-options",&commit]).await?;
         let id = new_id();
         let row = Comparison {
-            id: id.clone(), space: space.into(), prompt, attachments: attachments.unwrap_or_default(), base: base.trim().into(),
+            id: id.clone(), space: space.into(), prompt, access, attachments: attachments.unwrap_or_default(), base: base.trim().into(),
             created: now_ms(), entries, picked: None, verdict: None,
         };
-        self.goals.update(|d| { d.comparisons.insert(id.clone(),row.clone()); Ok(()) })?;
-        let service = self.clone();
-        self.docs.spawn_worker(async move {
-            for entry in &row.entries {
-                let sent = service.launch(&row,entry,&project.path).await;
-                if let Err(error) = sent {
-                    let _ = service.goals.change(&row.id, |c| {
-                        if let Some(e) = c.entry(&entry.chat) { e.failed(&error); }
-                        Ok(())
-                    });
-                }
-            }
-        });
+        self.goals.update(|d| { d.comparisons.insert(id.clone(),row); Ok(()) })?;
         Ok(json!({"id":id}))
     }
 
-    async fn launch(&self, row: &Comparison, entry: &Entry, root: &str) -> Result<()> {
+    fn launch(&self, row: &Comparison, entry: &Entry) -> Result<()> {
+        let project = self.workspace.space(&row.space).map_err(|e| e.to_string())?.ok_or("Unknown project.")?;
+        if project.device_id != self.workspace.device_id() { return Err("Project is on another device.".into()) }
+        let harness = parse(&entry.target["harness"])?;
+        let access = self.sessions.comparison_access(harness, row.access)?;
         let cfg = ChatConfig {
-            harness: parse(&entry.target["harness"])?, model: Some(required(&entry.target,"model")?.into()),
+            harness, model: Some(required(&entry.target,"model")?.into()),
             reasoning: parse(&entry.target["reasoning"])?, model_options: Default::default(),
-            sandbox: SandboxLevel::WorkspaceWrite, access: AccessMode::Supervised, plan: false,
+            sandbox: SandboxLevel::WorkspaceWrite, access, plan: false,
         };
-        let tree = self.repos.create_worktree(Path::new(root),&row.base).await.map_err(|e| e.to_string())?;
-        self.workspace.create_chat(&entry.chat,Some(&row.space),Some(self.workspace.device_id()),Some(cfg),Some(tree.path))
+        let chat = &entry.chat;
+        if self.workspace.chat(chat).map_err(|e| e.to_string())?.is_some() {
+            return Err("This candidate already has a chat and cannot be started again.".into());
+        }
+        // Persist the claim before any command can allocate a checkout. Only the
+        // normal run command and its processed ledger own worktree creation.
+        self.goals.change(&row.id, |c| {
+            let e = c.entry(chat).filter(|e| !e.preparing && e.state == "starting").ok_or(CHANGED)?;
+            e.preparing = true;
+            Ok(())
+        })?;
+        self.workspace.create_chat(chat,Some(&row.space),Some(self.workspace.device_id()),Some(cfg),Some(project.path.clone()))
             .map_err(|e| e.to_string())?;
-        self.workspace.set_chat_branch(&entry.chat,&tree.branch).map_err(|e| e.to_string())?;
-        self.send_candidate(row, entry).await
+        let spec = wavex_proto::WorktreeSpec {
+            repo_path: project.path, base: row.base.clone(), space_id: Some(row.space.clone()),
+        };
+        self.docs.queue_candidate(chat, &row.prompt, &row.attachments, spec).map_err(|e| e.to_string())
     }
 
-    async fn send_candidate(&self, row: &Comparison, entry: &Entry) -> Result<()> {
-        if !self.docs.deliver_task(&entry.chat,&new_id(),&row.prompt,row.attachments.clone()).await.map_err(|e| e.to_string())? {
-            return Err("Could not start this chat.".into());
+    fn preparation_done(&self, entry: &Entry) -> Result<bool> {
+        let chat = &entry.chat;
+        let Some(command) = self.docs.candidate_command(chat)? else { return Ok(false) };
+        if let Some(worker) = self.docs.preparation() {
+            if !worker.envs.finished(chat)? { return Ok(false) }
+            if let Some(error) = worker.actions.take_setup_handoff(&command,chat).and_then(|h| h.setup_error) {
+                return Err(error);
+            }
         }
-        Ok(())
+        Ok(entry.state != "starting")
+    }
+
+    // Only the preparations are serialized. Once ready, agents run in parallel.
+    async fn advance_start(&self, row: &Comparison) {
+        let Some(entry) = row.entries.iter().find(|e| e.preparing || e.state == "starting") else { return };
+        let chat = &entry.chat;
+        self.sessions.wait_for_recovery(chat).await;
+        let result = if entry.preparing {
+            self.preparation_done(entry)
+        } else {
+            self.launch(row,entry).map(|_| false)
+        };
+        if matches!(result, Ok(false)) { return }
+        let _ = self.goals.change(&row.id, |c| {
+            let e = c.entries.iter_mut().find(|e| e.chat == *chat).ok_or(CHANGED)?;
+            e.preparing = false;
+            if let Err(why) = result { e.failed(&why); }
+            Ok(())
+        });
     }
 
     async fn diff(&self, row: &Comparison, id: &str) -> Result<CheckoutDiff> {
@@ -262,31 +298,12 @@ impl Service {
 
     pub(super) async fn collect(&self, id: &str) {
         let Ok(row) = self.goals.comparison(id) else { return };
-        for entry in row.entries.iter().filter(|e| e.open() && (e.closing || e.recovering)) {
+        self.advance_start(&row).await;
+        for entry in row.entries.iter().filter(|e| e.open() && !e.preparing
+            && e.state != "starting" && (e.closing || e.recovering)) {
             let chat = &entry.chat;
             self.sessions.wait_for_recovery(chat).await;
             if self.busy(chat) || self.sessions.pending_limit(chat) { continue }
-            if entry.recovering && entry.state == "starting" {
-                // A restart may fall between allocating the chat and dispatching its first message.
-                let start = match self.workspace.chat(chat) {
-                    Ok(None) => match self.workspace.space(&row.space) {
-                        Ok(Some(space)) if space.device_id == self.workspace.device_id() =>
-                            self.launch(&row,entry,&space.path).await,
-                        _ => Err("The original project is unavailable.".into()),
-                    },
-                    Ok(Some(_)) if self.chat(chat).is_ok() && self.docs.open(chat)
-                        .is_ok_and(|h| h.doc().read_entries().is_ok_and(|m| m.is_empty())) =>
-                            self.send_candidate(&row,entry).await,
-                    _ => Err("Could not safely resume this candidate.".into()),
-                };
-                if let Err(err) = start {
-                    let _ = self.goals.change(id, |c| {
-                        if let Some(e) = c.entry(chat) { e.failed(&err); }
-                        Ok(())
-                    });
-                }
-                continue;
-            }
             let messages = self.docs.open(chat).ok().and_then(|h| h.doc().read_entries().ok()).unwrap_or_default();
             let answer = messages.last().filter(|m| m.role == wavex_doc::MessageRole::Assistant);
             let summary = answer.and_then(|m| m.parts.iter().rev().find_map(|p| match p {
