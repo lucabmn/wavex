@@ -24,6 +24,13 @@ local people = require("@ds/people")
 local progress = require("@ds/progress")
 local EmptyState = require("@ds/empty_state")
 local Icon = require("@ds/icon")
+local PrMerge = require("@ds/pr_merge")
+local PrChecks = require("@ds/pr_checks")
+local PrReview = require("@ds/pr_review")
+local PrGuide = require("@ds/pr_guide")
+local PrFindings = require("@ds/pr_findings")
+local Checkbox = require("@ds/checkbox")
+local Kbd = require("@ds/kbd")
 
 export type Detail = {
 	title: string,
@@ -62,7 +69,7 @@ export type Detail = {
 }
 export type Comment = { id: string?, author: { login: string? }?, body: string?, state: string?, createdAt: string?, submittedAt: string?, url: string?, replyTo: any?, viewerDidAuthor: boolean? }
 export type Thread = { id: string, path: string, line: number?, originalLine: number?, diffSide: string?, isResolved: boolean?, isOutdated: boolean?, comments: { Comment } }
-export type Check = { name: string?, context: string?, status: string?, conclusion: string?, state: string?, detailsUrl: string?, targetUrl: string? }
+export type Check = { name: string?, context: string?, status: string?, conclusion: string?, state: string?, detailsUrl: string?, targetUrl: string?, job: number?, run: number? }
 
 local MAX_LINES = 2000
 local NARROW, SPLIT = 640, 880
@@ -154,13 +161,18 @@ local function style(raw: string): (string, string)
 	return humanize(raw), "other"
 end
 
-local function checks_of(wavex: any, d: Detail): { git.Check }
-	local out: { git.Check } = {}
+local function checks_of(wavex: any, d: Detail): { PrChecks.Check }
+	local out: { PrChecks.Check } = {}
 	for _, c in d.statusCheckRollup or {} do
 		local label, kind = style(check_status(c))
 		local link = if c.detailsUrl and c.detailsUrl ~= "" then c.detailsUrl else c.targetUrl
 		local name = if c.name and c.name ~= "" then c.name elseif c.context and c.context ~= "" then c.context else T.s("checks.check")
 		table.insert(out, {
+			id = if c.job then tostring(c.job) else name,
+			log = c.job ~= nil,
+			job = c.job,
+			run = c.run,
+			finished = string.upper(c.status or "COMPLETED") == "COMPLETED",
 			name = name,
 			state = kind,
 			detail = label,
@@ -713,7 +725,7 @@ local function by_file(diff: string): { [string]: { lines: { git.Line }, status:
 	return out
 end
 
-return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
+return function(wavex: any, pulls: any, care: any?): (props: { tab: any }) -> Node
 	T = wavex
 	Links.opener = function(url: string): boolean
 		wavex.open_url(url)
@@ -728,6 +740,14 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 		end
 	end
 	local checks_open = ui.persist("github_checks_open", false)
+	local method = ui.persist("github_merge_method", "squash")
+	-- A review in progress, by pull request: its line comments and summary, kept across tabs and restarts.
+	local drafts = ui.persist("github_review_drafts", {} :: { [string]: any })
+	local function say(prefix: string): (key: string, args: { [string]: any }?) -> string
+		return function(key: string, args: { [string]: any }?): string
+			return wavex.s(`pr.{prefix}.{key}`, args)
+		end
+	end
 	local me_login = ui.persist("github_me", "")
 
 	return ui.component(function(props: { tab: any }): Node
@@ -759,12 +779,361 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 		local composing = ui.use_state("")
 		local new_draft = ui.use_state("")
 		local said = ui.use_state(nil :: string?)
-		local method = ui.use_state("squash")
 		local delete_after = ui.use_state(true)
 		local acting = ui.use_state(nil :: string?)
 		local act_failed = ui.use_state(nil :: { what: string, why: string }?)
 		local after_note = ui.use_state(nil :: string?)
 		local pending = ui.use_state({} :: { any })
+		local check_shown = ui.use_state("")
+		local keys: ((e: any) -> boolean?)? = nil
+		local guide_open = ui.use_state({} :: { [string]: boolean })
+		local finding_busy = ui.use_state({} :: { [string]: string })
+		local review_starting = ui.use_state(false)
+		local review_auto = ui.use_state("off")
+		local review_failed = ui.use_state(nil :: string?)
+		local session = data.session
+		local project_id = (function(): string?
+			if type(data.project) == "string" then
+				return data.project
+			end
+			local s = if type(session) == "string" then (wavex.sessions() or {})[session] else nil
+			return if s and type(s.project) == "string" then s.project else nil
+		end)()
+		local reviews_of: () -> { any } = function(): { any }
+			return {}
+		end
+		local reviews_again: () -> () = function() end
+		do
+			local owner, name, number = pulls.parse(url or "")
+			if care and owner and number then
+				reviews_of, reviews_again = care.watch_reviews(`{owner}/{name}`, number)
+			end
+		end
+		-- The guide an agent writes for it (VERTRAG-GUIDE.md), asked of the chat's device, which holds the project.
+		local guide_of: () -> any = function(): any
+			return nil
+		end
+		local guide_again: () -> () = function() end
+		do
+			local owner, name, number = pulls.parse(url or "")
+			if care and owner and number then
+				guide_of, guide_again = care.watch_guide(`{owner}/{name}`, number, if type(session) == "string" then session else nil)
+			end
+		end
+		local guide_starting = ui.use_state(false)
+		local guide_said = ui.use_state(nil :: string?)
+		-- The file J, K, N and P moved to in the guide.
+		local guide_cursor = ui.use_state(nil :: string?)
+		-- Set when a key moved the cursor: the guide then takes keyboard focus to that file.
+		local guide_keyed = false
+		local function guide_took_keys(): boolean
+			local was = guide_keyed
+			guide_keyed = false
+			return was
+		end
+		-- What the guide and the keys step through now: set where the guide is drawn.
+		local guide_nav: { order: { { path: string, chapter: string } }, computed: { PrGuide.Chapter }? }? = nil
+		-- A line the guide asked Files to show: brought into view once and lit while it stands.
+		local jump = ui.use_state(nil :: { path: string, key: string, seq: number, side: string, from: number, to: number }?)
+		local jumps = 0
+		local function jump_at(): { path: string, key: string, seq: number }?
+			return jump:get()
+		end
+		local function guide_marks(path: string, key: string): string?
+			local j = jump:get()
+			if not j or j.path ~= path or string.sub(key, 1, 1) ~= (if j.side == "old" then "o" else "n") then
+				return nil
+			end
+			local n = tonumber(string.sub(key, 2)) or 0
+			return if n >= j.from and n <= j.to then "lit" else nil
+		end
+		-- The agent that writes guides, the last one chosen.
+		local kept_harness = wavex.store("guide_harness", "auto")
+		local harness_now = ui.use_state(kept_harness:peek())
+		local guide_harness: any = {
+			get = function(_self: any): string
+				return harness_now:get()
+			end,
+			peek = function(_self: any): string
+				return harness_now:peek()
+			end,
+			set = function(_self: any, v: string)
+				harness_now:set(v)
+				kept_harness:set(v)
+			end,
+		}
+		-- The models of the two agents that write guides (the engine takes no other), asked
+		-- once the guide is open; until they come, or where they don't, the menu names only the agents.
+		local guide_models = ui.use_state({} :: { [string]: { { id: string, label: string } } })
+		local guide_models_asked = false
+		local function ask_guide_models()
+			if guide_models_asked or not care then
+				return
+			end
+			guide_models_asked = true
+			for _, pair in { { "claude", "claude-code" }, { "codex", "codex" } } do
+				local asked, task = pcall(wavex.models, pair[2])
+				if asked and task then
+					task:after(function(list: any)
+						local rows: { { id: string, label: string } } = {}
+						for _, m in (if type(list) == "table" then list else {}) do
+							if type(m) == "table" and type(m.id) == "string" and m.id ~= "" then
+								table.insert(rows, { id = m.id, label = if type(m.label) == "string" and m.label ~= "" then m.label else m.id })
+							end
+						end
+						local now = table.clone(guide_models:peek())
+						now[pair[1]] = rows
+						guide_models:set(now)
+					end, function() end)
+				end
+			end
+		end
+		local function guide_choices(): { PrGuide.Harness }
+			local known = guide_models:get()
+			local out: { PrGuide.Harness } = {
+				{ value = "auto", label = T.s("pr.guide.harness.auto"), description = T.s("pr.guide.harness.auto_said") },
+			}
+			for _, h in { "claude", "codex" } do
+				local name = T.s(`pr.guide.harness.{h}`)
+				local list = known[h]
+				if list and #list > 0 then
+					table.insert(out, { value = h, label = name, heading = true })
+					for _, m in list do
+						table.insert(out, { value = `{h}/{m.id}`, label = m.label, name = T.s("pr.guide.harness.model_name", { harness = name, model = m.label }) })
+					end
+				else
+					table.insert(out, { value = h, label = name })
+				end
+			end
+			return out
+		end
+		-- What the engine last said; only a choice that differs from it is written back.
+		local review_auto_known = ui.use_state(nil :: string?)
+		if care and project_id then
+			care.review_settings(project_id, function(s: any)
+				local auto = if type(s) == "table" and type(s.auto) == "string" then s.auto else "off"
+				review_auto_known:set(auto)
+				review_auto:set(auto)
+			end)
+		end
+		ui.effect(function()
+			local auto = review_auto:get()
+			local known = review_auto_known:peek()
+			if care and project_id and known ~= nil and auto ~= known then
+				review_auto_known:set(auto)
+				care.set_review_settings(project_id, { auto = auto }, function(why: string)
+					review_failed:set(why)
+					review_auto_known:set(known)
+					review_auto:set(known)
+				end)
+			end
+		end)
+		local function busy_on(id: string, what: string?)
+			local now = table.clone(finding_busy:peek())
+			now[id] = what
+			finding_busy:set(now)
+		end
+		local function latest_review(): any
+			return reviews_of()[1]
+		end
+		local finding_actions: PrFindings.Actions
+		finding_actions = {
+			busy = function(id: string): string?
+				return finding_busy:get()[id]
+			end,
+			on_send = function(f: any)
+				local r = latest_review()
+				if not (care and r) then
+					return
+				end
+				busy_on(f.id, "send")
+				care.send(r.id, { f.id }, session, function()
+					busy_on(f.id, nil)
+					reviews_again()
+				end, function(why: string)
+					busy_on(f.id, nil)
+					review_failed:set(why)
+				end)
+			end,
+			on_post = function(f: any)
+				local d = detail:peek()
+				if not d or not f.line then
+					return
+				end
+				busy_on(f.id, "post")
+				local text = `**{f.title}**\n\n{f.body or ""}`
+				if f.suggestion and f.suggestion ~= "" then
+					text ..= `\n\n\`\`\`suggestion\n{f.suggestion}\n\`\`\``
+				end
+				gh.line_comment(url, { path = f.file, line = f.line, side = if f.side == "old" then "LEFT" else "RIGHT", commit = d.headRefOid or "" }, text):after(function()
+					busy_on(f.id, nil)
+					refresh()
+				end, function(why: any)
+					busy_on(f.id, nil)
+					review_failed:set(T.s("pr.findings.post_failed", { why = reason(why) }))
+				end)
+			end,
+			on_dismiss = function(f: any, why: string)
+				local r = latest_review()
+				if not (care and r) then
+					return
+				end
+				busy_on(f.id, "dismiss")
+				care.triage(r.id, f.id, "irrelevant", if string.match(why, "%S") then why else nil, function()
+					busy_on(f.id, nil)
+					reviews_again()
+				end, function(e: string)
+					busy_on(f.id, nil)
+					review_failed:set(e)
+				end)
+			end,
+			on_reopen = function(f: any)
+				local r = latest_review()
+				if not (care and r) then
+					return
+				end
+				busy_on(f.id, "reopen")
+				care.triage(r.id, f.id, "open", nil, function()
+					busy_on(f.id, nil)
+					reviews_again()
+				end, function(e: string)
+					busy_on(f.id, nil)
+					review_failed:set(e)
+				end)
+			end,
+			on_show = function(f: any)
+				chosen:set(f.file)
+				open:set({ [f.file] = true })
+				tab:set("code")
+			end,
+		}
+		local function agent_review(d: Detail): Node
+			return ui.show(function(): boolean
+				return care ~= nil and care.available()
+			end, ui.column {
+				w_full = true,
+				gap = "$space.2",
+				PrFindings.Panel {
+					id = "github-pr-findings",
+					reviews = reviews_of,
+					say = say("findings"),
+					actions = finding_actions,
+					render = function(text: string): Node
+						return prose(text, "sm")
+					end,
+					on_start = function()
+						local owner, name, number = pulls.parse(url or "")
+						if not (care and owner and number) or review_starting:peek() then
+							return
+						end
+						review_starting:set(true)
+						review_failed:set(nil)
+						care.start_review({ kind = "pr", repo = `{owner}/{name}`, number = number }, project_id, function()
+							review_starting:set(false)
+							reviews_again()
+						end, function(why: string)
+							review_starting:set(false)
+							review_failed:set(why)
+						end)
+					end,
+					on_cancel = function(r: any)
+						if care then
+							care.cancel_review(r.id, reviews_again, function(why: string)
+								review_failed:set(why)
+							end)
+						end
+					end,
+					on_send_high = function(list: { any })
+						local r = latest_review()
+						if not (care and r) then
+							return
+						end
+						local ids: { string } = {}
+						for _, f in list do
+							table.insert(ids, f.id)
+							busy_on(f.id, "send")
+						end
+						care.send(r.id, ids, session, function()
+							for _, id in ids do
+								busy_on(id, nil)
+							end
+							reviews_again()
+						end, function(why: string)
+							for _, id in ids do
+								busy_on(id, nil)
+							end
+							review_failed:set(why)
+						end)
+					end,
+					starting = function(): boolean
+						return review_starting:get()
+					end,
+					auto = if project_id then review_auto else nil,
+					ago = function(ms: number): string
+						return ago(ms // 1000)
+					end,
+				},
+				ui.show(function(): boolean
+					return review_failed:get() ~= nil
+				end, ui.text {
+					function(): string
+						return review_failed:get() or ""
+					end,
+					wrap = true,
+					text_size = "$font.size.sm",
+					color = "$wavex.tone.danger.ink",
+				}),
+			})
+		end
+		local viewed_local = ui.use_state({} :: { [string]: boolean })
+		local range = ui.use_state(nil :: { from: number, to: number }?)
+		local range_diff = ui.use_state(nil :: { [string]: any }?)
+		local range_failed = ui.use_state(nil :: string?)
+		local review_open = ui.use_state(false)
+		local review_event = ui.use_state("COMMENT")
+		local review_busy = ui.use_state(false)
+		local review_said = ui.use_state(nil :: string?)
+		local review_body = ui.use_state(((drafts:peek() or {})[url or ""] or {}).body or "")
+		local function review_list(): { any }
+			local mine = (drafts:get() or {})[url or ""]
+			return (mine and mine.comments) or {}
+		end
+		local function put_review(comments: { any }?, body: string?)
+			if type(url) ~= "string" then
+				return
+			end
+			local all = table.clone(drafts:peek() or {})
+			local mine = table.clone(all[url] or {})
+			if comments then
+				mine.comments = comments
+			end
+			if body then
+				mine.body = body
+			end
+			all[url] = if #(mine.comments or {}) == 0 and string.match(mine.body or "", "%S") == nil then nil else mine
+			drafts:set(all)
+		end
+		ui.effect(function()
+			local body = review_body:get()
+			local mine = (drafts:peek() or {})[url or ""]
+			if ((mine and mine.body) or "") ~= body then
+				put_review(nil, body)
+			end
+		end)
+		local function is_viewed(path: string): boolean
+			local mine = viewed_local:get()[path]
+			if mine ~= nil then
+				return mine
+			end
+			local d = detail:get()
+			for _, f in (d and d.files) or {} do
+				if f.path == path then
+					return (f :: any).viewed == true
+				end
+			end
+			return false
+		end
+		local check_logs = ui.use_state({} :: { [string]: any })
 		local sent = 0
 		local function me(): people.Who
 			local d = detail:peek()
@@ -885,14 +1254,73 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 			end)
 		end
 		ui.effect(function()
-			if tab:get() == "code" and detail:get() then
+			local t = tab:get()
+			if (t == "code" or t == "guide") and detail:get() then
 				load_diff()
 			end
 		end)
 
+		local function current(): { [string]: any }?
+			return if range:get() then range_diff:get() else diffs:get()
+		end
+		local function current_failed(): string?
+			return if range:get() then range_failed:get() else diff_failed:get()
+		end
+
+		local function load_range()
+			local d = detail:peek()
+			local r = range:peek()
+			if not d or not r then
+				return
+			end
+			local list = (d :: any).commits or {}
+			local to = list[r.to]
+			local before = if r.from > 1 then list[r.from - 1] else nil
+			local from_oid = if before then before.oid else d.baseRefOid
+			if not to or not from_oid then
+				return
+			end
+			range_diff:set(nil)
+			range_failed:set(nil)
+			gh.compare(url, from_oid, to.oid):after(function(text: any)
+				if range:peek() == r then
+					range_diff:set(by_file(if type(text) == "string" then text else ""))
+				end
+			end, function(err: any)
+				if range:peek() == r then
+					range_failed:set(reason(err))
+				end
+			end)
+		end
+
 		local function files_of(d: Detail): { Changes.File }
-			local known = diffs:peek() or {}
 			local out: { Changes.File } = {}
+			if range:peek() then
+				local known = range_diff:peek() or {}
+				local order: { string } = {}
+				local listed: { [string]: boolean } = {}
+				for _, f in d.files or {} do
+					if known[f.path] then
+						table.insert(order, f.path)
+						listed[f.path] = true
+					end
+				end
+				for path in known do
+					if not listed[path] then
+						table.insert(order, path)
+					end
+				end
+				for _, path in order do
+					local add, del = 0, 0
+					for _, l in known[path].lines do
+						add += if l.kind == "+" then 1 else 0
+						del += if l.kind == "-" then 1 else 0
+					end
+					table.insert(out, Changes.file(path, known[path].status, add, del))
+				end
+				return out
+			end
+			local known = diffs:peek() or {}
 			for _, f in d.files or {} do
 				local seen = known[f.path]
 				table.insert(out, Changes.file(f.path, f.status or (if seen then seen.status else "modified"), f.additions or 0, f.deletions or 0))
@@ -1014,6 +1442,74 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 					})
 				end
 			end
+			do
+				local r = latest_review()
+				for _, f in (r and r.findings) or {} do
+					local side = if f.side == "old" then "o" else "n"
+					if f.state == "open" and f.file == path and f.line and `{side}{f.line}` == key then
+						table.insert(out, {
+							kind = `finding:{f.id}`,
+							build = function(ctx: git.BlockCtx): Node
+								return ui.div {
+									class = "github-finding",
+									w_full = true,
+									PrFindings.Inline { f = f, say = say("findings"), actions = finding_actions, inset = ctx.inset, joined = ctx.joined, render = function(text: string): Node
+										return prose(text, "sm")
+									end },
+								}
+							end,
+						})
+					end
+				end
+			end
+			for i, r in review_list() do
+				if r.path == path and r.key == key then
+					local body = r.body
+					table.insert(out, {
+						kind = `review:{i}:{r.at}`,
+						build = function(ctx: git.BlockCtx): Node
+							return ui.div {
+								class = "github-review-pending",
+								w_full = true,
+								Inline.InlineBlock {
+									inset = ctx.inset,
+									joined = ctx.joined,
+									ui.row {
+										w_full = true,
+										min_w = 0,
+										gap = "$space.2",
+										items = "center",
+										comment.Location(r.where),
+										Badge.Badge { T.s("pr.review.pending"), size = "sm" },
+									},
+									comment.CommentCard {
+										author = me(),
+										at = r.at,
+										body = body,
+										content = prose(body, "md"),
+										actions = {
+											{
+												icon = "trash-bin-minimalistic",
+												label = T.s("pr.review.remove"),
+												danger = true,
+												on_click = function()
+													local list: { any } = {}
+													for j, other in review_list() do
+														if j ~= i then
+															table.insert(list, other)
+														end
+													end
+													put_review(list)
+												end,
+											},
+										},
+									},
+								},
+							}
+						end,
+					})
+				end
+			end
 			local at = `{path}|{key}`
 			if composing:get() == at then
 				local number = tonumber(string.sub(key, 2)) :: number
@@ -1024,16 +1520,26 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 						return ui.div {
 							class = "github-writer",
 							w_full = true,
-							Inline.Composer {
+							PrReview.LineComposer {
 								inset = ctx.inset,
 								joined = ctx.joined,
 								reveal = ctx.reveal,
-								location = `{path}:{number}{if side == "LEFT" then " (old)" else ""}`,
+								location = `{path}:{number}{if side == "LEFT" then T.s("pr.review.old_side") else ""}`,
 								value = new_draft,
-								placeholder = T.s("viewer.comment_line"),
-								submit = T.s("viewer.comment"),
-								on_submit = function(text: string)
+								say = say("review"),
+								reviewing = function(): boolean
+									return #review_list() > 0
+								end,
+								on_add = function(text: string)
 									composing:set("")
+									new_draft:set("")
+									local list = table.clone(review_list())
+									table.insert(list, { path = path, key = key, line = number, side = side, body = text, where = `{path}:{number}`, at = os.time() })
+									put_review(list)
+								end,
+								on_now = function(text: string)
+									composing:set("")
+									new_draft:set("")
 									said:set(nil)
 									local now = detail:peek()
 									local ask = gh.line_comment(url, { path = path, line = number, side = side, commit = (now and now.headRefOid) or "" }, text)
@@ -1045,6 +1551,7 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 								end,
 								on_cancel = function()
 									composing:set("")
+									new_draft:set("")
 								end,
 							},
 						}
@@ -1055,16 +1562,16 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 		end
 
 		local function lines_of(f: Changes.File): { git.Line }?
-			local known = diffs:get()
+			local known = current()
 			local entry = known and known[f.path]
 			return if entry then entry.lines else nil
 		end
 
 		local function diff_state(f: Changes.File): string
-			if diff_failed:get() then
+			if current_failed() then
 				return "failed"
 			end
-			local known = diffs:get()
+			local known = current()
 			if not known then
 				return "loading"
 			end
@@ -1077,6 +1584,13 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 		local function has_foot(f: Changes.File): boolean
 			return diff_state(f) ~= "ready"
 		end
+		local function retry_diff()
+			if range:peek() then
+				load_range()
+			else
+				load_diff()
+			end
+		end
 		local function foot(f: Changes.File): Node
 			return ui.switch(function(): string
 				return diff_state(f)
@@ -1085,8 +1599,17 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 				failed = ui.row {
 					gap = "$space.2",
 					items = "center",
-					ui.text { T.t("viewer.code.failed"), text_size = "$font.size.sm", color = "$danger" },
-					Button { T.t("viewer.try_again"), tone = "ghost", size = "sm", on_click = load_diff },
+					ui.text {
+						function(): string
+							return T.s("pr.diff.failed", { why = current_failed() or "" })
+						end,
+						text_size = "$font.size.sm",
+						color = "$danger",
+						wrap = true,
+						shrink = 1,
+						min_w = 0,
+					},
+					Button { T.t("viewer.try_again"), tone = "ghost", size = "sm", on_click = retry_diff },
 				},
 				empty = ui.row { gap = "$space.3", items = "center", ui.text { T.t("viewer.code.empty"), text_size = "$font.size.sm", color = "$text.tertiary" }, nil },
 				cut = ui.row { gap = "$space.3", items = "center", ui.text { T.s("viewer.code.cut", { n = Changes.count(MAX_LINES) }), text_size = "$font.size.sm", color = "$text.tertiary" } },
@@ -1122,12 +1645,276 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 			})
 		end
 
+		-- Marks a file reviewed (and GitHub's "viewed" with it), or not; a reviewed file folds and the next one opens.
+		local function set_viewed(path: string, on: boolean, files: { Changes.File }, split: boolean)
+			local mine = table.clone(viewed_local:peek())
+			mine[path] = on
+			viewed_local:set(mine)
+			local d = detail:peek()
+			if d and d.id and not range:peek() then
+				gh.viewed(d.id, path, on):after(function() end, function(why: any)
+					local back = table.clone(viewed_local:peek())
+					back[path] = not on
+					viewed_local:set(back)
+					said:set(T.s("pr.diff.viewed_failed", { why = reason(why) }))
+				end)
+			end
+			if not on then
+				return
+			end
+			local next_path: string? = nil
+			local passed = false
+			for _, f in files do
+				if passed and not is_viewed(f.path) then
+					next_path = f.path
+					break
+				end
+				passed = passed or f.path == path
+			end
+			if split then
+				if next_path then
+					chosen:set(next_path)
+					pane_offset:set(0)
+				end
+			else
+				local now = table.clone(open:peek())
+				now[path] = nil
+				if next_path then
+					now[next_path] = true
+				end
+				open:set(now)
+			end
+		end
+
+		local function reviewed_box(f: Changes.File, files: { Changes.File }, split: boolean): Node
+			return ui.div {
+				shrink = 0,
+				pl = "$space.1",
+				Checkbox {
+					value = function(): boolean
+						return is_viewed(f.path)
+					end,
+					name = T.s("pr.diff.reviewed_file", { path = f.path }),
+					bare = true,
+					on_change = function(on: boolean)
+						set_viewed(f.path, on, files, split)
+					end,
+				},
+			}
+		end
+
+		-- Moves to the next or previous file, or to the next or previous file with comments.
+		local function step(files: { Changes.File }, by: number, commented: boolean, split: boolean)
+			if #files == 0 then
+				return
+			end
+			local d = detail:peek()
+			local talked: { [string]: boolean } = {}
+			for _, t in (d and d.reviewThreads) or {} do
+				talked[t.path] = true
+			end
+			for _, r in review_list() do
+				talked[r.path] = true
+			end
+			local here = 0
+			local current_path = chosen:peek()
+			if not split then
+				for path, on in open:peek() do
+					if on then
+						current_path = path
+					end
+				end
+			end
+			for i, f in files do
+				if f.path == current_path then
+					here = i
+				end
+			end
+			local i = here
+			for _ = 1, #files do
+				i += by
+				if i < 1 or i > #files then
+					return
+				end
+				if not commented or talked[files[i].path] then
+					break
+				end
+			end
+			if commented and not talked[files[i].path] then
+				return
+			end
+			local path = files[i].path
+			if split then
+				chosen:set(path)
+				pane_offset:set(0)
+			else
+				open:set({ [path] = true })
+			end
+		end
+		keys = function(e: any): boolean?
+			if e.cmd or e.ctrl or e.alt then
+				return nil
+			end
+			-- In the guide: J and K to the next and previous file, N and P to the next and previous chapter.
+			if tab:peek() == "guide" then
+				local k = string.lower(e.key or "")
+				local nav = guide_nav
+				if not nav or not (k == "j" or k == "k" or k == "n" or k == "p") then
+					return nil
+				end
+				local to = PrGuide.step(nav.order, guide_cursor:peek(), if k == "j" or k == "n" then 1 else -1, k == "n" or k == "p")
+				if to then
+					if nav.computed then
+						PrGuide.open_for(nav.computed, guide_open, to)
+					end
+					guide_keyed = true
+					guide_cursor:set(to)
+				end
+				return true
+			end
+			if tab:peek() ~= "code" then
+				return nil
+			end
+			local d = detail:peek()
+			if not d then
+				return nil
+			end
+			local files = files_of(d)
+			local split = width:peek() >= SPLIT
+			local k = string.lower(e.key or "")
+			if k == "j" or k == "k" then
+				step(files, if k == "j" then 1 else -1, false, split)
+				return true
+			elseif k == "n" or k == "p" then
+				step(files, if k == "n" then 1 else -1, true, split)
+				return true
+			end
+			return nil
+		end
+
+		local function finish_review(d: Detail): Node
+			return ui.show(function(): boolean
+				return #review_list() > 0
+			end, PrReview.Finish {
+				id = "github-pr-finish",
+				count = function(): number
+					return #review_list()
+				end,
+				body = review_body,
+				event = review_event,
+				verdicts = not d.viewerDidAuthor,
+				busy = function(): boolean
+					return review_busy:get()
+				end,
+				said = function(): string?
+					return review_said:get()
+				end,
+				say = say("review"),
+				open = review_open,
+				on_submit = function(event: string, body: string)
+					if review_busy:peek() then
+						return
+					end
+					local threads: { any } = {}
+					for _, r in review_list() do
+						table.insert(threads, { path = r.path, line = r.line, side = r.side, body = r.body })
+					end
+					review_busy:set(true)
+					review_said:set(nil)
+					gh.submit_review(d.id or "", event, body, threads):after(function()
+						review_busy:set(false)
+						review_open:set(false)
+						review_body:set("")
+						put_review({}, "")
+						load(true)
+					end, function(why: any)
+						review_busy:set(false)
+						review_said:set(T.s("pr.review.couldnt", { why = reason(why) }))
+					end)
+				end,
+				on_discard = function()
+					review_open:set(false)
+					review_body:set("")
+					put_review({}, "")
+				end,
+			})
+		end
+
+		local function toolbar(d: Detail, files: { Changes.File }, narrow: boolean): Node
+			local commits = (d :: any).commits or {}
+			local r = range:peek()
+			local range_text = if r
+				then (if r.from == r.to then T.s("pr.diff.one_commit", { short = (commits[r.from] or {}).short or "" }) else T.s("pr.diff.commits_range", { from = r.from, to = r.to, total = #commits }))
+				else T.s("pr.diff.all_commits", { n = #commits })
+			local parts: { Node } = {
+				ui.text {
+					function(): string
+						local n = 0
+						for _, f in files do
+							n += if is_viewed(f.path) then 1 else 0
+						end
+						return T.s("pr.diff.reviewed_count", { n = n, total = #files })
+					end,
+					id = "github-pr-reviewed",
+					tabular = true,
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
+					shrink = 0,
+				},
+				ui.text { "·", text_size = "$font.size.sm", color = "$text.tertiary", aria_hidden = true },
+				Button {
+					range_text,
+					id = "github-pr-range",
+					tone = "ghost",
+					size = "xs",
+					label = T.s("pr.diff.choose_range", { now = range_text }),
+					on_click = function()
+						tab:set("commits")
+					end,
+				},
+			}
+			if r then
+				table.insert(parts, Button {
+					T.s("pr.diff.show_all"),
+					tone = "ghost",
+					size = "xs",
+					on_click = function()
+						range:set(nil)
+						range_diff:set(nil)
+					end,
+				})
+			end
+			table.insert(parts, ui.div { grow = 1 })
+			if not narrow then
+				table.insert(parts, ui.row {
+					gap = "$space.1",
+					items = "center",
+					shrink = 0,
+					aria_hidden = true,
+					Kbd { keys = "J", look = "plain", size = "sm", tone = "quiet" },
+					Kbd { keys = "K", look = "plain", size = "sm", tone = "quiet" },
+					ui.text { T.s("pr.diff.keys_files"), text_size = "$font.size.xs", color = "$text.tertiary" },
+					ui.div { w = "$space.2" },
+					Kbd { keys = "N", look = "plain", size = "sm", tone = "quiet" },
+					Kbd { keys = "P", look = "plain", size = "sm", tone = "quiet" },
+					ui.text { T.s("pr.diff.keys_comments"), text_size = "$font.size.xs", color = "$text.tertiary" },
+				})
+			end
+			return ui.row { id = "github-pr-diff-bar", w_full = true, gap = "$space.2", items = "center", flex_wrap = narrow, table.unpack(parts) }
+		end
+
 		local function code(d: Detail, split: boolean): Node
 			local files = files_of(d)
-			if #files == 0 then
+			if #files == 0 and not range:peek() then
 				return EmptyState { icon = "document", title = T.s("viewer.code.no_files_title"), body = T.s("viewer.code.no_files_body"), size = "sm", fill = true }
 			end
-			if chosen:peek() == "" then
+			if #files > 0 and (chosen:peek() == "" or not table.find((function(): { string }
+				local paths: { string } = {}
+				for _, f in files do
+					table.insert(paths, f.path)
+				end
+				return paths
+			end)(), chosen:peek())) then
 				chosen:set(files[1].path)
 				if not split then
 					open:set({ [files[1].path] = true })
@@ -1135,7 +1922,18 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 			end
 			local after = blocks_under
 			local function on_comment(path: string, key: string)
+				if range:peek() then
+					said:set(T.s("pr.diff.comment_on_all"))
+					return
+				end
 				composing:set(`{path}|{key}`)
+			end
+			local function box(f: Changes.File): Node
+				return reviewed_box(f, files, split)
+			end
+			local head = ui.column { w_full = true, gap = "$space.3", toolbar(d, files, not split), finish_review(d) }
+			if #files == 0 then
+				return ui.column { id = "github-pr-code", w_full = true, gap = "$space.3", head, ui.column { w_full = true, px = "$space.3", py = "$space.3", foot(Changes.file("", "modified", 0, 0)) } }
 			end
 			if not split then
 				return ui.column {
@@ -1144,13 +1942,17 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 					grow = 1,
 					min_h = 0,
 					gap = "$space.3",
+					head,
 					failure(),
 					Changes.panel {
 						files = files,
 						filter = filter,
 						narrow = true,
+						marks = guide_marks,
+						at = jump_at,
 						folded = folded,
 						open = open,
+						box = box,
 						lines = lines_of,
 						foot = foot,
 						foot_when = has_foot,
@@ -1180,11 +1982,28 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 				local f = by_path[path] or files[1]
 				return git.frame {
 					fill = true,
-					git.diff_head({ path = f.path, status = f.status, add = f.add, del = f.del }, file_link(f.path)),
+					git.diff_head(
+						{ path = f.path, status = f.status, add = f.add, del = f.del },
+						ui.row {
+							gap = "$space.2",
+							items = "center",
+							Checkbox {
+								value = function(): boolean
+									return is_viewed(f.path)
+								end,
+								label = T.s("pr.diff.reviewed"),
+								name = T.s("pr.diff.reviewed_file", { path = f.path }),
+								on_change = function(on: boolean)
+									set_viewed(f.path, on, files, true)
+								end,
+							},
+							file_link(f.path),
+						}
+					),
 					git.rule(),
 					ui.presence(function(): string
-						local known = diffs:get()
-						if diff_failed:get() or not known then
+						local known = current()
+						if current_failed() or not known then
 							return "waiting"
 						end
 						local entry = known[f.path]
@@ -1195,6 +2014,8 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 						end
 						return Changes.list {
 							id = "github-pr-diff",
+							marks = guide_marks,
+							at = jump_at,
 							files = { f },
 							bare = true,
 							columns = 2,
@@ -1223,6 +2044,7 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 				grow = 1,
 				min_h = 0,
 				gap = "$space.3",
+				head,
 				failure(),
 				ui.row {
 					w_full = true,
@@ -1239,6 +2061,7 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 							filter = filter,
 							folded = folded,
 							chosen = chosen,
+							box = box,
 							on_choose = function(f: Changes.File)
 								chosen:set(f.path)
 								pane_offset:set(0)
@@ -1249,6 +2072,295 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 					},
 					ui.column { grow = 1, min_w = 0, min_h = 0, diff },
 				},
+			}
+		end
+
+		local function pick_commit(i: number, extend: boolean)
+			local r = range:peek()
+			local next_range = if extend and r then { from = math.min(r.from, i), to = math.max(r.to, i) } else { from = i, to = i }
+			range:set(next_range)
+			load_range()
+		end
+
+		local function commits_tab(d: Detail): Node
+			local list = (d :: any).commits or {}
+			if #list == 0 then
+				return EmptyState { icon = "git-commit", title = T.s("pr.commits.none_title"), body = T.s("pr.commits.none_body"), size = "sm" }
+			end
+			local rows: { Node } = {}
+			for i, c in list do
+				local when = ago(epoch(c.at))
+				table.insert(rows, Settings.Row {
+					label = c.headline,
+					description = T.s("pr.commits.row", { short = c.short or "", who = c.author or T.s("people.someone"), when = when }),
+					control = ui.row {
+						gap = "$space.2",
+						items = "center",
+						Badge.DiffStat { added = c.additions or 0, removed = c.deletions or 0 },
+						Checkbox {
+							value = function(): boolean
+								local r = range:get()
+								return r ~= nil and i >= r.from and i <= r.to
+							end,
+							name = T.s("pr.commits.pick", { headline = c.headline }),
+							bare = true,
+							on_change = function(on: boolean)
+								local r = range:peek()
+								if on then
+									pick_commit(i, r ~= nil)
+								elseif r and r.from == r.to then
+									range:set(nil)
+									range_diff:set(nil)
+								elseif r then
+									range:set(if i == r.from then { from = r.from + 1, to = r.to } elseif i == r.to then { from = r.from, to = r.to - 1 } else { from = r.from, to = i - 1 })
+									load_range()
+								end
+							end,
+						},
+					},
+				})
+			end
+			return ui.column {
+				id = "github-pr-commits",
+				w_full = true,
+				gap = "$space.3",
+				ui.row {
+					w_full = true,
+					gap = "$space.2",
+					items = "center",
+					ui.text {
+						function(): string
+							local r = range:get()
+							return if r then T.s("pr.commits.picked", { from = r.from, to = r.to, total = #list }) else T.s("pr.commits.hint")
+						end,
+						grow = 1,
+						min_w = 0,
+						wrap = true,
+						text_size = "$font.size.sm",
+						color = "$text.secondary",
+					},
+					ui.show(function(): boolean
+						return range:get() ~= nil
+					end, Button {
+						T.s("pr.commits.show"),
+						size = "sm",
+						on_click = function()
+							tab:set("code")
+						end,
+					}),
+					ui.show(function(): boolean
+						return range:get() ~= nil
+					end, Button {
+						T.s("pr.commits.clear"),
+						tone = "ghost",
+						size = "sm",
+						on_click = function()
+							range:set(nil)
+							range_diff:set(nil)
+						end,
+					}),
+				},
+				Settings.Group(rows :: any),
+			}
+		end
+		local guide_worked: (d: Detail, chapters: { PrGuide.Chapter }, narrow: boolean, page: Inline.Reveal) -> Node
+		local function guide_tab(d: Detail, narrow: boolean): Node
+			local files: { PrGuide.File } = {}
+			for _, f in d.files or {} do
+				table.insert(files, { path = f.path, status = f.status, add = f.additions, del = f.deletions })
+			end
+			local commits: { PrGuide.Commit } = {}
+			for _, c in (d :: any).commits or {} do
+				table.insert(commits, { headline = c.headline, short = c.short })
+			end
+			if #files == 0 then
+				return EmptyState { icon = "document", title = T.s("viewer.code.no_files_title"), body = T.s("viewer.code.no_files_body"), size = "sm" }
+			end
+			local chapters = PrGuide.chapters(files, commits, say("guide"))
+			local page: Inline.Reveal = { offset = scroll, frame = page_ref }
+			ask_guide_models()
+			local owner, name, number = pulls.parse(url or "")
+			local repo = if owner then `{owner}/{name}` else nil
+			local chat = if type(session) == "string" then session else nil
+			-- The latest guide as the device said it; a failed watch reads as none.
+			local function latest(): PrGuide.Written?
+				local v = guide_of()
+				return if type(v) == "table" and type(v.state) == "string" then v else nil
+			end
+			local function status(): string
+				return PrGuide.status(latest(), d.headRefOid)
+			end
+			local function shown(): PrGuide.Written?
+				return PrGuide.readable(latest())
+			end
+			-- A button only where the chat's device writes guides and the pull request is a project's here.
+			local writes = care ~= nil and repo ~= nil and number ~= nil and project_id ~= nil
+			local function write()
+				if not (care and repo and number) or guide_starting:peek() then
+					return
+				end
+				local h = guide_harness:peek()
+				local harness, model = string.match(h, "^(%a+)/(.+)$")
+				guide_starting:set(true)
+				guide_said:set(nil)
+				care.start_guide({ repo = repo, number = number, project_id = project_id, chat_id = chat, harness = harness or (if h ~= "auto" then h else nil), model = model }, function()
+					guide_starting:set(false)
+					guide_again()
+				end, function(why: string)
+					guide_starting:set(false)
+					guide_said:set(why)
+				end)
+			end
+			local function stop()
+				if care and repo and number then
+					care.cancel_guide(repo, number, chat, guide_again, function(why: string)
+						guide_said:set(why)
+					end)
+				end
+			end
+			local function jump_to(path: string, line: PrGuide.WrittenLine?)
+				jumps += 1
+				chosen:set(path)
+				open:set({ [path] = true })
+				pane_offset:set(0)
+				jump:set(if line
+					then { path = path, key = `{if line.side == "old" then "o" else "n"}{line.start}`, seq = jumps, side = line.side, from = line.start, to = line["end"] }
+					else nil)
+				tab:set("code")
+			end
+			local bar = PrGuide.Bar {
+				id = "github-pr-guide-bar",
+				say = say("guide"),
+				status = status,
+				source = T.s("pr.guide.source"),
+				chapters = function(): number
+					local w = shown()
+					return if w then #(w.chapters or {}) else #chapters
+				end,
+				written = function(): string
+					local w = shown()
+					local h = if w and type(w.harness) == "string" then w.harness else ""
+					local who = if h == "claude" or h == "codex" then T.s(`pr.guide.harness.{h}`) else h
+					local when = if w and w.finished_at then ago(w.finished_at // 1000) else ""
+					return T.s(if who ~= "" then "pr.guide.written_by" else "pr.guide.written", { who = who, when = when })
+				end,
+				started = function(): string
+					local g = latest()
+					return if g and g.started_at then ago(g.started_at // 1000) else ""
+				end,
+				error = function(): string
+					local g = latest()
+					return if g and type(g.error) == "string" and g.error ~= "" then g.error else T.s("pr.guide.no_reason")
+				end,
+				can_write = function(): boolean
+					return writes and care ~= nil and care.guide_known() == true
+				end,
+				on_write = if writes then write else nil,
+				on_stop = if writes then stop else nil,
+				starting = function(): boolean
+					return guide_starting:get()
+				end,
+				harness = guide_harness,
+				harnesses = guide_choices,
+				trail = if narrow then nil else PrGuide.keys(say("guide")),
+			}
+			local content = ui.presence(function(): string
+				local w = shown()
+				return if w then `written|{w.finished_at or ""}|{w.head_sha or ""}` else "worked"
+			end, function(key: string): Node
+				local w = shown()
+				if key == "worked" or not w then
+					guide_nav = { order = PrGuide.order(chapters), computed = chapters }
+					return guide_worked(d, chapters, narrow, page)
+				end
+				guide_nav = { order = PrGuide.written_order(w), computed = nil }
+				return PrGuide.Written {
+					id = "github-pr-guide-written",
+					guide = w,
+					say = say("guide"),
+					narrow = narrow,
+					seen = is_viewed,
+					on_seen = function(path: string, on: boolean)
+						set_viewed(path, on, files_of(d), width:peek() >= SPLIT)
+						if on then
+							guide_keyed = true
+							guide_cursor:set(PrGuide.step(guide_nav and guide_nav.order or {}, path, 1) or path)
+						end
+					end,
+					on_jump = jump_to,
+					cursor = guide_cursor,
+					reveal = page,
+					keyed = guide_took_keys,
+				}
+			end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 160 }, exit = { opacity = 0, duration = 80 }, mode = "wait" })
+			return ui.column {
+				id = "github-pr-guide-tab",
+				w_full = true,
+				gap = "$space.6",
+				ui.column {
+					w_full = true,
+					gap = "$space.1",
+					bar,
+					ui.show(function(): boolean
+						return guide_said:get() ~= nil
+					end, ui.text {
+						function(): string
+							return guide_said:get() or ""
+						end,
+						id = "github-pr-guide-said",
+						wrap = true,
+						text_size = "$font.size.sm",
+						color = "$wavex.tone.danger.ink",
+					}),
+				},
+				content,
+			}
+		end
+
+		-- The guide worked out from folders and commits, with each chapter's changes under it.
+		guide_worked = function(d: Detail, chapters: { PrGuide.Chapter }, narrow: boolean, page: Inline.Reveal): Node
+			local by_path: { [string]: any } = {}
+			for _, f in d.files or {} do
+				by_path[f.path] = f
+			end
+			return PrGuide.Guide {
+				id = "github-pr-guide",
+				chapters = chapters,
+				say = say("guide"),
+				open = guide_open,
+				narrow = narrow,
+				cursor = guide_cursor,
+				reveal = page,
+				keyed = guide_took_keys,
+				diff = function(path: string): Node
+					local f = by_path[path] or {}
+					local file = { path = path, status = f.status or "modified", add = f.additions or 0, del = f.deletions or 0 }
+					return ui.presence(function(): string
+						if diff_failed:get() then
+							return "failed"
+						end
+						local known = diffs:get()
+						if not known then
+							return "loading"
+						end
+						return if known[path] and #known[path].lines > 0 then "ready" else "empty"
+					end, function(key: string): Node
+						if key ~= "ready" then
+							local shown = Changes.file(path, file.status, file.add, file.del)
+							return git.card(git.diff_head(file, file_link(path)), { ui.column { w_full = true, px = "$space.3", py = "$space.3", foot(shown) } })
+						end
+						return git.diff(file, diffs:peek()[path].lines, {
+							narrow = narrow,
+							actions = file_link(path),
+							after = function(k: string): { git.Block }?
+								return blocks_under(path, k)
+							end,
+							on_comment = function(k: string)
+								composing:set(`{path}|{k}`)
+							end,
+						})
+					end, { w_full = true })
+				end,
 			}
 		end
 
@@ -1379,7 +2491,7 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 		local function merge_section(d: Detail, narrow: boolean): Node
 			local base = d.baseRefName or "main"
 			local state = string.upper(d.state or "OPEN")
-			local TITLED = { merge = true, close = true, reopen = true, draft = true, ready = true, update = true }
+			local TITLED = { merge = true, force = true, auto = true, close = true, reopen = true, draft = true, ready = true, update = true }
 			local function failure(): Node
 				return ui.show(function(): boolean
 					return act_failed:get() ~= nil
@@ -1439,80 +2551,88 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 					failure(),
 				}
 			end
-			local row, can = standing(d)
+			local row = standing(d)
 			local writer = may_write(d)
-			local parts: { Node } = { Settings.Section { title = T.s("viewer.merge.title"), Settings.Group { row } } }
+			local rows: { Node } = { row }
+			if writer and not d.isCrossRepository and d.headRefName then
+				table.insert(rows, Settings.Row {
+					label = T.s("viewer.merge.delete_branch"),
+					description = T.s("viewer.merge.delete_branch_body", { branch = d.headRefName }),
+					control = Switch { value = delete_after, label = T.s("viewer.merge.delete_branch") },
+				})
+			end
+			local parts: { Node } = { Settings.Section { title = T.s("viewer.merge.title"), Settings.Group(rows :: any) } }
+			table.insert(parts, failure())
 			if writer then
 				local n = d.commitCount or 0
-				local options: { any } = {}
 				local repo = d.repo or {}
+				local methods: { PrMerge.Method } = {}
 				if repo.squash ~= false then
-					table.insert(options, { value = "squash", label = T.s("viewer.merge.squash"), description = T.s("viewer.merge.squash_body", { n = n, base = base }) })
+					table.insert(methods, { value = "squash", label = T.s("viewer.merge.squash"), description = T.s("viewer.merge.squash_body", { n = n, base = base }) })
 				end
 				if repo.merge ~= false then
-					table.insert(options, { value = "merge", label = T.s("viewer.merge.merge_commit"), description = T.s("viewer.merge.merge_commit_body") })
+					table.insert(methods, { value = "merge", label = T.s("viewer.merge.merge_commit"), description = T.s("viewer.merge.merge_commit_body") })
 				end
 				if repo.rebase ~= false then
-					table.insert(options, { value = "rebase", label = T.s("viewer.merge.rebase"), description = T.s("viewer.merge.rebase_body", { base = base }) })
+					table.insert(methods, { value = "rebase", label = T.s("viewer.merge.rebase"), description = T.s("viewer.merge.rebase_body", { base = base }) })
 				end
 				local allowed = false
-				for _, o in options do
+				for _, o in methods do
 					allowed = allowed or o.value == method:peek()
 				end
-				if not allowed and options[1] then
-					method:set(options[1].value)
+				if not allowed and methods[1] then
+					method:set(methods[1].value)
 				end
-				local how: { any } = {
-					ui.column {
-						w_full = true,
-						px = "$space.4",
-						py = "$space.4",
-						RadioGroup { value = method, label = T.s("viewer.merge.how"), options = options },
-					},
-				}
-				if not d.isCrossRepository and d.headRefName then
-					table.insert(how, Settings.Row {
-						label = T.s("viewer.merge.delete_branch"),
-						description = T.s("viewer.merge.delete_branch_body", { branch = d.headRefName }),
-						control = Switch { value = delete_after, label = T.s("viewer.merge.delete_branch") },
-					})
+				local ci = (d.ci and d.ci.state) or ""
+				local approvals = 0
+				for _, r in d.reviews or {} do
+					approvals += if string.upper(r.state or "") == "APPROVED" then 1 else 0
 				end
-				table.insert(parts, Settings.Section { title = T.s("viewer.merge.how"), Settings.Group(how :: any) })
-			end
-			table.insert(parts, failure())
-			local merge = if writer
-				then Button {
-					function(): string
-						if acting:get() == "merge" then
-							return T.s("viewer.merge.merging")
+				local why, kind = PrMerge.reason({
+					mergeStateStatus = d.mergeStateStatus,
+					mergeable = d.mergeable,
+					reviewDecision = d.reviewDecision,
+					draft = d.isDraft,
+					checks = if ci == "failed" then "failing" elseif ci == "pending" then "pending" elseif ci == "passed" then "passing" else "none",
+					base = base,
+					approvals = approvals,
+				}, say("merge"))
+				local function merge_now(how: string, force: boolean)
+					local deleting = delete_after:peek() and not d.isCrossRepository
+					act(if force then "force" else "merge", gh.merge(d.url or url, d, how, deleting), function(result: any)
+						if deleting and type(result) == "table" and result.deleted == false then
+							after_note:set(T.s("viewer.merge.branch_kept", { branch = d.headRefName, why = result.why or T.s("gh.said_no") }))
 						end
-						local m = method:get()
-						return T.s(if m == "squash" then "viewer.merge.squash" elseif m == "rebase" then "viewer.merge.rebase" else "viewer.merge.merge_pr")
-					end,
-					disabled = function(): boolean
-						return not can or acting:get() ~= nil
-					end,
-					w_full = narrow,
-					on_click = function()
-						local deleting = delete_after:peek() and not d.isCrossRepository
-						act("merge", gh.merge(d.url or url, d, method:peek(), deleting), function(result: any)
-							if deleting and type(result) == "table" and result.deleted == false then
-								after_note:set(T.s("viewer.merge.branch_kept", { branch = d.headRefName, why = result.why or T.s("gh.said_no") }))
-							end
-						end)
-					end,
-					Icon { name = "git-merge", size = 16 },
-				}
-				else nil
-			if merge then
-				local busy = ui.show(function(): boolean
-					return acting:get() ~= nil
-				end, ProgressRing { size = 16, tone = "neutral", label = T.s("viewer.merge.working") })
-				if narrow then
-					table.insert(parts, ui.column { w_full = true, gap = "$space.2", items = "center", busy, merge })
-				else
-					table.insert(parts, ui.row { w_full = true, justify = "end", gap = "$space.2", items = "center", busy, merge })
+					end)
 				end
+				local auto_on = d.autoMerge ~= nil
+				table.insert(parts, PrMerge.Merge {
+					id = "github-pr-merge-button",
+					methods = methods,
+					method = method,
+					blocked = function(): (string?, string?)
+						return why, kind
+					end,
+					busy = function(): string?
+						return acting:get()
+					end,
+					update = d.canUpdate == true or string.upper(d.mergeStateStatus or "") == "BEHIND",
+					auto = if (repo.autoMerge and d.canAutoMerge) or auto_on
+						then function(): string?
+							return if auto_on then "on" else "off"
+						end
+						else nil,
+					force = d.canBypass == true,
+					say = say("merge"),
+					stretch = narrow,
+					on_merge = merge_now,
+					on_update = function()
+						act("update", gh.update_branch(d.id or ""))
+					end,
+					on_auto = function(enable: boolean, how: string)
+						act("auto", gh.auto_merge(d.id or "", enable, how))
+					end,
+				})
 			end
 			return ui.column { id = "github-pr-merge", w_full = true, gap = "$space.4", table.unpack(parts) }
 		end
@@ -1524,15 +2644,78 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 				any_failed = any_failed or c.state == "failing"
 			end
 			local ci = (d.ci and d.ci.state) or ""
+			local runs: { number } = {}
+			local seen_run: { [number]: boolean } = {}
+			for _, c in list do
+				local r = (c :: any).run
+				if c.state == "failing" and r and not seen_run[r] then
+					seen_run[r] = true
+					table.insert(runs, r)
+				end
+			end
 			local block = ui.column {
 				id = "github-pr-checks",
 				w_full = true,
-				git.checks_block {
+				PrChecks.Block {
 					list = list,
 					open = checks_open,
+					shown = check_shown,
 					summary = if #list == 0 then T.s(if ci == "noChecks" then "checks.none" else "checks.unavailable") else nil,
 					empty = T.s(if ci == "noChecks" then "checks.none_body" else "checks.unavailable_body"),
+					say = say("checks"),
+					log = function(c: any): any
+						return check_logs:get()[c.id] or { state = "loading" }
+					end,
+					load = function(c: any)
+						local known = check_logs:peek()[c.id]
+						if known and known.state ~= "failed" then
+							return
+						end
+						local function put(v: any)
+							local now = table.clone(check_logs:peek())
+							now[c.id] = v
+							check_logs:set(now)
+						end
+						put({ state = "loading" })
+						gh.job_log(url, c.job, c.finished):after(function(text: string)
+							put({ state = "ready", text = text })
+						end, function(why: any)
+							put({ state = "failed", why = reason(why) })
+						end)
+					end,
+					rerun = if #runs > 0 and (may_write(d) or d.viewerDidAuthor)
+						then function()
+							check_logs:set({})
+							act("rerun", gh.task(function(resolve, reject)
+								local left = #runs
+								for _, r in runs do
+									gh.rerun_failed(url, r):after(function()
+										left -= 1
+										if left == 0 then
+											resolve(true)
+										end
+									end, reject)
+								end
+							end))
+						end
+						else nil,
+					rerunning = function(): boolean
+						return acting:get() == "rerun"
+					end,
 				},
+				ui.show(function(): boolean
+					local f = act_failed:get()
+					return f ~= nil and f.what == "rerun"
+				end, ui.text {
+					function(): string
+						local f = act_failed:get()
+						return if f then T.s("pr.checks.rerun_failed", { why = f.why }) else ""
+					end,
+					pt = "$space.2",
+					wrap = true,
+					text_size = "$font.size.sm",
+					color = "$wavex.tone.danger.ink",
+				}),
 			}
 			local body = d.body or ""
 			local description = Settings.Section {
@@ -1548,6 +2731,7 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 				gap = "$space.5",
 				if any_failed then block else description,
 				if any_failed then description else block,
+				agent_review(d),
 				(function(): Node
 					local review: { any } = { title = T.s("viewer.review") }
 					local said_so = verdicts(d)
@@ -1813,7 +2997,9 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 					trail_inset = Settings.inset(badge_pad),
 					options = {
 						{ value = "summary", label = T.s("viewer.tabs.summary") },
+						{ value = "guide", label = T.s("pr.tabs.guide") },
 						{ value = "code", label = T.s("viewer.tabs.code"), count = #(d.files or {}) },
+						{ value = "commits", label = T.s("pr.tabs.commits"), count = #((d :: any).commits or {}) },
 						{ value = "activity", label = T.s("viewer.tabs.activity"), count = #events },
 					},
 					badges = badges,
@@ -1836,7 +3022,14 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 			local content = ui.presence(function(): string
 				return tab:get()
 			end, function(t: string): Node
-				return if t == "activity" then activity(d) else summary(d, narrow)
+				if t == "activity" then
+					return activity(d)
+				elseif t == "commits" then
+					return commits_tab(d)
+				elseif t == "guide" then
+					return guide_tab(d, narrow)
+				end
+				return summary(d, narrow)
 			end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" })
 			return ui.scroll {
 				ref = page_ref,
@@ -1896,7 +3089,9 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 					local split = w >= SPLIT
 					local code = tab:get() == "code"
 					local l = locale:get()
-					return `{if code then "code" else version:get()}|{narrow}|{split}|{diffs:get() ~= nil}|{if type(l) == "string" then l else "en"}`
+					local r = range:get()
+					local ranged = if r then `{r.from}-{r.to}:{range_diff:get() ~= nil}:{range_failed:get() ~= nil}` else ""
+					return `{if code then "code" else version:get()}|{narrow}|{split}|{diffs:get() ~= nil}|{ranged}|{if type(l) == "string" then l else "en"}`
 				end, function(): Node
 					local d = detail:peek()
 					if not d then
@@ -1913,6 +3108,9 @@ return function(wavex: any, pulls: any): (props: { tab: any }) -> Node
 			w_full = true,
 			h_full = true,
 			selectable = true,
+			on_key = function(e: KeyEvent): boolean?
+				return if keys then (keys :: any)(e) else nil
+			end,
 			on_resize = function(size)
 				local w = math.floor(size.w)
 				if w <= 0 then

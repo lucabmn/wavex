@@ -1,4 +1,4 @@
-local DELETE_ONE = `role:dialog "Delete session?"`
+local DELETE_ONE = `role:dialog "Delete chat?"`
 local ROW = '#shell-sidebar >> role:button "Tidy the tests"'
 
 local function delete(app: any)

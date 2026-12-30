@@ -1390,10 +1390,12 @@ fn what_is_being_read_stands_still_at_every_frame_of_a_drag() {
         let before = app.bounds(&reading);
         let seen = drag_sidebar(&mut app, 240., |app| {
             let b = app.bounds(&reading);
-            (b.y, b.height)
+            (b.y, b.height, b.width)
         });
-        assert!(seen.iter().any(|(_, h)| *h > before.height), "{panes} pane(s): no change in line count from {}: {seen:?}", before.height);
-        for (y, h) in &seen {
+        // The drag reflows what's read: it narrows. Since the sidebar keeps to a third of a narrow window
+        // (fit_policy SIDEBAR_SHARE), at 1000 it widens by 48 only, which narrows the text without always costing it a line.
+        assert!(seen.iter().any(|(_, _, w)| *w < before.width - 1.), "{panes} pane(s): the drag reflowed what's read: {seen:?}");
+        for (y, h, _) in &seen {
             assert!((y - before.y).abs() <= 2., "{panes} pane(s): {reading} stood at {} and went to {y}, {h} tall: {seen:?}", before.y);
         }
     }

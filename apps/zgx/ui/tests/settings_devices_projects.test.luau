@@ -79,7 +79,9 @@ test("personal pairing opens providers only for the selected online computer", f
 	expect(asked(app, "agents.target:box")).to_be(true)
 	expect(shows(app, PAGE, "Install and sign in on devbox")).to_be(true)
 	expect(shows(app, PAGE, "Codex")).to_be(true)
-	expect(shows(app, PAGE, "Claude Code")).to_be(false)
+	-- The agents' lists themselves: the hubs' offer below them names Claude Code wherever it shows.
+	expect(shows(app, "#setting-agents", "Claude Code")).to_be(false)
+	expect(shows(app, "#setting-more", "Claude Code")).to_be(false)
 	app:click(`{PAGE} >> role:button "Install"`)
 	app:frames(20)
 	expect(asked(app, "agents.install:box:codex")).to_be(true)

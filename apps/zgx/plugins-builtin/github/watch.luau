@@ -9,7 +9,7 @@ local LOOKUPS = 8
 local BACKOFF_FIRST, BACKOFF_MAX = 1, 30
 local KEPT = "watch.v2"
 
-local FIELDS = [[number title url state isDraft reviewDecision baseRefName headRefName isCrossRepository
+local FIELDS = [[number title url state isDraft reviewDecision baseRefName headRefName isCrossRepository mergeable mergeStateStatus
   reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }]]
 
@@ -73,6 +73,11 @@ return function(wavex: any, pulls: any)
 			review = if review == "APPROVED" then "approved" elseif review == "CHANGES_REQUESTED" then "changesRequested" elseif review == "REVIEW_REQUIRED" then "reviewRequired" else nil,
 			requested_of_you = asked,
 			ci = pulls.ci_of(rollup and rollup.state),
+			merge = if pr.mergeable == "CONFLICTING" then "conflicts"
+				elseif pr.mergeStateStatus == "BEHIND" then "behind"
+				elseif pr.mergeStateStatus == "CLEAN" or pr.mergeStateStatus == "HAS_HOOKS" or pr.mergeStateStatus == "UNSTABLE" then "clean"
+				elseif pr.mergeStateStatus == "BLOCKED" then "blocked"
+				else nil,
 		}
 	end
 
@@ -93,6 +98,7 @@ return function(wavex: any, pulls: any)
 			review = review,
 			requested_of_you = e.requested_of_you == true,
 			ci = ci,
+			merge = if type(mine) == "table" and mine.number == e.number then mine.merge else nil,
 		}
 	end
 

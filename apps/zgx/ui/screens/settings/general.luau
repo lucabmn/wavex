@@ -9,6 +9,7 @@ local visits = require("@app/screens/settings/visits")
 local chat = require("@app/screens/chat/store")
 local language = require("@app/screens/language")
 local autostart = require("@app/screens/autostart")
+local pull_requests = require("@app/screens/settings/pull_requests")
 
 local M = {}
 
@@ -41,7 +42,16 @@ if HAS_DOCK then
 	table.insert(indexed, { key = "dock", title = ui.t("settings.general.dock.label"), terms = ui.t("settings.general.dock.terms") })
 	table.insert(indexed, { key = "dock_primary", title = ui.t("settings.general.dock.primary"), terms = ui.t("settings.general.dock.primary_terms") })
 end
-search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), indexed)
+-- Pull requests' rows only where this computer has them (pull_requests.luau): indexed again when that is known.
+ui.effect(function()
+	local rows = table.clone(indexed)
+	if pull_requests.searchable() then
+		for _, r in pull_requests.rows() do
+			table.insert(rows, r)
+		end
+	end
+	search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), rows)
+end)
 
 type Credit = { enabled: boolean, cloud: boolean? }
 type Worktrees = {
@@ -226,6 +236,7 @@ end
 function M.view(): Node
 	visits.once("general", function()
 		load_all()
+		pull_requests.load()
 		autostart.read()
 		if chat.catalog:peek().state ~= "ready" then
 			chat.load_catalog()
@@ -463,6 +474,7 @@ function M.view(): Node
 				}),
 			},
 		},
+		pull_requests.Section(),
 	}
 end
 

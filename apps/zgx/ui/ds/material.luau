@@ -50,6 +50,19 @@ function M.menus_see_through(): boolean
 	return M.see_through() and not (menus_blur ~= nil and menus_blur:get() == false)
 end
 
+-- The composer's own surface, for what stands over it (the limit card, a move's line): its tint, blur and shadow, or solid.
+M.composer = {
+	bg = function(): string
+		return if M.see_through() then "$wavex.composer.tint" else "$wavex.composer.solid"
+	end,
+	blur = function(): number
+		return if M.see_through() then 16 else 0
+	end,
+	shadow = function(): string
+		return if M.see_through() then "$wavex.composer.rest" else "$wavex.composer.shadow"
+	end,
+}
+
 function M.pick(tint: string, solid: string): () -> string
 	return function(): string
 		return if M.see_through() then tint else solid

@@ -631,7 +631,9 @@ fn two_open_cards_never_lie_over_each_other() {
 
 #[test]
 fn the_tally_says_less_as_the_bar_narrows_and_never_cuts_itself() {
-    let full = "11 agents · 2 working · 2 need you";
+    // Three need the person: the refund, the failed invoices, and the shell's own "Ship the release",
+    // a chat of no agent waiting on input, which Needs you counts too since it gathers every chat stopped on the person.
+    let full = "11 agents · 2 working · 3 need you";
     let mut forms = Vec::new();
     // The test's letters run wider than the app's (Hire 106 here, 99 there): the routine due next, at 1680 in the app, needs 1920 here.
     for (w, h) in [(1920., 1080.), (1440., 900.), (1280., 720.), (1100., 720.), (980., 700.), (860., 700.)] {

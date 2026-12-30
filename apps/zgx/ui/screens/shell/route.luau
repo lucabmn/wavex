@@ -23,12 +23,16 @@ local ROUTES = {
 	office = "/office",
 	needs = "/office/needs",
 	tasks = "/tasks",
+	-- Every agent's routines on one page.
+	routines = "/routines",
 	devices = "/devices",
 	agent_apps = "/agent_apps",
 	agent = "/agent/:id",
 	agent_tab = "/agent/:id/:tab",
 	team_agent = "/team-agent/:id",
 	usage = "/usage",
+	-- The same task on several models, side by side (screens/compare).
+	compare = "/compare/:id",
 }
 -- An agent's own pages beside its chat.
 M.AGENT_TABS = { tasks = true, routines = true, profile = true }
@@ -52,7 +56,7 @@ local function parse(path: string): Route
 	if path == "/agents" or path == "/office" then
 		return { name = "office", params = {}, path = "/office" }
 	end
-	if path == "/office/needs" or path == "/tasks" or path == "/devices" or path == "/agent_apps" or path == "/usage" then
+	if path == "/office/needs" or path == "/tasks" or path == "/routines" or path == "/devices" or path == "/agent_apps" or path == "/usage" then
 		local name = if path == "/office/needs" then "needs" else string.sub(path, 2)
 		return { name = name, params = {}, path = path }
 	end
@@ -63,6 +67,10 @@ local function parse(path: string): Route
 	local tabbed, tab = string.match(path, "^/agent/([^/]+)/([^/]+)$")
 	if tabbed and M.AGENT_TABS[tab] then
 		return { name = "agent_tab", params = { id = tabbed, tab = tab }, path = path }
+	end
+	local compared = string.match(path, "^/compare/([^/]+)$")
+	if compared then
+		return { name = "compare", params = { id = compared }, path = path }
 	end
 	local team_agent = string.match(path, "^/team%-agent/([^/]+)$")
 	if team_agent then
@@ -251,12 +259,14 @@ local where = steady(function(): Current
 		return { name = "plugin", plugin = r.params.plugin, page = r.params.page }
 	elseif r.name == "agents" or r.name == "office" then
 		return { name = "office" }
-	elseif r.name == "needs" or r.name == "tasks" or r.name == "devices" or r.name == "agent_apps" or r.name == "usage" then
+	elseif r.name == "needs" or r.name == "tasks" or r.name == "routines" or r.name == "devices" or r.name == "agent_apps" or r.name == "usage" then
 		return { name = r.name }
 	elseif r.name == "agent_tab" then
 		return { name = "agent", agent = r.params.id, page = if M.AGENT_TABS[r.params.tab] then r.params.tab else "profile" }
 	elseif r.name == "agent" or r.name == "team_agent" then
 		return { name = r.name, agent = r.params.id }
+	elseif r.name == "compare" then
+		return { name = "compare", page = r.params.id }
 	end
 	local p = chosen:get()
 	if p and p ~= "none" and sessions.state:get() == "ready" and not project_of(p) then
@@ -267,14 +277,14 @@ end)
 M.current = where
 
 -- The agents' pages: the office, what needs the person, the tasks, the devices, and an agent's own.
-local AGENT_PAGES = { agents = true, office = true, needs = true, tasks = true, devices = true, agent_apps = true, agent = true, team_agent = true }
+local AGENT_PAGES = { agents = true, office = true, needs = true, tasks = true, routines = true, devices = true, agent_apps = true, agent = true, team_agent = true }
 function M.is_agents_page(name: string): boolean
 	return AGENT_PAGES[name] == true
 end
 
 -- Whether a route is a page that isn't a chat (a plugin's, the agents', activity and usage): nothing of a chat shows on one, the composer least of all.
 function M.is_page(name: string): boolean
-	return name == "plugin" or name == "usage" or AGENT_PAGES[name] == true
+	return name == "plugin" or name == "usage" or name == "compare" or AGENT_PAGES[name] == true
 end
 
 -- The chats the person opened with a team's agents, by id, each with its agent. A team's chat is in none of the person's own lists, so this is how one is still known for what it was once the team shows it no more, and after a restart before the team has been heard from.
@@ -670,8 +680,19 @@ end
 function M.tasks()
 	page("tasks")
 end
+-- Every agent's routines, on whichever device each runs.
+function M.routines()
+	page("routines")
+end
 function M.agent_apps()
 	page("agent_apps")
+end
+-- A comparison of one task on several models.
+function M.compare(id: string)
+	local c = at()
+	if c.name ~= "compare" or c.params.id ~= id then
+		go("compare", { id = id })
+	end
 end
 -- The devices the agents run on.
 function M.devices()

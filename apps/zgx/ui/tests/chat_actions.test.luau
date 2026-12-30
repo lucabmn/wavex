@@ -272,7 +272,7 @@ test("picking another provider while running sends it on the queued message and 
 	expect(app:state("chat.composer.picks").s2.model).to_be("gpt")
 end)
 
-test("a queued message that switches provider offers Send now instead of Steer", function()
+test("a queued message that switches provider offers Interrupt and send instead of Steer", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s1")
@@ -282,7 +282,7 @@ test("a queued message that switches provider offers Send now instead of Steer",
 	settle(app)
 	app:hover('role:listitem "1. Switch to GPT"')
 	settle(app)
-	expect(app:has('role:button "Send now"')).to_be(true)
+	expect(app:has('role:button "Interrupt and send"')).to_be(true)
 	expect(app:has('role:button "Steer"')).to_be(false)
 end)
 

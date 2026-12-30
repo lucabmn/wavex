@@ -1,3 +1,4 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
 local function place(app: any, title: string): (number?, number?)
 	local x, y = nil, nil
 	for line in app:tree():gmatch("[^\n]+") do
@@ -15,7 +16,7 @@ test("the card leaving stays where it was as the next comes", function()
 	app:frames(20)
 	local first, second = { id = "a1", title = "Fix the build" }, { id = "a2", title = "Write the docs" }
 	local function rest_on(c: any, y: number)
-		app:set_state("screens/shell/sidebar.luau::shell_session_card", { id = c.id, x = 12, y = y, w = 280, h = 30 })
+		app:set_state("shell_session_card", { id = c.id, x = 12, y = y, w = 280, h = 30 })
 	end
 	rest_on(first, 100)
 	app:frames(30)

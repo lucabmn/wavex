@@ -7,7 +7,7 @@ local AgentMentions = require("@self/agent_mentions")
 local FadeText = require("@self/fade_text")
 local locale = require("@self/locale")
 
-export type Attachment = { kind: "image" | "file" | "chat", name: string, src: string?, meta: string?, icon: string?, chat: string?, mark: string?, appshot: { app: string, title: string?, bundle: string? }? }
+export type Attachment = { kind: "image" | "file" | "chat", name: string, src: string?, path: string?, meta: string?, icon: string?, chat: string?, mark: string?, appshot: { app: string, title: string?, bundle: string? }? }
 export type Now = { attachments: { Attachment }?, here: boolean? }
 export type Props = {
 	text: string,

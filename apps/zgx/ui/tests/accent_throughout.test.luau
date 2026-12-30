@@ -1,4 +1,5 @@
-local ON = "ds/look.luau::accent_throughout"
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
+local ON = "accent_throughout"
 local ROW = 'role:switch "Accent color throughout"'
 
 local function open(): any

@@ -21,6 +21,8 @@ local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
 local box_menu = require("@app/screens/shell/box_menu")
+local compare_rows = require("@app/screens/shell/compare_rows")
+local move = require("@app/screens/chat/move")
 local agents = require("@app/screens/agents/model")
 local agent_parts = require("@app/screens/agents/parts")
 local agent_head = require("@app/screens/agents/head")
@@ -37,6 +39,7 @@ local plugin_pages = ui.shared("plugins.pages", {} :: { any })
 local OWN_PAGES = {
 	{ id = "office", key = "agents.work.overview", icon = "widget" },
 	{ id = "tasks", key = "agents.nav.tasks", icon = "checklist" },
+	{ id = "routines", key = "agents.routines.overview.title", icon = "calendar" },
 	{ id = "devices", key = "agents.tabs.devices", icon = "laptop" },
 	{ id = "agent_apps", key = "agents.runs.tools", icon = "plug-circle" },
 }
@@ -77,6 +80,8 @@ local function open_page(page: any)
 		route.plugin_page(page.plugin, page.id)
 	elseif page.id == "tasks" then
 		route.tasks()
+	elseif page.id == "routines" then
+		route.routines()
 	elseif page.id == "agent_apps" then
 		route.agent_apps()
 	elseif page.id == "devices" then
@@ -735,12 +740,19 @@ ui.effect(function()
 		made = true
 		return
 	end
+	local compared = compare_rows.id_of(id)
+	if compared then
+		compare_rows.toggle(compared, true)
+		route.compare(compared)
+		return
+	end
 	if id and id ~= route.chat:peek().session then
 		route.open_session(id)
 	end
 end)
 ui.effect(function()
-	local s = route.chat:get().session
+	local here = route.chat:get()
+	local s = if here.name == "compare" and here.page then `{compare_rows.PREFIX}{here.page}` else here.session
 	if shared.selected:peek() ~= s then
 		shared.selected:set(s)
 	end
@@ -1037,6 +1049,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			group.unused = true
 		end
 	end
+	-- A comparison's chats stand under its one row.
+	local compared = compare_rows.pass(now.chats)
 	for _, c in now.chats do
 		if c.agent_id and of_agent[c.agent_id] then
 			continue
@@ -1055,7 +1069,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 		local on_shelf = activity.shelf(c, status)
 		local rank = if act then activity.rank(c, on_shelf) else nil
-		table.insert(group.sessions, kept({
+		for _, r in compared:rows(c, {
 			id = c.id,
 			title = c.title,
 			status = status :: any,
@@ -1068,7 +1082,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			box = if boxes.is_box(c.device) then boxes.device_name(c.device) else nil,
 			branch = c.branch,
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
-		}) :: any)
+		}) do
+			table.insert(group.sessions, kept(r) :: any)
+		end
 	end
 	if #loose.sessions > 0 then
 		table.insert(out, loose)
@@ -1504,6 +1520,10 @@ fit.sidebar_width(function(): number
 end)
 
 function M.archive(id: string)
+	-- A comparison's row is no chat: its chats are put away from its page.
+	if compare_rows.id_of(id) then
+		return
+	end
 	if route.current:peek().session == id then
 		route.new_chat()
 	end
@@ -1722,6 +1742,10 @@ local function ask_delete(ids: { string })
 end
 
 local function menu_of(wanted: { string }): { any }?
+	local compared = if #wanted == 1 then compare_rows.id_of(wanted[1]) else nil
+	if compared then
+		return compare_rows.menu(compared, route.compare)
+	end
 	local ids: { string } = {}
 	local chats: { sessions.Chat } = {}
 	local busy = 0
@@ -1770,6 +1794,10 @@ local function menu_of(wanted: { string }): { any }?
 		stop_delegated_entry(chats),
 	}
 	local in_box = if one then box_menu.entries(one.id, one.device) else {}
+	-- "Move to…" another of the person's devices, for one chat of theirs.
+	for _, e in (if one and not side then move.entries(one.id, one.device) else {}) do
+		table.insert(in_box, e)
+	end
 	if #in_box > 0 then
 		table.insert(all, { separator = true })
 		for _, e in in_box do
@@ -2258,6 +2286,8 @@ M.Sidebar = ui.component(function(props: Props): Node
 	table.insert(holder, project_dialogs())
 	-- An agent's dialogs (a new one, a task for one), at hand wherever the sidebar is.
 	table.insert(holder, agent_head.Dialogs())
+	table.insert(holder, move.Dialog())
+	table.insert(holder, require("@app/screens/chat/goal").Dialog())
 	return ui.div(holder)
 end)
 

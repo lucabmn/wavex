@@ -103,7 +103,7 @@ test("Fork chat opens a Forking… tab at once, then its chat", function()
 	expect(calls(app)).to_contain(`watch:{id}`)
 end)
 
-test("a fork that fails says why in its tab, and Retry is the same fork again", function()
+test("a fork that fails says why in its tab, and Try again is the same fork again", function()
 	local app = open()
 	app:command("fork_fails")
 	app:click('#session-lanes >> role:button "Fork chat"')
@@ -112,7 +112,7 @@ test("a fork that fails says why in its tab, and Retry is the same fork again", 
 	expect(app:tree()).to_contain("Wait for a completed response before starting a side chat")
 	local id = calls(app):match("fork:chat%-1:([%w%-]+)")
 	app:command("fork_ok")
-	app:click('role:button "Retry"')
+	app:click('role:button "Try again"')
 	app:frames(30)
 	local n = 0
 	for _ in calls(app):gmatch(`fork:chat%-1:{id:gsub("%-", "%%-")}`) do
@@ -179,7 +179,7 @@ test("a new side chat starts on its parent's agent and model, and its first mess
 	expect(made).never.to_be_nil()
 	expect(calls(app)).to_contain(`send:{made}:first words:fresh`)
 	expect(calls(app)).to_contain(`pick:{made}:claude-code/opus-5.5:claude-code:high`)
-	expect(app:has('.side-chat-tab >> "Your message didn\'t send"')).to_be(false)
+	expect(app:has('.side-chat-tab >> "Your message didn\'t send. Its words are back in the box: send it again."')).to_be(false)
 end)
 
 test("a side chat's own model shows in its picker; a changed pick goes with its next message", function()
@@ -227,9 +227,9 @@ test("a message that didn't go says so above the side chat's composer, never ove
 	expect(shown).to_be(true)
 	app:click(alerts)
 	app:frames(30)
-	expect(app:has('.side-chat-tab >> "Your message didn\'t send"')).to_be(true)
+	expect(app:has('.side-chat-tab >> "Your message didn\'t send. Its words are back in the box: send it again."')).to_be(true)
 	expect(calls(app)).never.to_contain("toast:")
-	local said = y_of(app, '.side-chat-tab >> "Your message didn\'t send"') :: number
+	local said = y_of(app, '.side-chat-tab >> "Your message didn\'t send. Its words are back in the box: send it again."') :: number
 	local box = y_of(app, '.side-chat-tab >> role:textbox') :: number
 	expect(said < box - 20).to_be(true)
 	expect(app:text('.side-chat-tab >> role:textbox')).to_contain("lost words")

@@ -1,3 +1,4 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
 local SIDE = "#shell-sidebar"
 
 local function open(): any
@@ -154,7 +155,7 @@ test("a group folds and opens in one motion: the rows under it never pass their 
 	clean(track(app, SIDE, "Borealis", click, 45), "close")
 	clean(track(app, SIDE, "Borealis", click, 45), "open")
 	app:command("atlas_on_box")
-	app:set_state("screens/shell/sidebar.luau::shell_sidebar_organize", { "project", "device" })
+	app:set_state("shell_sidebar_organize", { "project", "device" })
 	app:frames(40)
 	local function inner()
 		app:click(`{SIDE} >> role:button "MacBook Pro"`)

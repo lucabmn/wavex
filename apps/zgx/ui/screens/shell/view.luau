@@ -81,6 +81,8 @@ end
 M.sidebar_shown = ui.state("shell_sidebar_shown", 0)
 M.seam_reset = ui.state("shell_seam_reset", 0)
 M.palette = ui.state("shell_palette_open", false)
+-- What the palette's field opens with, once (ds/command_palette `start`).
+M.palette_start = ui.state("shell_palette_start", "")
 M.add_project = ui.state("shell_add_project_open", false)
 
 return M

@@ -33,6 +33,8 @@ local WavexCommands = require("@app/screens/chat/wavex_commands")
 local Asks = require("@app/screens/chat/asks")
 local Appshots = require("@app/screens/chat/appshots")
 local DropOverlay = require("@ds/drop_overlay")
+local seams = require("@app/screens/chat/seams")
+local Rewind = require("@app/screens/chat/rewind")
 
 local function same(a: any, b: any): boolean
 	if a == b then
@@ -93,7 +95,7 @@ function M.open_model(tab: any): boolean
 	return true
 end
 
-local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?): Node
+local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?, on_key: ((e: any) -> boolean)?): Node
 	local draft = own_draft or ui.state(`chat_lane_draft_{chat}`, "")
 	local atoms = own_atoms or ui.state(`chat_lane_atoms_{chat}`, {} :: { ComposerAtoms.AtomEntry })
 	local carried = ui.use_state({} :: { any })
@@ -448,11 +450,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return `{chat}|{name}|{if edit then edit.item else ""}`
 	end, function(): boolean
 		local current = session:get()
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or asks.plan:get() ~= nil
 			or (current ~= nil and (current.state == "missing" or current.state == "offline"))
 	end, name)
 	return ds.Composer {
 		dictation = dictation,
+		-- Shift+↑ edits your last message where it stands, as in the chat's page (screens/chat/rewind).
+		on_key = on_key,
 		on_sizes = if dock_target
 			then function(sizes: ds.ComposerSizes)
 				if math.abs(dock_target:peek() - sizes.target) > 0.01 then
@@ -584,7 +588,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			History.show(draft, atoms, entry)
 			return true
 		end,
-		on_send = function(text: string)
+		on_send = function(text: string, _aside: boolean?, how: string?)
 			if editing:peek() then
 				edits.finish("commit")
 				return
@@ -643,6 +647,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			if queued then
 				req.session, req.text = chat, prompt
+				req.deliver = Asks.deliver(how)
 				store.send(req :: any):after(function() end, failed)
 				return
 			end
@@ -686,6 +691,16 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		can_always = asks.can_always,
 		on_approve = asks.on_approve,
 		on_deny = asks.on_deny,
+		on_send_now = asks.on_send_now,
+		on_send_all = asks.on_send_all,
+		on_step = asks.on_step,
+		plan_ask = asks.plan,
+		on_plan = asks.on_plan,
+		send_how = Asks.ways.send_how,
+		send_default = Asks.ways.send_default,
+		send_keys = Asks.ways.send_keys,
+		enter_steers = Asks.ways.enter_steers,
+		on_enter_steers = Asks.ways.on_enter_steers,
 		queue = asks.queue,
 		can_steer = function(): boolean
 			local s = session:get()
@@ -833,6 +848,33 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		draft:set(if was == "" then words else `{was}\n\n{words}`)
 		focus:add(1)
 	end
+	-- A side chat is a chat of its own: a message of yours edits where it stands, as in the chat's page. "See how it went before"
+	-- opens the chat as it was beside it, in this side area.
+	local rewind_props: Rewind.Props = {
+		chat = function(): string?
+			return chat
+		end,
+		device = function(): string?
+			local s = view.session:get()
+			return if s and s.id == chat then s.device else nil
+		end,
+		messages = view.messages,
+		shared = function(): boolean
+			return tab.kind == "subagent" or data.frozen == true or route.team_chat(chat) ~= nil
+		end,
+		on_reuse = function(words: string)
+			reuse({ text = words })
+		end,
+		open_chat = function(other: string)
+			local home = home_session()
+			if not home then
+				route.open_session(other)
+				return
+			end
+			lanes.open(home, { kind = "side_chat", id = other, title = M.title({ kind = "side_chat", chat = other, title = M.title(tab) }) })
+		end,
+	}
+	local edit = if tab.kind == "subagent" then nil else Rewind.edit(rewind_props)
 	local transcript = T.Transcript {
 		name = `lane.{slot}`,
 		measure = function(): number
@@ -855,11 +897,13 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			return prefs.compact_transcript:get()
 		end,
 		on_mention = quote,
+		seam = seams.of,
 		on_attach = function(q: any)
 			Shared.attach_quote(q, chat)
 			focus:add(1)
 		end,
 		on_reuse = if tab.kind == "subagent" then nil else reuse,
+		edit = edit,
 		find = find.marks(),
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any
 			return view.session:get()
@@ -920,7 +964,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 					pb = Dock.page_pad(),
 					ui.column { w_full = true, grow = 1, min_h = 0, relative = true, transcript, find.Bar() },
 				},
-				Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, lane_draft, lane_atoms, dock_target), id = `lane-composer-{slot}` },
+				Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, lane_draft, lane_atoms, dock_target, function(e: any): boolean
+					return Rewind.keys(e, rewind_props)
+				end), id = `lane-composer-{slot}` },
 			}
 			for k, v in zone do
 				body[k] = v

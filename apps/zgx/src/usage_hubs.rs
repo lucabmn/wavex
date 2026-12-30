@@ -2,18 +2,20 @@
 use serde_json::{Value as Json, json};
 use zgx_script::{ScriptHost, Value};
 
-use crate::{agents::hub_account_fields, auth::text, engine};
+use crate::{agents::hub_account_fields, auth::text, chat::model_value, engine};
 
 pub fn install(host: &ScriptHost) {
+    // A hub account's models as whole rows, the same as an agent's own in the picker: name, reasoning levels, options, provider, the one default.
     host.async_action("usage_hubs.models", move |args| {
         let arg = |key| args.field(key).map(text).filter(|v| !v.is_empty());
+        let harness = arg("harness").unwrap_or_default();
         let params = json!({
-            "harness": arg("harness"), "accountId": arg("account"),
+            "harness": harness, "accountId": arg("account"),
             "chatId": arg("chat"), "targetDeviceId": arg("device"),
         });
         async move {
             let data = engine::get().call("ListModels", params).await?;
-            Ok(list(&data, |model| string(&model["id"])))
+            Ok(models(&harness, &data))
         }
     });
     for (action, method) in [
@@ -22,10 +24,14 @@ pub fn install(host: &ScriptHost) {
         ("usage_hubs.update", "UpdateUsageHub"),
         ("usage_hubs.remove", "RemoveUsageHub"),
         ("usage_hubs.use_reset", "UseUsageHubReset"),
+        ("usage_hubs.share", "ShareUsageHub"),
     ] {
         host.async_action(action, move |args| {
             let params = params(method, &args);
+            // The preview of a plugin sees the hubs, and changes none.
+            let allowed = if method == "ListUsageHubs" { Ok(()) } else { crate::plugins::preview::refuse(action) };
             async move {
+                allowed?;
                 let data = engine::get().call(method, params).await?;
                 Ok(match method {
                     "ListUsageHubs" => Value::record([("hubs", list(&data["hubs"], hub))]),
@@ -45,6 +51,8 @@ fn params(method: &str, args: &Value) -> Json {
             "hubId": arg("hub"), "accountId": arg("account"), "creditId": arg("credit"),
         }),
         "RemoveUsageHub" => json!({"id": arg("id")}),
+        // Sent to the hub's device (`device`), which sets the same hub up on `to`.
+        "ShareUsageHub" => json!({"id": arg("id"), "toDeviceId": arg("to")}),
         _ => {
             let mut fields = json!({
                 "name": args.field("name").map(text), "url": arg("url"), "managementKey": arg("key"),
@@ -57,6 +65,9 @@ fn params(method: &str, args: &Value) -> Json {
             }
             if method == "UpdateUsageHub" {
                 fields["id"] = json!(arg("id"));
+            } else if let Some(via) = arg("via") {
+                // The hub runs on another of the person's devices: the address is that device's.
+                fields["viaDeviceId"] = json!(via);
             }
             fields
         }
@@ -82,6 +93,29 @@ fn string(data: &Json) -> Value {
     data.as_str().map_or(Value::Nil, Value::from)
 }
 
+/// `ListModels`' rows (bare or under `models`) as the picker's: an engine that still answers with ids alone gets rows named by them.
+fn models(harness: &str, data: &Json) -> Value {
+    let rows = if data.is_array() { data } else { &data["models"] };
+    let rows: Vec<Json> = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| match m {
+            Json::String(id) if !id.is_empty() => Some(json!({ "id": id })),
+            Json::Object(_) if m["id"].as_str().is_some_and(|id| !id.is_empty()) => {
+                let mut row = m.clone();
+                // A provider said by its id alone is named by it too; the page gives it its proper name.
+                if let Some(id) = m["provider"].as_str().filter(|p| !p.is_empty()) {
+                    row["provider"] = json!({ "id": id, "name": id });
+                }
+                Some(row)
+            }
+            _ => None,
+        })
+        .collect();
+    Value::List(rows.iter().map(|m| model_value(harness, m)).collect::<Vec<_>>().into())
+}
+
 fn hub(data: &Json) -> Value {
     let accounts = list(&data["accounts"], |account| {
         let mut fields = hub_account_fields(account);
@@ -100,6 +134,10 @@ fn hub(data: &Json) -> Value {
         ("url", string(&data["url"])),
         ("api", string(&data["api"])),
         ("use_for_chats", Value::Bool(data["useForChats"] == true)),
+        // Why chats don't run through it right now, though they are meant to; which agents it serves; the device it runs on, when that's another one.
+        ("chat_error", string(&data["chatError"])),
+        ("chat_harnesses", list(&data["chatHarnesses"], string)),
+        ("via", string(&data["viaDeviceId"])),
         ("state", string(&data["state"])),
         ("error", string(&data["error"])),
         (
@@ -187,5 +225,59 @@ mod tests {
             })
         );
         assert_eq!(params("ListUsageHubs", &Value::Nil), json!({"force":false}));
+    }
+
+    #[test]
+    fn a_hub_is_added_through_another_device_and_shared_from_its_own() {
+        let add = Value::record([
+            ("url", Value::from("http://127.0.0.1:8317")),
+            ("key", Value::from("k")),
+            ("via", Value::from("desk")),
+            ("use_for_chats", Value::Bool(true)),
+        ]);
+        let p = params("AddUsageHub", &add);
+        assert_eq!(p["viaDeviceId"], json!("desk"));
+        assert_eq!(p["useForChats"], json!(true));
+        assert!(p.get("targetDeviceId").is_none());
+        // A change never moves the hub to another device.
+        assert!(params("UpdateUsageHub", &add).get("viaDeviceId").is_none());
+        let share = Value::record([("id", Value::from("h")), ("to", Value::from("laptop")), ("device", Value::from("desk"))]);
+        assert_eq!(params("ShareUsageHub", &share), json!({"id":"h", "toDeviceId":"laptop", "targetDeviceId":"desk"}));
+    }
+
+    #[test]
+    fn a_hub_says_why_chats_dont_run_through_it_for_which_agents_and_from_where() {
+        let value = hub(&json!({
+            "id":"h", "useForChats":true, "chatError":"no_client_key",
+            "chatHarnesses":["claude-code","codex"], "viaDeviceId":"desk", "accounts":[]
+        }));
+        assert_eq!(value.field("chat_error").map(text).as_deref(), Some("no_client_key"));
+        assert_eq!(value.field("via").map(text).as_deref(), Some("desk"));
+        let agents: Vec<String> = value.field("chat_harnesses").unwrap().list().iter().map(text).collect();
+        assert_eq!(agents, ["claude-code", "codex"]);
+        let quiet = hub(&json!({ "id":"h", "accounts":[] }));
+        assert!(matches!(quiet.field("chat_error"), Some(Value::Nil) | None));
+        assert!(matches!(quiet.field("via"), Some(Value::Nil) | None));
+    }
+
+    #[test]
+    fn a_hubs_models_come_as_whole_rows_like_an_agents_own() {
+        let rows = models("codex", &json!([
+            { "id":"gpt-6.3-astra", "label":"GPT-6.3 Astra", "default":true, "reasoningLevels":["low","medium","high"],
+              "provider": { "id":"openai", "name":"OpenAI" } },
+            { "id":"gemini-3-pro", "label":"Gemini 3 Pro", "provider":"gemini" },
+            "bare-id", "", 7
+        ]));
+        let rows = rows.list().to_vec();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].field("value").map(text).as_deref(), Some("codex/gpt-6.3-astra"));
+        assert_eq!(rows[0].field("label").map(text).as_deref(), Some("GPT-6.3 Astra"));
+        assert!(matches!(rows[0].field("default"), Some(Value::Bool(true))));
+        assert_eq!(rows[0].field("efforts").map(Value::list).map(<[Value]>::len), Some(3));
+        assert_eq!(rows[0].field("effort").map(text).as_deref(), Some("high"));
+        let provider = rows[1].field("provider").cloned().expect("a provider");
+        assert_eq!(provider.field("id").map(text).as_deref(), Some("gemini"));
+        assert_eq!(rows[2].field("label").map(text).as_deref(), Some("bare-id"));
+        assert_eq!(models("codex", &json!({ "models": [{ "id":"m" }] })).list().len(), 1);
     }
 }

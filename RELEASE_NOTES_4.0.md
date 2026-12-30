@@ -1,5 +1,31 @@
 # Wavex 4.0
 
+## Next release
+
+Each of these needs the next release on the computer the chat or project runs on. Where a computer has an older one, Wavex doesn't offer the feature there.
+
+**CLIProxyAPI hubs.** A hub you already run can now also run Claude Code and Codex chats, with the models it offers. Connect it in **Settings → Providers → CLIProxyAPI hubs**. A hub may run on another of your computers: Wavex goes there for it. Set a hub up on your other computers in one click, or take the one another computer has. Wavex starts no hub and never shows its keys.
+
+**At a limit.** In **Settings → Providers → At a limit**, choose for each agent what a chat does when an account reaches its plan limit: ask you, use the next account, or wait for the reset. Drag accounts, hub accounts included, into the order you want. When a chat asks, a card over the composer offers the next account or waiting. A chat that switches by itself says so in its transcript.
+
+**Needs you.** Answer a chat's question, allow or deny a request, or approve a plan right from **Needs you**, without opening the chat. Chats without an agent that wait on you are listed there too. If the chat's computer is offline, your answer arrives when it's back.
+
+**Pull requests.** A chat with a pull request can look after it. It wakes when checks fail, a review asks for changes or a conflict appears, and you choose for each whether it reacts, only takes note, or ignores it. After five wakes without a word from you, it pauses until you write. An agent (Codex or Claude) can review a pull request or a chat's own changes. You sort its findings and send the ones you want to the chat. Wavex posts nothing to GitHub on its own. A pull request now reads in chapters: its changes grouped by folder and commit, with tests and generated files folded at the end. An agent can also write a guide that explains the change before its chapters.
+
+**Writing while an agent works.** Enter now steers: your message reaches the agent at its next step. Alt+Enter queues it for after the turn. Turn off **Enter steers** in **Settings → Shortcuts** to swap the two. The keys for queue, steer and interrupt can be changed there too.
+
+**Move a chat.** Choose **Move to…** in a chat's menu to continue it on another of your computers. It keeps its history and works in its own copy of the project there, with your commits and changed files on its branch. Your draft goes along. If something stands in the way, such as an unfinished merge, the dialog says what to do first.
+
+**Goals.** Give a chat a goal from the **+** menu, the command palette or `/goal`. The chat keeps working on its own until the goal is reached, it gets stuck, or its turns run out (10 unless you set more). Optionally, a command decides when it's done, and time, cost and helpers can be limited too. A line over the composer shows how far it got. From there you pause it, resume it, give it five more turns or end it.
+
+**Compare models.** In a new chat's model picker, choose **Try on several models…** and pick 2 to 4. Each works on the same prompt in its own copy of the project, from the same commit. The comparison page shows their changes, time, cost and summary side by side. Ask a reviewer for a verdict; it reads the changes without knowing which model made them. **Continue with this one** keeps or archives the other chats. Nothing is deleted.
+
+**Routines from GitHub.** A routine can start when something happens in a repository: a pull request opened, ready or merged, a review requested, an issue opened or labeled, a comment, failing checks or a release. It checks every few minutes, at least five apart, using GitHub CLI on that computer. By default only people with write access can start it, at most 20 runs a day. Text from GitHub reaches the agent as a quote, never as an instruction. Each routine shows its recent runs, including skipped ones and why.
+
+**Worktree environment.** In a project's panel, **Worktree environment** sets what each new worktree gets before its agent starts. Copy files git ignores, such as `.env`, and start commands like a dev server. The agent can wait until they're ready. The files stay on that computer and are never shown, sent or synced.
+
+**Edit a sent message.** Edit your own message where it stands, with the pencil, its menu or Shift+↑, and the chat goes back to that point. You choose whether files go back too. Only files nothing else has changed since go back. The chat as it was before is kept as an archived chat, and **Undo** works until you send the next message. Commits and pushes are not taken back.
+
 ## 4.2.0
 
 Start and use a **Box on any of your own computers** from whichever one you sit at. Choose **Box on** that computer under **Work in**; Wavex takes the same repository there if it has it. The Box runs there with that computer's logins and settings, and the chat, terminals, previews and `localhost` work from here. **Settings → Boxes** shows each computer's Boxes. If the computer is off, the chat says so and never runs elsewhere instead.

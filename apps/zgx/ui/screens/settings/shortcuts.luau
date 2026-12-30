@@ -87,6 +87,12 @@ do
 		end
 	end
 	table.insert(rows, {
+		key = "key_enter_steers",
+		title = ui.t("settings.shortcuts.sending.enter_steers"),
+		section = ui.t("settings.shortcuts.sending.section"),
+		terms = ui.t("settings.shortcuts.sending.terms"),
+	})
+	table.insert(rows, {
 		key = "key_appshot",
 		title = ui.t("settings.shortcuts.appshot.label"),
 		section = ui.t("settings.shortcuts.appshot.section"),
@@ -132,6 +138,38 @@ end
 
 local recording = ui.state("settings_shortcuts_recording", nil :: string?)
 local notice = ui.state("settings_shortcuts_notice", nil :: string?)
+
+-- What Enter does while the agent works, as the composer's send menu sets it: steer at its next step, or queue for after the turn (Alt+Enter the other).
+local function sending(): Node?
+	local s = shell_keys()
+	if not (s and s.enter_steers and s.set_enter_steers) then
+		return nil
+	end
+	local on = ui.state("settings_shortcuts_enter_steers", s.enter_steers() :: boolean)
+	ui.effect(function()
+		local now = s.enter_steers()
+		if on:peek() ~= now then
+			on:set(now)
+		end
+	end)
+	return ds.Settings.Section {
+		title = ui.t("settings.shortcuts.sending.section") :: any,
+		ds.Settings.Group {
+			search.anchor("key_enter_steers", ds.Settings.Row {
+				label = ui.t("settings.shortcuts.sending.enter_steers") :: any,
+				description = ui.t("settings.shortcuts.sending.description") :: any,
+				control = ds.Switch {
+					value = on,
+					label = ui.t("settings.shortcuts.sending.enter_steers"),
+					on_change = function(v: boolean)
+						notice:set(nil)
+						s.set_enter_steers(v)
+					end,
+				},
+			}),
+		},
+	}
+end
 
 local function owner_name(owner: string): string
 	local s = shell_keys()
@@ -212,6 +250,10 @@ end
 
 function M.view(): Node
 	local sections: { Node } = {}
+	local sending_section = sending()
+	if sending_section then
+		table.insert(sections, sending_section)
+	end
 	for _, g in grouped() do
 		local rows: { Node } = {}
 		for _, k in g.keys do

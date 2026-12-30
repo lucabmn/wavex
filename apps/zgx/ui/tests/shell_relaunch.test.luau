@@ -1,6 +1,7 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
 local SIDE = "#shell-sidebar"
-local LAUNCHED = "screens/shell/route.luau::shell_launch_opened"
-local LAST = "screens/shell/route.luau::shell_last_route"
+local LAUNCHED = "shell_launch_opened"
+local LAST = "shell_last_route"
 
 local function open(): any
 	local app = mount("shell_fixture.luau")

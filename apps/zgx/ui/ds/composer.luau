@@ -121,10 +121,18 @@ export type Props = {
 	branches_empty: ((query: string) -> Dropdown.Empty)?,
 	branch_fixed: (() -> Fixed?)?,
 	on_reach: ((reach: string) -> ())?,
+	-- Ways on from where a session works, under its "Work in" (moving the chat to another device).
+	place_actions: { Dropdown.Action }?,
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
 	-- Answers false when nothing was sent: the words then stay where they are.
-	on_send: ((text: string, aside: boolean?) -> ...any)?,
+	on_send: ((text: string, aside: boolean?, how: string?) -> ...any)?,
+	-- While the agent works: which way a key event sends, if it is one of the ways' keys ("queue", "steer", "interrupt"); the way the send key and button take; the keys of each, to show them; and the template that has Enter steer.
+	send_how: ((e: any) -> string?)?,
+	send_default: (() -> string)?,
+	send_keys: (() -> { [string]: string })?,
+	enter_steers: (() -> boolean)?,
+	on_enter_steers: ((on: boolean) -> ())?,
 	-- Whether a send can go out "aside" right now: the message leaves, the composer stays where it is for the next one (a new chat started without opening it).
 	-- While it can, ⌘↩ sends aside (⌘⇧↩ where ⌘↩ is the send key) and `on_send` is told so.
 	send_aside: (() -> boolean)?,
@@ -133,6 +141,8 @@ export type Props = {
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
+	-- More under the plus than files (a goal, say): a menu with "Attach files…" first and these after it. With none, the plus opens the file picker as before.
+	plus_items: (() -> { { label: string, icon: string?, on_select: () -> () } })?,
 	-- Words only, while it says so: nothing is attached, pasted in or dropped on it, and nothing of the run is chosen. The add button, the access and branch chips and the model picker stay away. For a chat that runs where none of them is this computer's to say (one with a team's agent).
 	plain: (() -> boolean)?,
 	menus_below: (boolean | () -> boolean)?,
@@ -185,6 +195,15 @@ export type Props = {
 	on_approve: ((scope: "once" | "always") -> ())?,
 	on_deny: (() -> ())?,
 	can_always: (boolean | () -> boolean)?,
+	-- The card over everything a chat waits on (screens/chat/asks): this one's answer sent at once, every saved one sent, a step to another.
+	on_send_now: ((answer: Answer) -> ())?,
+	on_send_all: ((answer: Answer) -> ())?,
+	on_step: ((by: number, answer: Answer?) -> ())?,
+	-- A finished plan to approve, to send back with what should change, or to reject.
+	plan_ask: State<ask.Plan?>?,
+	-- Keys for what stands over the composer (the limit card), asked first while nothing is typed: true takes the key.
+	on_key: ((e: any) -> boolean)?,
+	on_plan: ((what: "approve" | "changes" | "reject", text: string?) -> ())?,
 
 	notice: State<Notice?>?,
 	on_notice_action: (() -> ())?,
@@ -204,6 +223,12 @@ export type Props = {
 	drop_overlay: boolean?,
 	open_model: State<number>?,
 	model_open: State<boolean>?,
+	-- A row of the screen's own at the model picker's foot (ds/model_picker `after`).
+	model_after: (() -> Node)?,
+	-- While `model_after` has something to show (the picker's foot stays away otherwise).
+	model_after_when: (() -> boolean)?,
+	-- Words on the model button in place of the model (ds/model_picker `over`).
+	model_over: (() -> string?)?,
 	mention_enabled: ((trigger: string) -> boolean)?,
 	on_mention: ((item: any, trigger: string, token: string) -> ())?,
 	-- Told the mention typed at the caret as it changes (nil once there is none): what to search for it.
@@ -1057,9 +1082,32 @@ return ui.component(function(props: Props): Node
 	local function approval(): ask.Approval?
 		return if props.approval then props.approval:get() else nil
 	end
-	local function asking(): boolean
-		return question() ~= nil or approval() ~= nil
+	local function plan(): ask.Plan?
+		return if props.plan_ask then props.plan_ask:get() else nil
 	end
+	local function asking(): boolean
+		return question() ~= nil or approval() ~= nil or plan() ~= nil
+	end
+	-- The card's question, where the card leads (more than one thing asked, answers kept until sent).
+	local function card(): ask.Question?
+		local q = question()
+		return if q and q.card then q else nil
+	end
+	-- Whether the agent can take a message into the turn it is in.
+	local function can_steer(): boolean
+		local c = props.can_steer
+		if type(c) == "function" then
+			return c()
+		end
+		return c ~= false
+	end
+	-- The option the arrow keys are on, from the top each time the question changes.
+	local option_at = ui.use_state(0)
+	ui.effect(function()
+		local q = question()
+		local _ = if q then `{q.text}:{q.page or 1}` else ""
+		option_at:set(0)
+	end)
 	local function has_cargo(): boolean
 		return props.cargo ~= nil and #props.cargo:get() > 0
 	end
@@ -1077,29 +1125,41 @@ return ui.component(function(props: Props): Node
 	local function can_answer(): boolean
 		return picked() > 0 or has_text()
 	end
-	local function answer()
+	-- What is picked and typed for the question shown, as its answer.
+	local function collected(): Answer
 		local q = question()
-		if not q or not can_answer() then
-			return
-		end
 		local values: { string } = {}
-		if props.chosen then
+		if q and props.chosen then
 			for _, o in q.options do
 				if props.chosen:peek()[o.value] then
 					table.insert(values, o.value)
 				end
 			end
 		end
+		return { values = values, text = value:peek() }
+	end
+	local function answer()
+		if not question() or not can_answer() then
+			return
+		end
 		if props.on_answer then
-			props.on_answer({ values = values, text = value:peek() })
+			props.on_answer(collected())
 		end
 		value:set("")
 	end
-	local function deliver(aside: boolean)
+	local function deliver(aside: boolean, how: string?)
 		if spoken and spoken.before_send() then
 			return
 		end
 		local text = value:peek()
+		if plan() ~= nil then
+			-- Words typed under a plan are what should change in it: the plan goes back with them.
+			if string.find(text, "%S") and props.on_plan then
+				props.on_plan("changes", text)
+				value:set("")
+			end
+			return
+		end
 		if approval() ~= nil then
 			-- Words typed under an approval say what to do instead: the command is denied and they go as the next message.
 			if not string.find(text, "%S") then
@@ -1118,7 +1178,7 @@ return ui.component(function(props: Props): Node
 		if access_blocked() then
 			return
 		end
-		if props.on_send and props.on_send(text, aside) == false then
+		if props.on_send and props.on_send(text, aside, how) == false then
 			return
 		end
 		value:set("")
@@ -1263,6 +1323,64 @@ return ui.component(function(props: Props): Node
 		end
 	end
 
+	-- The plus: the file picker, or a menu where there is more to add than files.
+	local plus_open = ui.use_state(false)
+	local plus_button = Button {
+		id = "composer-plus",
+		tone = "ghost",
+		size = "sm",
+		icon = true,
+		label = locale.t("ds.composer.attach"),
+		disabled = disabled,
+		expanded = function(): boolean
+			return plus_open:get()
+		end,
+		on_click = function()
+			local more = if props.plus_items then props.plus_items() else {}
+			if #more == 0 then
+				if props.on_attach then
+					props.on_attach()
+				end
+				return
+			end
+			plus_open:set(not plus_open:peek())
+		end,
+		Icon { name = "plus", size = 16 },
+	}
+	local function plus_row(label: string, icon: string?, run: (() -> ())?): Node
+		return ui.menu_item(Menu.look({
+			label = label,
+			on_click = function()
+				plus_open:set(false)
+				if run then
+					run()
+				end
+			end,
+			Menu.glyph((icon or "paperclip") :: any),
+			ui.text { label, literal = true, grow = 1, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary" },
+		}))
+	end
+	local plus = if props.plus_items
+		then ui.row {
+			items = "center",
+			ui.menu(Menu.panel {
+				open = plus_open,
+				anchor = plus_button,
+				label = locale.t("ds.composer.attach"),
+				placement = { side = "top", align = "start", offset = 6 },
+				w = 240,
+				ui.presence(function(): string?
+					return if plus_open:get() then "open" else nil
+				end, function(): Node
+					local rows: { Node } = { plus_row(locale.s("ds.composer.attach_files"), "paperclip", props.on_attach) }
+					for _, e in (props.plus_items :: () -> { any })() do
+						table.insert(rows, plus_row(e.label, e.icon, e.on_select))
+					end
+					return ui.column { id = "composer-plus-menu", w_full = true, p = "$space.1", gap = "$wavex.list.gap", table.unpack(rows) }
+				end),
+			}),
+		}
+		else plus_button
 	local attach = ui.show(dictating, Button {
 		tone = "ghost",
 		size = "sm",
@@ -1270,15 +1388,7 @@ return ui.component(function(props: Props): Node
 		label = locale.t("ds.composer.cancel_dictation"),
 		on_click = props.on_cancel_dictation,
 		Icon { name = "close", size = 16 },
-	}, Button {
-		tone = "ghost",
-		size = "sm",
-		icon = true,
-		label = locale.t("ds.composer.attach"),
-		disabled = disabled,
-		on_click = props.on_attach,
-		Icon { name = "plus", size = 16 },
-	})
+	}, plus)
 	local function side(): string
 		local below = props.menus_below
 		local on = if type(below) == "function" then below() else below == true
@@ -1404,6 +1514,9 @@ return ui.component(function(props: Props): Node
 			placement = { side = at, align = "end", offset = 6 },
 			open_with = props.open_model,
 			showing = props.model_open,
+			after = if props.model_after then props.model_after() else nil,
+			after_when = props.model_after_when,
+			over = props.model_over,
 			fold = function(): number
 				return model_fold(fold:get())
 			end,
@@ -1462,7 +1575,14 @@ return ui.component(function(props: Props): Node
 			size = "sm",
 			icon = true,
 			label = function()
-				return locale.s(if running and running:get() then "ds.composer.queue_message" else "ds.composer.send_message")
+				if running and running:get() then
+					local how = if props.send_default then props.send_default() else "queue"
+					if how == "steer" and not can_steer() then
+						how = "queue"
+					end
+					return locale.s(`ds.composer.{how}_message`)
+				end
+				return locale.s("ds.composer.send_message")
 			end,
 			disabled = function()
 				return disabled() or access_blocked() or not (has_text() or has_cargo() or dictating())
@@ -1488,6 +1608,103 @@ return ui.component(function(props: Props): Node
 		},
 		send_control()
 	)
+	-- While the agent works and something is typed: the ways it can go, each with its key, beside the send button.
+	local ways_open = ui.use_state(false)
+	local ways: Node? = nil
+	if props.send_how then
+		local Kbd = require("@self/kbd")
+		local WAYS = {
+			{ how = "steer", label = "ds.composer.way.steer", hint = "ds.composer.way.steer_hint" },
+			{ how = "queue", label = "ds.composer.way.queue", hint = "ds.composer.way.queue_hint" },
+			{ how = "interrupt", label = "ds.composer.way.interrupt", hint = "ds.composer.way.interrupt_hint" },
+		}
+		local opener = IconButton {
+			icon = "alt-arrow-up",
+			size = "md",
+			tone = "quiet",
+			label = locale.t("ds.composer.ways"),
+			tooltip = locale.s("ds.composer.ways"),
+			expanded = function(): boolean
+				return ways_open:get()
+			end,
+			on_click = function()
+				ways_open:toggle()
+			end,
+		}
+		local lit = ui.use_state(0)
+		local function rows(steers: boolean): Node
+			local els: { any } = {}
+			local out: { Node } = {}
+			for i, w in WAYS do
+				local off = w.how == "steer" and not steers
+				local ink = if off then "$text.disabled" else "$text.primary"
+				local keys = if props.send_keys then props.send_keys()[w.how] else nil
+				table.insert(out, ui.menu_item(Menu.lights(Menu.look({
+					label = locale.s(w.label),
+					disabled = off,
+					on_click = function()
+						ways_open:set(false)
+						deliver(false, w.how)
+					end,
+					ui.column {
+						grow = 1,
+						min_w = 0,
+						gap = "$wavex.space.hair",
+						ui.text { locale.t(w.label), text_size = "$font.size.md", line_height = "$font.line.md", color = ink },
+						ui.text {
+							-- Where the agent can't be steered, the row says so instead of what steering does.
+							locale.t(if off then "ds.composer.way.steer_none" else w.hint),
+							text_size = "$font.size.sm",
+							line_height = "$font.line.sm",
+							color = "$text.tertiary",
+							wrap = true,
+						},
+					},
+					if keys and keys ~= "" then Kbd { keys = keys, look = "plain", size = "md", tone = "quiet" } else nil,
+				}, true), i, lit, els)))
+			end
+			if props.enter_steers and props.on_enter_steers then
+				local i = #WAYS + 1
+				table.insert(out, ui.div { w_full = true, h = 1, my = "$space.1", bg = "$border.subtle", aria_hidden = true })
+				table.insert(out, ui.menu_item(Menu.lights(Menu.look({
+					label = locale.s("ds.composer.way.enter_steers"),
+					on_click = function()
+						(props.on_enter_steers :: (boolean) -> ())(not (props.enter_steers :: () -> boolean)())
+					end,
+					ui.text { locale.t("ds.composer.way.enter_steers"), grow = 1, text_size = "$font.size.md", line_height = "$font.line.md", color = "$text.primary" },
+					ui.div {
+						w = 14,
+						shrink = 0,
+						color = "$accent",
+						ui.show(function(): boolean
+							return (props.enter_steers :: () -> boolean)()
+						end, Icon { name = "check", size = 14 }),
+					},
+				}), i, lit, els)))
+			end
+			return ui.column { w_full = true, p = "$space.1", gap = "$wavex.list.gap", table.unpack(out) }
+		end
+		-- The menu draws its opener where it stands, as the split button's does.
+		ways = ui.row {
+			items = "center",
+			ui.menu(Menu.panel {
+				open = ways_open,
+				anchor = opener,
+				placement = { side = "top", align = "end", offset = 6 },
+				w = 300,
+				ui.switch(function(): string
+					return if can_steer() then "steers" else "queues"
+				end, {
+					steers = function(): Node
+						return rows(true)
+					end,
+					queues = function(): Node
+						return rows(false)
+					end,
+				}),
+			}),
+		}
+	end
 	local stop_button = Button {
 		shape = "pill",
 		size = "sm",
@@ -1506,16 +1723,165 @@ return ui.component(function(props: Props): Node
 			line_height = "$font.line.xs",
 		}
 	end
+	-- A button with its word and, while nothing is typed that would change what it does, its key.
+	local function keyed(word: any, keys: string, when: (() -> boolean)?): Node
+		return ui.row {
+			gap = "$space.2",
+			items = "center",
+			ui.text { word },
+			if when then ui.show(when, key_hint(keys)) else key_hint(keys),
+		}
+	end
+	-- The card's own buttons: put this one aside, send it alone, keep its answer and go on, send all that are kept.
+	local function card_controls(): Node
+		local function more(): boolean
+			local q = card()
+			return q ~= nil and (q.pages or 1) > 1
+		end
+		local function goes_on(): boolean
+			local q = card()
+			return q ~= nil and (q.left or 0) > 0
+		end
+		local function to_send(): number
+			local q = card()
+			if not q then
+				return 0
+			end
+			return (q.saved or 0) + (if not q.done and can_answer() then 1 else 0)
+		end
+		return ui.row {
+			hook = false,
+			gap = "$space.2",
+			items = "center",
+			Button {
+				size = "sm",
+				tone = "ghost",
+				label = locale.t("ds.composer.dismiss"),
+				on_click = props.on_close_question,
+				keyed(locale.t("ds.composer.dismiss"), "escape", function(): boolean
+					return not can_answer()
+				end),
+			},
+			ui.show(more, Button {
+				locale.t("ds.composer.send_this_now"),
+				size = "sm",
+				tone = "ghost",
+				disabled = function(): boolean
+					local q = card()
+					return not can_answer() and not (q and q.done)
+				end,
+				on_click = function()
+					if props.on_send_now and (can_answer() or (card() and (card() :: ask.Question).done)) then
+						props.on_send_now(collected())
+						value:set("")
+					end
+				end,
+			}),
+			ui.show(goes_on, Button {
+				size = "sm",
+				tone = "secondary",
+				label = locale.t("ds.composer.save_next"),
+				disabled = function(): boolean
+					return not can_answer()
+				end,
+				on_click = answer,
+				keyed(locale.t("ds.composer.save_next"), "enter"),
+			}),
+			Button {
+				size = "sm",
+				label = function(): string
+					local n = to_send()
+					return if more() and n > 1 then locale.s("ds.composer.send_answers_n", { n = n }) else locale.s(if more() then "ds.composer.send_answers" else "ds.composer.submit")
+				end,
+				disabled = function(): boolean
+					return to_send() == 0
+				end,
+				on_click = function()
+					if props.on_send_all then
+						props.on_send_all(collected())
+						value:set("")
+					end
+				end,
+				ui.row {
+					gap = "$space.2",
+					items = "center",
+					ui.text {
+						function(): string
+							local n = to_send()
+							return if more() and n > 1 then locale.s("ds.composer.send_answers_n", { n = n }) else locale.s(if more() then "ds.composer.send_answers" else "ds.composer.submit")
+						end,
+					},
+					ui.show(function(): boolean
+						return not goes_on()
+					end, key_hint("enter")),
+					ui.show(goes_on, key_hint("cmd+enter")),
+				},
+			},
+		}
+	end
+	local function plan_controls(): Node
+		return ui.row {
+			hook = false,
+			gap = "$space.2",
+			items = "center",
+			Button {
+				locale.t("ds.composer.plan_reject"),
+				size = "sm",
+				tone = "ghost",
+				on_click = function()
+					if props.on_plan then
+						props.on_plan("reject", nil)
+					end
+				end,
+			},
+			Button {
+				size = "sm",
+				tone = "secondary",
+				label = locale.t("ds.composer.plan_changes"),
+				on_click = function()
+					if has_text() then
+						send()
+					else
+						-- What should change is typed first, in the field the placeholder asks it in.
+						local el = field:peek()
+						if el then
+							el:focus()
+						end
+					end
+				end,
+				keyed(locale.t("ds.composer.plan_changes"), "enter", has_text),
+			},
+			Button {
+				size = "sm",
+				label = locale.t("ds.composer.plan_approve"),
+				on_click = function()
+					if props.on_plan then
+						props.on_plan("approve", nil)
+					end
+				end,
+				keyed(locale.t("ds.composer.plan_approve"), "cmd+enter", function(): boolean
+					return not has_text()
+				end),
+			},
+		}
+	end
 	local function ask_controls(): Node
 		return ui.row {
 			gap = "$space.2",
 			items = "center",
+			ui.show(function(): boolean
+				return card() ~= nil
+			end, card_controls()),
+			ui.show(function(): boolean
+				return plan() ~= nil
+			end, plan_controls()),
 			ui.show(function()
 				local q = question()
-				return q ~= nil and (q.page or 1) > 1
+				return q ~= nil and not q.card and (q.page or 1) > 1
 			end, Button { locale.t("ds.composer.back"), size = "sm", tone = "ghost", on_click = props.on_back }),
 			ui.show(function()
-				return question() ~= nil
+				local q = question()
+				return q ~= nil and not q.card
 			end, Button {
 				size = "sm",
 				label = function()
@@ -1766,9 +2132,13 @@ return ui.component(function(props: Props): Node
 		ui.presence(function(): string?
 			local q = question()
 			if q then
-				return `question:{q.text}:{q.page or 1}:{if q.multi then 1 else 0}`
+				return `question:{q.text}:{q.page or 1}:{q.pages or 1}:{if q.multi then 1 else 0}:{if q.done then 1 else 0}:{q.own or ""}:{q.saved or 0}:{q.left or 0}`
 			elseif approval() then
-				return "approval"
+				local a = approval() :: ask.Approval
+				return `approval:{a.page or 1}:{a.pages or 1}:{a.title}:{a.command or ""}`
+			elseif plan() then
+				local p = plan() :: ask.Plan
+				return `plan:{p.page or 1}:{p.pages or 1}:{p.text or ""}`
 			end
 			return nil
 		end, function(key: string): Node
@@ -1779,13 +2149,23 @@ return ui.component(function(props: Props): Node
 					question = q,
 					chosen = props.chosen or ui.use_state({} :: { [string]: boolean }),
 					on_pick = props.on_pick,
-					on_close = props.on_close_question,
+					on_close = if q.card then nil else props.on_close_question,
 					closes_on_escape = function()
 						return (q.page or 1) <= 1 and not can_answer()
 					end,
+					at = option_at,
+					-- A step keeps what is picked and typed here, as Save & next does.
+					on_step = if props.on_step
+						then function(by: number)
+							(props.on_step :: any)(by, collected())
+							value:set("")
+						end
+						else nil,
 				}
+			elseif kind == "plan" then
+				return ask.Plan { plan = plan() :: ask.Plan, on_step = props.on_step }
 			end
-			return ask.Approval { approval = approval() :: ask.Approval }
+			return ask.Approval { approval = approval() :: ask.Approval, on_step = props.on_step }
 		end, {
 			w_full = true,
 			enter = { opacity = { 0, 1 }, duration = 200, ease = "outCubic" },
@@ -1799,6 +2179,17 @@ return ui.component(function(props: Props): Node
 			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
 		elseif approval() then
 			return locale.s("ds.composer.placeholder.instead")
+		elseif plan() then
+			return locale.s("ds.composer.placeholder.plan_changes")
+		elseif
+			running
+			and running:get()
+			and props.can_steer ~= nil
+			and not can_steer()
+			and (if props.send_default then props.send_default() else "queue") == "steer"
+		then
+			-- Enter steers, but this agent only reads after the turn: the field says Enter queues instead.
+			return locale.s("ds.composer.placeholder.queues")
 		end
 		local own = props.placeholder :: any
 		if own == nil then
@@ -2084,6 +2475,9 @@ return ui.component(function(props: Props): Node
 						end
 						return true
 					end
+						if props.on_key and not has_text() and props.on_key(e) then
+						return true
+					end
 					if m.keys(e) then
 						return true
 					end
@@ -2099,7 +2493,48 @@ return ui.component(function(props: Props): Node
 							return true
 						end
 					end
+					-- A plan's own key: ⌘/Ctrl+Enter approves it while nothing is typed under it.
+					if plan() ~= nil and not has_text() and e.key == "Enter" and e.cmd and not e.shift and not e.alt then
+						if props.on_plan then
+							props.on_plan("approve", nil)
+						end
+						return true
+					end
 					local q = question()
+					-- The card's keys while nothing is typed: ↑↓ walk the options, Space picks, ←→ go to another question; ⌘/Ctrl+Enter sends every kept answer.
+					if q and q.card then
+						local plainly = not e.shift and not e.cmd and not e.ctrl and not e.alt
+						if e.key == "Enter" and e.cmd and not e.shift and not e.alt then
+							if props.on_send_all then
+								props.on_send_all(collected())
+								value:set("")
+							end
+							return true
+						end
+						if plainly and not has_text() then
+							local n = #q.options
+							if (e.key == "ArrowDown" or e.key == "ArrowUp") and n > 0 then
+								local at = option_at:peek()
+								if e.key == "ArrowDown" then
+									at = if at >= n then 1 else at + 1
+								else
+									at = if at <= 1 then n else at - 1
+								end
+								option_at:set(at)
+								return true
+							elseif e.key == " " and option_at:peek() > 0 then
+								local o = q.options[option_at:peek()]
+								if o and props.on_pick then
+									props.on_pick(o.value)
+								end
+								return true
+							elseif (e.key == "ArrowLeft" or e.key == "ArrowRight") and (q.pages or 1) > 1 and props.on_step then
+								props.on_step(if e.key == "ArrowLeft" then -1 else 1, collected())
+								value:set("")
+								return true
+							end
+						end
+					end
 					if q then
 						local d = string.match(e.key, "^(%d)$")
 						if d and not has_text() and not e.cmd and not e.ctrl and not e.alt then
@@ -2110,7 +2545,7 @@ return ui.component(function(props: Props): Node
 							return true
 						end
 						if e.key == "Escape" then
-							if (q.page or 1) > 1 and props.on_back then
+							if not q.card and (q.page or 1) > 1 and props.on_back then
 								props.on_back()
 							elseif not can_answer() and props.on_close_question then
 								props.on_close_question()
@@ -2138,6 +2573,14 @@ return ui.component(function(props: Props): Node
 						and props.on_history(if e.key == "ArrowUp" then -1 else 1)
 					then
 						return true
+					end
+					-- While the agent works, the keys of the ways to send that the send key doesn't take: steer, queue, interrupt.
+					if running and running:get() and props.send_how and not asking() and (has_text() or has_cargo()) then
+						local how = props.send_how(e)
+						if how and how ~= (if props.send_default then props.send_default() else "queue") then
+							deliver(false, how)
+							return true
+						end
 					end
 					local mod_sends = props.send_with ~= nil and props.send_with() == "mod_enter"
 					if e.key == "Enter" and e.cmd and (e.shift == true) == mod_sends and props.send_aside ~= nil and props.send_aside() then
@@ -2234,6 +2677,11 @@ return ui.component(function(props: Props): Node
 				gap = "$space.2",
 				if spoken then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
+				if ways
+					then ui.show(function(): boolean
+						return running ~= nil and running:get() and not stopping() and not disabled()
+					end, ways)
+					else nil,
 				ui.show(function()
 					return not stopping()
 				end, send_button),
@@ -2382,6 +2830,7 @@ return ui.component(function(props: Props): Node
 					width = 280,
 					corridor = static_corridor,
 					head = fixed_work_in(static_corridor, fixed, props.on_reach),
+					actions = props.place_actions,
 					trigger = function(menu: Dropdown.Menu): Node
 						return chip(menu, function(): string
 							local f = fixed()

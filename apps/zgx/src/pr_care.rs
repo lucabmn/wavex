@@ -104,19 +104,19 @@ pub(crate) async fn ask(op: &str, args: &Json) -> Result<Json, String> {
         params["targetDeviceId"] = json!(host);
     }
     if let Some((_, method)) = WATCHES.iter().find(|(name, _)| *name == op) {
-        return poll(method, params).map(|said| rename(said, true));
+        let stop = params.as_object_mut().and_then(|p| p.remove("stop")) == Some(Json::Bool(true));
+        return poll(method, params, stop).map(|said| rename(said, true));
     }
     let (_, method) = CALLS.iter().find(|(name, _)| *name == op).ok_or("not supported")?;
     engine::get().call(method, params).await.map(|said| rename(said, true)).map_err(|error| known(&error))
 }
 
 /// An engine from before this answers that it doesn't know the method.
-fn known(error: &str) -> String {
+pub(crate) fn known(error: &str) -> String {
     if error.to_lowercase().contains("unknown method") { "not supported".into() } else { error.to_owned() }
 }
 
-fn poll(method: &'static str, mut params: Json) -> Result<Json, String> {
-    let stop = params.as_object_mut().and_then(|p| p.remove("stop")) == Some(Json::Bool(true));
+pub(crate) fn poll(method: &'static str, params: Json, stop: bool) -> Result<Json, String> {
     let key = format!("{method} {params}");
     let now = Instant::now();
     let mut gone = Vec::new();

@@ -4967,6 +4967,20 @@ impl DocHost {
         }
     }
 
+    // A remote send can overtake its document update. Keep the drain lock free
+    // while waiting so the host can import or deliver the row in the meantime.
+    async fn immediate_queue(&self, chat_id: &str, id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
+        let handle = self.open(chat_id)?;
+        let mut queue = handle.queue_tx.subscribe();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !handle.received(id)? {
+            if !matches!(tokio::time::timeout_at(deadline, queue.changed()).await, Ok(Ok(()))) {
+                break;
+            }
+        }
+        Ok(handle)
+    }
+
     pub async fn send_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
@@ -4974,7 +4988,7 @@ impl DocHost {
                 self.inner.config.device_id
             )));
         }
-        let handle = self.open(chat_id)?;
+        let handle = self.immediate_queue(chat_id, id).await?;
         let _drain = handle.drain_lock.lock().await;
         if self.preparing(chat_id) { return Ok(false) }
         let Some(candidate) = handle
@@ -5017,7 +5031,7 @@ impl DocHost {
                 self.inner.config.device_id
             )));
         }
-        let handle = self.open(chat_id)?;
+        let handle = self.immediate_queue(chat_id, id).await?;
         let _drain = handle.drain_lock.lock().await;
         if self.preparing(chat_id) { return Ok(false) }
         let Some(candidate) = handle

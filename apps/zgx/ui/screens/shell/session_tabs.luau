@@ -11,6 +11,7 @@ local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
 local boxes = require("@account/boxes")
 local box_menu = require("@app/screens/shell/box_menu")
+local move = require("@app/screens/chat/move")
 local splits = require("@app/screens/shell/split")
 
 local M = {}
@@ -335,6 +336,9 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 				end },
 			}
 			local in_box = box_menu.entries(face(id), device_of(id))
+			for _, e in move.entries(face(id), device_of(id)) do
+				table.insert(in_box, e)
+			end
 			if #in_box > 0 then
 				table.insert(entries, { separator = true })
 				for _, e in in_box do

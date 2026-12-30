@@ -1,3 +1,5 @@
+-- States go by their own names; one more than one module has goes through ./state_name, whatever the system's path separator.
+local full = require("./state_name")
 local function settle(app: any)
 	app:frames(30)
 end
@@ -92,10 +94,10 @@ test("a capture's chip opens its picture in the lightbox", function()
 	app:click('#chat-composer >> "Look here"')
 	app:frames(60)
 	expect(app:error()).to_be_nil()
-	expect(app:state("ds/lightbox.luau::open")).never.to_be_nil()
+	expect(app:state(full(app, "ds/lightbox.luau::open"))).never.to_be_nil()
 	app:key("Escape")
 	app:frames(60)
-	expect(app:state("ds/lightbox.luau::open")).to_be_nil()
+	expect(app:state(full(app, "ds/lightbox.luau::open"))).to_be_nil()
 end)
 
 local function settings(state: any): any

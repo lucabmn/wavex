@@ -1198,6 +1198,12 @@ impl Sessions {
                             && !wavex_proto::is_enrolled_computer(id),
                     )),
                     ("sandboxes", Value::Bool(advertises(d, wavex_proto::capabilities::SANDBOX_DEVICE_V1))),
+                    ("hubs_share", Value::Bool(advertises(d, "usage-hubs-share-v1"))),
+                    ("chat_move", Value::Bool(advertises(d, "chat-move-v1"))),
+                    ("goals", Value::Bool(advertises(d, "chat-goals-v1"))),
+                    ("compare", Value::Bool(advertises(d, "chat-compare-v1"))),
+                    // Whether a sent message can be edited there, with the chat going back to it (VERTRAG-ZURUECK.md).
+                    ("chat_rewind", Value::Bool(advertises(d, "chat-rewind-v1"))),
                     // Whether a chat in a Box can be started there from any of the person's computers,
                     // or could once its Wavex is updated: 4.1.0 keeps Boxes for itself only.
                     ("boxes", Value::Bool(keeps_boxes(d) && (here.as_deref() == Some(id) || passes_on(d)))),
@@ -1209,6 +1215,13 @@ impl Sessions {
                 if d["capabilities"].is_array() {
                     fields.push(("chat_rewind", Value::Bool(advertises(d, wavex_proto::capabilities::CHAT_REWIND_V1))));
                     fields.push(("routines", Value::Bool(advertises(d, wavex_proto::capabilities::ROUTINES_V1))));
+                    // Routines started by GitHub, with their history; and the environment of fresh worktrees.
+                    fields.push(("routines_v2", Value::Bool(advertises(d, "routines-v2"))));
+                    fields.push(("environment", Value::Bool(advertises(d, "worktree-environment-v1"))));
+                    // Whether an agent can write a pull request's guide there (VERTRAG-GUIDE.md).
+                    fields.push(("pr_guide", Value::Bool(advertises(d, "pr-guide-v1"))));
+                    // Whether a chat there looks after its pull request, with the settings for it (VERTRAG-PR.md).
+                    fields.push(("pr_care", Value::Bool(advertises(d, "pr-care-v1"))));
                 }
                 if let Some(at) = seen.filter(|_| !online) {
                     fields.push(("seen", Value::Num(at as f64)));

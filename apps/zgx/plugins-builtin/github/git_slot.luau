@@ -64,7 +64,7 @@ return function(wavex: any, watch: any)
 				return "pr"
 			end
 			local b = branch()
-			if b and b.upstream and (b.base_ahead or 0) > 0 and compare_url(b) then
+			if b and (b.base_ahead or 0) > 0 and compare_url(b) then
 				return "create"
 			end
 			return ""
@@ -79,10 +79,35 @@ return function(wavex: any, watch: any)
 					tone = "secondary",
 					size = "xs",
 					on_click = function()
-						local url = compare_url(branch())
-						if url then
-							wavex.open_url(url)
+						local b = branch()
+						local repo = b and repository(b.remote_url)
+						if not (b and repo) then
+							return
 						end
+						if not panel then
+							local url = compare_url(b)
+							if url then
+								wavex.open_url(url)
+							end
+							return
+						end
+						-- The form in the panel; nothing is pushed or created until it is sent.
+						panel.open_tab {
+							kind = "github-new-pr",
+							title = wavex.s("pr.create.tab"),
+							icon = "pull-request",
+							data = {
+								session = session,
+								repo = repo,
+								head = b.branch,
+								remote = b.remote or "origin",
+								cwd = b.cwd,
+								base = b.base,
+								upstream = b.upstream ~= nil and b.upstream ~= "",
+								ahead = b.ahead or 0,
+								base_ahead = b.base_ahead or 0,
+							},
+						}
 					end,
 				}
 			end

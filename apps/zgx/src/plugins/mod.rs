@@ -910,7 +910,8 @@ fn dev_github(host: &ScriptHost, id: &str) {
     };
     for (key, name) in [("records", "records"), ("store", "store")] {
         if let Some(value) = answers.get(key) {
-            host.shared(&format!("plugin.{id}.{name}"), json_value(value));
+            // Set, not only offered as the first value: the plugin's own values may be there already.
+            host.shared(&format!("plugin.{id}.{name}"), Value::Nil).set(json_value(value));
         }
     }
     if let Some(played) = answers.get("run").and_then(Json::as_array).cloned() {
@@ -925,6 +926,23 @@ fn dev_github(host: &ScriptHost, id: &str) {
                 match hit {
                     Some(p) => Ok(json_value(&json!({ "status": 0, "stdout": p["stdout"].as_str().unwrap_or_default(), "stderr": "" }))),
                     None => off_thread(move || commands::run(&asked, &real)).await.ok_or("The program couldn't be run")?.map(|v| json_value(&v)),
+                }
+            }
+        });
+    }
+    // The plugin's agents call, played the same way: `agents.<op>` is the answer, `{ "refuse": why }` a refusal;
+    // an op not named is one this device doesn't know. `agents.<op>:<harness>` answers for one harness first.
+    if let Some(agents) = answers.get("agents").cloned() {
+        host.async_action(format!("plugin.{id}.agents"), move |asked: Value| {
+            let asked: Json = serde_json::from_str(&asked.to_json()).unwrap_or_default();
+            let op = asked["op"].as_str().unwrap_or_default();
+            let one = asked["args"]["harness"].as_str().and_then(|h| agents.get(format!("{op}:{h}")));
+            let reply = one.or_else(|| agents.get(op)).cloned();
+            async move {
+                match reply {
+                    Some(r) if r["refuse"].is_string() => Err(r["refuse"].as_str().unwrap_or_default().to_string()),
+                    Some(r) => Ok(json_value(&r)),
+                    None => Err("not supported".to_string()),
                 }
             }
         });
@@ -1992,17 +2010,20 @@ impl Bridge {
                 async move {
                     let asked = value_json(&asked);
                     let op = asked["op"].as_str().unwrap_or_default().to_owned();
-                    if crate::pr_care::handles(&op) {
-                        // Waking chats and starting reviews is the bundled GitHub plugin's alone.
+                    let guide = crate::pr_guide::handles(&op);
+                    if guide || crate::pr_care::handles(&op) {
+                        // Waking chats, starting reviews and writing guides is the bundled GitHub plugin's alone.
                         let bundled = plugin == "github"
                             && me.upgrade().and_then(|b| b.item(&plugin)).is_some_and(|i| i.json["builtin"].as_bool() == Some(true));
                         if !bundled {
                             return Err("not supported".to_string());
                         }
-                        if !op.ends_with(".watch") && !op.ends_with(".get_settings") {
+                        if !op.ends_with(".watch") && !op.ends_with(".get_settings") && op != "pr_care.list" {
                             preview::refuse(&op)?;
                         }
-                        return crate::pr_care::ask(&op, &asked["args"]).await.map(|said| json_value(&said));
+                        let args = &asked["args"];
+                        let said = if guide { crate::pr_guide::ask(&op, args).await } else { crate::pr_care::ask(&op, args).await };
+                        return said.map(|said| json_value(&said));
                     }
                     let mut params = json!({ "plugin": plugin, "op": op, "args": asked["args"] });
                     let device = asked["device"].as_str().filter(|d| !d.is_empty()).map(str::to_owned);

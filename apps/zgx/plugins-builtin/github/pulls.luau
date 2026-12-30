@@ -6,13 +6,15 @@ local DETAIL = [[
 query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
-    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed deleteBranchOnMerge viewerPermission
+    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed deleteBranchOnMerge viewerPermission autoMergeAllowed
     pullRequest(number: $number) {
       id number title body url state isDraft createdAt reviewDecision additions deletions
       mergeable mergeStateStatus merged mergedAt mergedBy { login } closed closedAt
       isCrossRepository viewerDidAuthor allCommits: commits { totalCount }
+      viewerCanUpdateBranch viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerCanMergeAsAdmin
+      autoMergeRequest { mergeMethod enabledBy { login } }
       author { login avatarUrl(size: 96) } baseRefName headRefName headRefOid baseRefOid
-      files(first: 100) { nodes { path additions deletions changeType } }
+      files(first: 100) { nodes { path additions deletions changeType viewerViewedState } }
       comments(first: 100) { nodes { id author { login avatarUrl(size: 96) } body createdAt url viewerDidAuthor } }
       reviews(first: 100) { nodes { author { login avatarUrl(size: 96) } body state submittedAt } }
       reviewThreads(first: 100) {
@@ -21,10 +23,13 @@ query($owner: String!, $name: String!, $number: Int!) {
           comments(first: 100) { nodes { id author { login avatarUrl(size: 96) } body createdAt url replyTo { id } viewerDidAuthor } }
         }
       }
+      commitList: commits(first: 100) {
+        nodes { commit { oid abbreviatedOid messageHeadline committedDate additions deletions author { name user { login } } } }
+      }
       commits(last: 1) {
         nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
           __typename
-          ... on CheckRun { name status conclusion detailsUrl }
+          ... on CheckRun { name status conclusion detailsUrl databaseId checkSuite { workflowRun { databaseId } } }
           ... on StatusContext { context state targetUrl }
         } } } } }
       }
@@ -38,7 +43,7 @@ query($q: String!, $after: String) {
     issueCount
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      number title url isDraft reviewDecision mergeable additions deletions
+      number title url state isDraft reviewDecision mergeable additions deletions headRefName baseRefName
       repository { nameWithOwner } author { login avatarUrl(size: 96) }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     } }
@@ -76,6 +81,7 @@ local function shape(pr: any, viewer: string?, repository: any?): any
 		rebase = r.rebaseMergeAllowed ~= false,
 		deleteOnMerge = r.deleteBranchOnMerge == true,
 		permission = r.viewerPermission,
+		autoMerge = r.autoMergeAllowed == true,
 	}
 	local rollup = nil
 	for _, n in nodes(pr.commits) do
@@ -86,12 +92,13 @@ local function shape(pr: any, viewer: string?, repository: any?): any
 		if c.__typename == "StatusContext" then
 			table.insert(checks, { name = c.context, context = c.context, state = c.state, targetUrl = c.targetUrl })
 		else
-			table.insert(checks, { name = c.name, status = c.status, conclusion = c.conclusion, detailsUrl = c.detailsUrl })
+			local run = c.checkSuite and c.checkSuite.workflowRun
+			table.insert(checks, { name = c.name, status = c.status, conclusion = c.conclusion, detailsUrl = c.detailsUrl, job = c.databaseId, run = run and run.databaseId })
 		end
 	end
 	local files: { any } = {}
 	for _, f in nodes(pr.files) do
-		table.insert(files, { path = f.path, additions = f.additions, deletions = f.deletions, status = FILE_STATUS[f.changeType or ""] or "modified" })
+		table.insert(files, { path = f.path, additions = f.additions, deletions = f.deletions, status = FILE_STATUS[f.changeType or ""] or "modified", viewed = f.viewerViewedState == "VIEWED" })
 	end
 	local threads: { any } = {}
 	for _, t in nodes(pr.reviewThreads) do
@@ -140,6 +147,26 @@ local function shape(pr: any, viewer: string?, repository: any?): any
 		isCrossRepository = pr.isCrossRepository,
 		viewerDidAuthor = pr.viewerDidAuthor,
 		commitCount = pr.allCommits and pr.allCommits.totalCount,
+		commits = (function(): { any }
+			local out: { any } = {}
+			for _, n in nodes(pr.commitList) do
+				local c = n.commit or {}
+				table.insert(out, {
+					oid = c.oid,
+					short = c.abbreviatedOid,
+					headline = c.messageHeadline or "",
+					at = c.committedDate,
+					additions = c.additions,
+					deletions = c.deletions,
+					author = (c.author and c.author.user and c.author.user.login) or (c.author and c.author.name),
+				})
+			end
+			return out
+		end)(),
+		canUpdate = pr.viewerCanUpdateBranch == true,
+		canAutoMerge = pr.viewerCanEnableAutoMerge == true or pr.viewerCanDisableAutoMerge == true,
+		canBypass = pr.viewerCanMergeAsAdmin == true,
+		autoMerge = if type(pr.autoMergeRequest) == "table" then { method = pr.autoMergeRequest.mergeMethod, by = pr.autoMergeRequest.enabledBy and pr.autoMergeRequest.enabledBy.login } else nil,
 		repo = repo,
 	}
 end
@@ -154,6 +181,9 @@ local function item(pr: any): any
 		number = pr.number,
 		title = pr.title,
 		url = pr.url,
+		state = string.lower(pr.state or "open"),
+		head = pr.headRefName,
+		base = pr.baseRefName,
 		repository = pr.repository and pr.repository.nameWithOwner,
 		author = pr.author,
 		isDraft = pr.isDraft,
@@ -373,6 +403,83 @@ return function(wavex: any)
 		end)
 	end
 
+	function M.auto_merge(id: string, enable: boolean, method: string?): Gh.Task
+		if not enable then
+			return gh.graphql("mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { pullRequest { id } } }", { id = id })
+		end
+		local how = if method == "rebase" then "REBASE" elseif method == "merge" then "MERGE" else "SQUASH"
+		return gh.graphql("mutation($id: ID!, $how: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $how }) { pullRequest { id } } }", { id = id, how = how })
+	end
+
+	-- GitHub's "viewed" mark on a file, for this person.
+	function M.viewed(id: string, path: string, on: boolean): Gh.Task
+		local verb = if on then "markFileAsViewed" else "unmarkFileAsViewed"
+		return gh.graphql("mutation($id: ID!, $path: String!) { " .. verb .. "(input: { pullRequestId: $id, path: $path }) { pullRequest { id } } }", { id = id, path = path })
+	end
+
+	-- A whole review at once: its line comments, summary and verdict.
+	function M.submit_review(id: string, event: string, body: string?, threads: { { path: string, line: number, side: string, body: string } }): Gh.Task
+		local vars: { [string]: any } = { id = id, event = event, threads = threads }
+		if body and string.match(body, "%S") then
+			vars.body = body
+		end
+		return gh.graphql(
+			"mutation($id: ID!, $event: PullRequestReviewEvent!, $body: String, $threads: [DraftPullRequestReviewThread]) { addPullRequestReview(input: { pullRequestId: $id, event: $event, body: $body, threads: $threads }) { pullRequestReview { id state } } }",
+			vars
+		)
+	end
+
+	-- The changes between two commits, as a diff.
+	function M.compare(url: string, from: string, to: string): Gh.Task
+		local owner, name = parse(url)
+		if not owner then
+			return failed(wavex.s("pulls.not_pr"))
+		end
+		local key = `cmp:{owner}/{name}:{from}...{to}`
+		return gh.task(function(resolve, reject)
+			gh.cached(key, function(value: any?)
+				if type(value) == "string" then
+					resolve(value)
+					return
+				end
+				gh.text(`repos/{owner}/{name}/compare/{from}...{to}`, "application/vnd.github.v3.diff"):after(function(text: string)
+					gh.keep(key, text)
+					resolve(text)
+				end, reject)
+			end)
+		end)
+	end
+
+	local logs: { [string]: string } = {}
+	-- A check run's log, kept once the job has finished.
+	function M.job_log(url: string, job: number, finished: boolean): Gh.Task
+		local owner, name = parse(url)
+		if not owner then
+			return failed(wavex.s("pulls.not_pr"))
+		end
+		local key = `{owner}/{name}:{job}`
+		return gh.task(function(resolve, reject)
+			if logs[key] then
+				resolve(logs[key])
+				return
+			end
+			gh.raw(`repos/{owner}/{name}/actions/jobs/{job}/logs`):after(function(text: string)
+				if finished then
+					logs[key] = text
+				end
+				resolve(text)
+			end, reject)
+		end)
+	end
+
+	function M.rerun_failed(url: string, run: number): Gh.Task
+		local owner, name = parse(url)
+		if not owner then
+			return failed(wavex.s("pulls.not_pr"))
+		end
+		return gh.rest("POST", `repos/{owner}/{name}/actions/runs/{run}/rerun-failed-jobs`)
+	end
+
 	function M.close(id: string): Gh.Task
 		return gh.graphql("mutation($id: ID!) { closePullRequest(input: { pullRequestId: $id }) { pullRequest { state } } }", { id = id })
 	end
@@ -411,16 +518,24 @@ return function(wavex: any)
 		return `https://github.com/{owner}/{name}/blob/{commit}/{encoded(path)}`
 	end
 
-	function M.list(repository: string, opts: { filter: string?, after: string?, refresh: boolean?, cached: boolean? }?): Gh.Task
+	-- GitHub's search words for the board's narrower filters.
+	local STATE_Q: { [string]: string } = { open = " is:open", merged = " is:merged", closed = " is:closed is:unmerged", all = "" }
+	local CHECKS_Q: { [string]: string } = { failing = " status:failure", running = " status:pending", passing = " status:success" }
+	local REVIEW_Q: { [string]: string } = { approved = " review:approved", changes = " review:changes_requested", required = " review:required" }
+	function M.list(repository: string, opts: { filter: string?, state: string?, checks: string?, review: string?, after: string?, refresh: boolean?, cached: boolean? }?): Gh.Task
 		local o = opts or {}
 		local filter = o.filter or "authored"
-		local q = `repo:{repository} is:pr is:open sort:updated-desc`
+		local state = if o.state and STATE_Q[o.state] then o.state else "open"
+		local q = `repo:{repository} is:pr{STATE_Q[state]} sort:updated-desc`
 		if filter == "authored" then
 			q ..= " author:@me"
 		elseif filter == "reviewing" then
 			q ..= " review-requested:@me"
 		end
-		local key = `list:{repository}:{filter}`
+		q ..= (CHECKS_Q[o.checks or ""] or "") .. (REVIEW_Q[o.review or ""] or "")
+		local key = if state == "open" and not CHECKS_Q[o.checks or ""] and not REVIEW_Q[o.review or ""]
+			then `list:{repository}:{filter}`
+			else `list:{repository}:{filter}:{state}:{o.checks or ""}:{o.review or ""}`
 		return gh.task(function(resolve, reject)
 			local function ask()
 				gh.graphql(LIST, { q = q, after = o.after }):after(function(data: any)
@@ -505,6 +620,66 @@ return function(wavex: any)
 				end)
 			end)
 		end)
+	end
+
+	-- What a new pull request needs to know: the default branch, the branches it can go into, the template.
+	local NEW_PR = [[query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    refs(refPrefix: "refs/heads/", first: 100, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { nodes { name } }
+    pullRequestTemplates { filename body }
+  }
+}]]
+	function M.new_pr_info(repo: string): Gh.Task
+		local owner, name = string.match(repo, "^([^/]+)/([^/]+)$")
+		if not owner then
+			return failed(wavex.s("pulls.no_repo"))
+		end
+		return gh.task(function(resolve, reject)
+			gh.graphql(NEW_PR, { owner = owner, name = name }):after(function(data: any)
+				local r = type(data) == "table" and data.repository or nil
+				if type(r) ~= "table" then
+					reject(wavex.s("pulls.no_repo"))
+					return
+				end
+				local default = r.defaultBranchRef and r.defaultBranchRef.name or nil
+				local branches: { string } = {}
+				if default then
+					table.insert(branches, default)
+				end
+				for _, n in nodes(r.refs) do
+					if type(n.name) == "string" and n.name ~= default then
+						table.insert(branches, n.name)
+					end
+				end
+				local template: string? = nil
+				for _, t in (if type(r.pullRequestTemplates) == "table" then r.pullRequestTemplates else {}) do
+					if type(t.body) == "string" and string.match(t.body, "%S") then
+						template = t.body
+						break
+					end
+				end
+				resolve({ default = default, branches = branches, template = template })
+			end, reject)
+		end)
+	end
+
+	-- The headlines of the commits a branch adds to its base, oldest first, once GitHub has both.
+	function M.branch_commits(repo: string, base: string, head: string): Gh.Task
+		return gh.task(function(resolve, reject)
+			gh.rest("GET", `repos/{repo}/compare/{base}...{head}`):after(function(out: any)
+				local list = {}
+				for _, c in (type(out) == "table" and type(out.commits) == "table" and out.commits or {}) do
+					local message = c.commit and c.commit.message or ""
+					table.insert(list, { headline = string.match(message, "^[^\n]*") or "" })
+				end
+				resolve(list)
+			end, reject)
+		end)
+	end
+
+	function M.create_pr(repo: string, pr: { title: string, body: string, head: string, base: string, draft: boolean }): Gh.Task
+		return gh.rest("POST", `repos/{repo}/pulls`, { title = pr.title, body = pr.body, head = pr.head, base = pr.base, draft = pr.draft })
 	end
 
 	M.graphql = gh.graphql

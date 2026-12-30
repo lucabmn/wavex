@@ -78,6 +78,22 @@ export type Props = {
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
 	find: TranscriptFind?,
 	on_open_subagent: ((sub: { ref: string, title: string?, status: string? }) -> ())?,
+	-- An error block (`error`) left out while something else on screen says it, such as the limit card over the composer.
+	hide_error: ((b: Block, m: Message) -> boolean)?,
+	-- A switch line of the screen's own (an account changed at its limit, the chat moved to another device), or nil for the usual one.
+	seam: ((m: Message) -> Node?)?,
+	-- A message of yours edited where it stands (screens/chat/rewind): it offers the pencil and the menu's "Edit" in place of `on_reuse`.
+	edit: Edit?,
+}
+export type Edit = {
+	-- Whether this message of yours can be edited in place; where not, `on_reuse` stays.
+	can: (m: Message) -> boolean,
+	start: (m: Message) -> (),
+	-- The message being edited, if any: it shows `editor` in its place, and what follows it is dimmed.
+	editing: () -> string?,
+	editor: (m: Message) -> Node,
+	-- A quiet line over a message of yours, given the one before it (an edit's "See how it went before").
+	above: ((m: Message, prev: () -> Message?) -> Node?)?,
 }
 export type Anchor = { id: string, dy: number }
 export type TranscriptFind = {
@@ -100,6 +116,8 @@ export type Block = {
 	blocks: { Block }?,
 	what: ("subagents" | "chats" | "message")?,
 	tasks: { Handed }?,
+	-- Why a run stopped, as the run left it.
+	error: boolean?,
 }
 export type Handed = { title: string?, chat: string?, agent: Mark.Name?, pending: boolean?, failed: boolean? }
 
@@ -158,8 +176,12 @@ local LANE_TOP = 8
 
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on_reuse: ((m: Message) -> ())?): Node
+local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on_reuse: ((m: Message) -> ())?, edit: Edit?): Node
 	local mine = m.role == "user"
+	-- Whether the pencil edits this message where it stands, or puts its words in the composer.
+	local function in_place(): boolean
+		return edit ~= nil and edit.can(row:get())
+	end
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
 		all[m.id] = if on then true else nil
@@ -193,6 +215,9 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on
 		selectable = false,
 		ui.presence(function(): string?
 			local now = row:get()
+			if edit and edit.editing() == now.id then
+				return nil
+			end
 			return if hovered() and (now.at or now.copy) and not now.streaming then "shown" else nil
 		end, function(): Node
 			return ui.row {
@@ -235,11 +260,36 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on
 						},
 					}
 				),
+				if mine and edit
+					then ui.show(
+						in_place,
+						ui.button {
+							label = locale.t("ds.transcript.edit_message"),
+							tooltip = locale.s("ds.transcript.edit_message"),
+							w = 24,
+							h = 24,
+							p = 0,
+							items = "center",
+							justify = "center",
+							rounded = "$radius.md",
+							bg = "#00000000",
+							color = "$text.secondary",
+							hover = { bg = "$wavex.secondary.bg" },
+							active = { bg = "$wavex.secondary.hover" },
+							focus = control.ring,
+							cursor = "pointer",
+							on_click = function()
+								(edit :: Edit).start(row:peek())
+							end,
+							Icon { name = "pen", size = 14 },
+						}
+					)
+					else nil,
 				if mine and on_reuse
 					then ui.show(
 						function(): boolean
 							local now = row:get()
-							return now.sender == nil and now.waiting == nil and (now.copy or now.text) ~= ""
+							return now.sender == nil and now.waiting == nil and (now.copy or now.text) ~= "" and not in_place()
 						end,
 						ui.button {
 							label = locale.t("ds.transcript.reuse_message"),
@@ -590,6 +640,7 @@ type View = {
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_chat: ((chat: string, title: string) -> ())?,
 	find: ((key: string) -> any)?,
+	hide_error: ((b: Block, m: Message) -> boolean)?,
 }
 
 local function thought_of(m: Message, now: () -> Message, draft: State<Draft>?): Activity.Writing
@@ -694,6 +745,24 @@ local function aside_blocks(id: string): { Block }
 end
 
 local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, draft: State<Draft>?, view: View?, aside: boolean?): Node
+	local hide = if view then view.hide_error else nil
+	if hide then
+		local all = list
+		list = function(): { Block }
+			local blocks = all()
+			local out: { Block }? = nil
+			for i, b in blocks do
+				if b.error and hide(b, m) then
+					if not out then
+						out = table.move(blocks, 1, i - 1, 1, {})
+					end
+				elseif out then
+					table.insert(out, b)
+				end
+			end
+			return out or blocks
+		end
+	end
 	local function block(b: Block, brow: State<Block>): Node
 		if b.kind == "tools" or b.kind == "work" then
 			return Activity {
@@ -1755,6 +1824,55 @@ local function Transcript(props: Props): Node
 	local focused_at = -math.huge
 	local resizing_until = 0
 	local resized_at = -math.huge
+	-- A message edited where it stands keeps its place on screen while it grows (its plan, its details): what it replaces moves down,
+	-- not the field up. Only where its foot (the send button) would go under what floats over the list does it rise, as far as that.
+	local edit_view: { id: string, y: number }? = nil
+	local function hold_edit()
+		local v = edit_view
+		if not v then
+			return
+		end
+		local r = rows[v.id]
+		local row_el = r and r.inner:peek()
+		local el = list:peek()
+		if not row_el or not el or row_el.y == nil or el.y == nil or row_el.height == nil or el.height == nil then
+			return
+		end
+		local y = (row_el.y :: number) - (el.y :: number)
+		local want = v.y
+		local room = (el.height :: number) - foot_target() - TAIL
+		local over = want + (row_el.height :: number) - room
+		if over > 0 then
+			want = math.max(LANE_TOP, want - over)
+		end
+		local d = y - want
+		if math.abs(d) >= 0.5 then
+			offset:set(math.max(0, offset:peek() + d))
+		end
+	end
+	local function hold_edit_soon()
+		ui.after(0, hold_edit)
+		ui.after(16, hold_edit)
+		ui.after(48, hold_edit)
+	end
+	if props.edit then
+		local edit = props.edit :: Edit
+		ui.effect(function()
+			local id = edit.editing()
+			edit_view = nil
+			if not id then
+				return
+			end
+			-- Where it stood when the edit began.
+			local r = rows[id]
+			local row_el = r and r.inner:peek()
+			local el = list:peek()
+			if row_el and el and row_el.y ~= nil and el.y ~= nil then
+				edit_view = { id = id, y = (row_el.y :: number) - (el.y :: number) }
+				hold_edit_soon()
+			end
+		end)
+	end
 	local function find_reading()
 		reading = nil
 		local el = list:peek()
@@ -2100,6 +2218,16 @@ local function Transcript(props: Props): Node
 		local function hovered(): boolean
 			return hover:get() == m.id
 		end
+		local edit = props.edit
+		-- While a message of yours is edited, what came after it is what the edit replaces: it steps back.
+		local function after_edited(): boolean
+			local e = if edit then edit.editing() else nil
+			if not e then
+				return false
+			end
+			local at = messages:index_of("id", e)
+			return at ~= nil and index:get() > at
+		end
 		if mine or m.role == "switch" then
 			tops[m.id] = outer
 			ui.on_cleanup(function()
@@ -2127,6 +2255,9 @@ local function Transcript(props: Props): Node
 				end
 				size_row(m.id, size.h)
 				put_back(m.id)
+				if edit_view and edit_view.id == m.id then
+					hold_edit_soon()
+				end
 				local width_changed = row_w ~= nil and math.abs(size.w - (row_w :: number)) >= 0.5
 				row_w = size.w
 				if not end_held and reading and reading.row == m.id and (width_changed or ui.now() < resizing_until) then
@@ -2145,6 +2276,11 @@ local function Transcript(props: Props): Node
 			end,
 			relative = true,
 			min_h = need,
+			opacity = if edit
+				then function(): number
+					return if after_edited() then ui.raw(0.4, "what an edit replaces, stepped back while it is written") else 1
+				end
+				else nil,
 			ui.column {
 				ref = inner,
 				on_resize = if mine
@@ -2166,7 +2302,7 @@ local function Transcript(props: Props): Node
 							set_hover("")
 						end
 					end,
-				if m.role == "switch" then seam(m)
+				if m.role == "switch" then (props.seam and props.seam(m)) or seam(m)
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
 						provide = { message = m.id },
@@ -2177,8 +2313,50 @@ local function Transcript(props: Props): Node
 						class = "message message-user",
 						provide = { message = m.id },
 						w_full = true,
+						context_menu = if edit
+							then function(_e: any): { Node }?
+								local now = state:peek()
+								if not edit.can(now) then
+									return nil
+								end
+								return {
+									ui.menu_item {
+										label = locale.t("ds.transcript.edit_message"),
+										shortcut = "shift+up",
+										on_click = function()
+											edit.start(state:peek())
+										end,
+									},
+								}
+							end
+							else nil,
+						if edit and edit.above
+							then edit.above(m, function(): Message?
+								return messages:at(index:get() - 1)
+							end)
+							else nil,
 						if m.sender then sender_line(m, props) else nil,
-						UserMessage {
+						if edit
+							then ui.presence(function(): string
+								return if edit.editing() == m.id then "editing" else "shown"
+							end, function(k: string): Node
+								if k == "editing" then
+									return edit.editor(state:peek())
+								end
+								return UserMessage {
+									id = m.id,
+									text = m.text,
+									attachments = m.attachments,
+									now = function(): any
+										return state:get()
+									end,
+									open = props.open_link,
+									link_menu = props.link_menu,
+									pictures = props.sent_pictures,
+									find = if find_for then find_for(`{m.id}:u`) else nil,
+								}
+							end, { w_full = true })
+							else UserMessage {
 							id = m.id,
 							text = m.text,
 							attachments = m.attachments,
@@ -2190,10 +2368,10 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						strip(m, state, hovered, props.on_reuse),
+						strip(m, state, hovered, props.on_reuse, edit),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, hide_error = props.hide_error }),
 			},
 		}
 	end

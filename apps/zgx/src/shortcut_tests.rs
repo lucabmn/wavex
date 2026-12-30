@@ -574,6 +574,14 @@ fn a_rebound_shortcut_takes_effect_at_once() {
     assert_eq!(published(&w, "shell.toggle_terminal").as_deref(), Some("cmd+j"));
 
     let recorder = "#settings-page >> role:button ~\"Change Toggle terminal\"";
+    // The page opens with what Enter does while an agent works, above the keys: the row is brought into
+    // view as a person scrolls to it, for a click lands only on what the page shows. The wheel turns over
+    // that switch, which stands in view; the page's own middle is far below the window.
+    let row = w.app.bounds(recorder);
+    if row.y + row.height > 700. {
+        w.app.scroll("#settings-page >> role:switch", row.y + row.height - 600.);
+        w.app.frames(10);
+    }
     w.app.click(recorder);
     w.app.frames(5);
     let other = if cfg!(target_os = "macos") { "ctrl+alt+t" } else { "meta+alt+t" };

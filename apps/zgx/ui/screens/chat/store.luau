@@ -13,9 +13,10 @@ export type Message = Transcript.Message
 export type Draft = Transcript.Draft
 export type Ask = {
 	request: string,
-	kind: "approval" | "question",
+	kind: "approval" | "question" | "plan",
 	approval: any?,
 	question: any?,
+	plan: any?,
 }
 export type Session = {
 	id: string,
@@ -38,6 +39,8 @@ export type Session = {
 	context_tokens: number?,
 	context_window: number?,
 	ask: Ask?,
+	-- Everything the agent waits on, a question an item (screens/chat/asks).
+	asks: { any }?,
 	queue: { any }?,
 	todos: { any }?,
 	tasks: { any }?,
@@ -172,8 +175,14 @@ function M.approve(id: string, request: string, scope: string)
 	quietly(ui.call("chat.respond", { id = id, request = request, decision = scope }))
 end
 
-function M.deny(id: string, request: string)
-	quietly(ui.call("chat.respond", { id = id, request = request, decision = "deny" }))
+-- Declined, or put aside without an answer; with `text`, what the person wants instead (a plan sent back with what should change).
+function M.deny(id: string, request: string, text: string?)
+	quietly(ui.call("chat.respond", { id = id, request = request, decision = "deny", text = text }))
+end
+
+-- Every answer of one request at once, by question id: a question left out goes back unanswered.
+function M.answers(id: string, request: string, answers: { { question: string?, values: { string }, text: string } }): any
+	return ui.call("chat.respond", { id = id, request = request, decision = "answers", answers = answers })
 end
 
 function M.question_back(id: string, request: string): any
@@ -226,8 +235,16 @@ function M.load_catalog()
 	ui.invoke("chat.catalog")
 end
 
-function M.respond_child(chat: string, request: string, decision: string, option: string?): any
-	return ui.call("chat.respond_child", { chat = chat, request = request, decision = decision, option = option })
+-- Answers a chat that isn't open (the Needs you page, a delegate's lane): `more` carries a request's answers by question id, or the words sent with a "No".
+function M.respond_child(chat: string, request: string, decision: string, option: string?, more: { answers: { any }?, text: string? }?): any
+	return ui.call("chat.respond_child", {
+		chat = chat,
+		request = request,
+		decision = decision,
+		option = option,
+		answers = if more then more.answers else nil,
+		text = if more then more.text else nil,
+	})
 end
 
 function M.stop_task(session: string, task: string): any

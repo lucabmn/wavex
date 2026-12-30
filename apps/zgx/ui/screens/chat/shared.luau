@@ -108,6 +108,9 @@ local kept = ui.shared("chat.composer.drafts", {} :: { [string]: any })
 local here = ui.shared("chat.composer.here", "")
 M.focus = ui.state("chat_focus", 0)
 M.dock_h = ui.state("chat_dock_h", 52)
+-- The palette's "Try on several models" (screens/shell/palette): whether the new chat's composer can, and a count that asks it to.
+M.compare_offered = ui.state("chat_compare_offered", false)
+M.compare_ask = ui.state("chat_compare_ask", 0)
 M.dock_target = ui.state("chat_dock_target", 52)
 local made = ui.shared("chat.composer.chips_made", 0)
 local function chip_id(kind: string): string
@@ -1241,15 +1244,130 @@ local function per_provider(harness: string, list: { any }?): boolean
 	return false
 end
 
--- The models of a hub account, as its hub said them last, by `{device}|{harness}|{account}`: `ids` nil until it first answered, `loading` while asked again.
-type HubModels = { ids: { string }?, loading: boolean }
+-- The models of a hub account, as its hub said them last, by `{device}|{harness}|{account}`: `models` nil until it first answered, `loading` while asked again, `error` why the last ask failed.
+type HubModels = { models: { usage_hubs.Model }?, loading: boolean, error: string? }
 local hub_models = ui.state("chat_hub_models", {} :: { [string]: HubModels })
 local HUB_AGENTS = { "claude-code", "codex" }
+-- The providers whose models an agent runs as its own: theirs stand first and unmarked, every other provider's after them, grouped and marked.
+local NATIVE: { [string]: { [string]: boolean } } = {
+	["claude-code"] = { anthropic = true, claude = true },
+	codex = { openai = true, codex = true },
+}
 
 local function put_hub_models(key: string, change: (HubModels) -> HubModels)
 	local all = table.clone(hub_models:peek())
-	all[key] = change(all[key] or { ids = nil, loading = false })
+	all[key] = change(all[key] or { models = nil, loading = false })
 	hub_models:set(all)
+end
+
+-- A model's numbers, most significant first: `claude-opus-5-5` → 5, 5.
+local function version_of(id: string): { number }
+	local out: { number } = {}
+	for n in string.gmatch(id, "%d+") do
+		table.insert(out, tonumber(n) :: number)
+	end
+	return out
+end
+
+local function newer(a: string, b: string): boolean
+	local x, y = version_of(a), version_of(b)
+	for i = 1, math.max(#x, #y) do
+		local p, q = x[i] or -1, y[i] or -1
+		if p ~= q then
+			return p > q
+		end
+	end
+	return a < b
+end
+
+-- The provider of a model a hub named by its id alone, as its id begins.
+local PREFIXES = {
+	{ "claude", "anthropic" },
+	{ "gpt", "openai" },
+	{ "codex", "openai" },
+	{ "o1", "openai" },
+	{ "o3", "openai" },
+	{ "o4", "openai" },
+	{ "gemini", "gemini" },
+	{ "grok", "grok" },
+	{ "qwen", "qwen" },
+	{ "deepseek", "deepseek" },
+	{ "kimi", "kimi" },
+}
+local function guessed_provider(id: string): string?
+	local low = string.lower(string.match(id, "^[^/]+/(.+)$") or id)
+	for _, p in PREFIXES do
+		if string.sub(low, 1, #p[1]) == p[1] then
+			return p[2]
+		end
+	end
+	return nil
+end
+
+-- A hub's models as the picker shows them: the agent's own providers' first, as the hub put them; then each other provider's together, in the order they first come, with its mark and, where the name doesn't say it, its name.
+-- An engine that named models by id alone gave no order: theirs are grouped the same way and put newest first.
+function M.hub_picker_models(harness: string, given: { usage_hubs.Model }): { any }
+	local native = NATIVE[harness] or {}
+	local bare = #given > 0
+	for _, m in given do
+		if m.default or m.label ~= (string.match(m.value, "^[^/]+/(.+)$") or m.value) then
+			bare = false
+			break
+		end
+	end
+	local groups: { [string]: { any } } = {}
+	local order: { string } = {}
+	for _, m in given do
+		local pid = if m.provider then m.provider.id elseif bare then guessed_provider(m.value) else nil
+		local own = pid == nil or native[pid] == true
+		local key = if own then "" else pid :: string
+		if not groups[key] then
+			groups[key] = {}
+			table.insert(order, key)
+		end
+		local row = table.clone(m) :: any
+		if own then
+			row.provider = nil
+		else
+			local name = if m.provider then m.provider.name else usage_hubs.provider_name(key)
+			row.provider = { id = key, name = name }
+			row.mark = usage_hubs.provider_mark(key)
+			-- "Gemini 3 Pro" says its provider already.
+			row.hint_hidden = string.find(string.lower(m.label), string.lower(name), 1, true) ~= nil
+		end
+		table.insert(groups[key], row)
+	end
+	if bare then
+		for _, list in groups do
+			table.sort(list, function(a: any, b: any): boolean
+				return newer(a.value, b.value)
+			end)
+		end
+	end
+	local out: { any } = {}
+	for _, row in groups[""] or {} do
+		table.insert(out, row)
+	end
+	for _, key in order do
+		if key ~= "" then
+			for _, row in groups[key] do
+				table.insert(out, row)
+			end
+		end
+	end
+	-- Exactly one stands as the default: the hub's, or else the first.
+	local seen = false
+	for _, row in out do
+		if row.default and not seen then
+			seen = true
+		else
+			row.default = nil
+		end
+	end
+	if not seen and out[1] then
+		out[1].default = true
+	end
+	return out
 end
 
 -- `chat`: the chat the picker is for, when there is one; it goes with the ask for a hub's models. The hub asked is the one whose account is in use here: which account a chat is pinned to isn't told to the page.
@@ -1282,31 +1400,43 @@ function M.model_accounts(device: () -> string?, chat: (() -> string?)?): any
 			local at = hub_key(harness)
 			if account and at and not (hub_models:peek()[at] or {}).loading then
 				put_hub_models(at, function(was: HubModels): HubModels
-					return { ids = was.ids, loading = true }
+					return { models = was.models, loading = true, error = was.error }
 				end)
 				local asked = usage_hubs.models(key, harness, account, if chat then chat() else nil)
-				asked:after(function(ids: { string })
+				asked:after(function(models: { usage_hubs.Model })
 					put_hub_models(at, function(): HubModels
-						return { ids = ids, loading = false }
+						return { models = models, loading = false }
 					end)
-				end, function()
+				end, function(reason: string)
 					put_hub_models(at, function(was: HubModels): HubModels
-						return { ids = was.ids, loading = false }
+						return { models = was.models, loading = false, error = reason }
 					end)
 				end)
 			end
 		end
 	end
+	-- Why the hub account an agent runs on here can't run its chats now: what the hub said of its chats, or why its models couldn't be asked.
+	local function hub_problem(harness: string, account: string): string?
+		local key = account_key(device())
+		local hub = usage_hubs.hub_of_account(key, harness, account)
+		local at = `{key}|{harness}|{account}`
+		local said = hub_models:get()[at]
+		local reason = if hub and hub.use_for_chats and hub.chat_error
+			then hub.chat_error
+			elseif said and said.error and not said.loading then said.error
+			else nil
+		return if reason then usage_hubs.words(reason, if hub then hub.url else nil) else nil
+	end
 	return {
-		-- The models to pick from: an agent on a hub account offers the hub's, by their ids and with no reasoning levels.
+		-- The models to pick from: an agent on a hub account offers the hub's, named, with their reasoning levels and options, as its own are.
 		models = function(base: { any }): { any }
-			local swap: { [string]: { string } } = {}
+			local swap: { [string]: { any } } = {}
 			local any = false
 			for _, harness in HUB_AGENTS do
 				local at = hub_key(harness)
 				local said = if at then hub_models:get()[at] else nil
-				if said and said.ids then
-					swap[harness] = said.ids
+				if said and said.models then
+					swap[harness] = M.hub_picker_models(harness, said.models)
 					any = true
 				end
 			end
@@ -1320,8 +1450,8 @@ function M.model_accounts(device: () -> string?, chat: (() -> string?)?): any
 				end
 			end
 			for _, harness in HUB_AGENTS do
-				for i, id in swap[harness] or {} do
-					table.insert(out, { value = `{harness}/{id}`, label = id, harness = harness, default = i == 1 })
+				for _, m in swap[harness] or {} do
+					table.insert(out, m)
 				end
 			end
 			return out
@@ -1345,15 +1475,26 @@ function M.model_accounts(device: () -> string?, chat: (() -> string?)?): any
 					end
 				end
 			end
+			-- The agent's own account to go back to from its hub's: the first it can switch to, of any provider.
+			local own: string? = nil
+			for _, a in all do
+				if not own and not usage_hubs.is_account(a.id) and (a.can_switch or a.switchable) then
+					own = a.id
+				end
+			end
 			local out = table.create(#list)
 			for i, a in list do
+				local hub = usage_hubs.is_account(a.id)
 				out[i] = {
 					id = a.id,
 					email = a.email,
 					plan = a.plan,
 					active = a.active,
-					can_switch = a.can_switch,
-					hub = usage_hubs.is_account(a.id),
+					can_switch = a.can_switch or a.switchable,
+					hub = hub,
+					-- The hub in use can't run chats now: the picker says why, beside the way back to an own account.
+					problem = if hub and a.active then hub_problem(harness, a.id) else nil,
+					back = if hub then own else nil,
 					used = account_used(a, harness, model),
 					detail = account_detail(a, harness, model),
 				}
@@ -1404,10 +1545,21 @@ function M.model_accounts(device: () -> string?, chat: (() -> string?)?): any
 			end)
 		end,
 		on_accounts_open = function()
-			agents.refresh_device(account_key(device()))
+			local key = account_key(device())
+			agents.refresh_device(key)
 			load_hub_models()
+			-- Whether a hub in use can run chats now, for the picker to say.
+			for _, harness in HUB_AGENTS do
+				if hub_account(harness) then
+					usage_hubs.list(key)
+					break
+				end
+			end
 		end,
 	}
 end
+
+-- The key a device's agents and accounts are listed under (account/agents `on_device`): "" for this one, "cloud" for the Cloud.
+M.account_key = account_key
 
 return M

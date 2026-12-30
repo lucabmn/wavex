@@ -15,6 +15,7 @@ local Dock = require("@app/screens/chat/dock")
 local api = require("@app/screens/panel/home_api")
 local ActionRuns = require("@app/screens/panel/action_runs")
 local Previews = require("@app/screens/panel/previews")
+local Environment = require("@app/screens/panel/environment")
 local lanes_seen = require("@app/screens/panel/lanes_seen")
 
 local M = {}
@@ -715,6 +716,8 @@ local function actions(props: Props, sid: string): Node
 				edit(nil)
 			end,
 		},
+		-- What each fresh worktree gets before its agent starts, kept with the project as its actions are.
+		Environment.Row { context = context },
 		ui.div { hook = false, editor, confirm_delete },
 	})
 end

@@ -1,5 +1,5 @@
 local SIDE = "#shell-sidebar"
-local K = "screens/shell/sidebar.luau::"
+-- States go by their own names: the module part of a full name is spelled with the system's path separator.
 
 local function open(): any
 	local app = mount("shell_fixture.luau")
@@ -11,9 +11,9 @@ local function open(): any
 end
 
 local function set(app: any, organize: { string }, compact: boolean)
-	app:set_state(`{K}shell_sidebar_organize`, organize)
-	app:set_state(`{K}shell_sidebar_compact`, compact)
-	app:set_state(`{K}shell_sidebar_folded`, {})
+	app:set_state(`shell_sidebar_organize`, organize)
+	app:set_state(`shell_sidebar_compact`, compact)
+	app:set_state(`shell_sidebar_folded`, {})
 	app:frames(40)
 end
 
@@ -162,11 +162,11 @@ test("folding at each level: an outer group's inner groups and sessions go, an i
 	app:frames(40)
 	expect(labels(app)).to_be("Atlas,MacBook Pro,Fix the build,devbox,Profile on the box,Borealis,devbox,Ship the release,Answer the review")
 	expect(order(app)).to_be("a1,a5,b1,b2")
-	app:set_state(`{K}shell_sidebar_keep_active`, false)
+	app:set_state(`shell_sidebar_keep_active`, false)
 	app:frames(40)
 	expect(labels(app)).to_be("Atlas,MacBook Pro,devbox,Profile on the box,Borealis,devbox,Ship the release,Answer the review")
 	expect(order(app)).to_be("a5,b1,b2")
-	app:set_state(`{K}shell_sidebar_keep_active`, true)
+	app:set_state(`shell_sidebar_keep_active`, true)
 
 	set(app, { "device", "project" }, true)
 	app:click(`{SIDE} >> role:button "devbox"`)
@@ -203,7 +203,7 @@ local function menu_rows(app: any): string
 	return table.concat(names, ",")
 end
 local function organize(app: any): string
-	return table.concat((app:state(`{K}shell_sidebar_organize`) :: any) or {}, ",")
+	return table.concat((app:state(`shell_sidebar_organize`) :: any) or {}, ",")
 end
 
 test("the view menu: both levels on at once, None off; their handles reorder the tree, dragged or with ⌥↑ ⌥↓", function()
@@ -253,7 +253,7 @@ end)
 
 test("Organize kept as one choice before reads as its one level", function()
 	local app = open()
-	app:set_state(`{K}shell_sidebar_organize`, "device")
+	app:set_state(`shell_sidebar_organize`, "device")
 	app:frames(20)
 	expect(organize(app)).to_be("device")
 	expect(labels(app):sub(1, 12)).to_be("MacBook Pro,")
@@ -305,9 +305,9 @@ test("an outer group pages its inner groups as sessions are paged: its first fiv
 	expect(shows(app, "Show less")).to_be(true)
 	expect(order(app):find("q6", 1, true) ~= nil).to_be(true)
 	expect(((app:state("shell_sidebar_expanded") :: any) or {})["device:MacBook Pro/groups"]).to_be(true)
-	app:set_state(`{K}shell_sidebar_organize`, { "project" })
+	app:set_state(`shell_sidebar_organize`, { "project" })
 	app:frames(40)
-	app:set_state(`{K}shell_sidebar_organize`, { "device", "project" })
+	app:set_state(`shell_sidebar_organize`, { "device", "project" })
 	app:frames(40)
 	expect(shows(app, "Proj 6")).to_be(true)
 	app:click(`{SIDE} >> role:button "Show less"`)

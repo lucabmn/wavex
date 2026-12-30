@@ -561,6 +561,42 @@ return function(props: Props): Node
 			end
 		)
 	)
+	-- A comparison of one task on several models stands where the usage page does, and takes focus as it comes for the same reason.
+	table.insert(
+		pane,
+		ui.show(
+			function(): boolean
+				return route.current:get().name == "compare"
+			end,
+			function(): Node
+				return ui.column {
+					id = "compare-page-area",
+					absolute = true,
+					left = 0,
+					right = 0,
+					top = 0,
+					bottom = 0,
+					ui.presence(function(): string
+						return route.current:get().page or ""
+					end, function(id: string): Node
+						return ui.column {
+							class = "compare-page-focus",
+							w_full = true,
+							h_full = true,
+							focusable = true,
+							focus = { outline = 0 },
+							on_mount = function(el)
+								el:focus({ scroll = false })
+							end,
+							boundary.screen(boundary.named("shell.boundary.screen.compare"), "@app/screens/compare", function(compare): Node
+								return compare.Page { id = id }
+							end),
+						}
+					end, { w_full = true, h_full = true }),
+				}
+			end
+		)
+	)
 
 	local TREE = fit.TREE
 	local files_w = ui.persist("shell_files_width", FILES_W)

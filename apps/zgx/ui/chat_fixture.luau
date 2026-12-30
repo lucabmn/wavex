@@ -84,12 +84,26 @@ do
 	stub_agents.sign_in_to = function(id: string, provider: string)
 		note(`sign_in_to:{id}:{provider}`)
 	end
-	-- A hub account's models, as the state `chat_fixture_hub_models` says the hub answers: `{ ids = { … } }`, `{ fail = true }` or `{ hold = true }`.
+	-- A hub account's models, as the state `chat_fixture_hub_models` says the hub answers: `{ ids = { … } }` (an engine before whole rows), `{ rows = { … } }`, `{ fail = true }` or `{ hold = true }`.
+	-- The device's hubs, as the state `chat_fixture_hubs` holds them.
 	local stub_hubs = require("@account/usage_hubs") :: any
 	local host_call = stub_hubs.call
 	local hub_models = ui.state("chat_fixture_hub_models", { ids = {} } :: any)
+	local hub_list = ui.state("chat_fixture_hubs", {} :: { any })
 	stub_hubs.call = function(action: string, p: { [string]: any }): any
-		if action ~= "usage_hubs.models" then
+		if action == "usage_hubs.list" then
+			note(`hubs_list:{p.device or ""}`)
+			local hubs = hub_list:peek()
+			return {
+				after = function(_: any, ok: ((any) -> ())?)
+					ui.after(0, function()
+						if ok then
+							ok({ hubs = hubs })
+						end
+					end)
+				end,
+			}
+		elseif action ~= "usage_hubs.models" then
 			return host_call(action, p)
 		end
 		note(`hub_models:{p.harness}:{p.account or ""}`)
@@ -105,7 +119,7 @@ do
 							bad({ message = "unreachable" })
 						end
 					elseif ok then
-						ok(how.ids)
+						ok(how.rows or how.ids)
 					end
 				end)
 			end,
@@ -128,7 +142,39 @@ local function publish(id: string, patch: { [string]: any }?)
 end
 
 local stub = store :: any
--- Claude Code with its own account and a CLIProxyAPI hub's, the hub's in use (`hub_chats.on`) or not (`hub_chats.off`), and the hub answering with two models: for looking at the model picker.
+-- What a hub answers for Claude Code, whole: its own models newest first (one the default), then Gemini's and Grok's.
+local HUB_LEVELS = { { value = "low", label = "Low" }, { value = "medium", label = "Medium" }, { value = "high", label = "High" }, { value = "max", label = "Max" } }
+local function hub_rows(): { any }
+	local function row(id: string, label: string, provider: any?, extra: { [string]: any }?): any
+		local r: any = { value = `claude-code/{id}`, label = label, harness = "claude-code", provider = provider, efforts = HUB_LEVELS, effort = "high" }
+		for k, v in extra or {} do
+			r[k] = v
+		end
+		return r
+	end
+	local gemini = { id = "gemini", name = "Gemini" }
+	local grok = { id = "grok", name = "Grok" }
+	return {
+		row("claude-opus-5-5", "Claude Opus 5.5", nil, { default = true }),
+		row("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+		row("gemini-3-pro", "Gemini 3 Pro", gemini),
+		row("claude-haiku-5-5", "Claude Haiku 5.5"),
+		row("grok-5", "Grok 5", grok, { efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } }),
+		row("gemini-3-flash", "Gemini 3 Flash", gemini),
+		row("claude-opus-4-1", "Claude Opus 4.1"),
+	}
+end
+-- A hub that can't run chats now, and why.
+ui.command {
+	id = "hub_chats.down",
+	title = "Claude Code's hub can't run chats",
+	run = function()
+		ui.state("chat_fixture_hubs", {} :: { any }):set {
+			{ id = "h1", name = "Home hub", url = "http://127.0.0.1:8317", use_for_chats = true, chat_error = "unreachable", accounts = {} },
+		}
+	end,
+}
+-- Claude Code with its own account and a CLIProxyAPI hub's, the hub's in use (`hub_chats.on`) or not (`hub_chats.off`), and the hub answering with its models, whole: for looking at the model picker.
 for _, on in { true, false } do
 	ui.command {
 		id = if on then "hub_chats.on" else "hub_chats.off",
@@ -152,7 +198,7 @@ for _, on in { true, false } do
 					},
 				},
 			}
-			ui.state("chat_fixture_hub_models", { ids = {} } :: any):set { ids = { "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5" } }
+			ui.state("chat_fixture_hub_models", { ids = {} } :: any):set { rows = hub_rows() }
 			ui.state("chat_model", nil :: string?):set(if on then "claude-code/claude-opus-5-5" else "claude-code/opus")
 		end,
 	}
@@ -510,6 +556,9 @@ stub.warm_taken = function(id: string)
 end
 stub.send = function(req: any)
 	note(`send:{req.session or "new"}:{req.text}`)
+	if req.deliver then
+		note(`deliver:{req.deliver}`)
+	end
 	if req.at or req.issued_at or req.sent_at or req.expires_at then
 		note(`stamped:{req.text}`)
 	end
@@ -691,13 +740,77 @@ stub.configure = function(id: string, patch: any)
 	note(`configure:{id}:{table.concat(keys, ";")}`)
 	publish(id, patch)
 end
+-- What the host does once a request is answered: it no longer asks it (src/chat.rs session_value `asks`).
+local function drop_request(id: string, request: string)
+	local m = META[id]
+	if not m or type(m.asks) ~= "table" then
+		return
+	end
+	local left: { any } = {}
+	for _, it in m.asks do
+		if it.request ~= request then
+			table.insert(left, it)
+		end
+	end
+	publish(id, { asks = left, ask = if #left > 0 then { request = left[#left].request, kind = left[#left].kind } else ui.null })
+end
 stub.approve = function(id: string, request: string, scope: string)
 	note(`approve:{id}:{request}:{scope}`)
-	publish(id, { ask = ui.null })
+	if META[id] and type(META[id].asks) == "table" then
+		drop_request(id, request)
+	else
+		publish(id, { ask = ui.null })
+	end
 end
-stub.deny = function(id: string, request: string)
-	note(`deny:{id}:{request}`)
+stub.deny = function(id: string, request: string, text: string?)
+	note(if text then `deny:{id}:{request}:{text}` else `deny:{id}:{request}`)
+	drop_request(id, request)
 end
+-- Answers to a request's questions, as one (src/chat.rs respond "answers"); held back while `answers_hold` is on, so a test can press again while they go.
+local ANSWERS_HOLD = ui.state("fixture_answers_hold", false)
+local ANSWERS_FAIL = ui.state("fixture_answers_fail", false)
+local held_answers: { () -> () } = {}
+stub.answers = function(id: string, request: string, answers: { any }): any
+	local parts: { string } = {}
+	for _, a in answers do
+		table.insert(parts, `{a.question}={table.concat(a.values or {}, "+")}{if a.text and a.text ~= "" then "|" .. a.text else ""}`)
+	end
+	note(`answers:{id}:{request}:{table.concat(parts, ";")}`)
+	return {
+		after = function(_self: any, ok: (any) -> (), err: ((any) -> ())?)
+			local function go()
+				if ANSWERS_FAIL:peek() then
+					ANSWERS_FAIL:set(false)
+					if err then
+						err({ message = "failed" })
+					end
+					return
+				end
+				drop_request(id, request)
+				ok(nil)
+			end
+			if ANSWERS_HOLD:peek() then
+				table.insert(held_answers, go)
+			else
+				go()
+			end
+		end,
+	}
+end
+ui.command { id = "answers_hold", title = "Answers wait until let go", run = function() ANSWERS_HOLD:set(true) end }
+ui.command { id = "answers_fail", title = "The next answers don't go", run = function() ANSWERS_FAIL:set(true) end }
+ui.command {
+	id = "answers_go",
+	title = "The answers held back go",
+	run = function()
+		ANSWERS_HOLD:set(false)
+		local all = held_answers
+		held_answers = {}
+		for _, go in all do
+			go()
+		end
+	end,
+}
 stub.answer = function() end
 local STEER_FAILS = ui.state("fixture_steer_fails", false)
 stub.queue = function(id: string, op: any, failed: (() -> ())?)
@@ -1149,6 +1262,613 @@ ui.command {
 		end
 	end,
 }
+-- Everything a chat waits on at once, as the host lists it (src/chat.rs ask_items): a command to allow, a request of two questions (the agent recommends one option), and a finished plan.
+local PLAN_TEXT = "## Fix the render loop\n\n1. Measure one frame of the scroll on the slow machine.\n2. Cache the laid-out lines of each reply, keyed by width.\n3. Draw only the rows that changed since the last frame.\n\nThe settings page and the sidebar stay as they are. A test renders a long chat twice and checks that the second frame lays nothing out."
+local function many_asks(): { any }
+	return {
+		{
+			key = "r7",
+			request = "r7",
+			kind = "approval",
+			approval = { title = "Run this command?", command = "cargo test -p engine", cwd = "~/atlas" },
+		},
+		{
+			key = "q3:branch",
+			request = "q3",
+			question_id = "branch",
+			kind = "question",
+			question = {
+				header = "Branch",
+				text = "Which branch should the fix go on?",
+				options = {
+					{ value = "A new branch", label = "A new branch", detail = "fix/render-loop, opened as a pull request.", recommended = true },
+					{ value = "main", label = "main", detail = "Straight onto the default branch." },
+				},
+			},
+		},
+		{
+			key = "q3:review",
+			request = "q3",
+			question_id = "review",
+			kind = "question",
+			question = {
+				header = "Review",
+				text = "Who should look at it before it merges?",
+				multi = true,
+				options = {
+					{ value = "Ada", label = "Ada", detail = "Knows the render loop." },
+					{ value = "Alan", label = "Alan", detail = "Knows the host." },
+					{ value = "Nobody", label = "Nobody", detail = "Merge once the checks pass." },
+				},
+			},
+		},
+		{ key = "p1", request = "p1", kind = "plan", plan = { title = "Start on this plan?", text = PLAN_TEXT } },
+	}
+end
+ui.command {
+	id = "ask_many",
+	title = "The agent waits on four things at once",
+	run = function()
+		if opened then
+			local all = many_asks()
+			publish(opened, { asks = all, ask = { request = "p1", kind = "plan" } })
+		end
+	end,
+}
+ui.command {
+	id = "ask_plan",
+	title = "The agent has a plan to approve",
+	run = function()
+		if opened then
+			publish(opened, { asks = { many_asks()[4] }, ask = { request = "p1", kind = "plan" } })
+		end
+	end,
+}
+ui.command {
+	id = "ask_plan_unsent",
+	title = "A plan to approve, from a host that doesn't send it",
+	run = function()
+		if opened then
+			publish(opened, { asks = { { key = "p1", request = "p1", kind = "plan", plan = { title = "Start on this plan?" } } }, ask = { request = "p1", kind = "plan" } })
+		end
+	end,
+}
+ui.command {
+	id = "ask_always",
+	title = "The agent asks to run a command it can be always allowed",
+	run = function()
+		if opened then
+			publish(opened, {
+				asks = { { key = "r8", request = "r8", kind = "approval", approval = { title = "Run this command?", command = "pnpm test", cwd = "~/atlas", can_always = true } } },
+				ask = { request = "r8", kind = "approval" },
+			})
+		end
+	end,
+}
+-- Words in the field, as if typed: for a picture of what shows with them (the send menu while the agent works).
+ui.command {
+	id = "type_words",
+	title = "Words typed in the composer",
+	run = function()
+		chat.shared.text:set("Also check the docs folder")
+	end,
+}
+
+-- A plan limit on the chat open, account/limits stood in for (as limit_card_fixture does), with the run's error the card stands for.
+local LimitCard = require("@app/screens/chat/limit_card")
+local limits_stub = require("@account/limits") :: any
+local LIMIT_NOW = 1798797600
+local LIMITS = ui.state("chat_fixture_limits", {} :: { [string]: any })
+limits_stub.read = function(): any
+	return LIMITS:get()
+end
+limits_stub.tell = function(action: string, params: any)
+	note(`{action}:{params.chat}`)
+end
+limits_stub.call = function(action: string, params: any): any
+	if action ~= "limits.resolve" then
+		return nil
+	end
+	note(`limit_resolve:{params.chat}:{params.action}:{params.account or "-"}`)
+	local all = table.clone(LIMITS:peek())
+	local l = all[params.chat]
+	if l and params.action == "wait" then
+		l = table.clone(l)
+		l.state = "waiting"
+		l.wait_until = l.resets_at
+		all[params.chat] = l
+	else
+		all[params.chat] = nil
+	end
+	LIMITS:set(all)
+	return {
+		after = function(_self: any, ok: ((any) -> ())?)
+			if ok then
+				ok(true)
+			end
+		end,
+	}
+end
+-- The chat's goal, if it has one, as the engine reports it while the limit stands (set with the goals' stand-in below).
+local goal_follows_limit = function(_chat: string, _at_limit: boolean) end
+ui.command {
+	id = "limit_hit",
+	title = "The chat's account hits its plan limit",
+	run = function()
+		if not opened then
+			return
+		end
+		LimitCard.clock:set(LIMIT_NOW)
+		local all = table.clone(LIMITS:peek())
+		all[opened] = {
+			chat = opened,
+			harness = "claude-code",
+			account = "cl-work",
+			account_label = "Work",
+			resets_at = (LIMIT_NOW + 72 * 60) * 1000,
+			next = { account = "cl-home", label = "Home", model = "claude-opus-5-5" },
+			state = "asking",
+			unsent = false,
+		}
+		LIMITS:set(all)
+		goal_follows_limit(opened, true)
+		store.messages:push {
+			id = "limit-said",
+			role = "assistant",
+			text = "",
+			model = "Opus",
+			blocks = {
+				{ id = "w1", kind = "text", text = "I'll look through the docs folder next." },
+				{ id = "e1", kind = "text", text = "> You've reached your plan's usage limit. It resets in 1 h 12 min.", error = true },
+			},
+		}
+	end,
+}
+ui.command {
+	id = "limit_clear",
+	title = "The chat's limit is over",
+	run = function()
+		if opened then
+			local all = table.clone(LIMITS:peek())
+			all[opened] = nil
+			LIMITS:set(all)
+			goal_follows_limit(opened, false)
+		end
+	end,
+}
+
+-- The chat open moving to another device, on the move stand-in (ui/move_chat_stub.luau).
+local MoveStub = require("@app/move_chat_stub")
+local move_chat_stub = require("@account/move_chat") :: any
+move_chat_stub.devices = function(): { any }
+	return MoveStub.devices()
+end
+ui.command {
+	id = "move_sending",
+	title = "The chat moves to another device",
+	run = function()
+		MoveStub.CHAT = opened or MoveStub.CHAT
+		MoveStub.at("sending", 18 * 1024 * 1024, 40 * 1024 * 1024)
+	end,
+}
+ui.command {
+	id = "move_failed",
+	title = "The chat's move failed",
+	run = function()
+		MoveStub.CHAT = opened or MoveStub.CHAT
+		MoveStub.at("failed", 3 * 1024 * 1024, 40 * 1024 * 1024, { error = "unreachable" })
+	end,
+}
+ui.command {
+	id = "move_none",
+	title = "No move",
+	run = function()
+		MoveStub.at(nil)
+	end,
+}
+
+-- A sent message edited where it stands, on a stand-in for the chat's device (account/rewind, target/polish/VERTRAG-ZURUECK.md).
+-- Off until `rewind_on` (the devices then say `chat_rewind`), as on a Wavex without it; `rewind_*` picks what the next plan says.
+-- The edit itself keeps the chat as it was under "<id>-before", and undo puts it back.
+local rewind_stub = require("@account/rewind") :: any
+local REWIND_CASE = ui.state("chat_fixture_rewind", "off")
+local rewind_before: { [string]: { any } } = {}
+rewind_stub.devices = function(): { any }
+	local off = REWIND_CASE:get() == "off"
+	local out = {}
+	for _, d in MoveStub.devices() do
+		local c = table.clone(d)
+		c.chat_rewind = not off
+		table.insert(out, c)
+	end
+	return out
+end
+local function failing(message: string): any
+	return {
+		after = function(_self: any, _ok: any, err: (any) -> ())
+			err({ message = message })
+		end,
+	}
+end
+local function rewind_plan(message: string): any
+	local list = store.messages:peek()
+	local at, turns, last = 0, 0, true
+	for i, m in list do
+		if m.id == message then
+			at = i
+		elseif at > 0 and m.role == "assistant" then
+			turns += 1
+		elseif at > 0 and m.role == "user" then
+			last = false
+		end
+	end
+	local case = REWIND_CASE:peek()
+	local p: { [string]: any } = {
+		messages = #list - at + 1,
+		turns = turns,
+		running = case == "running",
+		session = "exact",
+		files = { state = "none", changed = {}, kept = {} },
+		children = 0,
+		commits = 0,
+		blockers = {},
+	}
+	if case == "blocked" then
+		p.blockers = { "moving" }
+	elseif case == "unavailable" then
+		p.files = { state = "unavailable", changed = {}, kept = {} }
+	elseif case == "kept" then
+		p.session = "text"
+		p.commits = 2
+		p.children = 1
+		p.files = {
+			state = "available",
+			changed = { { path = "src/parser.rs", kind = "restore" }, { path = "docs/notes.md", kind = "remove" }, { path = "src/lexer.rs", kind = "recreate" } },
+			kept = { { path = "README.md", reason = "changedSince" }, { path = "src/main.rs", reason = "otherChat" } },
+		}
+	elseif case == "many" then
+		local changed = {}
+		for i = 1, 14 do
+			table.insert(changed, { path = `src/pass{i}.rs`, kind = "restore" })
+		end
+		p.commits = 1
+		p.files = { state = "available", changed = changed, kept = { { path = "README.md", reason = "changedSince" } } }
+	elseif case == "files" or (case ~= "plain" and not last) then
+		p.files = {
+			state = "available",
+			changed = {
+				{ path = "src/parser.rs", kind = "restore" },
+				{ path = "src/lexer.rs", kind = "restore" },
+				{ path = "src/ast.rs", kind = "restore" },
+				{ path = "docs/notes.md", kind = "remove" },
+				{ path = "tests/parse.rs", kind = "restore" },
+			},
+			kept = {},
+		}
+	end
+	return p
+end
+rewind_stub.call = function(action: string, params: { [string]: any }): any
+	note(`rewind:{action}:{params.message or params.earlier or "-"}:{params.files or "-"}:{params.text or "-"}:{if params.attachments then #params.attachments else "-"}`)
+	local chat = params.chat
+	if action == "rewind.plan" then
+		if REWIND_CASE:peek() == "plan_fails" then
+			return failing("unreachable")
+		end
+		return settled(rewind_plan(params.message))
+	elseif action == "rewind.start" then
+		if REWIND_CASE:peek() == "fail" then
+			REWIND_CASE:set("")
+			return failing("The chat's device didn't answer.")
+		end
+		local list = store.messages:peek()
+		local kept = {}
+		for _, m in list do
+			if m.id == params.message then
+				break
+			end
+			table.insert(kept, m)
+		end
+		rewind_before[chat] = list
+		local earlier = `{chat}-before`
+		META[earlier] = { title = `{(META[chat] or {}).title or "Chat"}, before the edit`, project = "atlas", model = "opus", archived = true }
+		TRANSCRIPTS[earlier] = list
+		table.insert(kept, { id = `edited-{#kept + 1}`, role = "user", text = params.text, attachments = {} })
+		-- `rewind_no_reply`: undone before the reply came, nothing is taken back with it.
+		if REWIND_CASE:peek() == "no_reply" then
+			REWIND_CASE:set("")
+		else
+			table.insert(kept, { id = `edited-{#kept + 1}r`, role = "assistant", text = "Only the docs folder, then. I'll start there.", model = "Opus" })
+		end
+		store.messages:set(kept)
+		local p = rewind_plan(params.message)
+		return settled({ earlier = earlier, restored = if params.files == "restore" then #p.files.changed else 0, kept = #p.files.kept })
+	elseif action == "rewind.undo" then
+		local before = rewind_before[chat]
+		if REWIND_CASE:peek() == "undo_fails" or not before then
+			return failing("You've sent a message since.")
+		end
+		rewind_before[chat] = nil
+		-- The edit's reply, if one came, stays in an archived chat of its own (`takenBackChatId`).
+		local replied, edited = false, store.messages:peek()
+		for _, m in edited do
+			replied = replied or (m.role == "assistant" and string.sub(m.id, 1, 7) == "edited-")
+		end
+		store.messages:set(before)
+		if not replied then
+			return settled(true)
+		end
+		local taken = `{chat}-taken-back`
+		META[taken] = { title = `{(META[chat] or {}).title or "Chat"}, the edit taken back`, project = "atlas", model = "opus", archived = true }
+		TRANSCRIPTS[taken] = edited
+		return settled({ taken_back = taken })
+	end
+	return nil
+end
+-- The palette brings the shell's appearance along: its scheme stays the fixture's (theme_light), as in shell_fixture.
+(require("@app/screens/onboarding/actions") :: any).apply_scheme = function() end
+-- Its file search finds nothing in a file's words here (the fixture has no files to look through).
+(require("@app/screens/files/api") :: any).search_content = function(): any
+	return settled({ matches = {}, truncated = false, indexing = false })
+end
+ui.command { id = "palette_agent", title = "The person has an agent", run = function()
+	(require("@account/roster") :: any).now:set({ state = "ready", groups = {}, agents = { { id = "a1", name = "Release helper", role = "Writes the release notes" } } })
+end }
+ui.command { id = "palette", title = "The command palette", run = function()
+	local view = require("@app/screens/shell/view") :: any
+	view.palette:set(not view.palette:peek())
+end }
+-- Pull requests of the chats (account/pr_care, the palette's): `prs_on` lets this computer and the box keep them; this
+-- one answers with Long chat's #42 (asked about) and Short chat's #7 (looked after), the box doesn't answer.
+local pr_care_stub = require("@account/pr_care") :: any
+local PRS: { any } = {
+	{ chat_id = "s1", care = "ask", pr = { repo = "acme/atlas", number = 42, title = "Sync settings across devices", url = "https://github.com/acme/atlas/pull/42", state = "open" } },
+	{ chat_id = "s2", care = "on", pr = { repo = "acme/atlas", number = 7, title = "Faster cold start on Windows", url = "https://github.com/acme/atlas/pull/7", state = "draft" } },
+}
+local function failing(): any
+	return { after = function(_self: any, _ok: any, err: ((any) -> ())?) if err then err({ message = "not supported" }) end end }
+end
+pr_care_stub.list = function(device: string?): any
+	note(`pr_care.list:{device or "here"}`)
+	return if device == nil then settled(PRS) else failing()
+end
+pr_care_stub.set = function(chat: string, care: string, _device: string?): any
+	note(`pr_care.set:{chat}:{care}`)
+	return settled(nil)
+end
+pr_care_stub.review = function(repo: string, number: number): any
+	note(`reviews.start:{repo}#{number}`)
+	return settled({ id = "rv1" })
+end
+;(require("@app/screens/panel") :: any).open_plugin_tab = function(chat: any, tab: any)
+	note(`pr_tab:{if type(chat) == "table" then chat.id else chat}:{tab.data.url}`)
+end
+;(require("@ds/links") :: any).open = function(url: string)
+	note(`browser:{url}`)
+end
+ui.command { id = "palette_atlas", title = "The palette, opened on “atlas”", run = function()
+	local view = require("@app/screens/shell/view") :: any
+	view.palette_start:set("atlas")
+	view.palette:set(true)
+end }
+ui.command { id = "palette_pr_url", title = "The palette, opened on a pull request no chat has", run = function()
+	local view = require("@app/screens/shell/view") :: any
+	view.palette_start:set("https://github.com/acme/atlas/pull/99")
+	view.palette:set(true)
+end }
+ui.command { id = "palette_pull", title = "The palette, opened on “pull”", run = function()
+	local view = require("@app/screens/shell/view") :: any
+	view.palette_start:set("pull")
+	view.palette:set(true)
+end }
+ui.command { id = "prs_on", title = "This computer and the box keep pull requests", run = function()
+	local now = table.clone(sessions.now:peek() :: any)
+	local devices = {}
+	for _, d in now.devices do
+		local next = table.clone(d)
+		if d.id == "mac" or d.id == "box" then
+			next.pr_care = true
+		end
+		table.insert(devices, next)
+	end
+	now.devices = devices
+	sessions.now:set(now)
+end }
+ui.command { id = "rewind_on", title = "The chat's device edits sent messages", run = function() REWIND_CASE:set("") end }
+for _, case in { "files", "kept", "many", "unavailable", "blocked", "running", "fail", "off", "plain", "plan_fails", "undo_fails", "no_reply" } do
+	ui.command {
+		id = `rewind_{case}`,
+		title = `The next edit: {case}`,
+		run = function()
+			REWIND_CASE:set(case)
+		end,
+	}
+end
+ui.command {
+	id = "rewind_with_file",
+	title = "A message of yours with a file, and its reply",
+	run = function()
+		store.messages:push { id = "uf", role = "user", text = "Summarise these notes.", at = "Sep 8, 2:10 PM", copy = "Summarise these notes.", attachments = { { kind = "file", name = "notes.md", path = "/work/atlas/notes.md" } } }
+		store.messages:push { id = "af", role = "assistant", text = "They cover the parser's three passes.", model = "Opus" }
+	end,
+}
+
+-- What else stands over the composer, on stand-ins: a fresh worktree being prepared (account/environment), the chat's goal (account/goals),
+-- and a new chat tried on several models (account/compare). Each off until its command.
+local env_stub = require("@account/environment") :: any
+env_stub.watch = function(chat: string, _device: string?, stop: boolean?)
+	note(if stop then `env_unwatch:{chat}` else `env_watch:{chat}`)
+end
+ui.command {
+	id = "env_preparing",
+	title = "The chat's worktree is being prepared",
+	run = function()
+		env_stub.chat_now:set({
+			chat = opened or "s1",
+			state = "preparing",
+			steps = {
+				{ id = "copy", title = "Copy 3 files", state = "ready" },
+				{ id = "s-install", title = "Install", state = "running", terminalId = "t-install", detail = "Resolving packages" },
+				{ id = "s-web", title = "Dev server", state = "waiting" },
+			},
+		})
+	end,
+}
+ui.command { id = "env_clear", title = "The worktree is ready", run = function() env_stub.chat_now:set(nil) end }
+
+local goals_stub = require("@account/goals") :: any
+local GOALS = ui.state("chat_fixture_goals", {} :: { [string]: any })
+local GOALS_ON = ui.state("chat_fixture_goals_on", false)
+local COMPARE_ON = ui.state("chat_fixture_compare_on", false)
+local COMPARE_FAILS = ui.state("chat_fixture_compare_fails", false)
+-- One device list for goals and compare: here, as the move stand-in has it.
+local function goal_devices(): { any }
+	local out = {}
+	for _, d in MoveStub.devices() do
+		local c = table.clone(d)
+		c.goals = GOALS_ON:get()
+		c.compare = COMPARE_ON:get()
+		table.insert(out, c)
+	end
+	return out
+end
+goals_stub.devices = goal_devices
+goals_stub.read = function(): any
+	return GOALS:get()
+end
+goals_stub.tell = function(action: string, params: any)
+	note(`{action}:{params.chat}`)
+end
+goals_stub.call = function(action: string, params: any): any
+	note(`{action}:{params.chat}`)
+	return settled(true)
+end
+ui.command {
+	id = "goals_on",
+	title = "The chat's device keeps goals",
+	run = function()
+		GOALS_ON:set(true)
+	end,
+}
+ui.command {
+	id = "goal_on",
+	title = "The chat has a goal",
+	run = function()
+		GOALS_ON:set(true)
+		local chat = opened or "s1"
+		GOALS:set({
+			[chat] = {
+				chat = chat,
+				goal = { text = "The import tests pass on the sample data", check = { command = "npm test -- import" }, budget = { turns = 10 }, helpers = 0 },
+				-- At an account limit the engine pauses the goal; the limit card decides, then it goes on.
+				state = if LIMITS:peek()[chat] then "paused" else "working",
+				paused_by = if LIMITS:peek()[chat] then "limit" else nil,
+				spent = { turns = 3, minutes = 14 },
+				helpers_running = 0,
+				note = "Two date fields still parse in the wrong time zone.",
+			},
+		})
+	end,
+}
+ui.command { id = "goal_clear", title = "The chat's goal is gone", run = function() GOALS:set({}) end }
+goal_follows_limit = function(chat: string, at_limit: boolean)
+	local g = GOALS:peek()[chat]
+	if not g then
+		return
+	end
+	local all = table.clone(GOALS:peek())
+	local now = table.clone(g)
+	now.state = if at_limit then "paused" else "working"
+	now.paused_by = if at_limit then "limit" else nil
+	all[chat] = now
+	GOALS:set(all)
+end
+
+local compare_stub = require("@account/compare") :: any
+compare_stub.devices = goal_devices
+compare_stub.call = function(action: string, params: any): any
+	if action == "compare.start" then
+		note(`compare_start:{params.space}:{#params.entries}:{params.access or "-"}:{params.prompt}`)
+		if COMPARE_FAILS:peek() then
+			COMPARE_FAILS:set(false)
+			return failing("The models couldn't start.")
+		end
+		return settled({ id = "cmp-1" })
+	end
+	return settled({})
+end
+ui.command {
+	id = "compare_three",
+	title = "A new chat tried on three models",
+	run = function()
+		COMPARE_ON:set(true)
+		local picks = {}
+		for _, m in store.catalog:peek().models do
+			if #picks < 3 and m.harness then
+				local prefix = `{m.harness}/`
+				local bare = if string.sub(m.value, 1, #prefix) == prefix then string.sub(m.value, #prefix + 1) else m.value
+				table.insert(picks, { harness = m.harness, model = bare })
+			end
+		end
+		require("@app/screens/chat/compare_pick").picked:set(picks)
+	end,
+}
+ui.command { id = "compare_on", title = "This device compares", run = function() COMPARE_ON:set(true) end }
+ui.command { id = "compare_fails", title = "The next comparison doesn't start", run = function() COMPARE_FAILS:set(true) end }
+
+-- The GitHub plugin's line over the composer, placed before it as the plugin does (`wavex.place { at = "#chat-composer", before = … }`).
+local Care = require("@ds/pr_care")
+local PR_LINE = ui.state("chat_fixture_pr_line", false)
+local CARE_WORDS: { [string]: string } = {
+	["status.failing_one"] = "{name} failing",
+	["chip.failing"] = "Failing",
+	["number"] = "#{number}",
+	["open_pr"] = "Open pull request #{number}",
+	["watching"] = "Looking after it",
+	["woke.checks"] = "Woke for the checks {when}",
+	["stop"] = "Stop looking after it",
+	["settings"] = "What wakes this chat",
+	["line_label"] = "Pull request #{number}: {status}",
+}
+local function care_say(key: string, args: { [string]: any }?): string
+	return (require("@ds/locale") :: any).format(CARE_WORDS[key] or key, args)
+end
+ui.command {
+	id = "pr_line",
+	title = "The chat's pull request is looked after",
+	run = function()
+		PR_LINE:set(not PR_LINE:peek())
+	end,
+}
+local PrLine = ui.component(function(): Node
+	return ui.div {
+		ui.show(function(): boolean
+			return PR_LINE:get()
+		end, function(): Node
+			return Care.Line {
+				care = function(): any
+					return {
+						chat_id = opened or "s1",
+						care = "on",
+						pr = { repo = "example/atlas", number = 42, state = "open", checks = "failing", failing = { "Tests (linux)" }, merge = "clean", review = "required" },
+						last_wake = { at = 0, reason = "checks" },
+						wakes = 1,
+						wake_limit = 5,
+					}
+				end,
+				say = care_say,
+				on_care = function() end,
+				on_resume = function() end,
+				on_reactions = function() end,
+				on_open = function() end,
+				ago = function(): string
+					return "4 minutes ago"
+				end,
+			}
+		end),
+	}
+end)
+pcall(ui.contribute, { target = "#chat-composer", before = PrLine {} })
 stub.question_back = function(id: string, request: string): any
 	note(`question_back:{id}:{request}`)
 	if opened then
@@ -2432,6 +3152,9 @@ ui.command {
 return ui.overlay {
 	w_full = true,
 	h_full = true,
+	-- The window under the page, as in the app: without it a dark picture is pale on the backdrop.
+	bg = "$background",
+	ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, bg = "$wavex.inset.bg", pointer_events = "none" },
 	ui.column {
 		w_full = true,
 		h_full = true,
@@ -2449,6 +3172,23 @@ return ui.overlay {
 	chat.Composer(),
 	require("@ds/menu_at").Host {},
 	ds.toast.Host {},
+	-- The command palette, as the shell has it (`palette` opens it): what it offers for the chat open.
+	ui.div { absolute = true, left = 0, top = 0, require("@app/screens/shell/palette")() },
+	-- Where the route went, for the palette's tests: "agent:a1:routines".
+	ui.text {
+		id = "fixture-route",
+		absolute = true,
+		right = 0,
+		bottom = 0,
+		text_size = "$font.size.xs",
+		-- Read by tests, kept out of the pictures.
+		opacity = 0,
+		pointer_events = "none",
+		function(): string
+			local r = route.current:get() :: any
+			return `{r.name}:{r.agent or ""}:{r.page or ""}`
+		end,
+	},
 	ui.row {
 		absolute = true,
 		left = ui.raw(80, "past the traffic lights"),

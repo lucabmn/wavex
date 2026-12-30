@@ -63,6 +63,8 @@ export type ListProps = {
 	marks: ((path: string, key: string) -> string?)?,
 	reveal: any?,
 	offset: State<number>?,
+	-- A line to bring to the top once, as `n12` or `o12` (git.line_key) of `path`; a new `seq` asks again.
+	at: (() -> { path: string, key: string, seq: number }?)?,
 	ref: any?,
 	on_frame: ((el: any) -> ())?,
 	id: string?,
@@ -126,7 +128,7 @@ local GroupRow = ui.component(function(props: { dir: string, n: number, folded: 
 			folded:set(now)
 		end,
 		git.chevron(function(): number
-			return if folded:get()[dir] then -90 else 0
+			return git.fold_angle(not folded:get()[dir])
 		end),
 		FadeText {
 			shown,
@@ -281,6 +283,39 @@ local List = ui.component(function(props: ListProps): Node
 		end
 		return out
 	end)
+	local list_ref = props.ref or ui.ref()
+	if props.at then
+		local reached = -1
+		ui.effect(function()
+			local want = (props.at :: any)()
+			local all = rows:get()
+			if not want or want.seq == reached then
+				return
+			end
+			for i, r in all do
+				if r.path == want.path and (r.kind == "line" or r.kind == "pair") then
+					local l: git.Line? = nil
+					if r.kind == "pair" then
+						local p = (file_pairs[r.path :: string] or {})[r.index or 0]
+						l = if p then (if string.sub(want.key, 1, 1) == "o" then p.left else p.right) else nil
+					else
+						l = (file_lines[r.path :: string] or {})[r.index or 0]
+					end
+					if l and git.line_key(l) == want.key then
+						reached = want.seq
+						local row = math.max(1, i - 2)
+						ui.after(0, function()
+							local list = list_ref:peek()
+							if list then
+								list:scroll_to_row(row, { align = "start" })
+							end
+						end)
+						return
+					end
+				end
+			end
+		end)
+	end
 	local heights = ui.computed(function(): { number }
 		remeasure:get()
 		local hs: { number } = {}
@@ -409,7 +444,7 @@ local List = ui.component(function(props: ListProps): Node
 						shrink = 0,
 						pr = "$space.3",
 						git.chevron(function(): number
-							return if is_open() then 180 else 0
+							return git.fold_angle(is_open())
 						end),
 					},
 				}, function(): boolean
@@ -605,7 +640,7 @@ local List = ui.component(function(props: ListProps): Node
 			w_full = true,
 			h_full = true,
 			ui.list {
-				ref = props.ref,
+				ref = list_ref,
 				w = content_w,
 				shrink = 0,
 				h_full = true,

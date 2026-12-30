@@ -16,6 +16,7 @@ local agent_text = require("@app/screens/settings/agent_text")
 local request = require("@app/screens/settings/mcp_request")
 local review = require("@app/screens/settings/request_review")
 local private = require("@app/screens/agents/private_cloud")
+local AskAnswer = require("@app/screens/agents/answer")
 
 -- The office's own measures and inks, after dontbemichael's studio and GESTALTUNG: kept as they are, off the spacing scale on purpose.
 local function R(v: any): any
@@ -129,6 +130,18 @@ M.items = ui.computed(function(): { Item }
 			title = ui.t(`agents.mcp.title.{server_kind(r)}`, { who = who, name = request.shown(r.title) }):get(),
 			note = if r.reason and r.reason ~= "" then request.shown(r.reason) else nil,
 			row = r,
+		})
+	end
+	-- Every other chat stopped on the person, on any device: answered in its card as an agent's is.
+	for _, c in model.asking:get() do
+		table.insert(out, {
+			key = `c:{c.id}`,
+			kind = "chat",
+			who = if c.project and c.project ~= "" then string.match(c.project, "([^/\\]+)[/\\]*$") else model.device_name(c.device),
+			title = c.title,
+			at = c.updated,
+			status = "input",
+			chat = c.id,
 		})
 	end
 	for _, card in model.inbox:get() do
@@ -350,6 +363,13 @@ local Card = ui.component(function(props: CardProps): Node
 			end,
 		}),
 	})
+	-- A chat stopped on a question or an approval, open: what it asks, answered here.
+	local asking = ui.show(function(): boolean
+		local i = now:get()
+		return open() and i.kind == "chat" and i.status == "input" and i.chat ~= nil
+	end, function(): Node
+		return AskAnswer.Answer { chat = now:peek().chat :: string }
+	end)
 	-- The overview folds a request into the work list. Both presentations
 	-- share the same review, confirmation and dismissal actions.
 	if props.inline then
@@ -378,6 +398,7 @@ local Card = ui.component(function(props: CardProps): Node
 						tone = "secondary", wrap = true, literal = true, lines = 8, truncate = true,
 					}
 				end),
+				asking,
 				actions,
 			}),
 		}
@@ -520,6 +541,7 @@ local Card = ui.component(function(props: CardProps): Node
 					}
 				end,
 			})),
+			asking,
 			actions,
 		},
 	}
